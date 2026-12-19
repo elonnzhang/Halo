@@ -1,0 +1,84 @@
+import XCTest
+@testable import HaloCore
+
+final class LogFileTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-logfile-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func lines(_ url: URL) throws -> [String] {
+        try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+
+    func test_flush_writesQueuedLinesInOrder() throws {
+        let file = LogFile(url: dir.appendingPathComponent("halo.log"), maxBytes: 1_000_000)
+        for i in 0..<200 {
+            file.append(level: "INFO", category: "test", message: "line \(i)")
+        }
+        file.flush()
+        let written = try lines(file.url)
+        XCTAssertEqual(written.count, 200)
+        XCTAssertTrue(written[0].hasSuffix("[INFO ] [test] line 0"), written[0])
+        XCTAssertTrue(written[199].hasSuffix("[INFO ] [test] line 199"), written[199])
+    }
+
+    func test_append_rotatesPastSizeCap() throws {
+        let file = LogFile(url: dir.appendingPathComponent("halo.log"), maxBytes: 500)
+        for i in 0..<20 {
+            file.append(level: "DEBUG", category: "test", message: "rotation line \(i)")
+        }
+        file.flush()
+        // Only the latest rotated chunk is kept, so the two files hold the
+        // most recent lines, contiguous and in order.
+        let kept = try (lines(file.rotatedURL) + lines(file.url))
+            .compactMap { Int($0.components(separatedBy: "rotation line ").last ?? "") }
+        XCTAssertFalse(try lines(file.rotatedURL).isEmpty)
+        XCTAssertEqual(kept, Array((20 - kept.count)..<20))
+        let size = try FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? Int ?? 0
+        XCTAssertLessThan(size, 600)
+    }
+
+    func test_append_keepsLinesWrittenByAnotherWriter() throws {
+        // A second Halo process appending to the same file must not be overwritten.
+        let url = dir.appendingPathComponent("halo.log")
+        let first = LogFile(url: url, maxBytes: 1_000_000)
+        let second = LogFile(url: url, maxBytes: 1_000_000)
+        first.append(level: "INFO", category: "a", message: "one")
+        first.flush()
+        second.append(level: "INFO", category: "b", message: "two")
+        second.flush()
+        first.append(level: "INFO", category: "a", message: "three")
+        first.flush()
+        XCTAssertEqual(try lines(url).map { $0.components(separatedBy: "] ").last ?? "" },
+                       ["one", "two", "three"])
+    }
+
+    func test_logDirectory_prefersHaloLogDirOverride() {
+        let dir = HaloLog.logDirectory(environment: ["HALO_LOG_DIR": "/tmp/halo-smoke/logs"],
+                                       runningTests: true)
+        XCTAssertEqual(dir.path, "/tmp/halo-smoke/logs")
+    }
+
+    func test_logDirectory_ignoresEmptyOverride() {
+        let app = HaloLog.logDirectory(environment: ["HALO_LOG_DIR": ""], runningTests: false)
+        XCTAssertTrue(app.path.hasSuffix("/Library/Logs/Halo"), app.path)
+        let tests = HaloLog.logDirectory(environment: ["HALO_LOG_DIR": ""], runningTests: true)
+        XCTAssertEqual(tests.lastPathComponent, "HaloTests-Logs")
+    }
+
+    func test_logFileURL_staysOutOfUserLogsDuringTests() {
+        let userLogs = FileManager.default
+            .urls(for: .libraryDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Logs/Halo").standardizedFileURL.path
+        XCTAssertFalse(HaloLog.logFileURL.standardizedFileURL.path.hasPrefix(userLogs),
+                       HaloLog.logFileURL.path)
+    }
+}

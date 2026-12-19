@@ -39,6 +39,7 @@ public enum DiagnosticLog {
         let stamp = formatter.string(from: Date())
         let dest = downloads.appendingPathComponent("Halo-diagnostic-\(stamp).log")
 
+        HaloLog.flush()
         var body = Data()
         if let header = makeHeader().data(using: .utf8) {
             body.append(header)

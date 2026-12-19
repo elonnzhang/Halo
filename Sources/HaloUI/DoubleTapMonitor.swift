@@ -71,9 +71,13 @@ public final class DoubleTapMonitor {
 
     public func start() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        // This timer runs for the whole session, so it lets the system
+        // coalesce its wake-ups and avoids a `Task` allocation per tick.
+        let timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
+        timer.tolerance = pollInterval * 0.1
+        self.timer = timer
     }
 
     public func stop() {

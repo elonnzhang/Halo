@@ -133,7 +133,7 @@ public final class HaloGridWindow {
         hoverTimer?.invalidate()
         lastHoverLocation = NSEvent.mouseLocation
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updateHover() }
+            MainActor.assumeIsolated { self?.updateHover() }
         }
         RunLoop.main.add(timer, forMode: .common)
         hoverTimer = timer

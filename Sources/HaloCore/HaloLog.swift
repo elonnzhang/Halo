@@ -28,60 +28,107 @@ public enum HaloLog {
     public static let perf       = HaloLogger(category: "perf")
 
     /// Where the live log file lives. Created lazily on first write.
+    /// `HALO_LOG_DIR` in the launch environment redirects it (`make smoke`
+    /// uses a scratch directory), and test runs log to a temp directory, so
+    /// neither touches the user's log.
     public static let logFileURL: URL = {
-        let dir = FileManager.default
-            .urls(for: .libraryDirectory, in: .userDomainMask)
-            .first!
-            .appendingPathComponent("Logs/Halo", isDirectory: true)
+        let dir = logDirectory(environment: ProcessInfo.processInfo.environment,
+                               runningTests: isRunningTests)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("halo.log")
     }()
+
+    static func logDirectory(environment: [String: String], runningTests: Bool) -> URL {
+        if let override = environment["HALO_LOG_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        if runningTests {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("HaloTests-Logs", isDirectory: true)
+        }
+        return FileManager.default
+            .urls(for: .libraryDirectory, in: .userDomainMask)
+            .first!
+            .appendingPathComponent("Logs/Halo", isDirectory: true)
+    }
+
+    private static var isRunningTests: Bool {
+        NSClassFromString("XCTestCase") != nil
+    }
 
     /// Rotated copy of the previous logFile when size cap is hit.
     public static var rotatedLogFileURL: URL {
         logFileURL.appendingPathExtension("1")
     }
 
-    private static let lock = NSLock()
-    /// `ISO8601DateFormatter` is documented thread-safe for `string(from:)`
-    /// since macOS 10.12, and we further serialize writes with `lock`, so
-    /// the unchecked annotation is safe in practice.
-    nonisolated(unsafe) private static let timestamp: ISO8601DateFormatter = {
+    private static let file = LogFile(url: logFileURL, maxBytes: 5_000_000)
+
+    static func appendFile(level: String, category: String, message: String) {
+        file.append(level: level, category: category, message: message)
+    }
+
+    /// Block until every line logged so far is on disk. Call before reading
+    /// the log file back or before the process exits.
+    public static func flush() {
+        file.flush()
+    }
+}
+
+/// The rolling text file behind `HaloLog`. Callers only stamp and enqueue a
+/// line; a serial utility queue does the file I/O, so logging from the main
+/// thread never waits on the disk. Each write still reopens the file and
+/// appends at its end, because other Halo processes (a second build, a test
+/// copy) may append to or rotate the same file.
+final class LogFile: @unchecked Sendable {
+    let url: URL
+    let rotatedURL: URL
+    private let maxBytes: UInt64
+    private let queue = DispatchQueue(label: "com.halo.launcher.log-file", qos: .utility)
+    /// Only touched on `queue`.
+    private let timestamp: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-    private static let maxBytes: UInt64 = 5_000_000
 
-    static func appendFile(level: String, category: String, message: String) {
-        lock.lock()
-        defer { lock.unlock() }
+    init(url: URL, maxBytes: UInt64) {
+        self.url = url
+        self.rotatedURL = url.appendingPathExtension("1")
+        self.maxBytes = maxBytes
+    }
 
-        rotateIfNeeded()
+    func append(level: String, category: String, message: String) {
+        let now = Date()
+        queue.async { [self] in
+            rotateIfNeeded()
+            let stamp = timestamp.string(from: now)
+            let levelPad = level.padding(toLength: 5, withPad: " ", startingAt: 0)
+            let line = "\(stamp) [\(levelPad)] [\(category)] \(message)\n"
+            guard let data = line.data(using: .utf8) else { return }
 
-        let stamp = timestamp.string(from: Date())
-        let levelPad = level.padding(toLength: 5, withPad: " ", startingAt: 0)
-        let line = "\(stamp) [\(levelPad)] [\(category)] \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
-
-        if FileManager.default.fileExists(atPath: logFileURL.path) {
-            if let handle = try? FileHandle(forWritingTo: logFileURL) {
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-                try? handle.close()
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: data)
+                    try? handle.close()
+                }
+            } else {
+                try? data.write(to: url)
             }
-        } else {
-            try? data.write(to: logFileURL)
         }
     }
 
-    private static func rotateIfNeeded() {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: logFileURL.path),
+    func flush() {
+        queue.sync {}
+    }
+
+    private func rotateIfNeeded() {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? UInt64,
               size > maxBytes
         else { return }
-        try? FileManager.default.removeItem(at: rotatedLogFileURL)
-        try? FileManager.default.moveItem(at: logFileURL, to: rotatedLogFileURL)
+        try? FileManager.default.removeItem(at: rotatedURL)
+        try? FileManager.default.moveItem(at: url, to: rotatedURL)
     }
 }
 

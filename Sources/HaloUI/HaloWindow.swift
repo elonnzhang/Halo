@@ -17,14 +17,17 @@ public final class HaloWindow {
     public let panel: NSPanel
     private let state: HaloState
     private var cursorTimer: Timer?
-    /// Invalidates cursor tasks already queued on the main actor when a
-    /// summon ends. Invalidating a Timer alone does not cancel its enqueued
-    /// `Task`, so the old task could still perform one hover transition after
-    /// the target app had become frontmost.
+    /// Bumped whenever a summon ends or the grid takes the cursor, so a tick
+    /// from an older session can never perform a hover transition after the
+    /// target app has become frontmost.
     private var cursorGeneration: UInt = 0
     private var pointerGate = PointerReclaimGate()
     private var previousFrontApp: NSRunningApplication?
-    private var rippleWindow: NSWindow?
+    /// One ripple panel reused by every commit: building a panel and its
+    /// hosting view costs ~1.6 ms on the path between release and switch.
+    private lazy var ripplePanel: NSPanel = makeRipplePanel()
+    private let rippleHost = NSHostingView(rootView: AnyView(EmptyView()))
+    private var rippleGeneration: UInt = 0
     /// Halo windows other than the Halo panel that were visible at summon
     /// time and have been ordered-out to keep them from riding up with the
     /// overlay on macOS 12 / 13. macOS 14+ uses the targeted `NSApp.activate()`
@@ -248,8 +251,23 @@ public final class HaloWindow {
                           y: center.y - rippleSize / 2,
                           width: rippleSize, height: rippleSize)
 
+        let win = ripplePanel
+        win.setFrame(rect, display: false)
+        rippleGeneration &+= 1
+        let generation = rippleGeneration
+        // A fresh identity restarts RippleView's animation from its first frame.
+        rippleHost.rootView = AnyView(RippleView(color: color).id(generation))
+        win.orderFrontRegardless()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+            guard let self, self.rippleGeneration == generation else { return }
+            win.orderOut(nil)
+        }
+    }
+
+    private func makeRipplePanel() -> NSPanel {
         let win = NSPanel(
-            contentRect: rect,
+            contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -260,12 +278,8 @@ public final class HaloWindow {
         win.hasShadow = false
         win.ignoresMouseEvents = true
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        win.contentView = NSHostingView(rootView: RippleView(color: color))
-        win.orderFrontRegardless()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak win] in
-            win?.orderOut(nil)
-        }
+        win.contentView = rippleHost
+        return win
     }
 
     // MARK: - Cursor timer
@@ -273,10 +287,11 @@ public final class HaloWindow {
     private func installCursorTimer() {
         cursorTimer?.invalidate()
         let generation = cursorGeneration
-        // The callback remains tiny and the generation check prevents a task
-        // queued immediately before dismiss from touching the old session.
+        // Runs synchronously on the main run loop: hopping through a `Task`
+        // per tick would allocate 60 times a second and let a tick queued
+        // just before dismiss land after it.
         let guardedTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, self.cursorGeneration == generation else { return }
                 self.updateHoverFromCursor()
             }

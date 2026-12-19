@@ -67,6 +67,9 @@ All notable changes to Halo.
 - ALL grid search results are cached until the app catalogue or query changes, removing repeated full-catalogue filtering during per-cell projection and gesture-driven redraws.
 - Startup no longer runs the initial slot refresh twice; `applyPreferences()` already performs the refresh, removing duplicate usage decoding and identity-colour resolution during launch.
 - `UsageStore` now memoizes its decoded rolling log while preserving serialized UserDefaults writes, avoiding repeated JSON decoding during bursty activation refreshes.
+- Committing a slot reuses one identity-colour ripple panel instead of building a new panel and hosting view on every launch. In a local release benchmark that step dropped from 1.61 ms to 0.05 ms, and it sits between releasing the trigger and the switch.
+- Log lines are written to `~/Library/Logs/Halo/halo.log` on a background queue. Each line used to stat, open, append and close the file on the calling thread, usually the main thread during summon and commit (36–41 µs per line locally, more under disk load); callers now only enqueue (1.3 µs). Writes still reopen and append, so several Halo processes can share the file; diagnostic export and quit flush pending lines first.
+- The cursor and double-tap poll timers run their tick synchronously on the main run loop instead of allocating a `Task` per tick, and the always-on double-tap timer allows 10% tolerance so the system can coalesce its wake-ups. Idle CPU was already low and shows no measurable change.
 
 ### App center and pinning
 
@@ -86,6 +89,8 @@ All notable changes to Halo.
 
 - Removes the macOS 12 fallbacks left after the macOS 13 floor: the duplicate legacy General settings form, the hand-written LaunchAgent plist path, the unused `NavigationSplitView` settings layout, and the `CompatGroupedFormStyle` / `CompatNavigationContainer` shims. About now reads macOS 13+.
 - `make app` works with Swift Build, the default build system of the current toolchain (Swift 6.4): it builds the universal binary in one pass and asks SwiftPM for the output directory instead of assuming per-architecture `.build` paths.
+- `swift test` no longer appends to the user's `~/Library/Logs/Halo/halo.log`; test runs log to a temp directory.
+- `HALO_LOG_DIR` in the launch environment redirects `halo.log` to another directory.
 - Drops the read paths for the three legacy v1.0 binding keys (`halo.prefs.pinnedSlots.v1`, `halo.prefs.overflowPins.v1`, `halo.prefs.identityOverride.v1`) — they're now exclusively touched by `migrateLegacyKeysIntoDefaultProfile()`, which still handles direct v1.0 → v1.3.0 jumps.
 - New `AppPreferences.reorderProfile(_:to:)` / `setFrequencyProfile(_:for:)` APIs for the Apps tab's per-profile editing surface.
 - 17 new unit tests across `BindingProfileFrequencyTests` and `AppPreferencesProfileTests` covering the frequency field, migration sentinel, blank/clone inheritance, and reorder semantics.
