@@ -7,6 +7,8 @@
 #   make app         Produce dist/Halo.app (release, ad-hoc OR Developer ID)
 #   make install     Copy Halo.app into /Applications
 #   make run         Launch the assembled bundle
+#   make smoke       Golden-path UI smoke test of dist/Halo.app on a throwaway
+#                    copy (moves the pointer for ~20 s; no permissions needed)
 #   make clean       Remove .build and dist
 #   make dist        Produce dist/Halo-vX.Y.Z.zip ready for sharing (+ sha256)
 #   make release     Full pipeline: app + notarize + staple + zip + sha256
@@ -19,7 +21,7 @@ ICONSET     := Resources/$(APP_NAME).iconset
 ICNS        := Resources/$(APP_NAME).icns
 VERSION     := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist 2>/dev/null)
 
-.PHONY: build test icon app install run clean dist release notarize
+.PHONY: build test icon app install run smoke clean dist release notarize
 
 build:
 	$(SWIFT) build
@@ -48,6 +50,11 @@ install: app
 
 run: app
 	open $(DIST_APP)
+
+# Not `smoke: app`: rebuilding replaces dist/Halo.app, which may be the copy
+# the developer is running.
+smoke:
+	bash scripts/smoke.sh
 
 clean:
 	rm -rf .build dist

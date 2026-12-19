@@ -91,6 +91,7 @@ All notable changes to Halo.
 - `make app` works with Swift Build, the default build system of the current toolchain (Swift 6.4): it builds the universal binary in one pass and asks SwiftPM for the output directory instead of assuming per-architecture `.build` paths.
 - `swift test` no longer appends to the user's `~/Library/Logs/Halo/halo.log`; test runs log to a temp directory.
 - `swift test` no longer leaves a `halo.prefs.<UUID>.plist` / `halo.tests.<UUID>.plist` in `~/Library/Preferences` for every test that touches preferences; test suites now live in a temp directory and are removed when each test ends.
+- `make smoke` drives the golden path on a throwaway copy of `dist/Halo.app` with its own bundle id, preferences, and log directory, and needs no Accessibility or Input Monitoring grant. It covers the hotkey hold-point-release, the Action Arc, ALL grid browse and search, digit-key commit, and hover-plus-Return, and reports summon and switch latency. Double-tap triggers are not covered (they read hardware modifier state).
 - `HALO_LOG_DIR` in the launch environment redirects `halo.log` to another directory.
 - Drops the read paths for the three legacy v1.0 binding keys (`halo.prefs.pinnedSlots.v1`, `halo.prefs.overflowPins.v1`, `halo.prefs.identityOverride.v1`) — they're now exclusively touched by `migrateLegacyKeysIntoDefaultProfile()`, which still handles direct v1.0 → v1.3.0 jumps.
 - New `AppPreferences.reorderProfile(_:to:)` / `setFrequencyProfile(_:for:)` APIs for the Apps tab's per-profile editing surface.

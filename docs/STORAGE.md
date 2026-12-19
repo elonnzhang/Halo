@@ -46,6 +46,8 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.log` | Plain-text activity log. ISO-8601 timestamp + category + message — hotkey registrations, summon / commit / cancel, switcher results, identity-colour extraction, settings mutations. Includes bundle identifiers of the apps you switch to. No app contents, keystrokes, window titles, or screenshots. |
 | `halo.log.1` | Rotated previous file (rolls over at 5 MB). |
 
+`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log.
+
 ## LaunchAgent
 
 `~/Library/LaunchAgents/com.halo.launcher.plist` — only present when **Launch Halo at login** is enabled. Standard launchd plist pointing at `/Applications/Halo.app/Contents/MacOS/Halo`. Written by `LaunchAgentManager`; removed when you disable autostart.

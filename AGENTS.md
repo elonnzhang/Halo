@@ -47,7 +47,7 @@ Use Xcode 26.x and Swift 6; CI runs on `macos-26`. The Swift compiler provides t
 | Performance | Compare the affected path against a baseline with `HALO_PERF_LOG=1`; inspect timings in `~/Library/Logs/Halo/halo.log` (for example `refreshSlots`, `adaptiveSpiralLayout`, or `DCE.extract`). |
 | Release | Follow `docs/RELEASE.md`; run `HALO_SIGNING_IDENTITY=… make release` and verify `spctl --assess -vv dist/Halo.app`. |
 
-For changes spanning launcher interactions, exercise the golden path: summon Wheel → direction → release; Tab into ALL → search → Return; ⇧ to open Action Arc. A successful build does not establish that UI behavior works.
+For changes spanning launcher interactions, exercise the golden path: summon Wheel → direction → release; Tab into ALL → search → Return; ⇧ to open Action Arc. After `make app`, `make smoke` drives that path on an isolated copy of `dist/Halo.app` (no permission grants; it moves the pointer and briefly takes focus, so don't type while it runs) and reports summon and switch latency. Changes to double-tap triggers still need a manual check. A successful build does not establish that UI behavior works.
 
 Fix failures caused by the change and rerun affected checks. Once relevant checks pass, broaden testing only for a new failure or unresolved concern.
 
