@@ -6,10 +6,7 @@ final class UsageStoreTests: XCTestCase {
     private let slack = AppRef(bundleID: "com.tinyspeck.slackmacgap", name: "Slack")
 
     private func makeStore(now: Date) -> UsageStore {
-        let suite = "halo.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return UsageStore(defaults: defaults, clock: { now })
+        UsageStore(defaults: makeIsolatedDefaults(), clock: { now })
     }
 
     func test_recordActivation_incrementsCountAndUpdatesLastUsed() {
@@ -30,10 +27,7 @@ final class UsageStoreTests: XCTestCase {
 
     func test_activationsOlderThan7Days_areDroppedFromCount() {
         var current = Date(timeIntervalSince1970: 1_000_000)
-        var defaults: UserDefaults
-        let suite = "halo.tests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = makeIsolatedDefaults()
 
         let store = UsageStore(defaults: defaults, clock: { current })
 
@@ -49,9 +43,7 @@ final class UsageStoreTests: XCTestCase {
 
     func test_persistence_roundTripsAcrossInstances() {
         let now = Date(timeIntervalSince1970: 1_000_000)
-        let suite = "halo.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = makeIsolatedDefaults()
 
         let storeA = UsageStore(defaults: defaults, clock: { now })
         storeA.recordActivation(of: safari)

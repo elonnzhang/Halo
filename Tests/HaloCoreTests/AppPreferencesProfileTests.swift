@@ -3,12 +3,7 @@ import XCTest
 
 @MainActor
 final class AppPreferencesProfileTests: XCTestCase {
-    private func freshDefaults() -> UserDefaults {
-        let suite = "halo.prefs.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
-    }
+    private func freshDefaults() -> UserDefaults { makeIsolatedDefaults() }
 
     /// Seed v1.1.x legacy keys directly to simulate an upgrade.
     private func seedLegacyKeys(into defaults: UserDefaults) {

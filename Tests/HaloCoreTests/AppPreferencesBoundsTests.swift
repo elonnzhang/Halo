@@ -8,12 +8,7 @@ import XCTest
 @MainActor
 final class AppPreferencesBoundsTests: XCTestCase {
 
-    private func freshDefaults() -> UserDefaults {
-        let suite = "halo.prefs.\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: suite)!
-        d.removePersistentDomain(forName: suite)
-        return d
-    }
+    private func freshDefaults() -> UserDefaults { makeIsolatedDefaults() }
 
     // MARK: haloDiameter
 

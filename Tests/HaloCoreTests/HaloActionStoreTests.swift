@@ -3,12 +3,7 @@ import XCTest
 
 @MainActor
 final class HaloActionStoreTests: XCTestCase {
-    private func freshDefaults() -> UserDefaults {
-        let suite = "halo.prefs.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
-    }
+    private func freshDefaults() -> UserDefaults { makeIsolatedDefaults() }
 
     func test_actions_emptyByDefault() {
         let prefs = AppPreferences(defaults: freshDefaults())

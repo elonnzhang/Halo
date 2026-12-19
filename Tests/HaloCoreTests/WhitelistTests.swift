@@ -3,12 +3,7 @@ import XCTest
 
 @MainActor
 final class WhitelistTests: XCTestCase {
-    private func freshDefaults() -> UserDefaults {
-        let suite = "halo.prefs.\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: suite)!
-        d.removePersistentDomain(forName: suite)
-        return d
-    }
+    private func freshDefaults() -> UserDefaults { makeIsolatedDefaults() }
 
     func test_emptyByDefault() {
         let prefs = AppPreferences(defaults: freshDefaults())

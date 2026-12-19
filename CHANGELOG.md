@@ -90,6 +90,7 @@ All notable changes to Halo.
 - Removes the macOS 12 fallbacks left after the macOS 13 floor: the duplicate legacy General settings form, the hand-written LaunchAgent plist path, the unused `NavigationSplitView` settings layout, and the `CompatGroupedFormStyle` / `CompatNavigationContainer` shims. About now reads macOS 13+.
 - `make app` works with Swift Build, the default build system of the current toolchain (Swift 6.4): it builds the universal binary in one pass and asks SwiftPM for the output directory instead of assuming per-architecture `.build` paths.
 - `swift test` no longer appends to the user's `~/Library/Logs/Halo/halo.log`; test runs log to a temp directory.
+- `swift test` no longer leaves a `halo.prefs.<UUID>.plist` / `halo.tests.<UUID>.plist` in `~/Library/Preferences` for every test that touches preferences; test suites now live in a temp directory and are removed when each test ends.
 - `HALO_LOG_DIR` in the launch environment redirects `halo.log` to another directory.
 - Drops the read paths for the three legacy v1.0 binding keys (`halo.prefs.pinnedSlots.v1`, `halo.prefs.overflowPins.v1`, `halo.prefs.identityOverride.v1`) — they're now exclusively touched by `migrateLegacyKeysIntoDefaultProfile()`, which still handles direct v1.0 → v1.3.0 jumps.
 - New `AppPreferences.reorderProfile(_:to:)` / `setFrequencyProfile(_:for:)` APIs for the Apps tab's per-profile editing surface.
