@@ -2,11 +2,10 @@
 # Package Halo as a proper macOS .app bundle.
 #
 # Steps:
-#   1. swift build -c release for arm64 + x86_64
-#   2. lipo the two slices into a universal Mach-O
-#   3. Assemble dist/Halo.app/Contents/{MacOS,Resources}
-#   4. Copy executable + Info.plist + Halo.icns
-#   5. Ad-hoc codesign (so Gatekeeper at least lets the user open it once)
+#   1. swift build -c release for arm64 + x86_64 in one universal pass
+#   2. Assemble dist/Halo.app/Contents/{MacOS,Resources}
+#   3. Copy executable + Info.plist + Halo.icns
+#   4. Ad-hoc codesign (so Gatekeeper at least lets the user open it once)
 #
 # Output: dist/Halo.app (universal: arm64 + x86_64, macOS 13+)
 set -euo pipefail
@@ -24,22 +23,24 @@ RESOURCES="${CONTENTS}/Resources"
 
 CONFIG="${BUILD_CONFIG:-release}"
 
-echo "==> swift build (${CONFIG}) for arm64"
-swift build -c "$CONFIG" --arch arm64
-ARM_BIN=".build/arm64-apple-macosx/${CONFIG}/${APP_NAME}"
-[[ -x "$ARM_BIN" ]] || { echo "error: arm64 build missing at $ARM_BIN" >&2; exit 1; }
-
-echo "==> swift build (${CONFIG}) for x86_64"
-swift build -c "$CONFIG" --arch x86_64
-X86_BIN=".build/x86_64-apple-macosx/${CONFIG}/${APP_NAME}"
-[[ -x "$X86_BIN" ]] || { echo "error: x86_64 build missing at $X86_BIN" >&2; exit 1; }
+# Output layout depends on the build system (native: .build/apple/Products,
+# swiftbuild: .build/out/Products), so ask SwiftPM where it put things.
+ARCH_FLAGS=(-c "$CONFIG" --arch arm64 --arch x86_64)
+echo "==> swift build (${CONFIG}) universal: arm64 + x86_64"
+swift build "${ARCH_FLAGS[@]}"
+BIN_DIR="$(swift build "${ARCH_FLAGS[@]}" --show-bin-path)"
+UNIVERSAL_BIN="${BIN_DIR}/${APP_NAME}"
+[[ -x "$UNIVERSAL_BIN" ]] || { echo "error: build missing at $UNIVERSAL_BIN" >&2; exit 1; }
+for arch in arm64 x86_64; do
+    lipo "$UNIVERSAL_BIN" -verify_arch "$arch" \
+        || { echo "error: $UNIVERSAL_BIN lacks $arch slice" >&2; exit 1; }
+done
 
 echo "==> assemble ${APP_PATH}"
 rm -rf "$APP_PATH"
 mkdir -p "$MACOS" "$RESOURCES"
 
-echo "==> lipo arm64 + x86_64 → universal Mach-O"
-lipo -create "$ARM_BIN" "$X86_BIN" -output "$MACOS/$APP_NAME"
+cp "$UNIVERSAL_BIN" "$MACOS/$APP_NAME"
 lipo -info "$MACOS/$APP_NAME" | sed 's/^/    /'
 
 cp Resources/Info.plist "$CONTENTS/Info.plist"
@@ -62,9 +63,9 @@ done
 
 # PermissionFlow's helper-panel strings ship as a SwiftPM resource bundle that
 # it looks up in Contents/Resources at runtime; without it the panel falls
-# back to English. Resources are arch-independent, so the arm64 copy is enough.
-# MIT requires its notice to travel with the binary, so bundle the license too.
-PF_BUNDLE=".build/arm64-apple-macosx/${CONFIG}/PermissionFlow_PermissionFlow.bundle"
+# back to English. MIT requires its notice to travel with the binary, so
+# bundle the license too.
+PF_BUNDLE="${BIN_DIR}/PermissionFlow_PermissionFlow.bundle"
 PF_LICENSE=".build/checkouts/PermissionFlow/LICENSE"
 [[ -d "$PF_BUNDLE" ]] || { echo "error: PermissionFlow resource bundle missing at $PF_BUNDLE" >&2; exit 1; }
 [[ -f "$PF_LICENSE" ]] || { echo "error: PermissionFlow LICENSE missing at $PF_LICENSE" >&2; exit 1; }

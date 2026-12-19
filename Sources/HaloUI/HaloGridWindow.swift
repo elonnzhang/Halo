@@ -190,8 +190,8 @@ public final class HaloGridWindow {
                 ctx.duration = 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 panel.animator().alphaValue = 0
-            }, completionHandler: {
-                Task { @MainActor [weak self] in
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
                     // Tab out of ALL and straight back in: the new summon
                     // owns the panel now.
                     guard let self, self.presentation == presentation else { return }

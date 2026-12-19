@@ -1046,8 +1046,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ctx.duration = 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             wheelPanel.animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor [weak self] in
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
                 // A quick Tab back to a wheel profile brings the wheel up
                 // again before this fade ends; ordering it out then would
                 // leave that profile with nothing on screen.

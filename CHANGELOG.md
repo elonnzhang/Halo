@@ -84,6 +84,7 @@ All notable changes to Halo.
 
 ### Internal
 
+- `make app` works with Swift Build, the default build system of the current toolchain (Swift 6.4): it builds the universal binary in one pass and asks SwiftPM for the output directory instead of assuming per-architecture `.build` paths.
 - Drops the read paths for the three legacy v1.0 binding keys (`halo.prefs.pinnedSlots.v1`, `halo.prefs.overflowPins.v1`, `halo.prefs.identityOverride.v1`) — they're now exclusively touched by `migrateLegacyKeysIntoDefaultProfile()`, which still handles direct v1.0 → v1.3.0 jumps.
 - New `AppPreferences.reorderProfile(_:to:)` / `setFrequencyProfile(_:for:)` APIs for the Apps tab's per-profile editing surface.
 - 17 new unit tests across `BindingProfileFrequencyTests` and `AppPreferencesProfileTests` covering the frequency field, migration sentinel, blank/clone inheritance, and reorder semantics.
