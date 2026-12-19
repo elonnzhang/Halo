@@ -3,11 +3,10 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-/// General tab in the v1.1 sidebar settings panel. On macOS 13+ the
-/// content is a native `Form(.grouped)` so the rows pick up the system
-/// Settings look — translucent grouped cards, accent-tinted controls,
-/// Liquid Glass on macOS 26. macOS 12 falls back to a plain `Form` via
-/// `compatGroupedFormStyle()` from HaloUI.
+/// General tab in the v1.1 sidebar settings panel. The content is a native
+/// `Form(.grouped)` so the rows pick up the system Settings look —
+/// translucent grouped cards, accent-tinted controls, Liquid Glass on
+/// macOS 26.
 struct GeneralTab: View {
     @ObservedObject var prefs: AppPreferences
     @Binding var pane: GeneralSettingsPane
@@ -26,11 +25,7 @@ struct GeneralTab: View {
             }
 
             ZStack(alignment: .top) {
-                if #available(macOS 13.0, *) {
-                    nativeForm.id(pane).transition(.opacity)
-                } else {
-                    legacyForm.id(pane).transition(.opacity)
-                }
+                form.id(pane).transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.14), value: pane)
@@ -41,11 +36,10 @@ struct GeneralTab: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Native (macOS 13+)
+    // MARK: - Form
 
-    @available(macOS 13.0, *)
     @ViewBuilder
-    private var nativeForm: some View {
+    private var form: some View {
         Form {
             // General is user-global behaviour, grouped top-down as
             // Summon & triggers -> Navigation -> Appearance -> Sound ->
@@ -314,7 +308,6 @@ struct GeneralTab: View {
     private static let lensRimFadeRange = Double(AppPreferences.lensRimFadeRange.lowerBound)
         ... Double(AppPreferences.lensRimFadeRange.upperBound)
 
-    @available(macOS 13.0, *)
     @ViewBuilder
     private func geometryRow(
         _ title: LocalizedStringKey,
@@ -339,208 +332,7 @@ struct GeneralTab: View {
         }
     }
 
-    // MARK: - Legacy (macOS 12 fallback)
-
-    @ViewBuilder
-    private var legacyForm: some View {
-        Form {
-            // Slot count, tint, and ranking moved per-profile; legacy
-            // form mirrors the native form's pointer.
-            if pane == .controls {
-                Section("Summon & triggers") {
-                    Picker("Summon position", selection: Binding(
-                        get: { prefs.summonPosition },
-                        set: { prefs.summonPosition = $0 }
-                    )) {
-                        Text("At cursor").tag(SummonPosition.mouse)
-                        Text("Screen center").tag(SummonPosition.center)
-                    }
-                    .pickerStyle(.segmented)
-                    perProfilePointer
-                    HStack {
-                        Text("Summon hotkey")
-                        Spacer()
-                        Text("\(prefs.hotkeyModifiers.symbols)\(KeyName.label(for: prefs.hotkeyKeyCode))")
-                            .font(.system(.body, design: .monospaced))
-                        Button(capturing ? "Press chord…" : "Rebind") { capturing.toggle() }
-                    }
-                    if capturing {
-                        HotkeyCaptureView(prefs: prefs) { capturing = false }
-                            .frame(width: 1, height: 1)
-                    }
-                    Picker("Double-tap trigger", selection: Binding(
-                        get: { prefs.doubleTapTrigger },
-                        set: { prefs.doubleTapTrigger = $0 }
-                    )) {
-                        ForEach(DoubleTapTrigger.allCases, id: \.self) { trigger in
-                            Text(trigger.displayLabel).tag(trigger)
-                        }
-                    }
-                    HStack {
-                        Text("Double-tap gap")
-                        Slider(
-                            value: Binding(
-                                get: { prefs.cmdDoubleTapGap },
-                                set: { prefs.cmdDoubleTapGap = $0 }
-                            ),
-                            in: 0.15...0.50, step: 0.05
-                        )
-                        Text(String(format: "%.2f s", prefs.cmdDoubleTapGap))
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                }
-                Section("Navigation") {
-                    Toggle("Scroll to switch slots", isOn: Binding(
-                        get: { prefs.scrollToSwitch },
-                        set: { prefs.scrollToSwitch = $0 }
-                    ))
-                    Toggle("Digit-key commit", isOn: Binding(
-                        get: { prefs.numberKeyCommit },
-                        set: { prefs.numberKeyCommit = $0 }
-                    ))
-                    Toggle("Highlight frontmost on summon", isOn: Binding(
-                        get: { prefs.highlightFrontmostOnSummon },
-                        set: { prefs.highlightFrontmostOnSummon = $0 }
-                    ))
-                }
-            }
-
-            if pane == .appearance {
-                Section("Appearance & wheel layout") {
-                    Picker("Theme", selection: Binding(
-                        get: { prefs.appearanceMode },
-                        set: { prefs.appearanceMode = $0 }
-                    )) {
-                        Text("System").tag(AppearanceMode.system)
-                        Text("Light").tag(AppearanceMode.light)
-                        Text("Dark").tag(AppearanceMode.dark)
-                    }
-                    .pickerStyle(.segmented)
-                    HStack {
-                        Text("Panel size")
-                        Slider(value: Binding(
-                            get: { Double(prefs.panelScale) },
-                            set: { prefs.panelScale = CGFloat($0) }
-                        ), in: 0.80...1.50, step: 0.05)
-                        Text(String(format: "%.2f x", prefs.panelScale))
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    HStack {
-                        Text("Halo diameter")
-                        Slider(value: Binding(
-                            get: { Double(prefs.haloDiameter) },
-                            set: { prefs.haloDiameter = CGFloat($0) }
-                        ), in: 280...440, step: 10)
-                        Text("\(Int(prefs.haloDiameter)) pt")
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    HStack {
-                        Text("Icon size")
-                        Slider(value: Binding(
-                            get: { Double(prefs.iconSize) },
-                            set: { prefs.iconSize = CGFloat($0) }
-                        ), in: 36...64, step: 2)
-                        Text("\(Int(prefs.iconSize)) pt")
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    let bounds = prefs.iconRadiusBounds
-                    HStack {
-                        Text("Icon distance")
-                        Slider(value: Binding(
-                            get: { Double(prefs.iconRadius) },
-                            set: { prefs.iconRadius = CGFloat($0) }
-                        ), in: Double(bounds.min)...Double(bounds.max), step: 2)
-                        Text("\(Int(prefs.iconRadius)) pt")
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    Button("Reset wheel layout") { prefs.resetLayout() }
-                }
-                Section("ALL grid") {
-                    HStack {
-                        Text("Edge tilt")
-                        Slider(value: Binding(
-                            get: { Double(prefs.lensTilt) },
-                            set: { prefs.lensTilt = CGFloat($0) }
-                        ), in: Self.lensTiltRange, step: 1)
-                        Text("\(Int(prefs.lensTilt))°")
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    Toggle("Match screen proportions", isOn: Binding(
-                        get: { prefs.lensEllipseAuto },
-                        set: { prefs.lensEllipseAuto = $0 }
-                    ))
-                    if !prefs.lensEllipseAuto {
-                        HStack {
-                            Text("Ellipse ratio")
-                            Slider(value: Binding(
-                                get: { Double(prefs.lensEllipseRatio) },
-                                set: { prefs.lensEllipseRatio = CGFloat($0) }
-                            ), in: Self.lensEllipseRange, step: 0.05)
-                            Text(String(format: "%.2f : 1", prefs.lensEllipseRatio))
-                                .font(.system(.body, design: .monospaced))
-                                .frame(width: 54)
-                        }
-                    }
-                    HStack {
-                        Text("Edge fade")
-                        Slider(value: Binding(
-                            get: { Double(prefs.lensRimFade) },
-                            set: { prefs.lensRimFade = CGFloat($0) }
-                        ), in: Self.lensRimFadeRange, step: 0.02)
-                        Text("\(Int((prefs.lensRimFade * 100).rounded()))%")
-                            .font(.system(.body, design: .monospaced))
-                            .frame(width: 54)
-                    }
-                    Button("Reset ALL grid") { prefs.resetLens() }
-                }
-                Section("Sound") {
-                    Toggle("Enable sound effects", isOn: Binding(
-                        get: { prefs.soundEffectsEnabled },
-                        set: { prefs.soundEffectsEnabled = $0 }
-                    ))
-                }
-            }
-
-            if pane == .system {
-                Section("Startup") {
-                    Toggle("Launch Halo at login", isOn: Binding(
-                        get: { prefs.autostart },
-                        set: {
-                            prefs.autostart = $0
-                            LaunchAgentManager.apply(enabled: $0)
-                        }
-                    ))
-                }
-                Section("Diagnostics") {
-                    Button("Replay welcome guide") {
-                        (NSApp.delegate as? AppDelegate)?.replayWelcome()
-                    }
-                    Button("Reset onboarding overlay") { prefs.resetOnboarding() }
-                    Button("Export diagnostic log…") { exportDiagnostics() }
-                }
-                Section("Language") {
-                    Picker("Display language", selection: Binding(
-                        get: { prefs.appLanguageOverride ?? "system" },
-                        set: { prefs.appLanguageOverride = ($0 == "system" ? nil : $0) }
-                    )) {
-                        Text("System").tag("system")
-                        Text("English").tag("en")
-                        Text("简体中文").tag("zh-Hans")
-                    }
-                }
-            }
-        }
-        .compatGroupedFormStyle()
-    }
-
-    /// One-line pointer surfaced under both the native and legacy
-    /// forms' summon section. v1.3.0 moved slot count, ambient tint,
+    /// One-line pointer surfaced under the summon section. v1.3.0 moved slot count, ambient tint,
     /// and ranking strategy onto the active profile; this label tells
     /// users where the controls went and switches Settings to the Apps
     /// tab on click so they don't have to hunt for them.

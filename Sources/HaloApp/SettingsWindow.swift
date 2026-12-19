@@ -106,10 +106,9 @@ private final class WindowCloseObserver {
             object: window,
             queue: .main
         ) { _ in
-            // `MainActor.assumeIsolated` is macOS 14+ only; hop via
-            // `Task { @MainActor in ... }` so the close handler stays safe
-            // on macOS 12 / 13 while preserving strict-concurrency
-            // isolation (mirrors AppDelegate's global event monitor).
+            // Hop via `Task { @MainActor in ... }` so the close handler
+            // keeps strict-concurrency isolation (mirrors AppDelegate's
+            // global event monitor).
             Task { @MainActor in
                 let observer = Self.observers[id]
                 observer?.handler()
@@ -141,7 +140,7 @@ struct SettingsRootView: View {
         // NavigationSplitView here adds a toolbar/sidebar toggle and can
         // place detail content under the titlebar on macOS, which creates
         // the clipped header and the large blank band seen in Settings.
-        legacySplit
+        split
         .ignoresSafeArea(.container, edges: .top)
         .onAppear { applyPendingFocus(); onSectionChange(selection) }
         .onChange(of: focus.tick) { _ in applyPendingFocus() }
@@ -159,32 +158,7 @@ struct SettingsRootView: View {
         }
     }
 
-    @available(macOS 13.0, *)
-    @ViewBuilder
-    private var nativeSplit: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                Section {
-                    ForEach([SettingsSection.general, .apps, .whitelist, .actions]) { section in
-                        sidebarRow(section)
-                    }
-                }
-                Section {
-                    sidebarRow(.about)
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
-        } detail: {
-            content
-                .frame(minWidth: 680, maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 900, idealWidth: 960, minHeight: 640, idealHeight: 760)
-    }
-
-    @ViewBuilder
-    private var legacySplit: some View {
+    private var split: some View {
         HStack(spacing: 0) {
             // Fixed, non-collapsing sidebar. `SettingsSidebar` is a rigid
             // 200pt column; pinning it with a matching frame + layoutPriority
@@ -201,19 +175,6 @@ struct SettingsRootView: View {
         // natural size (controls column + 280pt wheel + paddings) so the
         // scene card never clips regardless of how the user resizes.
         .frame(minWidth: 900, idealWidth: 960, minHeight: 640, idealHeight: 760)
-    }
-
-    @available(macOS 13.0, *)
-    @ViewBuilder
-    private func sidebarRow(_ section: SettingsSection) -> some View {
-        Label {
-            Text(section.localizedTitle)
-        } icon: {
-            Image(systemName: section.systemImage)
-                .foregroundStyle(.tint)
-        }
-        .tag(section)
-        .accessibilityHint(Text(section.subtitle))
     }
 
     @ViewBuilder

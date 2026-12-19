@@ -357,7 +357,7 @@ struct ActionEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .compatGroupedFormStyle()
+            .formStyle(.grouped)
 
             HStack {
                 Spacer()

@@ -76,7 +76,7 @@ struct AboutTab: View {
     @ViewBuilder
     private var metadataGrid: some View {
         VStack(alignment: .leading, spacing: 4) {
-            metaRow("Swift", "6.0 · macOS 12+ universal")
+            metaRow("Swift", "6.0 · macOS 13+ universal")
             metaRow("Bundle ID", Bundle.main.bundleIdentifier ?? "—")
             metaRow("Subsystem", "app.halo / unified log")
         }

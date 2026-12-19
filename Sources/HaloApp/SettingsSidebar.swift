@@ -91,22 +91,12 @@ struct SettingsSidebar: View {
         .listStyle(.sidebar)
     }
 
-    @ViewBuilder
     private var sidebarList: some View {
-        if #available(macOS 13.0, *) {
-            navigationList.scrollContentBackground(.hidden)
-        } else {
-            navigationList
-        }
+        navigationList.scrollContentBackground(.hidden)
     }
 
-    @ViewBuilder
     private var sidebarBackground: some View {
-        if #available(macOS 13.0, *) {
-            Rectangle().fill(.regularMaterial)
-        } else {
-            Color(NSColor.windowBackgroundColor).opacity(0.7)
-        }
+        Rectangle().fill(.regularMaterial)
     }
 
     @ViewBuilder
