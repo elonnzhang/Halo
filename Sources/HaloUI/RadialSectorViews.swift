@@ -197,7 +197,7 @@ extension RadialView {
     }
 
     /// Map slot index → printable key glyph the user can press to commit
-    /// that slot. Mirrors the keyCode table in `AppDelegate.installKeyMonitor`
+    /// that slot. Mirrors the keyCode table in `InputMonitorCoordinator.handleKeyDown`
     /// (1–9, 0, `-`, `=`). Returns `nil` for slots beyond the 12-key range.
     private static func keyGlyph(forSlot index: Int) -> String? {
         let table = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "−", "="]

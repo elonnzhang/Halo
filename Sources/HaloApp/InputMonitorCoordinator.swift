@@ -1,0 +1,289 @@
+import AppKit
+import HaloCore
+import HaloUI
+
+/// Owns the five `NSEvent` monitors that drive Halo while it is on screen
+/// (key, ⇧ flagsChanged, right-click, scroll, global click-outside) and the
+/// transient per-summon input state they share.
+///
+/// Every monitor is inert while `state.phase == .hidden` and passes the
+/// event through unchanged. Grid-mode input is forwarded to
+/// `GridModeController`, Action Arc toggles to `ActionArcController`, and
+/// the summon-level actions (cancel, commit, Tab profile cycle) go back to
+/// `AppDelegate` through `Handlers`.
+@MainActor
+final class InputMonitorCoordinator {
+    /// Summon-level actions owned by `AppDelegate`. Callers should capture
+    /// the delegate weakly; this coordinator is owned by it.
+    struct Handlers {
+        var cancel: @MainActor () -> Void
+        var commit: @MainActor () -> Void
+        var cycleProfile: @MainActor (_ delta: Int) -> Void
+    }
+
+    private let state: HaloState
+    private let prefs: AppPreferences
+    private let wheel: HaloWindow
+    private let grid: GridModeController
+    private let arc: ActionArcController
+    private let handlers: Handlers
+
+    private var keyMonitor: Any?
+    private var flagsMonitor: Any?
+    private var rightMouseMonitor: Any?
+    private var clickOutsideMonitor: Any?
+    private var scrollMonitor: Any?
+    private var scrollAccumDelta: Double = 0
+    /// Tracks ⇧ press/release transitions in `installFlagsMonitor` so we
+    /// only react on edges. NSEvent.modifierFlags reads the live HID
+    /// state; flagsChanged fires on every modifier delta (including the
+    /// ⌘ that arrives during the user's double-tap), so we filter for
+    /// ⇧ explicitly.
+    private var shiftHeld: Bool = false
+
+    init(
+        state: HaloState,
+        prefs: AppPreferences,
+        wheel: HaloWindow,
+        grid: GridModeController,
+        arc: ActionArcController,
+        handlers: Handlers
+    ) {
+        self.state = state
+        self.prefs = prefs
+        self.wheel = wheel
+        self.grid = grid
+        self.arc = arc
+        self.handlers = handlers
+    }
+
+    // MARK: - Lifecycle
+
+    func install() {
+        installKeyMonitor()
+        installFlagsMonitor()
+        installRightMouseMonitor()
+        installClickOutsideMonitor()
+        installScrollMonitor()
+    }
+
+    /// Removes every installed monitor. Halo keeps its monitors for the
+    /// whole process lifetime today; this exists for symmetry with
+    /// `install()`.
+    func uninstall() {
+        for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, clickOutsideMonitor, scrollMonitor] {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        keyMonitor = nil
+        flagsMonitor = nil
+        rightMouseMonitor = nil
+        clickOutsideMonitor = nil
+        scrollMonitor = nil
+    }
+
+    // MARK: - Transient state
+
+    /// Drop the partial scroll step so the next session starts from zero.
+    /// Called on summon, commit, and cancel.
+    func resetScrollAccumulator() {
+        scrollAccumDelta = 0
+    }
+
+    /// Seed the ⇧ edge detector from the live modifier state at summon, so a
+    /// ⇧ already held when Halo appears doesn't count as a fresh press.
+    func syncShiftState() {
+        shiftHeld = NSEvent.modifierFlags.contains(.shift)
+    }
+
+    // MARK: - Key monitor
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self = self, self.state.phase != .hidden else { return event }
+            return self.handleKeyDown(event)
+        }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        let keyCode = Int(event.keyCode)
+        // ESC → cancel (works for both wheel and grid mode)
+        if keyCode == 53 { handlers.cancel(); return nil }
+        // Tab / ⇧Tab → next / previous Profile. Routes through
+        // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
+        // between the wheel and the grid (ALL profile).
+        if keyCode == 48 { // Tab
+            let delta = event.modifierFlags.contains(.shift) ? -1 : 1
+            handlers.cycleProfile(delta)
+            return nil
+        }
+        // Grid mode: route keystrokes to search + arrow nav. Every key is
+        // consumed. ESC and Tab were handled above.
+        if state.isGridMode {
+            switch grid.handleKeyDown(event) {
+            case .commitRequested: handlers.commit()
+            case .handled: break
+            }
+            return nil
+        }
+        // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
+        // the keyboard path honours `scrollAnchor` (frontmost slot) on the
+        // first press, matching the scroll-wheel path.
+        if keyCode == 123 || keyCode == 126 { state.advanceSelection(by: -1); return nil }
+        if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
+        // Digit-key commit gated by Settings → Navigation. KeyCode
+        // table covers `1–9 0 - =` so the layout is stable across
+        // international keyboards (no `characters` lookup).
+        //
+        // While the Action Arc is up, digits 1–4 commit the arc chip
+        // at that index instead of a slot. The 5–12 keys are silently
+        // ignored in arc mode (no chip at that index).
+        if prefs.numberKeyCommit {
+            let target: Int?
+            switch keyCode {
+            case 18: target = 0   // 1
+            case 19: target = 1   // 2
+            case 20: target = 2   // 3
+            case 21: target = 3   // 4
+            case 23: target = 4   // 5
+            case 22: target = 5   // 6
+            case 26: target = 6   // 7
+            case 28: target = 7   // 8
+            case 25: target = 8   // 9
+            case 29: target = 9   // 0
+            case 27: target = 10  // -
+            case 24: target = 11  // =
+            default: target = nil
+            }
+            if let target = target {
+                if let arc = state.activeArc {
+                    // Arc mode: route 0..3 to chip commit, swallow the rest.
+                    guard arc.chips.indices.contains(target) else { return nil }
+                    state.arcHoverChip = target
+                    handlers.commit()
+                    return nil
+                } else if target < state.slotCount {
+                    state.phase = .previewing(target)
+                    handlers.commit()
+                    return nil
+                }
+            }
+        }
+        // Return / Space → commit whatever is highlighted
+        if keyCode == 36 || keyCode == 49 || keyCode == 76 {
+            handlers.commit()
+            return nil
+        }
+        return event
+    }
+
+    // MARK: - Action Arc triggers
+
+    /// ⇧ flagsChanged monitor. A ⇧ press (off→on edge) toggles the arc:
+    /// show if it's hidden, hide if it's already up. Releasing ⇧ does
+    /// nothing — the arc stays put until the user toggles it again, hits
+    /// ESC, or commits via main-hotkey release.
+    private func installFlagsMonitor() {
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
+            guard let self = self, self.state.phase != .hidden else { return event }
+            // Action Arc is a wheel-only affordance — silence the ⇧
+            // toggle while grid mode is up.
+            if self.state.isGridMode { return event }
+            let nowHeld = event.modifierFlags.contains(.shift)
+            // Only react on the off→on edge; ignore the release edge and
+            // ignore other modifier deltas (⌘ during double-tap, ⌥, ⌃).
+            guard nowHeld, !self.shiftHeld else {
+                self.shiftHeld = nowHeld
+                return event
+            }
+            self.shiftHeld = nowHeld
+            self.arc.toggle()
+            return event
+        }
+    }
+
+    /// Right-mouse / two-finger-tap monitor. A press toggles the arc;
+    /// release is ignored. Trackpad secondary click (System Settings →
+    /// Trackpad → Secondary click = two-finger tap/click) is dispatched
+    /// as `.rightMouseDown` by AppKit, so this single monitor catches
+    /// both physical right-click and the trackpad gesture.
+    private func installRightMouseMonitor() {
+        rightMouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.rightMouseDown]
+        ) { [weak self] event in
+            guard let self = self, self.state.phase != .hidden else { return event }
+            // Right-click is for the Action Arc — wheel only. Let the
+            // event flow normally in grid mode (the grid view doesn't
+            // currently use right-click but might gain a context menu
+            // later, and we don't want a global swallow here).
+            if self.state.isGridMode { return event }
+            self.arc.toggle()
+            // Swallow so the right-click can't drop a context menu onto
+            // whatever's behind Halo.
+            return nil
+        }
+    }
+
+    // MARK: - Scroll and click-outside
+
+    /// Local monitor that translates scrollWheel events into slot-cycle
+    /// steps while Halo is up. Halo `NSApp.activate()`s on summon, so a
+    /// local monitor catches both touchpad and mouse-wheel input.
+    /// Accumulates `scrollingDeltaY` and ticks one slot per ±32 pixel-
+    /// equivalents to ride out touchpad inertia (spec §2.3 deadband).
+    private func installScrollMonitor() {
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+            guard let self = self,
+                  self.state.phase != .hidden
+            else { return event }
+
+            // Grid mode: the grid pans / steps its lens and consumes the
+            // scroll regardless of `scrollToSwitch`.
+            if self.state.isGridMode {
+                self.grid.handleScroll(event)
+                return nil
+            }
+
+            guard self.prefs.scrollToSwitch else { return event }
+            let dy: Double
+            if event.hasPreciseScrollingDeltas {
+                dy = event.scrollingDeltaY
+            } else {
+                dy = event.scrollingDeltaY * 8  // lines → ~pixels
+            }
+            self.scrollAccumDelta += dy
+            let step: Double = 32
+            while self.scrollAccumDelta >= step {
+                self.scrollAccumDelta -= step
+                self.state.advanceSelection(by: -1)  // up → counter-clockwise
+            }
+            while self.scrollAccumDelta <= -step {
+                self.scrollAccumDelta += step
+                self.state.advanceSelection(by: 1)   // down → clockwise
+            }
+            return nil   // Halo is overlay-focused; no one else needs this
+        }
+    }
+
+    private func installClickOutsideMonitor() {
+        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            // Hop to MainActor instead of `assumeIsolated`: global event
+            // monitors are documented to fire on main, but
+            // `assumeIsolated` is a runtime trap if that ever changes,
+            // and Swift 6 strict concurrency wants explicit isolation.
+            let mouse = NSEvent.mouseLocation
+            Task { @MainActor in
+                guard let self = self, self.state.phase != .hidden else { return }
+                // In grid mode the panel covers the whole screen, so
+                // a global click is always inside one of our windows;
+                // local taps are handled by the grid view's own gesture.
+                // Skip the cancel-on-outside-click path entirely.
+                if self.state.isGridMode { return }
+                if !self.wheel.panel.frame.contains(mouse) {
+                    self.handlers.cancel()
+                }
+            }
+        }
+    }
+}

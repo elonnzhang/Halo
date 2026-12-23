@@ -1,0 +1,265 @@
+import AppKit
+import HaloCore
+import HaloUI
+
+/// Owns the built-in "ALL" virtual profile: the full-screen honeycomb grid
+/// that replaces the wheel while `state.isGridMode` is on. Handles entry /
+/// exit cross-fades, commit and cancel teardown, and the keyboard / scroll
+/// routing the input monitors forward while the grid is up.
+///
+/// `state.isGridMode` stays the single source of truth; this controller
+/// adds no global state and no Accessibility dependency.
+@MainActor
+final class GridModeController {
+    /// What the key monitor should do with a keystroke the grid looked at.
+    /// Commit is reported back instead of performed here so it runs through
+    /// `AppDelegate.commitSelection`, which also tears down onboarding and
+    /// per-summon scroll state.
+    enum KeyOutcome {
+        case handled
+        case commitRequested
+    }
+
+    private let state: HaloState
+    private let prefs: AppPreferences
+    private let wheel: HaloWindow
+    private let gridWindow: HaloGridWindow
+    private let switcher: Switcher
+
+    init(
+        state: HaloState,
+        prefs: AppPreferences,
+        wheel: HaloWindow,
+        gridWindow: HaloGridWindow,
+        switcher: Switcher
+    ) {
+        self.state = state
+        self.prefs = prefs
+        self.wheel = wheel
+        self.gridWindow = gridWindow
+        self.switcher = switcher
+    }
+
+    // MARK: - Lifecycle
+
+    /// Hide the wheel and surface the full-screen honeycomb grid.
+    /// Idempotent: a no-op when grid mode is already on.
+    ///
+    /// Cross-fade rather than swap: the wheel panel fades out
+    /// concurrently with the grid panel fading in so the user sees a
+    /// single continuous transition, not a flash-cut. Both fades use
+    /// matched easeOut/easeIn timings (0.16s) so they meet at ~50 %
+    /// alpha at the midpoint.
+    func enter(usageRecords: [UsageRecord], runningBundleIDs: Set<String>) {
+        guard !state.isGridMode else { return }
+        // Each visit starts centred on the top app with no search. Reset
+        // here rather than on the way out, so the panel fades out showing
+        // what was on screen.
+        state.gridState.resetViewport()
+        state.gridState.loadApps(usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
+        state.isGridMode = true
+        state.activeProfileID = GridProfile.id
+        wheel.pauseCursorTracking()
+        // Bring up the grid panel first so its alpha animation can run
+        // alongside the wheel's fade-out.
+        gridWindow.summon()
+        // Fade the wheel panel out in parallel. After the fade we
+        // orderOut so it doesn't intercept clicks under the grid.
+        let wheelPanel = wheel.panel
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            wheelPanel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                // A quick Tab back to a wheel profile brings the wheel up
+                // again before this fade ends; ordering it out then would
+                // leave that profile with nothing on screen.
+                if let self, !self.state.isGridMode, self.state.phase != .hidden { return }
+                wheelPanel.orderOut(nil)
+                // Restore alpha so a future re-entry (leave → wheel)
+                // doesn't have to reset it before fading in.
+                wheelPanel.alphaValue = 1
+            }
+        })
+    }
+
+    /// Restore the wheel panel and dismiss the grid.
+    /// Idempotent: a no-op when grid mode is already off.
+    ///
+    /// We deliberately do NOT call `HaloWindow.summon()` here — that
+    /// would recapture `previousFrontApp` (now Halo itself, since the
+    /// grid is frontmost), warp the cursor, and replay the explode
+    /// curve. We just want the wheel back where it was, with its
+    /// pre-grid context intact, so the user can ESC and land back on
+    /// the app they originally summoned from.
+    func leave() {
+        guard state.isGridMode else { return }
+        state.isGridMode = false
+        state.activeProfileID = prefs.activeProfileID
+        // Cross-fade: bring the wheel panel back at alpha 0, animate
+        // up while the grid animates down. orderOut preserved the
+        // wheel's frame, so it returns to exactly where it was.
+        let wheelPanel = wheel.panel
+        wheelPanel.alphaValue = 0
+        wheelPanel.orderFrontRegardless()
+        wheelPanel.makeKey()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            wheelPanel.animator().alphaValue = 1
+        }
+        gridWindow.dismiss(animated: true)
+        state.gridState.endVisit()
+        wheel.resumeCursorTracking()
+    }
+
+    /// Launch the icon under the cursor / keyboard selection, then dismiss
+    /// the grid panel. No slot, no arc — these don't apply to the
+    /// honeycomb view. `onNoSelection` runs when nothing is selected
+    /// (the caller's full cancel path).
+    ///
+    /// The selected icon plays its press burst (driven by
+    /// `committingBundleID`) while the panel fades and the target app
+    /// comes forward. The switch does not wait for the burst: as on the
+    /// wheel, the app opens the moment the user commits.
+    func commitSelection(onNoSelection: () -> Void) {
+        HaloLog.summon.debug("commit grid bundleID=\(self.state.gridState.selectedBundleID ?? "nil")")
+        // A second Return or click during the fade must not launch twice;
+        // `committingBundleID` stays set until the next entry resets it.
+        guard state.gridState.committingBundleID == nil else { return }
+        guard let bundleID = state.gridState.selectedBundleID else {
+            onNoSelection()
+            return
+        }
+        SoundEffectPlayer.shared.play(.commit)
+        state.gridState.committingBundleID = bundleID
+        // The grid keeps its layout and the launch highlight while it
+        // fades; the next entry resets it. Also clear the wheel's
+        // previousFrontApp / hiddenForSummon state without restoring focus.
+        wheel.dismiss(animated: false, restorePreviousFront: false)
+        gridWindow.dismiss(animated: true)
+        state.isGridMode = false
+        state.activeProfileID = prefs.activeProfileID
+        state.phase = .hidden
+        let outcome = switcher.switchTo(bundleID: bundleID)
+        if outcome == .failed {
+            HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
+        }
+    }
+
+    /// Grid half of a full cancel: dismiss the full-screen panel, stop
+    /// transient grid motion, and don't re-summon the wheel (cancel = full
+    /// dismiss, the wheel is already orderOut-ed under the grid). The wheel
+    /// still holds the app Halo was summoned from, so dismissing it hands
+    /// focus back there, as ESC on the wheel does.
+    func cancel() {
+        state.isGridMode = false
+        state.activeProfileID = prefs.activeProfileID
+        state.phase = .hidden
+        state.gridState.endVisit()
+        gridWindow.dismiss(animated: true)
+        wheel.dismiss(animated: false, restorePreviousFront: true)
+    }
+
+    // MARK: - Input
+
+    /// Keystrokes while the grid is up (ESC and Tab are handled by the
+    /// caller first). Return commits the icon under the cursor / keyboard
+    /// focus; Space does too until a search is under way, after which it
+    /// types (app names have spaces). Every key is consumed.
+    func handleKeyDown(_ event: NSEvent) -> KeyOutcome {
+        let keyCode = Int(event.keyCode)
+        if keyCode == 36 || keyCode == 76
+            || (keyCode == 49 && state.gridState.searchQuery.isEmpty) {
+            return .commitRequested
+        }
+        // Backspace → trim the search query.
+        if keyCode == 51 {
+            state.gridState.backspaceSearch()
+            return .handled
+        }
+        // Arrow keys → step the keyboard selection. Delta
+        // ±1 for ←→, ±columns for ↑↓ so the user can walk
+        // the cluster row-by-row in addition to mousing.
+        if [123, 124, 125, 126].contains(keyCode) {
+            let cols = columnsEstimate()
+            let delta: Int
+            switch keyCode {
+            case 123: delta = -1                   // ←
+            case 124: delta =  1                   // →
+            case 126: delta = -cols                // ↑
+            case 125: delta =  cols                // ↓
+            default: delta = 0
+            }
+            stepSelection(by: delta, columns: cols)
+            return .handled
+        }
+        // Cmd-anything stays a shortcut; don't capture as
+        // search input. Live-key character routing for the
+        // remaining keystrokes goes through `characters`
+        // (NOT charactersIgnoringModifiers) so ⇧ produces
+        // capital letters. Filter to printable ASCII so we
+        // don't pollute the query with control glyphs.
+        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            return .handled
+        }
+        if let chars = event.characters, !chars.isEmpty {
+            for ch in chars where ch.isLetter || ch.isNumber
+                || ch == " " || ch == "-" || ch == "."
+                || ch == "_" {
+                state.gridState.appendSearch(ch)
+            }
+        }
+        return .handled
+    }
+
+    /// Route a scroll through to the grid's pan offset. Two-finger trackpad
+    /// scroll and mouse-wheel both feed `scrollingDelta{X,Y}`. Disregards
+    /// `scrollToSwitch` — that toggle gates slot cycling; grid pan is a
+    /// separate affordance. Every scroll is consumed.
+    func handleScroll(_ event: NSEvent) {
+        let gs = state.gridState
+        // The lens renderer has no zoom: every scroll pans it,
+        // then it settles on the nearest app.
+        if event.hasPreciseScrollingDeltas {
+            gs.lens.scroll(by: CGSize(width: event.scrollingDeltaX,
+                                      height: event.scrollingDeltaY))
+            return
+        }
+        // A classic wheel notch pans a few points, and the settle
+        // then snaps straight back to the app it left. Step one
+        // neighbour per notch along the dominant axis instead, in
+        // the direction a precise scroll would pan.
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        let cols = columnsEstimate()
+        if dy != 0, abs(dy) >= abs(dx) {
+            stepSelection(by: dy > 0 ? -cols : cols, columns: cols)
+        } else if dx != 0 {
+            stepSelection(by: dx > 0 ? -1 : 1, columns: cols)
+        }
+    }
+
+    /// Mirror of the column formula in `HoneycombGridView`: 7-9 columns most
+    /// of the time, clamped to 5..13. Lives here so the key monitor can step
+    /// the keyboard selection by full rows without re-rendering.
+    private func columnsEstimate() -> Int {
+        let count = max(state.gridState.filteredApps.count, 1)
+        let raw = Int(ceil(Double(count).squareRoot() * 1.35))
+        return min(13, max(5, raw))
+    }
+
+    /// Move the grid selection to the visual neighbour: ±1 horizontally,
+    /// ±columns vertically. Arrow keys and classic wheel notches both step
+    /// through here. Stepping pans the lens to the app; pointer hover
+    /// selects in place.
+    private func stepSelection(by delta: Int, columns: Int) {
+        let gs = state.gridState
+        let next = gs.neighbourBundleID(of: gs.selectedBundleID, delta: delta, columns: columns)
+        gs.selectedBundleID = next
+        if let next {
+            gs.lens.centre(on: next)
+        }
+    }
+}
