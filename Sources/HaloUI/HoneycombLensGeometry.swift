@@ -7,6 +7,9 @@ import Foundation
 /// point of the honeycomb into the middle of the view: items shrink with
 /// their distance from it, sit on the surface of a ball, and fade at the edge.
 public enum HoneycombLensGeometry {
+    /// Canonical icon footprint and hex pitch at 1× panel scale.
+    public static let baseIconSize: CGFloat = 76
+    public static let baseSpacing: CGFloat = 100
     /// How much of the pointer's travel moves the honeycomb past its edge.
     public static let rubber: CGFloat = 0.35
     /// How long a released drag goes on at its speed before settling.

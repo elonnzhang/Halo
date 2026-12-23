@@ -1040,7 +1040,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let gs = state.gridState
         let next = gs.neighbourBundleID(of: gs.selectedBundleID, delta: delta, columns: columns)
         gs.selectedBundleID = next
-        if let next, gs.style == .lens {
+        if let next {
             gs.lens.centre(on: next)
         }
     }
@@ -1286,56 +1286,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // here — that toggle gates slot cycling; grid pan is a
             // separate affordance.
             if self.state.isGridMode {
-                guard self.state.gridState.draggingBundleID == nil else { return nil }
                 let gs = self.state.gridState
-                let viewSize = self.gridWindow.panel.contentView?.bounds.size ?? .zero
                 // The lens renderer has no zoom: every scroll pans it,
                 // then it settles on the nearest app.
-                if gs.style == .lens {
-                    if event.hasPreciseScrollingDeltas {
-                        gs.lens.scroll(by: CGSize(width: event.scrollingDeltaX,
-                                                  height: event.scrollingDeltaY))
-                        return nil
-                    }
-                    // A classic wheel notch pans a few points, and the settle
-                    // then snaps straight back to the app it left. Step one
-                    // neighbour per notch along the dominant axis instead, in
-                    // the direction a precise scroll would pan.
-                    let dx = event.scrollingDeltaX
-                    let dy = event.scrollingDeltaY
-                    let cols = self.gridColumnsEstimate()
-                    if dy != 0, abs(dy) >= abs(dx) {
-                        self.stepGridSelection(by: dy > 0 ? -cols : cols, columns: cols)
-                    } else if dx != 0 {
-                        self.stepGridSelection(by: dx > 0 ? -1 : 1, columns: cols)
-                    }
+                if event.hasPreciseScrollingDeltas {
+                    gs.lens.scroll(by: CGSize(width: event.scrollingDeltaX,
+                                              height: event.scrollingDeltaY))
                     return nil
                 }
-
-                // Trackpad vs mouse-wheel: `hasPreciseScrollingDeltas` is
-                // "pixel vs line" — a Magic Mouse reports precise too, so it
-                // can't tell the two apart. `phase`/`momentumPhase` can: a
-                // trackpad emits scroll phases (.began/.changed/.ended) and
-                // momentum; a classic wheel emits neither.
-                let isTrackpad = event.phase != [] || event.momentumPhase != []
-                if isTrackpad {
-                    // Trackpad two-finger scroll → PAN the cluster (spec:
-                    // "触控板双指移动时拖动").
-                    let dx = event.scrollingDeltaX
-                    let dy = event.scrollingDeltaY
-                    if dx != 0 || dy != 0 {
-                        gs.panViewport(by: CGSize(width: dx, height: dy))
-                    }
-                } else {
-                    // Physical mouse wheel → ZOOM (spec: "鼠标滚轮事件为
-                    // 缩放大小"). Scroll up (dy>0) zooms in. Precise wheels
-                    // (Magic Mouse) send big px deltas, line wheels send
-                    // small counts — normalise each to a gentle step.
-                    let dy = event.scrollingDeltaY
-                    if dy != 0 {
-                        let unit: CGFloat = event.hasPreciseScrollingDeltas ? 0.004 : 0.08
-                        gs.applyWheelZoom(delta: CGFloat(dy) * unit, in: viewSize)
-                    }
+                // A classic wheel notch pans a few points, and the settle
+                // then snaps straight back to the app it left. Step one
+                // neighbour per notch along the dominant axis instead, in
+                // the direction a precise scroll would pan.
+                let dx = event.scrollingDeltaX
+                let dy = event.scrollingDeltaY
+                let cols = self.gridColumnsEstimate()
+                if dy != 0, abs(dy) >= abs(dx) {
+                    self.stepGridSelection(by: dy > 0 ? -cols : cols, columns: cols)
+                } else if dx != 0 {
+                    self.stepGridSelection(by: dx > 0 ? -1 : 1, columns: cols)
                 }
                 return nil
             }

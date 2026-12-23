@@ -154,7 +154,7 @@ public final class HaloGridWindow {
         guard panel.isVisible, state.isGridMode else { return }
         let mouse = NSEvent.mouseLocation                 // screen, y-up
         // A stationary cursor must not overwrite keyboard/search selection,
-        // nor continually select different icons as the constellation coasts.
+        // nor continually select different icons as the lens glides.
         guard mouse != lastHoverLocation else { return }
         lastHoverLocation = mouse
         let f = panel.frame
@@ -162,8 +162,8 @@ public final class HaloGridWindow {
             // Same pause as `hoverSelect`: while the lens glides to a keyboard
             // or search pick, a cursor leaving the panel must not replace it.
             guard !state.gridState.isPointerSelectionPaused else { return }
-            // The lens keeps its centred app selected; the flat sheet clears.
-            let fallback = state.gridState.style == .lens ? state.gridState.lens.centredID : nil
+            // The lens keeps its centred app selected.
+            let fallback = state.gridState.lens.centredID
             if state.gridState.selectedBundleID != fallback {
                 state.gridState.selectedBundleID = fallback
             }
@@ -173,9 +173,7 @@ public final class HaloGridWindow {
         // top-left (y-down): flip y within the panel height.
         let localX = mouse.x - f.minX
         let localY = f.maxY - mouse.y
-        let iconSize = HoneycombGridView.baseIconSize
-            * state.gridState.zoomLevel
-            * HaloUI.Geometry.panelScale
+        let iconSize = HoneycombGridView.baseIconSize * HaloUI.Geometry.panelScale
         state.gridState.hoverSelect(at: CGPoint(x: localX, y: localY), iconSize: iconSize)
     }
 

@@ -59,12 +59,10 @@ final class GridStateTests: XCTestCase {
         state.searchQuery = "example"
         state.selectedBundleID = "com.example.b"
         state.committingBundleID = "com.example.b"
-        state.draggingBundleID = "com.example.c"
 
         state.endVisit()
 
         XCTAssertNil(state.committingBundleID)
-        XCTAssertNil(state.draggingBundleID)
         XCTAssertFalse(state.lens.isMoving)
         // The panel fades out showing the same icons, search and selection.
         XCTAssertEqual(state.lens.cells.count, ids.count)
@@ -79,10 +77,6 @@ final class GridStateTests: XCTestCase {
         state.pointerSelectionSuppressed = true
         XCTAssertTrue(state.isPointerSelectionPaused)
         state.pointerSelectionSuppressed = false
-
-        state.draggingBundleID = "com.example.a"
-        XCTAssertTrue(state.isPointerSelectionPaused)
-        state.draggingBundleID = nil
 
         let ids = ["com.example.a", "com.example.b"]
         state.lens.sync(ids: ids, metrics: .scaled(1))

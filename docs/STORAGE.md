@@ -120,4 +120,4 @@ HALO_PERF_LOG=1 /Applications/Halo.app/Contents/MacOS/Halo
 
 Measured sites:
 - Events (`PerfSignpost.event`): `process.start` (`main.swift`).
-- Intervals (`PerfSignpost.measure`): `applicationDidFinishLaunching`, `applyPreferences`, `refreshSlots`, `enterGridMode` (`AppDelegate.swift`); `DCE.extract` (`DominantColorExtractor.swift`); `GridState.scanInstalledApps` (`GridState.swift`); `lensSync`, `lensProject` (`HoneycombLensView.swift`); `watchLayout`, `watchViewportProject` (`HoneycombGridView.swift`, legacy `.constellation` path).
+- Intervals (`PerfSignpost.measure`): `applicationDidFinishLaunching`, `applyPreferences`, `refreshSlots`, `enterGridMode` (`AppDelegate.swift`); `DCE.extract` (`DominantColorExtractor.swift`); `GridState.scanInstalledApps` (`GridState.swift`); `lensSync`, `lensProject` (`HoneycombLensView.swift`).

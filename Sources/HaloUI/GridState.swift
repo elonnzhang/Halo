@@ -3,12 +3,12 @@ import Foundation
 import SwiftUI
 import HaloCore
 
-/// Source of truth for the watchOS-style honeycomb grid.
+/// Source of truth for the ALL honeycomb grid.
 ///
 /// Owns:
 /// - the catalogued list of installable apps (scanned once on first
 ///   activation, then reused across summons until invalidated);
-/// - the user's transient zoom / pan state while the grid is on screen;
+/// - the lens pan model (`lens`) while the grid is on screen;
 /// - which app the cursor (or keyboard) currently has selected so the
 ///   shared `commitSelection()` path can launch it.
 ///
@@ -40,23 +40,8 @@ public final class GridState: ObservableObject {
     @Published public var apps: [GridApp] = [] {
         didSet { invalidateFilteredAppsCache() }
     }
-    /// 1.0 = canonical layout. The view multiplies hex spacing + icon
-    /// size by this. Bounds are enforced in the gesture path so the
-    /// state itself stays "whatever you set," matching how `panOffset`
-    /// is treated.
-    @Published public var zoomLevel: CGFloat = 1.0
-    /// Cumulative drag offset since the grid became visible. Reset on
-    /// `resetViewport()` when entering grid mode.
-    @Published public var panOffset: CGSize = .zero
-    /// Presentation motion is transient and scoped to this grid. Pointer
-    /// selection pauses while icons move, so hovering cannot retarget springs
-    /// underneath a drag, pinch, or wheel-zoom burst.
-    @Published public internal(set) var isViewportMoving: Bool = false
+    /// Suppresses hover retargeting while the grid entry animation plays.
     public var pointerSelectionSuppressed = false
-    /// Updated by the renderer from its cached layout; native scroll and
-    /// mouse drag share the same bounds instead of rebuilding the lattice.
-    public var viewportPanLimits: CGSize = .zero
-    private lazy var viewportMotion = GridViewportMotion(state: self)
     /// Bundle ID currently under the cursor (or selected via keyboard).
     /// `nil` while the user is between cells. `commitSelection()` reads
     /// this to decide what to launch.
@@ -74,36 +59,22 @@ public final class GridState: ObservableObject {
     /// fade, and so a second Return or click can't launch twice. Cleared
     /// by `endVisit()` or the next entry's `resetViewport()`.
     @Published public var committingBundleID: String?
-    /// Bundle ID currently being dragged in the grid. This is transient
-    /// visual state only; persistence for a custom order/folders can be
-    /// added later without changing the renderer's drag affordances.
-    @Published public var draggingBundleID: String?
-    /// Bundle ID under the dragged app. Rendered as a drop
-    /// target, but not committed to storage yet.
-    @Published public var dropTargetBundleID: String?
 
-    /// Which renderer the grid panel shows. `.lens` (the onevra-style lens
-    /// honeycomb) is ALL's renderer; `.constellation` is the earlier flat
-    /// sheet under a fixed fisheye, kept selectable in code only.
-    public enum Style: Sendable { case constellation, lens }
-    @Published public var style: Style = .lens
     /// Pan state for the lens renderer. Lives here so AppDelegate's scroll
     /// monitor and the view drive the same model.
     public private(set) lazy var lens = HoneycombLensModel(state: self)
 
-    /// Projected (post-fisheye) hit-test frames for the currently visible
-    /// cells, in SwiftUI view coordinates (top-left origin, y-down). Written
-    /// by the view's layout pass; read by the grid window's cursor-poll timer
-    /// to resolve which app the pointer is over. Plain (not `@Published`) so
-    /// updating it every layout doesn't churn the view.
+    /// Projected hit-test frames for the currently visible cells, in SwiftUI
+    /// view coordinates (top-left origin, y-down). Written by the view's layout
+    /// pass; read by the grid window's cursor-poll timer to resolve which app
+    /// the pointer is over. Plain (not `@Published`) so updating it every
+    /// layout doesn't churn the view.
     public var cellFrames: [String: CGRect] = [:]
 
-    /// True while the pointer must not retarget the selection: an icon is
-    /// being dragged, the viewport or lens is moving, or the entry
-    /// animation is still suppressing pointer selection.
+    /// True while the pointer must not retarget the selection: the lens is
+    /// moving, or the entry animation is still suppressing pointer selection.
     public var isPointerSelectionPaused: Bool {
-        draggingBundleID != nil || isViewportMoving || pointerSelectionSuppressed
-            || (style == .lens && lens.isMoving)
+        pointerSelectionSuppressed || lens.isMoving
     }
 
     /// Resolve the hovered app from a cursor point (view coordinates) and set
@@ -125,7 +96,7 @@ public final class GridState: ObservableObject {
         }
         // The lens always has a focal app: off an icon, selection returns
         // to the centred app so Return still opens what sits in the middle.
-        let next = best?.id ?? (style == .lens ? lens.centredID : nil)
+        let next = best?.id ?? lens.centredID
         if selectedBundleID != next { selectedBundleID = next }
     }
 
@@ -325,62 +296,25 @@ public final class GridState: ObservableObject {
         }
     }
 
-    /// Wheel notches retarget a velocity-preserving presentation spring.
-    /// Trackpad pinch stays direct; both use the same 0.5–2.5 zoom bounds.
-    public func applyWheelZoom(delta: CGFloat, in viewSize: CGSize) {
-        viewportMotion.zoom(by: delta, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-    }
-
-    public func beginViewportGesture() {
-        viewportMotion.beginGesture()
-        selectedBundleID = nil
-    }
-
-    public func endViewportGesture() { viewportMotion.stop() }
-
-    public func coastViewport(by predictedTravel: CGSize, reduceMotion: Bool) {
-        viewportMotion.coast(by: predictedTravel, reduceMotion: reduceMotion)
-    }
-
-    /// NSEvent already supplies trackpad momentum. Apply it one-to-one and
-    /// cancel synthetic mouse/zoom motion rather than adding a second coast.
-    public func panViewport(by delta: CGSize) {
-        viewportMotion.stop()
-        let next = HoneycombViewportGeometry.clamp(
-            CGSize(width: panOffset.width + delta.width,
-                   height: panOffset.height + delta.height), limits: viewportPanLimits)
-        guard next != panOffset else { return }
-        pointerSelectionSuppressed = true
-        panOffset = next
-    }
-
     /// Reset transient view state without touching the cached `apps`.
     /// Called when entering grid mode (and before a rescan) so each visit
     /// starts fresh. Leaving calls `endVisit()` instead, so the panel fades
     /// out still showing what was on screen.
     public func resetViewport() {
-        viewportMotion.stop()
         lens.reset()
         pointerSelectionSuppressed = false
         cellFrames = [:]
-        panOffset = .zero
-        zoomLevel = 1.0
         selectedBundleID = nil
         searchQuery = ""
         committingBundleID = nil
-        draggingBundleID = nil
-        dropTargetBundleID = nil
     }
 
     /// Leaving grid mode without launching: stop motion and drop a pending
-    /// launch or drag, but keep the layout, search and selection so the
-    /// fading panel doesn't empty out.
+    /// launch, but keep the layout, search and selection so the fading panel
+    /// doesn't empty out.
     public func endVisit() {
-        viewportMotion.stop()
         lens.stop()
         committingBundleID = nil
-        draggingBundleID = nil
-        dropTargetBundleID = nil
     }
 
     // MARK: - Keyboard selection helpers
@@ -404,16 +338,11 @@ public final class GridState: ObservableObject {
         else {
             return delta >= 0 ? list.first?.bundleID : list.last?.bundleID
         }
-        // Step through the slots the user sees: the lens's (strip-aware)
-        // cells, or the flat sheet's spiral.
-        let points: [CGPoint]
-        if style == .lens, lens.cells.count == list.count {
-            points = lens.cells
-        } else {
-            points = HoneycombGeometry.spiralLayout(count: list.count).map {
-                HoneycombGeometry.center(row: $0.row, col: $0.col, spacing: 1)
-            }
-        }
+        // Step through the lens's (strip-aware) cells, falling back to an
+        // unstretched spiral if the lens hasn't synced yet.
+        let points = lens.cells.count == list.count
+            ? lens.cells
+            : HoneycombLensGeometry.cells(count: list.count, spacing: 1)
         guard idx < points.count else { return list[idx].bundleID }
         let currentPoint = points[idx]
         let axis: CGPoint = abs(delta) == 1

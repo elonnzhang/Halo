@@ -35,7 +35,7 @@ struct HoneycombLensView: View {
     /// sets a ratio.
     private func metrics(for size: CGSize) -> HoneycombLensGeometry.Metrics {
         HoneycombLensGeometry.Metrics.scaled(
-            HoneycombViewportGeometry.baseSpacing / 66 * HaloUI.Geometry.panelScale, viewSize: size,
+            HoneycombLensGeometry.baseSpacing / 66 * HaloUI.Geometry.panelScale, viewSize: size,
             ratio: prefs.lensEllipseAuto ? nil : prefs.lensEllipseRatio,
             maxTilt: prefs.lensTilt)
     }
