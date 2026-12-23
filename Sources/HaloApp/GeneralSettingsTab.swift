@@ -3,362 +3,265 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-/// General tab in the v1.1 sidebar settings panel. The content is a native
-/// `Form(.grouped)` so the rows pick up the system Settings look —
-/// translucent grouped cards, accent-tinted controls, Liquid Glass on
-/// macOS 26.
-struct GeneralTab: View {
-    @ObservedObject var prefs: AppPreferences
-    @Binding var pane: GeneralSettingsPane
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var capturing = false
-    @State private var showingConfigDoctor = false
+private struct SettingsForm<Content: View>: View {
+    let section: SettingsSection
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsTabsHeader {
-                SettingsSegmentedTabs(
-                    labels: GeneralSettingsPane.allCases.map(\.title),
-                    selectedIndex: GeneralSettingsPane.allCases.firstIndex(of: pane) ?? 0,
-                    accessibilityLabel: NSLocalizedString("General settings", comment: ""),
-                    onSelect: { index in pane = GeneralSettingsPane.allCases[index] }
-                )
+            SettingsPageHeader(section)
+            Form { content() }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+        }
+        .frame(maxWidth: 760)
+    }
+}
+
+struct ControlsSettings: View {
+    @ObservedObject var prefs: AppPreferences
+    @Environment(\.controlActiveState) private var controlState
+    @State private var capturing = false
+
+    var body: some View {
+        SettingsForm(section: .controls) {
+            Section("Summon & triggers") {
+                hotkeyRow
+                Picker("Summon position", selection: $prefs.summonPosition) {
+                    Text("At cursor").tag(SummonPosition.mouse)
+                    Text("Screen center").tag(SummonPosition.center)
+                }
+                .pickerStyle(.segmented)
             }
 
-            ZStack(alignment: .top) {
-                form.id(pane).transition(.opacity)
+            Section {
+                Picker("Double-tap trigger", selection: $prefs.doubleTapTrigger) {
+                    ForEach(DoubleTapTrigger.allCases, id: \.self) { trigger in
+                        Text(trigger.displayLabel).tag(trigger)
+                    }
+                }
+                sliderRow("Double-tap gap", value: $prefs.cmdDoubleTapGap,
+                          range: 0.15...0.50, step: 0.05,
+                          display: String(format: "%.2f s", prefs.cmdDoubleTapGap))
+            } header: {
+                Text("Double-tap")
+            } footer: {
+                Text("Hold the second press to choose an app, then release to switch.")
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.14), value: pane)
+
+            Section("Navigation") {
+                Toggle("Scroll to switch slots", isOn: $prefs.scrollToSwitch)
+                Toggle(isOn: $prefs.numberKeyCommit) {
+                    Text("Digit-key commit")
+                    Text("1 2 3 … 9 0 - = jump directly to the matching slot.")
+                }
+                Toggle(isOn: $prefs.highlightFrontmostOnSummon) {
+                    Text("Highlight frontmost on summon")
+                    Text("Falls back to 12 o'clock when the frontmost app isn't pinned.")
+                }
+                Button {
+                    SettingsFocusCoordinator.shared.requestFocus(.apps)
+                } label: {
+                    HStack {
+                        Text("Slots, tint and ranking")
+                        Spacer()
+                        Text(prefs.activeProfile.name)
+                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Switch to the Apps tab")
+                .accessibilityHint(Text("Switch to the Apps tab"))
+            }
         }
-        .onChange(of: pane) { _ in capturing = false }
+        .background {
+            if capturing {
+                HotkeyCaptureView(prefs: prefs) { capturing = false }
+                    .frame(width: 1, height: 1)
+            }
+        }
+        .compatOnChange(of: controlState) { state in
+            if state == .inactive { capturing = false }
+        }
         .onDisappear { capturing = false }
+    }
+
+    private var hotkeyRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Summon hotkey")
+                Text("Hold to show Halo. Release to switch apps.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Group {
+                if capturing {
+                    Text("Press chord…")
+                } else {
+                    Text(verbatim: prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode))
+                }
+            }
+            .font(.system(.body, design: .monospaced, weight: .medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .modifier(KeyCapChip(active: capturing))
+            Button(capturing ? "Cancel" : "Rebind") { capturing.toggle() }
+            Button("Reset") {
+                capturing = false
+                prefs.hotkeyKeyCode = 49
+                prefs.hotkeyModifiers = [.command, .option]
+            }
+            .buttonStyle(.borderless)
+            .help("Reset to ⌘⌥Space")
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct AppearanceSettings: View {
+    @ObservedObject var prefs: AppPreferences
+
+    var body: some View {
+        SettingsForm(section: .appearance) {
+            Section {
+                Picker("Theme", selection: $prefs.appearanceMode) {
+                    Text("System").tag(AppearanceMode.system)
+                    Text("Light").tag(AppearanceMode.light)
+                    Text("Dark").tag(AppearanceMode.dark)
+                }
+                .pickerStyle(.segmented)
+                Toggle(isOn: $prefs.soundEffectsEnabled) {
+                    Text("Enable sound effects")
+                    Text("Plays on summon, slot slide, and commit. Uses system sounds.")
+                }
+            }
+
+            Section {
+                sliderRow("Panel size", value: $prefs.panelScale, range: 0.80...1.50,
+                          step: 0.05, display: String(format: "%.2f×", prefs.panelScale))
+                sliderRow("Halo diameter", value: $prefs.haloDiameter, range: 280...440,
+                          step: 10, display: "\(Int(prefs.haloDiameter)) pt")
+                sliderRow("Icon size", value: $prefs.iconSize, range: 36...64,
+                          step: 2, display: "\(Int(prefs.iconSize)) pt")
+                let bounds = prefs.iconRadiusBounds
+                sliderRow("Icon distance", value: $prefs.iconRadius, range: bounds.min...bounds.max,
+                          step: 2, display: "\(Int(prefs.iconRadius)) pt")
+            } header: {
+                HStack {
+                    Text("Wheel layout")
+                    Spacer()
+                    Button("Reset wheel layout") { prefs.resetLayout() }
+                        .buttonStyle(.borderless)
+                }
+            } footer: {
+                Text("Summon Halo to see size changes take effect.")
+            }
+
+            Section {
+                sliderRow("Edge tilt", value: $prefs.lensTilt, range: AppPreferences.lensTiltRange,
+                          step: 1, display: "\(Int(prefs.lensTilt))°")
+                Toggle("Match screen proportions", isOn: $prefs.lensEllipseAuto)
+                if !prefs.lensEllipseAuto {
+                    sliderRow("Ellipse ratio", value: $prefs.lensEllipseRatio,
+                              range: AppPreferences.lensEllipseRange, step: 0.05,
+                              display: String(format: "%.2f : 1", prefs.lensEllipseRatio))
+                }
+                sliderRow("Edge fade", value: $prefs.lensRimFade, range: AppPreferences.lensRimFadeRange,
+                          step: 0.02, display: "\(Int((prefs.lensRimFade * 100).rounded()))%")
+            } header: {
+                HStack {
+                    Text("ALL grid")
+                    Spacer()
+                    Button("Reset ALL grid") { prefs.resetLens() }
+                        .buttonStyle(.borderless)
+                }
+            } footer: {
+                Text("Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle.")
+            }
+        }
+    }
+}
+
+@MainActor
+private func sliderRow<Value: BinaryFloatingPoint>(
+    _ title: LocalizedStringKey,
+    value: Binding<Value>,
+    range: ClosedRange<Value>,
+    step: Value.Stride,
+    display: String
+) -> some View where Value.Stride: BinaryFloatingPoint {
+    LabeledContent(title) {
+        HStack(spacing: 12) {
+            Slider(value: value, in: range, step: step)
+                .accessibilityLabel(Text(title))
+                .accessibilityValue(Text(display))
+                .frame(width: 220)
+            Text(display)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .trailing)
+        }
+    }
+}
+
+struct SystemSettings: View {
+    @ObservedObject var prefs: AppPreferences
+    @State private var showingConfigDoctor = false
+
+    var body: some View {
+        SettingsForm(section: .system) {
+            Section("Startup") {
+                Toggle("Launch Halo at login", isOn: Binding(
+                    get: { prefs.autostart },
+                    set: {
+                        prefs.autostart = $0
+                        LoginItemManager.apply(enabled: $0)
+                    }
+                ))
+            }
+
+            Section {
+                Picker("Display language", selection: Binding(
+                    get: { prefs.appLanguageOverride ?? "system" },
+                    set: { prefs.appLanguageOverride = ($0 == "system" ? nil : $0) }
+                )) {
+                    Text("System").tag("system")
+                    Text("English").tag("en")
+                    Text("简体中文").tag("zh-Hans")
+                }
+            } header: {
+                Text("Language")
+            } footer: {
+                Text("Restart Halo for the language change to take effect.")
+            }
+
+            Section("Getting Started") {
+                LabeledContent("Welcome guide") {
+                    Button("Replay") { (NSApp.delegate as? AppDelegate)?.replayWelcome() }
+                }
+                LabeledContent("Onboarding overlay") {
+                    Button("Reset") { prefs.resetOnboarding() }
+                }
+            }
+
+            Section("Diagnostics") {
+                LabeledContent("Config health") {
+                    Button("Config Doctor…") { showingConfigDoctor = true }
+                }
+                LabeledContent("Diagnostic log") {
+                    Button("Export…") { exportDiagnostics() }
+                }
+            }
+        }
         .sheet(isPresented: $showingConfigDoctor) {
             ConfigDoctorSheet(prefs: prefs)
         }
-        .frame(maxWidth: 760)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Form
-
-    @ViewBuilder
-    private var form: some View {
-        Form {
-            // General is user-global behaviour, grouped top-down as
-            // Summon & triggers -> Navigation -> Appearance -> Sound ->
-            // Startup -> Diagnostics -> Language. Slot count, tint, and
-            // ranking are per-profile (Apps tab); this tab only keeps a
-            // pointer to them. "Show ALL profile" also lives under Apps
-            // since it is a profile-scoped switch.
-            if pane == .controls {
-                Section {
-                    Picker("Summon position", selection: Binding(
-                        get: { prefs.summonPosition },
-                        set: { prefs.summonPosition = $0 }
-                    )) {
-                        Text("At cursor").tag(SummonPosition.mouse)
-                        Text("Screen center").tag(SummonPosition.center)
-                    }
-                    .pickerStyle(.segmented)
-
-                    perProfilePointer
-
-                    LabeledContent {
-                        HStack(spacing: 8) {
-                            Text("\(prefs.hotkeyModifiers.symbols)\(KeyName.label(for: prefs.hotkeyKeyCode))")
-                                .font(.system(.body, design: .monospaced))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .modifier(KeyCapChip(active: capturing))
-                            Button(capturing ? "Press chord…" : "Rebind") {
-                                capturing.toggle()
-                            }
-                            Button("Reset") {
-                                prefs.hotkeyKeyCode = 49
-                                prefs.hotkeyModifiers = [.command, .option]
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    } label: {
-                        Text("Summon hotkey")
-                    }
-                    if capturing {
-                        HotkeyCaptureView(prefs: prefs) { capturing = false }
-                            .frame(width: 1, height: 1)
-                    }
-
-                    Picker("Double-tap trigger", selection: Binding(
-                        get: { prefs.doubleTapTrigger },
-                        set: { prefs.doubleTapTrigger = $0 }
-                    )) {
-                        ForEach(DoubleTapTrigger.allCases, id: \.self) { trigger in
-                            Text(trigger.displayLabel).tag(trigger)
-                        }
-                    }
-
-                    LabeledContent {
-                        HStack(spacing: 8) {
-                            Slider(
-                                value: Binding(
-                                    get: { prefs.cmdDoubleTapGap },
-                                    set: { prefs.cmdDoubleTapGap = $0 }
-                                ),
-                                in: 0.15...0.50,
-                                step: 0.05
-                            )
-                            .frame(width: 200)
-                            Text(String(format: "%.2f s", prefs.cmdDoubleTapGap))
-                                .font(.system(.body, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 54, alignment: .trailing)
-                        }
-                    } label: {
-                        Text("Double-tap gap")
-                    }
-                } header: {
-                    Text("Summon & triggers")
-                } footer: {
-                    Text("Hold the chord to summon, release to commit. Or double-tap the auxiliary key — the second press must land within the gap window.")
-                }
-
-                Section {
-                    Toggle("Scroll to switch slots", isOn: Binding(
-                        get: { prefs.scrollToSwitch },
-                        set: { prefs.scrollToSwitch = $0 }
-                    ))
-                    Toggle(isOn: Binding(
-                        get: { prefs.numberKeyCommit },
-                        set: { prefs.numberKeyCommit = $0 }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Digit-key commit")
-                            Text("1 2 3 … 9 0 - = jump directly to the matching slot.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: Binding(
-                        get: { prefs.highlightFrontmostOnSummon },
-                        set: { prefs.highlightFrontmostOnSummon = $0 }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Highlight frontmost on summon")
-                            Text("Falls back to 12 o'clock when the frontmost app isn't pinned.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("Navigation")
-                } footer: {
-                    Text("Scroll wheel cycles slots with the highlighted one as anchor.")
-                }
-            }
-
-            if pane == .appearance {
-                Section {
-                    Picker("Theme", selection: Binding(
-                        get: { prefs.appearanceMode },
-                        set: { prefs.appearanceMode = $0 }
-                    )) {
-                        Text("System").tag(AppearanceMode.system)
-                        Text("Light").tag(AppearanceMode.light)
-                        Text("Dark").tag(AppearanceMode.dark)
-                    }
-                    .pickerStyle(.segmented)
-
-                    geometryRow("Panel size",
-                                value: Binding(
-                                    get: { Double(prefs.panelScale) },
-                                    set: { prefs.panelScale = CGFloat($0) }),
-                                range: 0.80...1.50, step: 0.05,
-                                formatter: { String(format: "%.2f x", $0) })
-                    geometryRow("Halo diameter",
-                                value: Binding(
-                                    get: { Double(prefs.haloDiameter) },
-                                    set: { prefs.haloDiameter = CGFloat($0) }),
-                                range: 280...440, step: 10,
-                                formatter: { "\(Int($0)) pt" })
-                    geometryRow("Icon size",
-                                value: Binding(
-                                    get: { Double(prefs.iconSize) },
-                                    set: { prefs.iconSize = CGFloat($0) }),
-                                range: 36...64, step: 2,
-                                formatter: { "\(Int($0)) pt" })
-                    let bounds = prefs.iconRadiusBounds
-                    geometryRow("Icon distance",
-                                value: Binding(
-                                    get: { Double(prefs.iconRadius) },
-                                    set: { prefs.iconRadius = CGFloat($0) }),
-                                range: Double(bounds.min)...Double(bounds.max),
-                                step: 2,
-                                formatter: { "\(Int($0)) pt" })
-
-                    HStack {
-                        Spacer()
-                        Button("Reset wheel layout") { prefs.resetLayout() }
-                    }
-                } header: {
-                    Text("Appearance & wheel layout")
-                } footer: {
-                    Text("Theme applies app-wide — Settings, Halo wheel, welcome card, and alerts all follow.")
-                }
-
-                Section {
-                    geometryRow("Edge tilt",
-                                value: Binding(
-                                    get: { Double(prefs.lensTilt) },
-                                    set: { prefs.lensTilt = CGFloat($0) }),
-                                range: Self.lensTiltRange,
-                                step: 1,
-                                formatter: { "\(Int($0))°" })
-                    Toggle("Match screen proportions", isOn: Binding(
-                        get: { prefs.lensEllipseAuto },
-                        set: { prefs.lensEllipseAuto = $0 }
-                    ))
-                    if !prefs.lensEllipseAuto {
-                        geometryRow("Ellipse ratio",
-                                    value: Binding(
-                                        get: { Double(prefs.lensEllipseRatio) },
-                                        set: { prefs.lensEllipseRatio = CGFloat($0) }),
-                                    range: Self.lensEllipseRange,
-                                    step: 0.05,
-                                    formatter: { String(format: "%.2f : 1", $0) })
-                    }
-                    geometryRow("Edge fade",
-                                value: Binding(
-                                    get: { Double(prefs.lensRimFade) },
-                                    set: { prefs.lensRimFade = CGFloat($0) }),
-                                range: Self.lensRimFadeRange,
-                                step: 0.02,
-                                formatter: { "\(Int(($0 * 100).rounded()))%" })
-                    HStack {
-                        Spacer()
-                        Button("Reset ALL grid") { prefs.resetLens() }
-                    }
-                } header: {
-                    Text("ALL grid")
-                } footer: {
-                    Text("Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle.")
-                }
-
-                Section {
-                    Toggle(isOn: Binding(
-                        get: { prefs.soundEffectsEnabled },
-                        set: { prefs.soundEffectsEnabled = $0 }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Enable sound effects")
-                            Text("Plays on summon, slot slide, and commit. Uses system sounds.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("Sound")
-                }
-            }
-
-            if pane == .system {
-                Section("Startup") {
-                    Toggle("Launch Halo at login", isOn: Binding(
-                        get: { prefs.autostart },
-                        set: {
-                            prefs.autostart = $0
-                            LoginItemManager.apply(enabled: $0)
-                        }
-                    ))
-                }
-
-                Section("Diagnostics") {
-                    LabeledContent("Welcome guide") {
-                        Button("Replay") {
-                            (NSApp.delegate as? AppDelegate)?.replayWelcome()
-                        }
-                    }
-                    LabeledContent("Onboarding overlay") {
-                        Button("Reset") { prefs.resetOnboarding() }
-                    }
-                    LabeledContent("Diagnostic log") {
-                        Button("Export…") { exportDiagnostics() }
-                    }
-                    LabeledContent("Config health") {
-                        Button("Config Doctor…") { showingConfigDoctor = true }
-                    }
-                }
-
-                Section {
-                    Picker("Display language", selection: Binding(
-                        get: { prefs.appLanguageOverride ?? "system" },
-                        set: { prefs.appLanguageOverride = ($0 == "system" ? nil : $0) }
-                    )) {
-                        Text("System").tag("system")
-                        Text("English").tag("en")
-                        Text("简体中文").tag("zh-Hans")
-                    }
-                } header: {
-                    Text("Language")
-                } footer: {
-                    Text("Restart Halo for the language change to take effect.")
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-    }
-
-    private static let lensTiltRange = Double(AppPreferences.lensTiltRange.lowerBound)
-        ... Double(AppPreferences.lensTiltRange.upperBound)
-    private static let lensEllipseRange = Double(AppPreferences.lensEllipseRange.lowerBound)
-        ... Double(AppPreferences.lensEllipseRange.upperBound)
-    private static let lensRimFadeRange = Double(AppPreferences.lensRimFadeRange.lowerBound)
-        ... Double(AppPreferences.lensRimFadeRange.upperBound)
-
-    @ViewBuilder
-    private func geometryRow(
-        _ title: LocalizedStringKey,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double,
-        formatter: (Double) -> String
-    ) -> some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                Slider(value: value, in: range, step: step)
-                    .accessibilityLabel(Text(title))
-                    .accessibilityValue(Text(formatter(value.wrappedValue)))
-                    .frame(width: 200)
-                Text(formatter(value.wrappedValue))
-                    .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 54, alignment: .trailing)
-            }
-        } label: {
-            Text(title)
-        }
-    }
-
-    /// One-line pointer surfaced under the summon section. v1.3.0 moved slot count, ambient tint,
-    /// and ranking strategy onto the active profile; this label tells
-    /// users where the controls went and switches Settings to the Apps
-    /// tab on click so they don't have to hunt for them.
-    private var perProfilePointer: some View {
-        Button {
-            SettingsFocusCoordinator.shared.requestFocus(.apps)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 11))
-                Text("Slots, tint, and ranking are per profile — set under Apps")
-                    .font(.callout)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Switch to the Apps tab")
     }
 
     /// Pulls the last hour of unified-log entries under the Halo subsystem
@@ -389,6 +292,7 @@ struct HotkeyCaptureView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> KeyCaptureView {
         let v = KeyCaptureView()
+        v.onCancel = onCapture
         v.onCapture = { code, mods in
             prefs.hotkeyKeyCode = code
             prefs.hotkeyModifiers = mods
@@ -397,18 +301,29 @@ struct HotkeyCaptureView: NSViewRepresentable {
         return v
     }
 
-    func updateNSView(_ nsView: KeyCaptureView, context: Context) {
-        DispatchQueue.main.async { nsView.window?.makeFirstResponder(nsView) }
-    }
+    func updateNSView(_ nsView: KeyCaptureView, context: Context) {}
 }
 
 final class KeyCaptureView: NSView {
     var onCapture: ((UInt32, HotkeyModifiers) -> Void)?
 
+    var onCancel: (() -> Void)?
+
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Claim focus only when recording starts. Repeated SwiftUI updates
+        // must not take focus back from the sidebar or another control.
+        window?.makeFirstResponder(self)
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = HotkeyModifiers(nsEventFlags: event.modifierFlags)
+        if event.keyCode == 53 && modifiers.isEmpty {
+            onCancel?()
+            return
+        }
         guard !modifiers.isEmpty else {
             NSSound.beep()
             return
@@ -439,10 +354,13 @@ struct KeyCapChip: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
             content
-                .glassEffect(
-                    active ? .regular.tint(.accentColor.opacity(0.35)) : .regular,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
+                .foregroundStyle(.primary)
+                .background {
+                    Color.clear.glassEffect(
+                        active ? .regular.tint(.accentColor.opacity(0.35)) : .regular,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                }
         } else {
             legacyCap(content)
         }

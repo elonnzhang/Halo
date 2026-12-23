@@ -191,7 +191,7 @@
 "Tint" = "环境色";
 "No tint" = "无";
 "Slots, tint, and ranking are per profile — set under Apps" = "槽位数、环境色和排序方式按场景独立，请到「应用」页调整";
-"Switch to the Apps tab" = "切换到「Apps」标签";
+"Switch to the Apps tab" = "打开「应用与场景」";
 "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles." = "每个场景独立记忆槽位数、环境色和排序方式。Halo 召出时按 Tab / ⇧Tab 切换场景。";
 "Active profile · double-click to rename · drag to reorder" = "当前场景 · 双击重命名 · 拖动可重排";
 "Click to switch · double-click to rename · drag to reorder" = "点击切换 · 双击重命名 · 拖动可重排";
@@ -205,10 +205,25 @@
 "Choose which apps should keep Halo out of the way." = "选择需要暂时避开 Halo 的应用。";
 
 /* Settings navigation and readability */
-"General settings" = "通用设置";
+"Apps & Profiles" = "应用与场景";
+"System Settings" = "系统";
+"Hotkey, double-tap and navigation" = "快捷键、双击与导航";
+"Theme, wheel layout, ALL grid and sound" = "主题、轮盘布局、ALL 网格与音效";
+"Startup, language and diagnostics" = "启动、语言与诊断";
+"Hold to show Halo. Release to switch apps." = "按住召唤 Halo，松开切换应用。";
+"Double-tap" = "双击召唤";
+"Hold the second press to choose an app, then release to switch." = "第二次按下时按住不放，选好应用后松开即可切换。";
+"Slots, tint and ranking" = "槽位数、环境色与排序";
+"Getting Started" = "使用引导";
+"Add apps that use the same shortcuts as Halo, such as games or editors." = "可以添加与 Halo 快捷键冲突的应用，比如游戏或编辑器。";
+"Press Shift on the wheel to open the Action Arc for the highlighted app." = "在轮盘上按 ⇧，即可展开当前高亮应用的操作弧。";
+"Choose an app to set up its custom action." = "添加应用，为它设置一个自定义操作。";
+"Name shown on the Action Arc" = "显示在操作弧上的名称";
+"Swift" = "Swift";
+"Bundle ID" = "应用标识符";
+"Subsystem" = "日志子系统";
 "Controls" = "召唤与切换";
 "Appearance" = "外观";
-"System settings" = "系统";
 "Red tint" = "红色";
 "Orange tint" = "橙色";
 "Amber tint" = "琥珀色";

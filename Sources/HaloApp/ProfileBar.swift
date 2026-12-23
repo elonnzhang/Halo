@@ -47,6 +47,7 @@ struct ProfileBar: View {
                 newChip
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("Profiles"))
         }
@@ -82,14 +83,12 @@ struct ProfileBar: View {
 
     // MARK: - Header
 
-    /// Count on the left; the ALL switch and the active profile's manage
-    /// menu on the right, so both stay in view however the chips wrap.
+    /// Keep the page actions together above the wrapping profile chips.
     private var header: some View {
-        HStack(spacing: 12) {
+        SettingsPageHeader(.apps) {
             Text(metaText)
-                .font(.system(size: 11))
+                .font(.callout)
                 .foregroundStyle(.secondary)
-            Spacer(minLength: 8)
             showAllTab
             manageMenu
         }
@@ -106,7 +105,7 @@ struct ProfileBar: View {
                 .font(.system(size: 12, weight: .medium))
         }
         .toggleStyle(.switch)
-        .controlSize(.mini)
+        .controlSize(.small)
         .fixedSize()
         .help("Adds a built-in profile that opens a watchOS-style grid of every installed app. Tab to switch to it.")
     }

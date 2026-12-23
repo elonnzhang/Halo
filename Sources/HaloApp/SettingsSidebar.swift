@@ -1,58 +1,60 @@
 import SwiftUI
 import HaloCore
 
-/// Top-level navigation in the v1.1 Settings panel. Four sections, three
-/// content + an About footer separated by a divider — mirrors macOS Tahoe
-/// System Settings rather than a plain TabView.
+/// Each destination is reachable directly from the sidebar, including
+/// the app-specific editor opened from the Action Arc.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general
-    case apps
-    case whitelist
-    case actions
-    case about
+    case controls, appearance, apps
+    case actions, whitelist
+    case system, about
 
     var id: String { rawValue }
 
     var localizedTitle: String {
         switch self {
-        case .general:   return NSLocalizedString("General", comment: "Settings sidebar label")
-        case .apps:      return NSLocalizedString("Apps", comment: "Settings sidebar label")
-        case .whitelist: return NSLocalizedString("Whitelist", comment: "Settings sidebar label")
-        case .actions:   return NSLocalizedString("Actions", comment: "Settings sidebar label")
-        case .about:     return NSLocalizedString("About", comment: "Settings sidebar label")
+        case .controls:   NSLocalizedString("Controls", comment: "Settings sidebar label")
+        case .appearance: NSLocalizedString("Appearance", comment: "Settings sidebar label")
+        case .apps:       NSLocalizedString("Apps & Profiles", comment: "Settings sidebar label")
+        case .actions:    NSLocalizedString("Actions", comment: "Settings sidebar label")
+        case .whitelist:  NSLocalizedString("Whitelist", comment: "Settings sidebar label")
+        case .system:     NSLocalizedString("System Settings", comment: "Settings sidebar label")
+        case .about:      NSLocalizedString("About", comment: "Settings sidebar label")
         }
     }
 
     var systemImage: String {
         switch self {
-        case .general:   return "gearshape.fill"
-        case .apps:      return "square.grid.2x2.fill"
-        case .whitelist: return "shield.fill"
-        case .actions:   return "bolt.fill"
-        case .about:     return "info.circle.fill"
+        case .controls:   "command"
+        case .appearance: "circle.lefthalf.filled"
+        case .apps:       "square.grid.2x2.fill"
+        case .actions:    "bolt.fill"
+        case .whitelist:  "shield.fill"
+        case .system:     "gearshape.fill"
+        case .about:      "info.circle.fill"
         }
     }
 
-    var subtitle: String {
+    var hint: LocalizedStringKey {
         switch self {
-        case .general: return NSLocalizedString("Summon, triggers, and appearance", comment: "Settings page subtitle")
-        case .apps: return NSLocalizedString("Profiles, slots, and app bindings", comment: "Settings page subtitle")
-        case .whitelist: return NSLocalizedString("Keep Halo out of selected apps", comment: "Settings page subtitle")
-        case .actions: return NSLocalizedString("Customize Action Arc chips", comment: "Settings page subtitle")
-        case .about: return NSLocalizedString("Version, diagnostics, and links", comment: "Settings page subtitle")
+        case .controls:   "Hotkey, double-tap and navigation"
+        case .appearance: "Theme, wheel layout, ALL grid and sound"
+        case .apps:       "Profiles, slots, and app bindings"
+        case .actions:    "Customize Action Arc chips"
+        case .whitelist:  "Keep Halo out of selected apps"
+        case .system:     "Startup, language and diagnostics"
+        case .about:      "Version, diagnostics, and links"
         }
     }
 
-}
-
-enum GeneralSettingsPane: String, CaseIterable, Identifiable {
-    case controls, appearance, system
-    var id: String { rawValue }
-    var title: String {
+    var iconColor: Color {
         switch self {
-        case .controls: return NSLocalizedString("Controls", comment: "General settings group")
-        case .appearance: return NSLocalizedString("Appearance", comment: "General settings group")
-        case .system: return NSLocalizedString("System settings", comment: "General settings group")
+        case .controls:   .blue
+        case .appearance: .indigo
+        case .apps:       .purple
+        case .actions:    .orange
+        case .whitelist:  .green
+        case .system:     .gray
+        case .about:      .secondary
         }
     }
 }
@@ -61,50 +63,86 @@ struct SettingsSidebar: View {
     @Binding var selection: SettingsSection
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            sidebarList
-            Text("Halo v\(Halo.version)")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-        }
-        // Native traffic lights sit over the full-size content view. Keep
-        // navigation beneath them; the background remains a drag surface.
-        .padding(.top, 34)
-        .frame(width: 200, alignment: .leading)
-        .background(sidebarBackground)
-    }
-
-    private var navigationList: some View {
-        List(selection: Binding<SettingsSection?>(
-            get: { selection },
-            set: { if let section = $0 { selection = section } }
-        )) {
-            Section {
-                ForEach([SettingsSection.general, .apps, .whitelist, .actions]) { section in
-                    row(section)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Halo").font(.title3.bold())
+                    Text(verbatim: "v" + Halo.version)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            Section { row(.about) }
+            .padding(.horizontal, 16)
+
+            List(selection: Binding<SettingsSection?>(
+                get: { selection },
+                set: { if let section = $0 { selection = section } }
+            )) {
+                Section {
+                    row(.controls)
+                    row(.appearance)
+                    row(.apps)
+                }
+                Section {
+                    row(.actions)
+                    row(.whitelist)
+                }
+                Section {
+                    row(.system)
+                    row(.about)
+                }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         }
-        .listStyle(.sidebar)
+        // Leave the traffic lights and their drag region clear.
+        .padding(.top, 40)
+        .background(.regularMaterial)
     }
 
-    private var sidebarList: some View {
-        navigationList.scrollContentBackground(.hidden)
-    }
-
-    private var sidebarBackground: some View {
-        Rectangle().fill(.regularMaterial)
-    }
-
-    @ViewBuilder
     private func row(_ section: SettingsSection) -> some View {
-        Label(section.localizedTitle, systemImage: section.systemImage)
-            .font(.system(size: 13, weight: .medium))
-            .padding(.vertical, 5)
-            .tag(section)
-            .accessibilityHint(Text(section.subtitle))
+        HStack(spacing: 9) {
+            Image(systemName: section.systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(section.iconColor.gradient, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityHidden(true)
+            Text(section.localizedTitle)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 5)
+        .listRowSeparator(.hidden)
+        .tag(section)
+        .accessibilityHint(Text(section.hint))
+    }
+}
+
+/// Shared alignment for the page heading and its primary actions.
+struct SettingsPageHeader<Actions: View>: View {
+    let section: SettingsSection
+    let actions: Actions
+
+    init(_ section: SettingsSection, @ViewBuilder actions: () -> Actions = { EmptyView() }) {
+        self.section = section
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(section.localizedTitle)
+                .font(.system(size: 22, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            actions
+        }
+        .frame(minHeight: 30)
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 8)
     }
 }

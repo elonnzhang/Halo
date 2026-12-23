@@ -192,7 +192,7 @@
 "Tint" = "Tint";
 "No tint" = "No tint";
 "Slots, tint, and ranking are per profile — set under Apps" = "Slots, tint, and ranking are per profile — set under Apps";
-"Switch to the Apps tab" = "Switch to the Apps tab";
+"Switch to the Apps tab" = "Open Apps & Profiles";
 "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles." = "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles.";
 "Active profile · double-click to rename · drag to reorder" = "Active profile · double-click to rename · drag to reorder";
 "Click to switch · double-click to rename · drag to reorder" = "Click to switch · double-click to rename · drag to reorder";
@@ -206,10 +206,25 @@
 "Choose which apps should keep Halo out of the way." = "Choose which apps should keep Halo out of the way.";
 
 /* Settings navigation and readability */
-"General settings" = "General settings";
+"Apps & Profiles" = "Apps & Profiles";
+"System Settings" = "System";
+"Hotkey, double-tap and navigation" = "Hotkey, double-tap and navigation";
+"Theme, wheel layout, ALL grid and sound" = "Theme, wheel layout, ALL grid and sound";
+"Startup, language and diagnostics" = "Startup, language and diagnostics";
+"Hold to show Halo. Release to switch apps." = "Hold to show Halo. Release to switch apps.";
+"Double-tap" = "Double-tap";
+"Hold the second press to choose an app, then release to switch." = "Hold the second press to choose an app, then release to switch.";
+"Slots, tint and ranking" = "Slots, tint and ranking";
+"Getting Started" = "Getting Started";
+"Add apps that use the same shortcuts as Halo, such as games or editors." = "Add apps that use the same shortcuts as Halo, such as games or editors.";
+"Press Shift on the wheel to open the Action Arc for the highlighted app." = "Press Shift on the wheel to open the Action Arc for the highlighted app.";
+"Choose an app to set up its custom action." = "Choose an app to set up its custom action.";
+"Name shown on the Action Arc" = "Name shown on the Action Arc";
+"Swift" = "Swift";
+"Bundle ID" = "Bundle ID";
+"Subsystem" = "Subsystem";
 "Controls" = "Controls";
 "Appearance" = "Appearance";
-"System settings" = "System settings";
 "Red tint" = "Red tint";
 "Orange tint" = "Orange tint";
 "Amber tint" = "Amber tint";

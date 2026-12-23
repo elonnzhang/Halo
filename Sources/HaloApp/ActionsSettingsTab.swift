@@ -14,116 +14,110 @@ struct ActionsTab: View {
     @Binding var focusBundleID: String?
 
     @State private var selectedBundleID: String?
-    @State private var showingAppPicker = false
-    @State private var editing: ActionEditorTarget?
+    @State private var sheet: Destination?
+
+    private enum Destination: Identifiable {
+        case picker
+        case editor(ActionEditorTarget)
+
+        var id: String {
+            switch self {
+            case .picker: "picker"
+            case .editor(let target): target.id.uuidString
+            }
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            appList
-                .frame(width: 220)
-            Divider()
-            actionDetail
-                .frame(maxWidth: .infinity)
-        }
-        .padding(.vertical, 8)
-        .onAppear(perform: applyFocus)
-        .onChange(of: focusBundleID) { _ in applyFocus() }
-        .sheet(isPresented: $showingAppPicker) {
-            AppPickerSheet { picked in
-                showingAppPicker = false
-                if let id = picked {
-                    selectedBundleID = id
-                    // Open the editor immediately so first-time users land
-                    // in the form instead of staring at an empty pane.
-                    editing = ActionEditorTarget(bundleID: id, existing: nil)
-                }
-            }
-        }
-        .sheet(item: $editing) { target in
-            ActionEditorSheet(target: target) { saved in
-                editing = nil
-                guard let saved = saved else { return }
-                prefs.setActions([saved], forBundleID: target.bundleID)
-            }
-        }
-    }
-
-    private func applyFocus() {
-        guard let id = focusBundleID else { return }
-        selectedBundleID = id
-        focusBundleID = nil
-    }
-
-    // MARK: - App list (left column)
-
-    private var appList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionHeader("Apps")
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    ForEach(sortedBundleIDs, id: \.self) { id in
-                        appRow(id)
-                    }
-                    if sortedBundleIDs.isEmpty {
-                        Text("No apps configured.\nTap + to bind a custom action.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 28)
-                    }
+            SettingsPageHeader(.actions) {
+                Button { sheet = .picker } label: {
+                    Label("Add app…", systemImage: "plus")
                 }
-                .padding(.vertical, 4)
+                .buttonStyle(.borderedProminent)
             }
-            Divider()
-            Button {
-                showingAppPicker = true
-            } label: {
-                Label("Add app…", systemImage: "plus")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func appRow(_ id: String) -> some View {
-        let isSelected = id == selectedBundleID
-        let hasCustom = prefs.actions(forBundleID: id).first != nil
-        return Button {
-            selectedBundleID = id
-        } label: {
-            HStack(spacing: 9) {
-                if let icon = AppIconResolver.icon(for: id) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 20, height: 20)
+            Text("Press Shift on the wheel to open the Action Arc for the highlighted app.")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 24)
+            GroupBox {
+                let apps = sortedBundleIDs
+                if apps.isEmpty {
+                    VStack(spacing: 16) {
+                        Text("Choose an app to set up its custom action.")
+                            .font(.headline)
+                        chipExplainer
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.secondary.opacity(0.18))
-                        .frame(width: 20, height: 20)
+                    HStack(spacing: 0) {
+                        appList(apps)
+                            .frame(width: 194)
+                        Divider()
+                        actionDetail
+                            .frame(maxWidth: .infinity)
+                    }
                 }
-                Text(displayName(for: id))
-                    .lineLimit(1)
-                Spacer()
-                Circle()
-                    .fill(hasCustom ? Color.accentColor : Color.clear)
-                    .frame(width: 6, height: 6)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(isSelected ? Color.accentColor.opacity(0.20) : Color.clear)
-            )
-            .contentShape(Rectangle())
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+            .padding(.bottom, 24)
         }
-        .buttonStyle(.plain)
+        .onAppear {
+            selectedBundleID = focusBundleID ?? sortedBundleIDs.first
+            focusBundleID = nil
+        }
+        .compatOnChange(of: focusBundleID) { id in
+            guard let id else { return }
+            selectedBundleID = id
+            focusBundleID = nil
+        }
+        .sheet(item: $sheet) { destination in
+            switch destination {
+            case .picker:
+                AppPickerSheet { picked in
+                    guard let picked else {
+                        sheet = nil
+                        return
+                    }
+                    editAction(for: picked)
+                }
+            case .editor(let target):
+                ActionEditorSheet(target: target) { saved in
+                    sheet = nil
+                    guard let saved else { return }
+                    if target.existing != nil {
+                        // The Arc uses the first action. Older profiles can store more.
+                        prefs.updateAction(saved, at: 0, forBundleID: target.bundleID)
+                    } else {
+                        prefs.setActions([saved], forBundleID: target.bundleID)
+                    }
+                    selectedBundleID = target.bundleID
+                }
+            }
+        }
     }
 
-    // MARK: - Detail (right column)
+    private func editAction(for id: String) {
+        let current = prefs.actions(forBundleID: id).first
+        sheet = .editor(ActionEditorTarget(bundleID: id, existing: current))
+    }
+
+    private func appList(_ apps: [String]) -> some View {
+        List(apps, id: \.self, selection: $selectedBundleID) { id in
+            HStack(spacing: 8) {
+                if let icon = AppIconResolver.icon(for: id) {
+                    Image(nsImage: icon).resizable().frame(width: 24, height: 24)
+                }
+                Text(ProfileTransferUI.displayName(for: id)).lineLimit(1)
+            }
+            .padding(.vertical, 5)
+            .help(id)
+            .tag(id)
+        }
+        .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .accessibilityLabel(Text("Apps"))
+    }
 
     private var actionDetail: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -159,22 +153,27 @@ struct ActionsTab: View {
                     .frame(width: 28, height: 28)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(displayName(for: id))
+                Text(ProfileTransferUI.displayName(for: id))
+                    .lineLimit(1)
                     .font(.headline)
                 Text(id)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button(role: .destructive) {
-                prefs.setActions([], forBundleID: id)
-                if selectedBundleID == id { selectedBundleID = nil }
-            } label: {
-                Label("Remove app", systemImage: "trash")
-                    .labelStyle(.iconOnly)
+            if !prefs.actions(forBundleID: id).isEmpty {
+                Button(role: .destructive) {
+                    prefs.setActions([], forBundleID: id)
+                    selectedBundleID = sortedBundleIDs.first { $0 != id }
+                } label: {
+                    Label("Remove this app's custom action", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Remove this app's custom action")
+                .buttonStyle(.borderless)
             }
-            .help("Remove this app's custom action")
-            .buttonStyle(.borderless)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -182,21 +181,24 @@ struct ActionsTab: View {
 
     /// Show the arc layout so the user knows where the custom chip sits.
     private var chipExplainer: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 12) {
             Text("Arc chips")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
-            HStack(spacing: 12) {
+            HStack(spacing: 24) {
                 chipPreview(symbol: "power", color: Color(red: 1, green: 0.27, blue: 0.23), label: "Quit", builtin: true)
                 chipPreview(symbol: "arrow.up.left.and.arrow.down.right", color: Color(red: 0.97, green: 0.71, blue: 0), label: "Fullscreen", builtin: true)
                 chipPreview(symbol: "moon", color: Color(red: 0.23, green: 0.51, blue: 0.96), label: "Hide", builtin: true)
                 chipPreview(symbol: "wand.and.stars", color: Color(red: 0.11, green: 0.73, blue: 0.33), label: "Custom", builtin: false, isCustomSlot: true)
             }
             Text("Three system chips are fixed across every app. The fourth is yours.")
+                .multilineTextAlignment(.center)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
     }
 
     private func chipPreview(
@@ -235,7 +237,9 @@ struct ActionsTab: View {
                         .frame(width: 22, height: 22)
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(action.label).font(.system(size: 13, weight: .semibold))
+                        Text(action.label)
+                            .font(.headline)
+                            .lineLimit(1)
                         Text(payloadPreview(action))
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -243,21 +247,13 @@ struct ActionsTab: View {
                             .truncationMode(.middle)
                     }
                     Spacer()
-                    Button("Edit") {
-                        editing = ActionEditorTarget(bundleID: id, existing: action)
-                    }
-                    Button(role: .destructive) {
-                        prefs.setActions([], forBundleID: id)
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
+                    Button("Edit") { editAction(for: id) }
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
             } else {
                 Button {
-                    editing = ActionEditorTarget(bundleID: id, existing: nil)
+                    editAction(for: id)
                 } label: {
                     Label("Add custom action…", systemImage: "plus.circle.fill")
                         .padding(8)
@@ -269,28 +265,16 @@ struct ActionsTab: View {
         }
     }
 
-    private func sectionHeader(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-    }
-
-    // MARK: - Helpers
-
+    /// A deep link from an empty Arc slot selects an app before its first save.
     private var sortedBundleIDs: [String] {
-        prefs.actionBoundBundleIDs.sorted {
-            displayName(for: $0).localizedCaseInsensitiveCompare(displayName(for: $1)) == .orderedAscending
+        var ids = prefs.actionBoundBundleIDs
+        if let selectedBundleID, !ids.contains(selectedBundleID) {
+            ids.append(selectedBundleID)
         }
-    }
-
-    private func displayName(for id: String) -> String {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-            return (url.lastPathComponent as NSString).deletingPathExtension
-        }
-        return id
+        // Resolve each app name once per sort instead of during every comparison.
+        let names = ids.map { (id: $0, name: ProfileTransferUI.displayName(for: $0)) }
+        return names.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .map(\.id)
     }
 
     private func payloadPreview(_ action: HaloAction) -> String {
@@ -341,32 +325,51 @@ struct ActionEditorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(target.existing == nil
-                 ? LocalizedStringKey("Add custom action")
-                 : LocalizedStringKey("Edit custom action"))
-                .font(.title3.bold())
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                if let icon = AppIconResolver.icon(for: target.bundleID) {
+                    Image(nsImage: icon).resizable().frame(width: 40, height: 40)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(target.existing == nil
+                         ? LocalizedStringKey("Add custom action")
+                         : LocalizedStringKey("Edit custom action"))
+                        .font(.title3.bold())
+                    Text(ProfileTransferUI.displayName(for: target.bundleID))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(target.bundleID)
+                }
+            }
 
-            Form {
-                TextField("Label", text: $label)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Label").font(.headline)
+                TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
+                    .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
                 Picker("Kind", selection: $kind) {
                     Text("Keyboard shortcut").tag(HaloActionKind.keyboardShortcut)
                     Text("Run Shortcut").tag(HaloActionKind.runShortcut)
                     Text("AppleScript").tag(HaloActionKind.appleScript)
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
-
                 payloadEditor
-
-                VStack(alignment: .leading, spacing: 4) {
-                    TextField("SF Symbol (optional)", text: $symbol)
-                    Text("Default: \(kind.defaultSFSymbol)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
-            .formStyle(.grouped)
 
+            HStack(spacing: 10) {
+                Text("SF Symbol (optional)")
+                TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
+                    .labelsHidden()
+                Image(systemName: trimmedSymbol.isEmpty ? kind.defaultSFSymbol : trimmedSymbol)
+                    .frame(width: 24)
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+            }
+
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel") { onFinish(nil) }
@@ -380,8 +383,10 @@ struct ActionEditorSheet: View {
                 .disabled(!isValid)
             }
         }
-        .padding(20)
-        .frame(width: 520)
+        .textFieldStyle(.roundedBorder)
+        .padding(24)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Payload editor branches on kind: single TextField for the
@@ -392,7 +397,8 @@ struct ActionEditorSheet: View {
         switch kind {
         case .keyboardShortcut:
             VStack(alignment: .leading, spacing: 4) {
-                TextField("e.g. cmd+n  or  ⌃⌥F", text: $payload)
+                TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
+                    .labelsHidden()
                 if let parsed = KeyboardShortcut.parse(payload), !payload.isEmpty {
                     Text("Sends \(parsed.displaySymbols) to the target app. Needs Accessibility permission.")
                         .font(.caption)
@@ -409,7 +415,8 @@ struct ActionEditorSheet: View {
             }
         case .runShortcut:
             VStack(alignment: .leading, spacing: 4) {
-                TextField("Shortcut name (e.g. Daily Plan)", text: $payload)
+                TextField("Run Shortcut", text: $payload, prompt: Text("Shortcut name (e.g. Daily Plan)"))
+                    .labelsHidden()
                 Text("Matches by exact name in the Shortcuts app.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -421,7 +428,8 @@ struct ActionEditorSheet: View {
                     .foregroundStyle(.secondary)
                 TextEditor(text: $payload)
                     .font(.system(.body, design: .monospaced))
-                    .frame(height: 140)
+                    .frame(height: 120)
+                    .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
@@ -434,9 +442,14 @@ struct ActionEditorSheet: View {
         }
     }
 
+    private var trimmedSymbol: String {
+        symbol.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var isValid: Bool {
-        !label.trimmingCharacters(in: .whitespaces).isEmpty &&
-        !payload.trimmingCharacters(in: .whitespaces).isEmpty
+        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        (kind != .keyboardShortcut || KeyboardShortcut.parse(payload) != nil)
     }
 
     private func buildAction() -> HaloAction {
@@ -445,7 +458,7 @@ struct ActionEditorSheet: View {
             label: label.trimmingCharacters(in: .whitespacesAndNewlines),
             kind: kind,
             payload: payload.trimmingCharacters(in: .whitespacesAndNewlines),
-            sfSymbol: symbol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : symbol
+            sfSymbol: trimmedSymbol.isEmpty ? nil : trimmedSymbol
         )
     }
 }

@@ -25,22 +25,20 @@ final class SettingsWindowController {
         let host = NSHostingController(rootView: SettingsRootView(prefs: prefs) { [weak w] section in
             w?.title = "\(section.localizedTitle) — Halo"
         })
-        w.title = "\(SettingsSection.general.localizedTitle) — Halo"
+        w.title = "\(SettingsSection.controls.localizedTitle) — Halo"
         // Keep the native window controls and logical title, while letting
-        // the settings surfaces reach the top edge without a title strip.
+        // the sidebar and detail extend under the transparent title bar.
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.titlebarSeparatorStyle = .none
         w.isMovableByWindowBackground = true
+        // The window owns the minimum. The hosting controller otherwise
+        // adds the transparent title bar height to the split's minimum.
+        host.sizingOptions = []
         w.contentViewController = host
         w.isReleasedWhenClosed = false
-        // Match the SwiftUI split's minimum; the 340pt binding preview and
-        // profile controls remain usable at the narrowest supported width.
+        // Leave room for the fixed sidebar, 340pt preview and profile controls.
         w.contentMinSize = NSSize(width: 900, height: 640)
-        // SwiftUI may report an unconstrained intrinsic size after the
-        // NavigationSplitView lays out. Keep the utility window compact and
-        // predictable instead of letting the first render stretch it toward
-        // the screen edge.
         w.setContentSize(NSSize(width: 960, height: 760))
         w.isRestorable = false
         self.window = w
@@ -127,8 +125,7 @@ private final class WindowCloseObserver {
 struct SettingsRootView: View {
     @ObservedObject var prefs: AppPreferences
     @StateObject private var focus = SettingsFocusCoordinator.shared
-    @State private var selection: SettingsSection = .general
-    @State private var generalPane: GeneralSettingsPane = .controls
+    @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
     /// BundleID forwarded from `AppDelegate.openActionEditor` when the
     /// user commits an empty action slot. Cleared once consumed by
@@ -141,10 +138,13 @@ struct SettingsRootView: View {
         // place detail content under the titlebar on macOS, which creates
         // the clipped header and the large blank band seen in Settings.
         split
-        .ignoresSafeArea(.container, edges: .top)
-        .onAppear { applyPendingFocus(); onSectionChange(selection) }
-        .onChange(of: focus.tick) { _ in applyPendingFocus() }
-        .onChange(of: selection) { onSectionChange($0) }
+            .ignoresSafeArea(.container, edges: .top)
+            .onAppear {
+                applyPendingFocus()
+                onSectionChange(selection)
+            }
+            .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
+            .compatOnChange(of: selection, perform: onSectionChange)
     }
 
     private func applyPendingFocus() {
@@ -160,31 +160,27 @@ struct SettingsRootView: View {
 
     private var split: some View {
         HStack(spacing: 0) {
-            // Fixed, non-collapsing sidebar. `SettingsSidebar` is a rigid
-            // 200pt column; pinning it with a matching frame + layoutPriority
-            // stops SwiftUI from squeezing it when the detail pane wants more
-            // room, so the nav labels never truncate ("用" / "名单" clipping).
+            // Keep the source list readable beside the fixed-size binding wheel.
             SettingsSidebar(selection: $selection)
                 .frame(width: 200)
                 .layoutPriority(1)
             Divider()
             content
+                .frame(maxWidth: 820, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Min width fits the fixed 200pt sidebar + the Apps hero at its
-        // natural size (controls column + 280pt wheel + paddings) so the
-        // scene card never clips regardless of how the user resizes.
-        .frame(minWidth: 900, idealWidth: 960, minHeight: 640, idealHeight: 760)
     }
 
     @ViewBuilder
     private var content: some View {
         switch selection {
-        case .general:   GeneralTab(prefs: prefs, pane: $generalPane)
-        case .apps:      AppsTab(prefs: prefs)
-        case .whitelist: WhitelistTab(prefs: prefs)
-        case .actions:   ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID)
-        case .about:     AboutTab()
+        case .controls:   ControlsSettings(prefs: prefs)
+        case .appearance: AppearanceSettings(prefs: prefs)
+        case .apps:       AppsTab(prefs: prefs)
+        case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID)
+        case .whitelist:  WhitelistTab(prefs: prefs)
+        case .system:     SystemSettings(prefs: prefs)
+        case .about:      AboutTab(prefs: prefs)
         }
     }
 }
@@ -223,14 +219,15 @@ struct AppsTab: View {
         // horizontal scroll and no strip has to stay pinned above the hero.
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                sceneChipRow
+                ProfileBar(prefs: prefs)
                 heroCard
+                    .padding(.horizontal, 24)
                 if !prefs.overflowPinnedBundleIDs.isEmpty {
                     hiddenPinsCard
+                        .padding(.horizontal, 24)
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .alert("Clear all pinned apps?", isPresented: $confirmingClear) {
@@ -241,14 +238,6 @@ struct AppsTab: View {
         } message: {
             Text("All slot pins and identity-colour overrides will be reset. This cannot be undone.")
         }
-    }
-
-    // MARK: - Scene chip row
-
-    /// The scene switcher. `ProfileBar` renders the wrapping chips, the
-    /// profile count, the "Show ALL" switch and the manage menu.
-    private var sceneChipRow: some View {
-        ProfileBar(prefs: prefs)
     }
 
     // MARK: - Hero card (Design C)
@@ -269,13 +258,13 @@ struct AppsTab: View {
             .padding(.horizontal, 22)
             .padding(.top, 20)
 
-            HStack(alignment: .top, spacing: 22) {
+            HStack(spacing: 16) {
                 heroControls
                     .frame(maxWidth: .infinity, alignment: .leading)
                 heroWheel
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 6)
 
             Text("Tap a slot on the wheel to pin an app or adjust its identity colour. Empty slots are filled by frequency at summon time.")
                 .font(.callout)

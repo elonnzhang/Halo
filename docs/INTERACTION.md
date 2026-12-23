@@ -6,7 +6,7 @@
 > **v1.1 实施备注**:
 > - §1 触发组合键已扩展为 5 选 1 双击触发器 (⌥-L / ⌥-R / ⌘ / ⌃ / Mouse 3), 默认仍是 `⌘⌥ Space` + ⌘ 双击.
 > - §2 几何参数 (Halo 直径 / 图标尺寸 / 图标距中心) 已通过 Settings 暴露为用户可调; 默认值已更新.
-> - §11 设置面板已重做为 sidebar 布局 (4 section), 新增 Whitelist / Panel size / Navigation 三个子区.
+> - §11 设置面板通过侧栏直接进入七个页面。
 > - §4.2 hover 窗口标签 (AX-powered) 仍为 deferred (未实现).
 
 ## 1. 召唤（Summon）
@@ -48,7 +48,7 @@
 
 几何参数（v1.1: 大部分已支持用户调节, 这里给出默认值）：
 
-- Halo 外盘直径: **380 pt** 默认, 用户可调 280–440 pt (Settings → 通用 → 外观)
+- Halo 外盘直径: **380 pt** 默认, 用户可调 280–440 pt (设置 → 外观)
 - 中心 dead-zone 直径: **112 pt**, 显示当前 frontmost app 图标 / hover 时预览目标 app 图标 (不可调)
 - 面板外框 (含呼吸 + 阴影 + label 溢出): `直径 + 200 pt`
 - 面板缩放 panelScale: **1.00x** 默认, 用户可调 0.80–1.50x (整体渲染期统一缩放, hit-test 同步除以该值)
@@ -250,17 +250,21 @@ ALL 使用透镜蜂窝（移植自 onevra `honeycomb.go`）：拖动或滚动移
 
 ## 11. 设置项
 
-> v1.1 重做: 原 5 标签 `TabView` 改为 sidebar (macOS 13+ 原生 `NavigationSplitView`). 默认窗口 960 × 760, 最小 900 × 640, 可缩放. 完整规格见 [docs/SETTING.md](SETTING.md).
+设置窗口默认 960 × 760，最小 900 × 640。侧栏可直接进入七个页面。完整规格见 [设置规格](SETTING.md)。
 
-**通用 (General)** — 三个分页 (召唤与切换 / 外观 / 系统), 每页若干 group 自上而下:
+**召唤与切换**
+
 1. 召唤与触发: 召唤位置 (光标 / 屏幕中心, 默认光标) · 主组合键 chord (默认 `⌘⌥ Space`, 可重绑) · 双击触发键 (五选一: ⌥ Left / ⌥ Right / ⌘ / ⌃ / Mouse 3 Middle, 默认 ⌘) · 双击间隔 (0.15–0.50s, 默认 0.30s)
 2. 导航与切换: 滚轮切换槽位 · 数字键提交 (1–9 0 - =) · 召唤时高亮当前 frontmost
-3. 外观与轮盘布局: 主题 · **面板大小** 0.80–1.50× (默认 1.0x) · Halo 直径 280–440pt (默认 380pt) · 图标尺寸 36–64pt (默认 48pt) · 图标到圆心距离 (auto-clamp) · 重置轮盘布局; ALL 网格: 边缘倾角 · 椭圆比例 · 边缘透明度; 音效
-4. 系统: 开机自启 (写 LaunchAgent plist) · 重播欢迎引导 · 重置首次提示蒙层 · 导出诊断日志 · 语言 (跟随系统 / English / 简体中文, 重启生效)
 
-槽位数量 (4 / 6 / 8 / 10 / 12, 默认 8) 与频次模型 (MFU / 平衡 / MRU, 默认平衡) 随场景保存, 在 Apps 页编辑.
+**外观** — 主题 · **面板大小** 0.80–1.50× (默认 1.0x) · Halo 直径 280–440pt (默认 380pt) · 图标尺寸 36–64pt (默认 48pt) · 图标到圆心距离 (auto-clamp) · 重置轮盘布局; ALL 网格: 边缘倾角 · 椭圆比例 · 边缘透明度; 音效
 
-**Apps**
+**系统** — 登录自启 (SMAppService) · 重播欢迎引导 · 重置首次提示蒙层 · 导出诊断日志 · 语言 (跟随系统 / English / 简体中文, 重启生效)
+
+槽位数量 (4 / 6 / 8 / 10 / 12, 默认 8) 与频次模型 (MFU / 平衡 / MRU, 默认平衡) 随场景保存, 在「应用与场景」页编辑.
+
+**应用与场景**
+
 - 顶部场景胶囊行 (自动换行) 切换场景; 旁边的 Show ALL 开关加入内置 ALL 场景
 - 当前场景的槽位数 / 环境色 / 排序方式在绑定轮盘左侧编辑
 - 绑定轮盘可视化编辑当前场景的槽位
@@ -268,12 +272,16 @@ ALL 使用透镜蜂窝（移植自 onevra `honeycomb.go`）：拖动或滚动移
 - 点击已 pin 槽 → 弹出修改身份色 / 取消 pin 的 popover
 - 超过 N 的 overflow pins 在 "Hidden pins" section 列出, 恢复槽位数后自动回流
 
-**Whitelist** (v1.1 新增)
-- 列出当前被屏蔽 Halo 触发的 bundle ID; +/− 工具栏 / Apply recommended 一键填入 `WhitelistSuggestions.installedSubset()`
+**操作** — 添加或选择应用，编辑操作弧的自定义操作。
+
+**白名单**
+
+- 列出当前被屏蔽 Halo 触发的 bundle ID; 添加应用、移除所选 / Apply recommended 一键填入 `WhitelistSuggestions.installedSubset()`
 - 命中时 `HaloHotkey` + `DoubleTapMonitor` 都短路 (Carbon 注册不退回, 不会让组合键泄漏到其它应用)
 
-**About**
-- 渐变图标徽章、版本号 + build、GitHub / 许可证链接、运行时元数据、内嵌 "导出诊断日志" 按钮
+**关于**
+
+- 应用图标、版本号、GitHub / 许可证链接、运行时元数据、内嵌 "导出诊断日志" 按钮
 
 **Accessibility 权限**: 两条触发路径都**不需要 AX**. 主组合键走 Carbon `RegisterEventHotKey`; 双击辅助键盘路径轮询 `CGEventSource.keyState` (HID 级别, 左右 Option / Control 可区分), 中键路径读 `NSEvent.pressedMouseButtons` bitmask. 均为被动状态查询, 与 `NSEvent.modifierFlags` 同一信任级别.
 

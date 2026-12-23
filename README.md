@@ -12,7 +12,7 @@ Single, self-contained macOS app. **No Accessibility permission** required for t
 
 **v1.2.1** (2026-05-19) — watchOS-style ALL grid, Action Arc (⇧ / right-click 4-chip fan: Quit / Fullscreen / Hide / Custom), multi-profile pins, Whitelist tab, `panelScale` (0.80–1.50×) across both wheel and ALL, scroll-wheel slot cycling, `OSSignposter` perf instrumentation, icon `NSCache` + grid prefetch, full Liquid Glass on macOS 26.
 
-On `main` since v1.2.1: lens honeycomb ALL grid (edge tilt / ellipse ratio / edge fade; see [Use](#use) below), wrapping profile chips in Settings → Apps, per-profile slot count / ambient tint / frequency ranking (MFU / Balanced / MRU) with drag-to-reorder and drag-to-swap, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, `make smoke` golden-path UI smoke test, off-main log writes, and reused commit ripple panel.
+On `main` since v1.2.1: lens honeycomb ALL grid (edge tilt / ellipse ratio / edge fade; see [Use](#use) below), wrapping profile chips in Settings → Apps & Profiles, per-profile slot count / ambient tint / frequency ranking (MFU / Balanced / MRU) with drag-to-reorder and drag-to-swap, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, `make smoke` golden-path UI smoke test, off-main log writes, and reused commit ripple panel.
 
 ## Install
 
@@ -37,7 +37,7 @@ make dist              # produces dist/Halo-vX.Y.Z.zip (version from Info.plist)
 2. Move the cursor — or press an arrow / digit key — to highlight a slot.
 3. Release the hotkey — or click / press `Return` — to switch. `ESC` cancels.
 
-The top **N** slots (4 / 6 / 8 / 10 / 12) are filled by the apps you've activated most in the last 7 days. Frequency profile (MFU / Balanced / MRU) is tunable from Settings. Pin a specific app to a slot or override its identity colour from Settings → Apps.
+The top **N** slots (4 / 6 / 8 / 10 / 12) are filled by the apps you've activated most in the last 7 days. Frequency profile (MFU / Balanced / MRU) is tunable from Settings. Pin a specific app to a slot or override its identity colour from Settings → Apps & Profiles.
 
 ### Action Arc (layer 2)
 
@@ -56,7 +56,7 @@ A full-screen watchOS-style honeycomb of every installed app, for when the wheel
 - **Pan** — scroll (trackpad or mouse wheel) or drag. The honeycomb rubber-bands at its edge, coasts briefly on release, then settles with the nearest app centred and selected.
 - **Cancel** — `ESC`.
 
-Apps are ranked by usage (most-used near the centre). The honeycomb is seen through a lens adapted from [onevra](https://github.com/oneo-me/onevra)'s `honeycomb.go` (MIT): icons shrink away from the middle over an ellipse matching the screen, tilt gently as on a ball, and fade toward the edge. Apps that would rest under the profile strip move aside once the honeycomb settles. Tune the tilt, ellipse and edge fade under Settings → General → Appearance → ALL grid; toggle the ALL pill under Settings → Apps → Show ALL profile.
+Apps are ranked by usage (most-used near the centre). The honeycomb is seen through a lens adapted from [onevra](https://github.com/oneo-me/onevra)'s `honeycomb.go` (MIT): icons shrink away from the middle over an ellipse matching the screen, tilt gently as on a ball, and fade toward the edge. Apps that would rest under the profile strip move aside once the honeycomb settles. Tune the tilt, ellipse and edge fade under Settings → Appearance → ALL grid; toggle the ALL pill under Settings → Apps & Profiles → Show ALL.
 
 ### Menu bar
 
@@ -64,12 +64,14 @@ Click the menu-bar item for keyboard-less summon, profile switching, or Settings
 
 ## Settings (menu bar → Settings…)
 
-Five sections in a native sidebar. Default 960 × 760, min 900 × 640, resizable.
+The sidebar opens seven pages directly. The window starts at 960 × 760 and resizes down to 900 × 640.
 
-- **General** — three tabs. **Controls**: summon position, primary chord, double-tap trigger, scroll-wheel toggle, digit-key commit, frontmost-on-summon. **Appearance**: theme, panel size and wheel layout, ALL grid lens (edge tilt, ellipse ratio, edge fade), sound. **System settings**: autostart, welcome / onboarding replay, diagnostics export, language.
-- **Apps** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint and ranking (MFU / Balanced / MRU), edited beside the wheel. The **Show ALL** switch next to the chips adds the built-in ALL profile.
+- **Controls** — set the summon hotkey, position and double-tap timing, choose how to navigate the wheel, or open the active profile. Escape cancels hotkey recording.
+- **Appearance** — adjust the theme, sound effects, wheel size and ALL grid lens.
+- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint and ranking (MFU / Balanced / MRU), edited beside the wheel. The **Show ALL** switch next to the chips adds the built-in ALL profile.
 - **Actions** — per-app custom chip for the Action Arc (keyboard shortcut / Run Shortcut / AppleScript).
 - **Whitelist** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
+- **System** — manage login startup, language, onboarding, Config Doctor and log export.
 - **About** — version, GitHub / License links, runtime metadata, diagnostic-log export.
 
 Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md). Working language is Chinese.
@@ -104,7 +106,7 @@ Accessibility is requested only when you commit an Action Arc chip that needs it
 
 ## Data & privacy
 
-Halo runs **entirely on-device**. No network calls, no telemetry, no analytics. The only path that surfaces local data is Settings → General → **Export diagnostic log…**, which writes a file to `~/Downloads/` for you to share manually.
+Halo runs **entirely on-device**. No network calls, no telemetry, no analytics. The only path that surfaces local data is Settings → System → Diagnostics → **Export…**, which writes a file to `~/Downloads/` for you to share manually.
 
 What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a macOS Login Item registration via `SMAppService.mainApp` when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots.
 

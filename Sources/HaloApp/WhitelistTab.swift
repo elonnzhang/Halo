@@ -3,8 +3,7 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-/// Whitelist tab in the v1.1 sidebar settings panel. Manages the set of
-/// frontmost apps where Halo's chord + double-tap triggers are suppressed.
+/// Manages the frontmost apps where Halo's chord + double-tap triggers are suppressed.
 /// Orthogonal to Apps tab pins — `AppPreferences.whitelistedBundleIDs`
 /// has its own storage key.
 struct WhitelistTab: View {
@@ -20,14 +19,30 @@ struct WhitelistTab: View {
     @State private var nameCache: [String: String] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            banner
-            listContainer
-            footerBar
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsPageHeader(.whitelist) {
+                Button { pickerVisible = true } label: {
+                    Label("Add app…", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Text("Halo won't summon while these apps are frontmost.")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 24)
+
+            GroupBox {
+                if prefs.whitelistedBundleIDs.isEmpty {
+                    emptyState
+                } else {
+                    appList
+                    Divider()
+                    footerBar
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+            .padding(.bottom, 24)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $pickerVisible) {
             AppPickerSheet { picked in
                 pickerVisible = false
@@ -49,151 +64,74 @@ struct WhitelistTab: View {
         }
     }
 
-    @ViewBuilder
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Whitelist")
-                .font(.system(size: 24, weight: .semibold))
-            Text("Choose which apps should keep Halo out of the way.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-        }
+    private var recommendedButton: some View {
+        Button("Apply recommended") { confirmingRecommendedReplace = true }
     }
 
-    @ViewBuilder
-    private var banner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Halo won't summon while these apps are frontmost.")
-                    .font(.system(size: 13, weight: .medium))
-                Text("Best for IDEs, games, remote desktop, design tools — anywhere ⌥ chords matter.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-    }
-
-    @ViewBuilder
-    private var listContainer: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.regularMaterial)
-                )
-            if prefs.whitelistedBundleIDs.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(prefs.whitelistedBundleIDs, id: \.self) { id in
-                            row(id)
-                        }
-                    }
-                }
-            }
-        }
-        .frame(minHeight: 280, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Spacer(minLength: 0)
             Image(systemName: "shield")
-                .font(.system(size: 32))
-                .foregroundStyle(.tertiary)
-            Text("Whitelist is empty.")
-                .font(.system(size: 13, weight: .medium))
-            Text("Halo will summon in every app. Add one above, or apply the recommended set below.")
-                .font(.system(size: 12))
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Whitelist is empty.").font(.headline)
+            Text("Add apps that use the same shortcuts as Halo, such as games or editors.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            Button("Apply recommended") {
-                confirmingRecommendedReplace = true
-            }
-            .buttonStyle(.borderedProminent)
-            Spacer(minLength: 0)
+            recommendedButton
         }
-        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder
-    private func row(_ bundleID: String) -> some View {
-        let isSelected = bundleID == selectedBundleID
-        Button {
-            selectedBundleID = bundleID
-        } label: {
+    private var appList: some View {
+        List(prefs.whitelistedBundleIDs, id: \.self, selection: $selectedBundleID) { id in
             HStack(spacing: 10) {
-                if let icon = AppIconResolver.icon(for: bundleID) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 22, height: 22)
-                        .cornerRadius(5)
+                if let icon = AppIconResolver.icon(for: id) {
+                    Image(nsImage: icon).resizable().frame(width: 28, height: 28)
                 } else {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(width: 22, height: 22)
+                    Image(systemName: "app.dashed").frame(width: 28, height: 28)
                 }
-                Text(displayName(for: bundleID))
-                    .font(.system(size: 13))
-                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                Text(displayName(for: id))
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer()
-                Text(bundleID)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.7) : Color.secondary)
+                Text(id)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(isSelected ? Color.accentColor : Color.clear)
-            .contentShape(Rectangle())
+            .padding(.vertical, 4)
+            .help(id)
+            .tag(id)
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 0.5)
-        }
+        .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .accessibilityLabel(Text("Whitelist"))
     }
 
-    @ViewBuilder
     private var footerBar: some View {
-        HStack(spacing: 6) {
-            Button {
-                pickerVisible = true
-            } label: { Image(systemName: "plus") }
-            .buttonStyle(.bordered)
-            .help("Add app")
-
+        HStack(spacing: 12) {
             Button {
                 guard let id = selectedBundleID else { return }
                 prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
                 selectedBundleID = nil
-            } label: { Image(systemName: "minus") }
+            } label: {
+                Label("Remove selected", systemImage: "minus")
+            }
             .buttonStyle(.bordered)
             .disabled(selectedBundleID == nil)
-            .help("Remove selected")
-
-            Spacer()
-            Button("Apply recommended") {
-                confirmingRecommendedReplace = true
-            }
-
             Text(String.localizedStringWithFormat(
                 NSLocalizedString("%d apps", comment: "Whitelist app count"),
                 prefs.whitelistedBundleIDs.count
             ))
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            Spacer()
+            recommendedButton
         }
+        .padding(10)
     }
 
     private func displayName(for bundleID: String) -> String {

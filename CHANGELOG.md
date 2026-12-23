@@ -4,6 +4,11 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Settings
+
+- Controls, Appearance, and System now open directly from the sidebar. Controls links to the active profile in Apps & Profiles. Press Escape to cancel hotkey recording.
+- Actions and Whitelist use native selectable lists with an Add app button at the top. The action editor shows the target app, loads its existing action when reselected, previews the symbol, and checks keyboard shortcuts before saving.
+
 ### Profile sharing & Config Doctor
 
 - **Profile export & import (`.haloprofile`)**: Export the active profile (or all profiles) from Settings → Apps (profile `⋯` menu or chip right-click menu) as a privacy-safe, versioned `.haloprofile` JSON file (pins, overflow pins, slot count, ambient tint, ranking, and identity-colour overrides — no usage history or local paths). Importing shows a preview of installed vs. missing apps on this Mac, avoids name collisions automatically, and optionally skips missing apps.
