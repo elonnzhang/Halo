@@ -1,50 +1,104 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Halo app icon: dark glass disc with a thin identity-color ring + a single petal lit -->
+  <!-- Halo app icon: Prismatic Liquid Glass radial wheel on a deep obsidian squircle -->
   <defs>
-    <radialGradient id="disc" cx="50%" cy="40%" r="60%">
-      <stop offset="0%" stop-color="#2a2a32"/>
-      <stop offset="100%" stop-color="#101014"/>
-    </radialGradient>
-    <linearGradient id="petal" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#26A5E4"/>
-      <stop offset="100%" stop-color="#3B5BDB"/>
+    <linearGradient id="bg" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#252939"/>
+      <stop offset="52%" stop-color="#141622"/>
+      <stop offset="100%" stop-color="#0b0c13"/>
     </linearGradient>
-    <radialGradient id="haloRing" cx="50%" cy="50%" r="50%">
-      <stop offset="80%" stop-color="rgba(38,165,228,0)"/>
-      <stop offset="100%" stop-color="rgba(38,165,228,0.4)"/>
+    <radialGradient id="heroBloom" cx="68%" cy="32%" r="42%">
+      <stop offset="0%" stop-color="#24d6ff" stop-opacity="0.52"/>
+      <stop offset="48%" stop-color="#2e7aff" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#2e7aff" stop-opacity="0"/>
     </radialGradient>
+    <radialGradient id="warmBloom" cx="32%" cy="66%" r="36%">
+      <stop offset="0%" stop-color="#e05cc7" stop-opacity="0.20"/>
+      <stop offset="55%" stop-color="#fa7061" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="disc" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#475270" stop-opacity="0.68"/>
+      <stop offset="52%" stop-color="#1f2333" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#0f111b" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="heroWedge" x1="78%" y1="22%" x2="48%" y2="52%">
+      <stop offset="0%" stop-color="#85f7ff"/>
+      <stop offset="48%" stop-color="#24c2ff"/>
+      <stop offset="100%" stop-color="#3d6bfa"/>
+    </linearGradient>
+    <linearGradient id="hub" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#06080c"/>
+      <stop offset="55%" stop-color="#11141f"/>
+      <stop offset="100%" stop-color="#202637"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#f0faff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.40"/>
+    </filter>
+    <filter id="heroGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="0" stdDeviation="20" flood-color="#1fd6ff" flood-opacity="0.75"/>
+    </filter>
+    <clipPath id="squircle">
+      <rect x="100" y="100" width="824" height="824" rx="184" ry="184"/>
+    </clipPath>
   </defs>
 
-  <!-- macOS app icon "squircle" — using superellipse approximation via rounded rect -->
-  <rect x="92" y="92" width="840" height="840" rx="186" ry="186" fill="url(#disc)"/>
+  <!-- Apple HIG 824×824 squircle -->
+  <rect x="100" y="100" width="824" height="824" rx="184" ry="184" fill="url(#bg)" filter="url(#cardShadow)"/>
 
-  <!-- outer thin halo (cyan-leaning) -->
-  <circle cx="512" cy="512" r="372" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="2"/>
-  <circle cx="512" cy="512" r="372" fill="url(#haloRing)"/>
+  <g clip-path="url(#squircle)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#heroBloom)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#warmBloom)"/>
 
-  <!-- 8 slot petals, just one lit to show the "selected" moment -->
-  <g transform="translate(512 512)">
-    <!-- backdrop ring of dim petal arcs -->
-    <g stroke="rgba(255,255,255,0.07)" fill="none" stroke-width="2">
-      <path d="M 0,-340 A 340,340 0 0 1 240.4,-240.4"/>
-      <path d="M 240.4,-240.4 A 340,340 0 0 1 340,0"/>
-      <path d="M 340,0 A 340,340 0 0 1 240.4,240.4"/>
-      <path d="M 240.4,240.4 A 340,340 0 0 1 0,340"/>
-      <path d="M 0,340 A 340,340 0 0 1 -240.4,240.4"/>
-      <path d="M -240.4,240.4 A 340,340 0 0 1 -340,0"/>
-      <path d="M -340,0 A 340,340 0 0 1 -240.4,-240.4"/>
-      <path d="M -240.4,-240.4 A 340,340 0 0 1 0,-340"/>
+    <!-- Floating frosted glass wheel disc -->
+    <circle cx="512" cy="512" r="336" fill="url(#disc)" stroke="rgba(255,255,255,0.16)" stroke-width="3"/>
+
+    <!-- Resting smoked-glass petals with prismatic outer rim accents -->
+    <g transform="translate(512 512)" stroke="rgba(255,255,255,0.10)" stroke-width="2">
+      <!-- 0: N -->
+      <path d="M -107,-292 A 311,311 0 0 1 107,-292 L 49,-132 A 141,141 0 0 0 -49,-132 Z" fill="rgba(107,143,255,0.22)"/>
+      <path d="M -98,-290 A 305,305 0 0 1 98,-290" fill="none" stroke="#6b8fff" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 2: E -->
+      <path d="M 292,-107 A 311,311 0 0 1 292,107 L 132,49 A 141,141 0 0 0 132,-49 Z" fill="rgba(41,224,189,0.20)"/>
+      <path d="M 290,-98 A 305,305 0 0 1 290,98" fill="none" stroke="#29e0bd" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 3: SE -->
+      <path d="M 282,131 A 311,311 0 0 1 131,282 L 59,128 A 141,141 0 0 0 128,59 Z" fill="rgba(92,219,133,0.19)"/>
+      <path d="M 275,134 A 305,305 0 0 1 134,275" fill="none" stroke="#5cdb85" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 4: S -->
+      <path d="M 107,292 A 311,311 0 0 1 -107,292 L -49,132 A 141,141 0 0 0 49,132 Z" fill="rgba(252,194,61,0.19)"/>
+      <path d="M 98,290 A 305,305 0 0 1 -98,290" fill="none" stroke="#fcc23d" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 5: SW -->
+      <path d="M -131,282 A 311,311 0 0 1 -282,131 L -128,59 A 141,141 0 0 0 -59,128 Z" fill="rgba(252,107,107,0.20)"/>
+      <path d="M -134,275 A 305,305 0 0 1 -275,134" fill="none" stroke="#fc6b6b" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 6: W -->
+      <path d="M -292,107 A 311,311 0 0 1 -292,-107 L -132,-49 A 141,141 0 0 0 -132,49 Z" fill="rgba(224,92,209,0.21)"/>
+      <path d="M -290,98 A 305,305 0 0 1 -290,-98" fill="none" stroke="#e05cd1" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+      <!-- 7: NW -->
+      <path d="M -282,-131 A 311,311 0 0 1 -131,-282 L -59,-128 A 141,141 0 0 0 -128,-59 Z" fill="rgba(153,107,252,0.22)"/>
+      <path d="M -275,-134 A 305,305 0 0 1 -134,-275" fill="none" stroke="#996bfc" stroke-opacity="0.72" stroke-width="11" stroke-linecap="round"/>
+
+      <!-- 1: NE hero lit sector -->
+      <path d="M 134,-290 A 319,319 0 0 1 290,-134 L 127,-58 A 140,140 0 0 0 58,-127 Z"
+            fill="url(#heroWedge)" stroke="rgba(219,250,255,0.55)" stroke-width="2.5" filter="url(#heroGlow)"/>
     </g>
 
-    <!-- lit petal at slot 1 (NE) -->
-    <path d="M 0,-340 A 340,340 0 0 1 240.4,-240.4 L 122,-122 A 172,172 0 0 0 0,-172 Z"
-          fill="url(#petal)" opacity="0.92"/>
+    <!-- 12 o'clock Liquid Glass specular arc -->
+    <path d="M 276,274 A 334,334 0 0 1 748,274" fill="none" stroke="url(#spec)" stroke-width="6" stroke-linecap="round"/>
 
-    <!-- central dead-zone -->
-    <circle r="120" fill="rgba(255,255,255,0.05)"/>
-    <circle r="120" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
+    <!-- Concave center dark-glass hub lens -->
+    <circle cx="512" cy="512" r="131" fill="url(#hub)" stroke="rgba(255,255,255,0.24)" stroke-width="3"/>
 
-    <!-- center dot / "selected" mark -->
-    <circle r="14" fill="#26A5E4"/>
+    <!-- Floating directional NE chevron + luminous white-glass core dot -->
+    <g transform="translate(512 512) rotate(-45)">
+      <polygon points="86,0 47,21 57,0 47,-21" fill="#9ef0ff" fill-opacity="0.95"/>
+    </g>
+    <circle cx="512" cy="512" r="29" fill="#f5fcff"/>
+
+    <!-- Squircle inner top bevel -->
+    <rect x="102" y="102" width="820" height="820" rx="182" ry="182" fill="none" stroke="rgba(255,255,255,0.20)" stroke-width="3"/>
   </g>
 </svg>
