@@ -1,0 +1,375 @@
+import AppKit
+import SwiftUI
+import HaloCore
+
+extension RadialView {
+    // MARK: - Halo glow
+
+    @ViewBuilder
+    var haloGlow: some View {
+        // Hovered slot's accent wins; otherwise the active profile's
+        // ambient tint takes over the same gradient at half strength so
+        // identity continuity holds when no slot is under the cursor.
+        if let accent = currentHoverAccent {
+            haloGlowGradient(color: accent, peakOpacity: 0.32)
+                .animation(
+                    Animation.Halo.snap(reduceMotion: reduceMotion),
+                    value: state.currentHoverSlot
+                )
+        } else if let tint = profileTint {
+            haloGlowGradient(color: tint, peakOpacity: 0.18)
+                .animation(
+                    Animation.Halo.surface(reduceMotion: reduceMotion),
+                    value: state.profileTint
+                )
+        }
+    }
+
+    private func haloGlowGradient(color: Color, peakOpacity: Double) -> some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    colors: [color.opacity(peakOpacity), color.opacity(0)],
+                    center: .center,
+                    startRadius: HaloUI.Geometry.haloDiameter / 2 - 24,
+                    endRadius: HaloUI.Geometry.haloDiameter / 2 + 20
+                )
+            )
+            .blur(radius: 18)
+            .frame(
+                width: HaloUI.Geometry.haloDiameter + 40,
+                height: HaloUI.Geometry.haloDiameter + 40
+            )
+            .allowsHitTesting(false)
+            .transition(.opacity)
+    }
+
+    // MARK: - Wheel background (liquid glass)
+
+    var wheelBackground: some View {
+        let d = HaloUI.Geometry.haloDiameter
+        let tint = currentHoverAccent ?? .clear
+        let isHovering = currentHoverAccent != nil
+        // Liquid Glass already produces content-aware refraction; keep the
+        // manual tint subtle there. On the legacy NSVisualEffectView path the
+        // material is inert, so the manual tint is the only carrier of the
+        // hovered identity colour and needs to be stronger.
+        let hoverTintAlpha: Double = {
+            if #available(macOS 26.0, *) { return 0.06 }
+            return 0.14
+        }()
+        return ZStack {
+            // 1a. Base glass. NSVisualEffectView under a convex depth gradient
+            // on macOS 14/15; native Liquid Glass on macOS 26+.
+            glassDisc(diameter: d)
+
+            // 1b. Convex depth gradient: brighter near the top-left (simulated
+            // light), dimmer at the far rim so the disc reads as a polished
+            // glass pebble rather than a flat black coin. Theme-aware so light
+            // mode keeps the lit-from-above cue without going washed-out.
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            chrome.depthHigh,
+                            chrome.depthMid,
+                            chrome.depthLow,
+                        ],
+                        center: UnitPoint(x: 0.42, y: 0.34),
+                        startRadius: 0,
+                        endRadius: d / 2
+                    )
+                )
+
+            // 2. Content-aware tint. Glass picks up ~5% of the hovered
+            // sector's identity colour, like a prism catching a light source.
+            // Masked to the donut: the hub stays neutral so the selected
+            // colour reads on the ring only, not on the deadzone lens.
+            Circle()
+                .fill(tint.opacity(isHovering ? hoverTintAlpha : 0))
+                .blendMode(.plusLighter)
+                .mask(
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .clear, location: HaloUI.Geometry.deadzoneDiameter / d),
+                                    .init(color: .black, location: HaloUI.Geometry.deadzoneDiameter / d),
+                                    .init(color: .black, location: 1.0),
+                                ],
+                                center: .center,
+                                startRadius: 0,
+                                endRadius: d / 2
+                            )
+                        )
+                )
+                .animation(
+                    Animation.Halo.surface(reduceMotion: reduceMotion),
+                    value: state.currentHoverSlot
+                )
+                .allowsHitTesting(false)
+
+            // 3. Weight shadow at the bottom. The disc looks like it's resting
+            // on something, the lower half catches less light. Kept subtle so
+            // the soft-edge mask below can carry most of the rim falloff.
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.clear, chrome.weightShadow],
+                        startPoint: UnitPoint(x: 0.5, y: 0.55),
+                        endPoint: .bottom
+                    )
+                )
+                .allowsHitTesting(false)
+
+            // 4. Specular arc. The signature liquid-glass move: a narrow
+            // bright sliver at 12 o'clock, soft blur, fading at the ends so
+            // it doesn't read as a drawn stroke. (Was previously layer 5; the
+            // explicit rim stroke between this and the weight gradient was
+            // removed so the disc edge feathers out naturally.)
+            SpecularArc(startAngleDegrees: -135, endAngleDegrees: -45)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0),
+                            chrome.specularBright,
+                            Color.white.opacity(0)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
+                )
+                .blur(radius: 0.35)
+                .padding(1.2)
+                .allowsHitTesting(false)
+        }
+        .frame(width: d, height: d)
+        .compositingGroup()
+        // Soft-edge mask: opaque from center to 80 % radius, then a linear
+        // alpha falloff to the rim. Was 84 %; widened to 80 % so the
+        // alpha gradient slope is gentler — the previous narrow band
+        // rasterized into a visible "tire-tread" stair-step (most painful
+        // on dark mode, where black weight-shadow stacked on a black
+        // background highlighted every alpha step).
+        //
+        // The matching `softEdgeStart` constant in `sectorView`'s mask
+        // must stay in lockstep so sector strokes/glow fade out together
+        // with the disc, not past it.
+        .mask(
+            Circle()
+                .fill(
+                    RadialGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: d / 2
+                    )
+                )
+        )
+        // One unified soft drop. The previous double-shadow stack
+        // (radius 32 + radius 8) compounded the rim alpha steps into a
+        // visibly notched "tire" silhouette; one larger, slightly
+        // weaker pass reads cleaner at every backdrop value.
+        //
+        // We deliberately do NOT wrap the disc in `.drawingGroup()` for
+        // anti-aliasing on legacy systems — Apple's docs are explicit
+        // that drawingGroup's offscreen buffer "won't include effects,
+        // like vibrancy, that depend on the surrounding context to
+        // render." On macOS 12/13 that breaks `NSVisualEffectView`'s
+        // behind-window vibrancy and the disc renders as a solid
+        // accent-tinted opaque puck (the user-reported red/yellow blob
+        // bug on macOS 12). The widened soft-edge mask alone gives a
+        // good-enough rim feathering without forfeiting vibrancy.
+        .shadow(color: .black.opacity(0.34), radius: 28, x: 0, y: 14)
+    }
+
+    /// Base glass disc. Liquid Glass on macOS 26+, `NSVisualEffectView`
+    /// (`.hudWindow` / `.behindWindow`) elsewhere. The wheel's signature
+    /// finish — depth gradient, weight shadow, rim stroke, specular arc —
+    /// is rendered on top in `wheelBackground`, regardless of OS.
+    @ViewBuilder
+    private func glassDisc(diameter d: CGFloat) -> some View {
+        if #available(macOS 26.0, *) {
+            Circle()
+                .fill(.clear)
+                .glassEffect(in: Circle())
+                .frame(width: d, height: d)
+        } else {
+            visualEffectDisc(diameter: d)
+        }
+    }
+
+    private func visualEffectDisc(diameter d: CGFloat) -> some View {
+        VisualEffectBackground(
+            material: .hudWindow,
+            blendingMode: .behindWindow,
+            state: .active
+        )
+        .clipShape(Circle())
+        .frame(width: d, height: d)
+    }
+
+    // MARK: - Center hub (recessed lens)
+
+    var centerHub: some View {
+        let d = HaloUI.Geometry.deadzoneDiameter
+        return ZStack {
+            // Recessed base. Darker than the outer glass so the hub reads as
+            // a depression, not a raised button.
+            Circle()
+                .fill(chrome.hubFill)
+
+            // Inner shadow at the top edge. Fakes the "looking down into a
+            // hole" effect: a dark, blurred stroke whose gradient is opaque
+            // at 12 o'clock and clear by 6 o'clock, bleeding inward via the
+            // blur so the upper interior reads as recessed.
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            chrome.hubInnerShadow,
+                            Color.clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .center
+                    ),
+                    lineWidth: 3
+                )
+                .blur(radius: 2.6)
+                .allowsHitTesting(false)
+
+            // Lens rim. Hairline around the edge, brighter up top.
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            chrome.hubRimTop,
+                            chrome.hubRimBottom,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
+
+            // (The mini lens specular at -120°/-60° used to live here. It
+            // harmonised with the disc's hard rim stroke. Now that the disc
+            // edge is a feathered alpha mask the lens specular reads as a
+            // stray white sliver, so the lens rim's top-bright gradient
+            // carries the "light from above" cue on its own.)
+
+            centerHubIcon
+                .allowsHitTesting(false)
+        }
+        .frame(width: d, height: d)
+        .shadow(color: .black.opacity(0.42), radius: 6, x: 0, y: 3)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var centerHubIcon: some View {
+        let iconSide = HaloUI.Geometry.deadzoneDiameter * 0.62
+        if let arc = state.activeArc {
+            // Arc up: hub keeps the target app's icon visible so the user
+            // stays oriented while picking a chip. No "ACTIONS" subtitle —
+            // the arc itself signals "you're on layer 2".
+            if let icon = AppIconResolver.icon(for: arc.bundleID) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: iconSide, height: iconSide)
+                    .id("arc-hub-\(arc.bundleID)")
+            }
+        } else if let previewed = hoveredSlot?.app,
+                  let icon = AppIconResolver.icon(for: previewed.bundleID) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: iconSide, height: iconSide)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .id(previewed.bundleID)
+        } else if let originID = state.summonOriginBundleID,
+                  let icon = AppIconResolver.icon(for: originID) {
+            // Pre-summon frontmost app — "where you came from". We can't call
+            // `NSWorkspace.shared.frontmostApplication` here because Halo has
+            // already activated itself by the time Halo is rendering.
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: iconSide, height: iconSide)
+                .id(originID)
+        } else {
+            Image(systemName: "circle.dotted")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(chrome.hubFallback)
+        }
+    }
+}
+
+// MARK: - Theme-aware chrome palette
+
+/// All the chrome colors the wheel mixes per layer — specular, depth
+/// gradient, weight shadow, hub recess, sector strokes, hint glyphs, etc.
+/// Picks one ramp for `colorScheme == .dark` and a softened inverted ramp
+/// for light mode so the same compositional intent (lit-from-above glass
+/// pebble with a recessed lens) reads correctly against either appearance.
+struct WheelChrome {
+    let isDark: Bool
+
+    // Disc depth ramp — radial gradient from upper-left bright to far-rim dim.
+    var depthHigh: Color { isDark ? .white.opacity(0.09) : .white.opacity(0.65) }
+    var depthMid:  Color { isDark ? .white.opacity(0.02) : .white.opacity(0.18) }
+    var depthLow:  Color { isDark ? .black.opacity(0.22) : .black.opacity(0.06) }
+
+    // Bottom weight shadow, picks up "gravity" on the disc.
+    var weightShadow: Color { .black.opacity(isDark ? 0.10 : 0.05) }
+
+    // Specular arc at the top. Pure white in both modes — it's a literal
+    // light-catching highlight; only the alpha tones down for light.
+    // Dark mode bumped 0.78 → 0.88 so the 12-o'clock highlight reads
+    // through the weight-shadow on OLED backdrops; light mode unchanged
+    // (it was already plenty bright on a near-white pebble).
+    var specularBright: Color { isDark ? .white.opacity(0.88) : .white.opacity(0.92) }
+
+    // Centre hub recess. The hub is meant to read as a depression in the
+    // glass, not a hole punched through it. Both modes were sitting at
+    // values that made the hub read as a "well" (light) or "black hole"
+    // (dark) against the surrounding glass; softened both so the lens
+    // rim + inner shadow carry the recess cue instead of fill contrast.
+    var hubFill: Color { isDark ? .black.opacity(0.32) : .black.opacity(0.10) }
+    var hubInnerShadow: Color { isDark ? .black.opacity(0.40) : .black.opacity(0.22) }
+    var hubRimTop: Color { isDark ? .white.opacity(0.24) : .black.opacity(0.18) }
+    var hubRimBottom: Color { isDark ? .white.opacity(0.06) : .black.opacity(0.04) }
+
+    // Sector idle fill. Idle stroke was removed in the polish pass —
+    // the 1° angular gap in `SectorShape` carries the "this disc is
+    // divided" cue on its own; a stroke on top read as a pizza-slice
+    // frame pasted on the disc.
+    var sectorIdleFill: Color { isDark ? .white.opacity(0.015) : .black.opacity(0.012) }
+
+    // Label chip text + its tight legibility shadow.
+    var labelText:       Color { .primary }
+    var labelTextShadow: Color { isDark ? .black.opacity(0.55) : .white.opacity(0.85) }
+
+    // Empty-slot dashed placeholder.
+    var emptyMarkStroke: Color { .primary.opacity(isDark ? 0.18 : 0.32) }
+    var emptyMarkStrokeActive: Color { .primary.opacity(isDark ? 0.30 : 0.50) }
+    var emptyMarkText:   Color { .primary.opacity(isDark ? 0.35 : 0.45) }
+    var emptyMarkTextActive: Color { .primary.opacity(isDark ? 0.55 : 0.70) }
+
+    // Outer-ring digit-key hint glyph.
+    var keyHintIdle:   Color { .primary.opacity(isDark ? 0.38 : 0.45) }
+    var keyHintActive: Color { .primary }
+
+    // Centre-hub idle fallback glyph (`circle.dotted`).
+    var hubFallback: Color { .primary.opacity(isDark ? 0.40 : 0.50) }
+}
