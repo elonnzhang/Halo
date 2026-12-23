@@ -248,6 +248,9 @@ struct SystemSettings: View {
                 LabeledContent("Onboarding overlay") {
                     Button("Reset") { prefs.resetOnboarding() }
                 }
+                LabeledContent("Gesture practice") {
+                    Button("Open Practice…") { PracticeWindowController.shared.show(prefs: prefs) }
+                }
             }
 
             Section("Diagnostics") {

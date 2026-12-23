@@ -403,3 +403,36 @@
 "Could not render the profile card image." = "无法渲染场景卡片图像。";
 "1200×760 @2x PNG" = "1200×760 @2x PNG";
 "Profile Card Preview" = "场景卡片预览";
+
+// MARK: - Practice Arena
+"Gesture practice" = "手感练习";
+"Open Practice…" = "打开训练场…";
+"Try Practice…" = "试试训练场…";
+"Practice Arena — Halo" = "训练场 — Halo";
+"Mode" = "模式";
+"Guided" = "基础引导";
+"Speed Drill" = "速击训练";
+"Color Memory" = "色相记忆";
+"Point at the four main directions, one at a time." = "依次指向四个主方向。";
+"Random pinned apps. Hit each one as fast as you can." = "随机抽取已固定的应用，尽快命中。";
+"Icons and names hidden. Find the app by colour and direction." = "图标和名称已隐藏，凭颜色和方向找到目标应用。";
+"Round %d/%d" = "第 %d/%d 题";
+"Streak %d" = "连击 %d";
+"%d ms" = "%d 毫秒";
+"Hover and click, or use ← → and Return. Number keys 1–9 0 - = pick a slot directly. Esc closes." = "悬停后点击，或用 ← → 加回车选择。数字键 1–9 0 - = 直接选中对应槽位。按 Esc 关闭。";
+"Pin apps under Settings → Apps to practise with your own wheel." = "在「设置 → 应用」中固定应用，即可用自己的轮盘练习。";
+"Color Memory works best with two or more apps that have an identity colour." = "至少有两个带身份色的应用时，色相记忆效果最好。";
+"Point to %@" = "指向 %@";
+"Hit %@" = "命中 %@";
+"Hit · %d ms" = "命中 · %d 毫秒";
+"Missed. The glowing slot was the target." = "没中。发光的槽位才是目标。";
+"Follow the pulsing slot." = "跟着闪动的槽位走。";
+"Find it on the wheel." = "在轮盘上找到它。";
+"Match the colour to its direction." = "把颜色对上它的方向。";
+"Practice complete" = "练习完成";
+"Accuracy" = "命中率";
+"Median reaction" = "中位反应时间";
+"Fastest" = "最快";
+"Longest streak" = "最长连击";
+"Play Again" = "再来一局";
+"Switch Mode" = "切换模式";

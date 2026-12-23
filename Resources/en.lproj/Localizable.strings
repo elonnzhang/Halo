@@ -404,3 +404,36 @@
 "Could not render the profile card image." = "Could not render the profile card image.";
 "1200×760 @2x PNG" = "1200×760 @2x PNG";
 "Profile Card Preview" = "Profile Card Preview";
+
+// MARK: - Practice Arena
+"Gesture practice" = "Gesture practice";
+"Open Practice…" = "Open Practice…";
+"Try Practice…" = "Try Practice…";
+"Practice Arena — Halo" = "Practice Arena — Halo";
+"Mode" = "Mode";
+"Guided" = "Guided";
+"Speed Drill" = "Speed Drill";
+"Color Memory" = "Color Memory";
+"Point at the four main directions, one at a time." = "Point at the four main directions, one at a time.";
+"Random pinned apps. Hit each one as fast as you can." = "Random pinned apps. Hit each one as fast as you can.";
+"Icons and names hidden. Find the app by colour and direction." = "Icons and names hidden. Find the app by colour and direction.";
+"Round %d/%d" = "Round %d/%d";
+"Streak %d" = "Streak %d";
+"%d ms" = "%d ms";
+"Hover and click, or use ← → and Return. Number keys 1–9 0 - = pick a slot directly. Esc closes." = "Hover and click, or use ← → and Return. Number keys 1–9 0 - = pick a slot directly. Esc closes.";
+"Pin apps under Settings → Apps to practise with your own wheel." = "Pin apps under Settings → Apps to practise with your own wheel.";
+"Color Memory works best with two or more apps that have an identity colour." = "Color Memory works best with two or more apps that have an identity colour.";
+"Point to %@" = "Point to %@";
+"Hit %@" = "Hit %@";
+"Hit · %d ms" = "Hit · %d ms";
+"Missed. The glowing slot was the target." = "Missed. The glowing slot was the target.";
+"Follow the pulsing slot." = "Follow the pulsing slot.";
+"Find it on the wheel." = "Find it on the wheel.";
+"Match the colour to its direction." = "Match the colour to its direction.";
+"Practice complete" = "Practice complete";
+"Accuracy" = "Accuracy";
+"Median reaction" = "Median reaction";
+"Fastest" = "Fastest";
+"Longest streak" = "Longest streak";
+"Play Again" = "Play Again";
+"Switch Mode" = "Switch Mode";

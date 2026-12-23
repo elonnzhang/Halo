@@ -69,7 +69,13 @@ final class WelcomeWindowController {
 
         let host = NSHostingView(rootView: WelcomeOverlay(
             prefs: AppPreferences.shared,
-            onDismiss: { [weak self] in self?.dismiss() }
+            onDismiss: { [weak self] in self?.dismiss() },
+            onTryPractice: { [weak self] in
+                // Dismiss first: it drops the activation policy back to
+                // .accessory, which the practice window then raises again.
+                self?.dismiss()
+                PracticeWindowController.shared.show(prefs: AppPreferences.shared)
+            }
         ))
         host.frame = NSRect(origin: .zero, size: frame.size)
         host.autoresizingMask = [.width, .height]
@@ -100,6 +106,7 @@ private final class WelcomeOverlayPanel: NSPanel {
 private struct WelcomeOverlay: View {
     @ObservedObject var prefs: AppPreferences
     let onDismiss: () -> Void
+    let onTryPractice: () -> Void
 
     @State private var summonDetected = false
     @State private var monitor: Any?
@@ -142,6 +149,7 @@ private struct WelcomeOverlay: View {
             titleBlock
             tipsBlock
             getStartedButton
+            tryPracticeButton
         }
         .padding(.top, 44)
         .padding(.horizontal, 40)
@@ -371,6 +379,27 @@ private struct WelcomeOverlay: View {
         .opacity(appear ? 1 : 0)
         .offset(y: appear ? 0 : 10)
         .animation(.easeOut(duration: 0.4).delay(0.30), value: appear)
+    }
+
+    /// Quiet secondary action under the primary pill. No keyboard shortcut,
+    /// so Return still means "Get Started".
+    private var tryPracticeButton: some View {
+        Button(action: onTryPractice) {
+            HStack(spacing: 5) {
+                Image(systemName: "target")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Try Practice…")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 10)
+        .opacity(appear ? 1 : 0)
+        .animation(.easeOut(duration: 0.4).delay(0.36), value: appear)
     }
 
     @ViewBuilder

@@ -1,0 +1,278 @@
+import XCTest
+@testable import HaloCore
+
+final class PracticeSessionTests: XCTestCase {
+
+    // MARK: Fixtures
+
+    /// `slotCount` slots; the first `pinned` carry a bundle ID, and the first
+    /// `colored` of those also carry an identity colour.
+    private func makeSlots(_ slotCount: Int, pinned: Int? = nil, colored: Int? = nil) -> [PracticeTarget] {
+        let pinnedCount = pinned ?? slotCount
+        let coloredCount = colored ?? pinnedCount
+        return (0..<slotCount).map { i in
+            let isPinned = i < pinnedCount
+            return PracticeTarget(
+                slotIndex: i,
+                appName: isPinned ? "App \(i)" : "Slot \(i + 1)",
+                bundleID: isPinned ? "com.example.app\(i)" : nil,
+                color: isPinned && i < coloredCount
+                    ? IdentityColor(lightness: 0.7, chroma: 0.15, hue: Double(i) * 30)
+                    : nil
+            )
+        }
+    }
+
+    private func assertNoConsecutiveRepeats(_ targets: [PracticeTarget], file: StaticString = #filePath, line: UInt = #line) {
+        for (a, b) in zip(targets, targets.dropFirst()) {
+            XCTAssertNotEqual(a.slotIndex, b.slotIndex, "consecutive repeat of slot \(a.slotIndex)", file: file, line: line)
+        }
+    }
+
+    /// Answer every round, hitting the target when `pattern[i]` is true.
+    private func play(_ session: inout PracticeSession, pattern: [Bool], times: [Int]) {
+        for (i, hit) in pattern.enumerated() {
+            guard let target = session.currentTarget else { return XCTFail("ran out of rounds at \(i)") }
+            let chosen = hit ? target.slotIndex : (target.slotIndex + 1) % session.slotCount
+            session.submit(slotIndex: chosen, elapsedMs: times[i])
+        }
+    }
+
+    // MARK: Mode metadata
+
+    func test_roundCounts() {
+        XCTAssertEqual(PracticeMode.guided.roundCount, 4)
+        XCTAssertEqual(PracticeMode.speedDrill.roundCount, 8)
+        XCTAssertEqual(PracticeMode.colorMemory.roundCount, 8)
+        XCTAssertEqual(PracticeMode.allCases.count, 3)
+    }
+
+    // MARK: Guided
+
+    func test_guided_targetsCardinalDirections_forBoundarySlotCounts() {
+        XCTAssertEqual(PracticeSession.guidedSlotIndices(slotCount: 4), [0, 1, 2, 3])
+        XCTAssertEqual(PracticeSession.guidedSlotIndices(slotCount: 8), [0, 2, 4, 6])
+        XCTAssertEqual(PracticeSession.guidedSlotIndices(slotCount: 12), [0, 3, 6, 9])
+        for n in 4...12 {
+            let session = PracticeSession(mode: .guided, slots: makeSlots(n), seed: 1)
+            XCTAssertEqual(session.targets.count, 4)
+            XCTAssertEqual(Set(session.targets.map(\.slotIndex)).count, 4, "n=\(n)")
+            XCTAssertEqual(session.targets.first?.slotIndex, 0)
+        }
+    }
+
+    func test_guided_ignoresSeed() {
+        let a = PracticeSession(mode: .guided, slots: makeSlots(8), seed: 1)
+        let b = PracticeSession(mode: .guided, slots: makeSlots(8), seed: 99)
+        XCTAssertEqual(a.targets, b.targets)
+    }
+
+    // MARK: Speed drill
+
+    func test_speedDrill_noConsecutiveRepeats_acrossSeedsAndSlotCounts() {
+        for n in [4, 8, 12] {
+            for seed in UInt64(0)..<50 {
+                let s = PracticeSession(mode: .speedDrill, slots: makeSlots(n), seed: seed)
+                XCTAssertEqual(s.targets.count, 8)
+                XCTAssertTrue(s.targets.allSatisfy { (0..<n).contains($0.slotIndex) })
+                assertNoConsecutiveRepeats(s.targets)
+            }
+        }
+    }
+
+    func test_speedDrill_drawsOnlyPinnedSlots_whenAtLeastTwoPinned() {
+        for seed in UInt64(0)..<30 {
+            let s = PracticeSession(mode: .speedDrill, slots: makeSlots(8, pinned: 2), seed: seed)
+            XCTAssertTrue(s.targets.allSatisfy { $0.bundleID != nil })
+            assertNoConsecutiveRepeats(s.targets)
+        }
+    }
+
+    func test_speedDrill_fallsBackToAllSlots_whenFewerThanTwoPinned() {
+        var seen = Set<Int>()
+        for seed in UInt64(0)..<30 {
+            let s = PracticeSession(mode: .speedDrill, slots: makeSlots(8, pinned: 1), seed: seed)
+            assertNoConsecutiveRepeats(s.targets)
+            seen.formUnion(s.targets.map(\.slotIndex))
+        }
+        XCTAssertTrue(seen.contains { $0 >= 1 }, "empty slots should be drawn")
+    }
+
+    func test_sameSeed_sameTargets_differentSeed_differs() {
+        let a = PracticeSession(mode: .speedDrill, slots: makeSlots(12), seed: 42)
+        let b = PracticeSession(mode: .speedDrill, slots: makeSlots(12), seed: 42)
+        XCTAssertEqual(a.targets, b.targets)
+        let others = (UInt64(43)..<53).map {
+            PracticeSession(mode: .speedDrill, slots: makeSlots(12), seed: $0).targets
+        }
+        XCTAssertTrue(others.contains { $0 != a.targets })
+    }
+
+    // MARK: Color memory
+
+    func test_colorMemory_drawsOnlyColoredSlots() {
+        for seed in UInt64(0)..<30 {
+            let s = PracticeSession(mode: .colorMemory, slots: makeSlots(8, pinned: 6, colored: 3), seed: seed)
+            XCTAssertEqual(s.targets.count, 8)
+            XCTAssertTrue(s.targets.allSatisfy { $0.color != nil })
+            assertNoConsecutiveRepeats(s.targets)
+        }
+    }
+
+    func test_colorMemory_fallsBackToPinned_whenFewerThanTwoColored() {
+        for seed in UInt64(0)..<30 {
+            let s = PracticeSession(mode: .colorMemory, slots: makeSlots(8, pinned: 4, colored: 1), seed: seed)
+            XCTAssertTrue(s.targets.allSatisfy { $0.bundleID != nil })
+            assertNoConsecutiveRepeats(s.targets)
+        }
+    }
+
+    // MARK: Submission
+
+    func test_correctSubmission_recordsHitAndAdvances() {
+        var s = PracticeSession(mode: .guided, slots: makeSlots(8), seed: 0)
+        XCTAssertEqual(s.state, .inProgress(round: 0))
+        let attempt = s.submit(slotIndex: 0, elapsedMs: 420)
+        XCTAssertEqual(attempt, PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: 420))
+        XCTAssertEqual(s.state, .inProgress(round: 1))
+        XCTAssertEqual(s.currentTarget?.slotIndex, 2)
+        XCTAssertEqual(s.currentStreak, 1)
+        XCTAssertEqual(s.progress, 0.25, accuracy: 1e-9)
+    }
+
+    func test_wrongSubmission_recordsMissResetsStreakAndAdvances() {
+        var s = PracticeSession(mode: .guided, slots: makeSlots(8), seed: 0)
+        s.submit(slotIndex: 0, elapsedMs: 300)
+        let miss = s.submit(slotIndex: 5, elapsedMs: 500)
+        XCTAssertFalse(miss.isCorrect)
+        XCTAssertEqual(miss.targetSlot, 2)
+        XCTAssertEqual(miss.chosenSlot, 5)
+        XCTAssertEqual(s.currentStreak, 0)
+        XCTAssertEqual(s.longestStreak, 1)
+        XCTAssertEqual(s.currentRound, 2)
+    }
+
+    func test_negativeElapsed_isClampedToZero() {
+        var s = PracticeSession(mode: .guided, slots: makeSlots(4), seed: 0)
+        XCTAssertEqual(s.submit(slotIndex: 0, elapsedMs: -15).reactionTimeMs, 0)
+    }
+
+    func test_streak_tracksLongestRun() {
+        var s = PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 7)
+        play(&s, pattern: [true, true, false, true, true, true, false, true],
+             times: Array(repeating: 300, count: 8))
+        XCTAssertEqual(s.longestStreak, 3)
+        XCTAssertEqual(s.currentStreak, 1)
+        guard case .completed(let summary) = s.state else { return XCTFail("not completed") }
+        XCTAssertEqual(summary.longestStreak, 3)
+    }
+
+    // MARK: Summary
+
+    func test_completion_summaryStatistics() {
+        var s = PracticeSession(mode: .speedDrill, slots: makeSlots(12), seed: 3)
+        // Hits at 400, 250, 900, 300, 500, 350; misses at 100 and 2000
+        // (misses never count toward reaction stats).
+        play(&s,
+             pattern: [true, true, false, true, true, true, false, true],
+             times:   [400,  250,  100,   900,  300,  500,  2000,  350])
+        XCTAssertTrue(s.isCompleted)
+        XCTAssertNil(s.currentTarget)
+        XCTAssertEqual(s.progress, 1, accuracy: 1e-9)
+        guard case .completed(let summary) = s.state else { return XCTFail("not completed") }
+        XCTAssertEqual(summary.mode, .speedDrill)
+        XCTAssertEqual(summary.totalRounds, 8)
+        XCTAssertEqual(summary.correctCount, 6)
+        XCTAssertEqual(summary.accuracy, 0.75, accuracy: 1e-9)
+        // Sorted hits: 250 300 350 400 500 900 → (350 + 400) / 2 = 375.
+        XCTAssertEqual(summary.medianReactionMs, 375)
+        XCTAssertEqual(summary.bestReactionMs, 250)
+        XCTAssertEqual(summary.longestStreak, 3)
+    }
+
+    func test_completion_allMisses_zeroReactionStats() {
+        var s = PracticeSession(mode: .guided, slots: makeSlots(4), seed: 0)
+        play(&s, pattern: [false, false, false, false], times: [100, 200, 300, 400])
+        guard case .completed(let summary) = s.state else { return XCTFail("not completed") }
+        XCTAssertEqual(summary.correctCount, 0)
+        XCTAssertEqual(summary.accuracy, 0)
+        XCTAssertEqual(summary.medianReactionMs, 0)
+        XCTAssertEqual(summary.bestReactionMs, 0)
+        XCTAssertEqual(summary.longestStreak, 0)
+    }
+
+    func test_median() {
+        XCTAssertEqual(PracticeSession.median([]), 0)
+        XCTAssertEqual(PracticeSession.median([7]), 7)
+        XCTAssertEqual(PracticeSession.median([5, 1, 3]), 3)
+        XCTAssertEqual(PracticeSession.median([4, 1, 3, 2]), 2)   // (2 + 3) / 2 rounded down
+        XCTAssertEqual(PracticeSession.median([100, 200]), 150)
+    }
+
+    func test_submitAfterCompletion_isIgnored() {
+        var s = PracticeSession(mode: .guided, slots: makeSlots(4), seed: 0)
+        play(&s, pattern: [true, true, true, true], times: [300, 300, 300, 300])
+        let before = s
+        let extra = s.submit(slotIndex: 0, elapsedMs: 100)
+        XCTAssertEqual(extra.targetSlot, -1)
+        XCTAssertFalse(extra.isCorrect)
+        XCTAssertEqual(s, before)
+    }
+
+    func test_emptySlots_completesImmediately() {
+        var s = PracticeSession(mode: .speedDrill, slots: [], seed: 0)
+        XCTAssertTrue(s.isCompleted)
+        XCTAssertTrue(s.targets.isEmpty)
+        XCTAssertEqual(s.submit(slotIndex: 0, elapsedMs: 10).targetSlot, -1)
+    }
+
+    func test_slotIndices_areNormalizedToPosition() {
+        let slots = [
+            PracticeTarget(slotIndex: 7, appName: "A"),
+            PracticeTarget(slotIndex: 7, appName: "B"),
+            PracticeTarget(slotIndex: 7, appName: "C"),
+            PracticeTarget(slotIndex: 7, appName: "D"),
+        ]
+        let s = PracticeSession(mode: .guided, slots: slots, seed: 0)
+        XCTAssertEqual(s.slots.map(\.slotIndex), [0, 1, 2, 3])
+        XCTAssertEqual(s.targets.map(\.appName), ["A", "B", "C", "D"])
+    }
+
+    // MARK: Restart
+
+    func test_restart_isIdempotentAndReproducesTargets() {
+        for mode in PracticeMode.allCases {
+            let fresh = PracticeSession(mode: mode, slots: makeSlots(8), seed: 11)
+            var s = fresh
+            play(&s, pattern: [true, false, true], times: [200, 300, 400])
+            s.restart()
+            XCTAssertEqual(s, fresh, "\(mode)")
+            s.restart()
+            XCTAssertEqual(s, fresh, "\(mode)")
+            XCTAssertEqual(s.state, .inProgress(round: 0))
+            XCTAssertTrue(s.attempts.isEmpty)
+            XCTAssertEqual(s.currentStreak, 0)
+            XCTAssertEqual(s.longestStreak, 0)
+        }
+    }
+
+    func test_restart_withNewSeed_reshufflesAndStillAvoidsRepeats() {
+        var s = PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 1)
+        s.restart(seed: 2)
+        XCTAssertEqual(s.seed, 2)
+        XCTAssertEqual(s.targets, PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 2).targets)
+        assertNoConsecutiveRepeats(s.targets)
+    }
+
+    // MARK: Compass labels
+
+    func test_compassLabel() {
+        XCTAssertEqual((0..<4).map { PracticeSession.compassLabel(slot: $0, slotCount: 4) }, ["N", "E", "S", "W"])
+        XCTAssertEqual((0..<8).map { PracticeSession.compassLabel(slot: $0, slotCount: 8) },
+                       ["N", "NE", "E", "SE", "S", "SW", "W", "NW"])
+        XCTAssertEqual(PracticeSession.compassLabel(slot: 3, slotCount: 12), "E")
+        XCTAssertNil(PracticeSession.compassLabel(slot: 1, slotCount: 12))
+        XCTAssertNil(PracticeSession.compassLabel(slot: 1, slotCount: 6))
+        XCTAssertNil(PracticeSession.compassLabel(slot: 9, slotCount: 8))
+    }
+}
