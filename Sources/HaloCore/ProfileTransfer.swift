@@ -264,7 +264,9 @@ public struct ProfileImportPreview: Equatable, Sendable {
             var installed: [String] = []
             var missing: [String] = []
 
-            for bundleID in profile.pinnedBundleIDs.compactMap({ $0 }) + profile.overflowPins {
+            for bundleID in profile.pinnedBundleIDs.compactMap({ $0 })
+                + profile.overflowPins
+                + (profile.triggerBundleIDs ?? []) {
                 guard seenApps.insert(bundleID).inserted else { continue }
                 if isAppInstalled(bundleID) {
                     installed.append(bundleID)

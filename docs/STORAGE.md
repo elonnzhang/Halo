@@ -33,8 +33,9 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.allNew.ellipseAuto` | Bool | Match ALL grid lens ellipse ratio to screen aspect ratio (default `true`) |
 | `halo.prefs.allNew.ellipseRatio` | Double | Manual ALL grid lens long:short axis ratio (`1.00–2.20`, default `1.60`) |
 | `halo.prefs.allNew.rimFade` | Double | ALL grid lens edge fade depth (`0.0–0.8`, default `0.36`) |
-| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, ambient tint, and frequency ranking |
+| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, ambient tint, frequency ranking, and auto-switch trigger bundle IDs |
 | `halo.prefs.activeProfileID` | String (UUID) | Currently active `BindingProfile.id` |
+| `halo.prefs.autoSwitchProfile` | Bool | Master toggle for automatic profile switching when a trigger app becomes frontmost (default `true`) |
 | `halo.prefs.profilesFrequencyMigrated.v1` | Bool | **Migration sentinel:** records that legacy global `halo.prefs.frequencyProfile` was backfilled once into existing profiles |
 | `halo.prefs.pinnedSlots.v1` | Data (JSON) | **Legacy (migration only):** `[String?]` — v1.0 pinned slots, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.overflowPins.v1` | Data (JSON) | **Legacy (migration only):** `[String]` — v1.0 overflow pins, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |

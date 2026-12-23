@@ -287,11 +287,25 @@ final class PracticeArenaModel: ObservableObject {
         UInt64.random(in: .min ... .max)
     }
 
-    /// Reads the active profile's slot count, pins and identity colours
-    /// (override first, then the icon-derived colour, like the live wheel).
+    /// Reads the active profile's slot count, pins and conflict-resolved
+    /// identity colours (override first, then the icon-derived colour,
+    /// resolved via `IdentityConflictResolver` just like the live wheel).
     private static func snapshot(prefs: AppPreferences, extractor: DominantColorExtractor) -> [PracticeSlotVisual] {
         let n = prefs.slotCount
         let pins = prefs.pinnedBundleIDs
+        let icons: [NSImage?] = (0..<n).map { i in
+            guard pins.indices.contains(i), let bundleID = pins[i] else { return nil }
+            return AppIconResolver.icon(for: bundleID)
+        }
+        let candidates: [IdentityColor?] = (0..<n).map { i in
+            guard pins.indices.contains(i), let bundleID = pins[i] else { return nil }
+            return prefs.identityOverride(for: bundleID) ?? icons[i].flatMap { extractor.extract(from: $0) }
+        }
+        let resolved = IdentityConflictResolver().resolve(
+            candidates: candidates,
+            usageOrder: Array(0..<n),
+            n: n
+        )
         return (0..<n).map { i in
             let direction = PracticeSession.compassLabel(slot: i, slotCount: n) ?? "\(i + 1)"
             guard pins.indices.contains(i), let bundleID = pins[i] else {
@@ -302,16 +316,15 @@ final class PracticeArenaModel: ObservableObject {
                     directionLabel: direction
                 )
             }
-            let icon = AppIconResolver.icon(for: bundleID)
-            let color = prefs.identityOverride(for: bundleID) ?? icon.flatMap { extractor.extract(from: $0) }
+            let resolvedColor: IdentityColor? = candidates[i] != nil ? resolved[i] : nil
             return PracticeSlotVisual(
                 target: PracticeTarget(
                     slotIndex: i,
                     appName: appName(for: bundleID),
                     bundleID: bundleID,
-                    color: color
+                    color: resolvedColor
                 ),
-                icon: icon,
+                icon: icons[i],
                 directionLabel: direction
             )
         }
@@ -654,10 +667,9 @@ private struct PracticeWheel: View {
     @ViewBuilder
     private func slotContent(_ slot: Int) -> some View {
         let visual = model.visuals.indices.contains(slot) ? model.visuals[slot] : nil
-        // Color Memory hides icons and names until the user hovers the slot
-        // or the answer is revealed.
+        // Color Memory hides icons until the round is answered, so hovering
+        // cannot peek before committing.
         let revealed = model.mode != .colorMemory
-            || model.hoverSlot == slot
             || model.feedback?.attempt.targetSlot == slot
             || model.feedback?.attempt.chosenSlot == slot
         Group {
@@ -686,7 +698,9 @@ private struct PracticeWheel: View {
                 .fill(Color.primary.opacity(0.06))
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             VStack(spacing: 2) {
-                if let slot = model.hoverSlot, model.visuals.indices.contains(slot) {
+                if let slot = model.hoverSlot,
+                   model.visuals.indices.contains(slot),
+                   model.mode != .colorMemory || model.feedback != nil {
                     Text(verbatim: model.visuals[slot].target.appName)
                         .font(.system(size: 11, weight: .semibold))
                         .lineLimit(2)

@@ -68,11 +68,11 @@ The sidebar opens seven pages directly. The window starts at 960 × 760 and resi
 
 - **Controls** — set the summon hotkey, position and double-tap timing, choose how to navigate the wheel, or open the active profile. Escape cancels hotkey recording.
 - **Appearance** — adjust the theme, sound effects, wheel size and ALL grid lens.
-- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint and ranking (MFU / Balanced / MRU), edited beside the wheel. The **Show ALL** switch next to the chips adds the built-in ALL profile.
+- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), and optional frontmost-app auto-switch rules. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
 - **Actions** — per-app custom chip for the Action Arc (keyboard shortcut / Run Shortcut / AppleScript).
 - **Whitelist** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
-- **System** — manage login startup, language, onboarding, Config Doctor and log export.
-- **About** — version, GitHub / License links, runtime metadata, diagnostic-log export.
+- **System** — manage login startup, language, onboarding, interactive Practice Arena, Config Doctor and log export.
+- **About** — version, GitHub / License links, runtime metadata, diagnostic-log & ranking-insights viewer, and log export.
 
 Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md). Working language is Chinese.
 

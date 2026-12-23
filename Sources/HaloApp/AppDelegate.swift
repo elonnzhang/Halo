@@ -402,17 +402,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.usageStore.recordActivation(of: ref)
                 self.nameCache[bid] = name
                 self.lastFrontmostBundleID = bid
-                if !self.state.isGridMode && self.state.phase == .hidden,
-                   let targetID = self.autoSwitcher.targetProfile(
-                       forFrontmostBundleID: bid,
-                       profiles: self.prefs.profiles,
-                       activeProfileID: self.prefs.activeProfileID,
-                       isEnabled: self.prefs.autoSwitchProfileEnabled
-                   )
-                {
-                    let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
-                    self.prefs.switchToProfile(targetID)
-                    HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
+                let canAutoSwitch: Bool
+                if self.state.isGridMode {
+                    canAutoSwitch = false
+                } else {
+                    switch self.state.phase {
+                    case .hidden, .committing:
+                        canAutoSwitch = true
+                    case .idle, .hovering, .previewing:
+                        canAutoSwitch = false
+                    }
+                }
+                if canAutoSwitch {
+                    if let targetID = self.autoSwitcher.targetProfile(
+                        forFrontmostBundleID: bid,
+                        profiles: self.prefs.profiles,
+                        activeProfileID: self.prefs.activeProfileID,
+                        isEnabled: self.prefs.autoSwitchProfileEnabled
+                    ) {
+                        let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
+                        self.prefs.switchToProfile(targetID)
+                        HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
+                    }
+                } else {
+                    self.autoSwitcher.noteFrontmostApp(bid)
                 }
                 self.refreshSlots()
                 self.updateMenuBarFocusState()
@@ -834,6 +847,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if no activation notification has arrived yet since launch.
     private func currentNonHaloFrontmostBundleID() -> String? {
         if let lastFrontmostBundleID { return lastFrontmostBundleID }
+        if let origin = state.summonOriginBundleID,
+           origin != Bundle.main.bundleIdentifier {
+            return origin
+        }
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.activationPolicy == .regular,
               let bid = app.bundleIdentifier,

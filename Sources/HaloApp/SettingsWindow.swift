@@ -54,8 +54,13 @@ final class SettingsWindowController {
             guard let self else { return }
             self.centerOnCurrentScreen()
         }
-        WindowCloseObserver.attach(window: window) {
-            NSApp.setActivationPolicy(.accessory)
+        WindowCloseObserver.attach(window: window) { [weak window] in
+            let otherWindowVisible = NSApp.windows.contains {
+                $0 !== window && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
+            }
+            if !otherWindowVisible {
+                NSApp.setActivationPolicy(.accessory)
+            }
         }
     }
 

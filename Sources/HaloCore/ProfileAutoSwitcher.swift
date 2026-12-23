@@ -28,6 +28,16 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         manualOverrideAppBundleID = bundleID
     }
 
+    /// Record that `bundleID` became frontmost even while auto-switching is
+    /// temporarily deferred (for example, while the wheel or grid is visible).
+    /// Clears any stale manual override from a previous app.
+    public mutating func noteFrontmostApp(_ bundleID: String) {
+        guard !bundleID.isEmpty else { return }
+        if let override = manualOverrideAppBundleID, override != bundleID {
+            manualOverrideAppBundleID = nil
+        }
+    }
+
     /// Resolve whether activating `bundleID` should auto-switch to a
     /// different profile.
     ///

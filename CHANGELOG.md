@@ -4,6 +4,12 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Auto-switch scenes, shareable cards & Practice Arena
+
+- **Auto-switch profile on app focus**: Bind apps to any profile under Settings → Apps & Profiles so Halo automatically switches to that scene when you activate one of those apps (AX-free, powered by `NSWorkspace`). A manual profile switch (`Tab`, pill click, or menu bar) stays sticky while you remain in the current app and resets as soon as you switch to another app. Trigger rules are included in `.haloprofile` exports/imports.
+- **Shareable Halo Profile Card**: Export any profile as a Retina `@2x` (1200×760) dark or light glass visual card via Settings → Apps & Profiles (`⋯` or chip right-click → **Share Profile Card…**) — copy directly to the clipboard or save as PNG. Privacy-safe by design: shows only the profile name, wheel icons, OKLCH identity colours, and app display names (never bundle IDs, local paths, or usage counts).
+- **Interactive Practice Arena**: Open from Settings → System → Getting Started (**Open Practice…**) or the Welcome card (**Try Practice…**) to build directional and colour-memory muscle memory without switching apps. Includes **Guided** (4-step tutorial), **Speed Drill** (8-round reaction-time & accuracy drill on your active profile's real wheel), and **Color Memory** (blind icon mode — navigate purely by *Hue*-style identity colour and direction), with pointer, arrow-key, and digit-key input.
+
 ### Settings
 
 - Controls, Appearance, and System now open directly from the sidebar. Controls links to the active profile in Apps & Profiles. Press Escape to cancel hotkey recording.

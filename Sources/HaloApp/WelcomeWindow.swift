@@ -71,10 +71,10 @@ final class WelcomeWindowController {
             prefs: AppPreferences.shared,
             onDismiss: { [weak self] in self?.dismiss() },
             onTryPractice: { [weak self] in
-                // Dismiss first: it drops the activation policy back to
-                // .accessory, which the practice window then raises again.
-                self?.dismiss()
+                // Open Practice before dismissing Welcome so `.regular`
+                // activation policy never bounces to `.accessory` mid-handoff.
                 PracticeWindowController.shared.show(prefs: AppPreferences.shared)
+                self?.dismiss()
             }
         ))
         host.frame = NSRect(origin: .zero, size: frame.size)
@@ -88,9 +88,15 @@ final class WelcomeWindowController {
     }
 
     private func dismiss() {
-        window?.orderOut(nil)
+        let closing = window
+        closing?.orderOut(nil)
         window = nil
-        NSApp.setActivationPolicy(.accessory)
+        let otherWindowVisible = NSApp.windows.contains {
+            $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
+        }
+        if !otherWindowVisible {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 }
 
