@@ -374,6 +374,7 @@ private struct PracticeArenaView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .fixedSize()
             Text(model.mode.blurb)
                 .font(.callout)
                 .foregroundStyle(.secondary)

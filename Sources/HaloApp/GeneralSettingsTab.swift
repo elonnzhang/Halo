@@ -27,11 +27,15 @@ struct ControlsSettings: View {
         SettingsForm(section: .controls) {
             Section("Summon & triggers") {
                 hotkeyRow
-                Picker("Summon position", selection: $prefs.summonPosition) {
-                    Text("At cursor").tag(SummonPosition.mouse)
-                    Text("Screen center").tag(SummonPosition.center)
+                LabeledContent("Summon position") {
+                    Picker("Summon position", selection: $prefs.summonPosition) {
+                        Text("At cursor").tag(SummonPosition.mouse)
+                        Text("Screen center").tag(SummonPosition.center)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
             }
 
             Section {
@@ -130,12 +134,16 @@ struct AppearanceSettings: View {
     var body: some View {
         SettingsForm(section: .appearance) {
             Section {
-                Picker("Theme", selection: $prefs.appearanceMode) {
-                    Text("System").tag(AppearanceMode.system)
-                    Text("Light").tag(AppearanceMode.light)
-                    Text("Dark").tag(AppearanceMode.dark)
+                LabeledContent("Theme") {
+                    Picker("Theme", selection: $prefs.appearanceMode) {
+                        Text("System").tag(AppearanceMode.system)
+                        Text("Light").tag(AppearanceMode.light)
+                        Text("Dark").tag(AppearanceMode.dark)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
                 Toggle(isOn: $prefs.soundEffectsEnabled) {
                     Text("Enable sound effects")
                     Text("Plays on summon, slot slide, and commit. Uses system sounds.")
