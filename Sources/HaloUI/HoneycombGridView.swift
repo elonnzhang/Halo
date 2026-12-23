@@ -498,9 +498,8 @@ public struct HoneycombGridView: View {
 
     /// Combine selection lift (1.08) with commit burst (1.18 then
     /// 0.88 in the late phase). The second phase rides off
-    /// `committingBundleID` flipping on; the panel fade-out follows
-    /// ~150ms later so the user sees the burst before everything
-    /// dissolves.
+    /// `committingBundleID` flipping on and plays during the panel's
+    /// 0.16 s fade-out.
     private func cellExtraScale(isSelected: Bool, isCommitting: Bool, isDragging: Bool) -> CGFloat {
         if isCommitting { return commitPulse ? 1.16 : 0.92 }
         if isDragging { return 1.12 }

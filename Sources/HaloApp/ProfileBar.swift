@@ -22,6 +22,7 @@ struct ProfileBar: View {
     @State private var deletingID: UUID?
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
+    @State private var pendingImport: PendingProfileImport?
 
     /// Fallback color palette used when a profile has no `tint` set.
     /// Six OKLCH-tuned hues at perceptually-matched lightness/chroma —
@@ -53,6 +54,15 @@ struct ProfileBar: View {
             if let id = renamingID { commitRename(for: id) }
         }
         .sheet(isPresented: $showingNewSheet) { newProfileSheet }
+        .sheet(item: $pendingImport) { pending in
+            ProfileImportPreviewSheet(
+                pending: pending,
+                onCancel: { pendingImport = nil },
+                onImport: { skipMissing in
+                    handleImport(pending, skipMissing: skipMissing)
+                }
+            )
+        }
         .alert(
             "Delete profile?",
             isPresented: Binding(
@@ -103,7 +113,7 @@ struct ProfileBar: View {
 
     private var manageMenu: some View {
         Menu {
-            pillMenu(prefs.activeProfile, isActive: true)
+            pillMenu(prefs.activeProfile, isActive: true, includeExportAll: true)
         } label: {
             // A titled icon-only label keeps "Manage profile" as the
             // accessible name; a bare symbol falls back to "More".
@@ -215,7 +225,7 @@ struct ProfileBar: View {
     }
 
     @ViewBuilder
-    private func pillMenu(_ profile: BindingProfile, isActive: Bool) -> some View {
+    private func pillMenu(_ profile: BindingProfile, isActive: Bool, includeExportAll: Bool = false) -> some View {
         if !isActive {
             Button("Switch to \(profile.name)") {
                 select(profile)
@@ -223,6 +233,20 @@ struct ProfileBar: View {
         }
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
+        Divider()
+        Button("Export Profile…") {
+            ProfileTransferUI.exportProfiles([profile], suggestedFileName: profile.name)
+        }
+        if includeExportAll && prefs.profiles.count > 1 {
+            Button("Export All Profiles…") {
+                ProfileTransferUI.exportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
+            }
+        }
+        Button("Import Profile…") {
+            pendingImport = ProfileTransferUI.chooseImportFile(
+                existingProfileNames: prefs.profiles.map(\.name)
+            )
+        }
         Divider()
         Button("Delete", role: .destructive) {
             deletingID = profile.id
@@ -260,6 +284,18 @@ struct ProfileBar: View {
     private func duplicate(_ profile: BindingProfile) {
         let copy = prefs.addProfile(name: "\(profile.name) copy", cloning: profile.id)
         prefs.switchToProfile(copy.id)
+    }
+
+    private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {
+        if skipMissing {
+            _ = prefs.importProfiles(
+                from: pending.preview.document,
+                skipMissingApps: { ProfileTransferUI.isAppInstalled($0) }
+            )
+        } else {
+            _ = prefs.importProfiles(from: pending.preview.document)
+        }
+        pendingImport = nil
     }
 
     // MARK: - New chip

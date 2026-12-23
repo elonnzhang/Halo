@@ -103,6 +103,7 @@ public final class HaloGridWindow {
         panel.setFrame(target, display: true)
 
         presentation &+= 1
+        panel.ignoresMouseEvents = false
         panel.alphaValue = 0
         panel.orderFrontRegardless()
 
@@ -183,6 +184,7 @@ public final class HaloGridWindow {
     /// the ALL profile feels like a single coherent transition.
     public func dismiss(animated: Bool = true) {
         stopHoverTimer()
+        panel.ignoresMouseEvents = true
         if animated {
             let panel = self.panel
             let presentation = self.presentation

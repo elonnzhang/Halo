@@ -51,7 +51,7 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.selectedBundleID, "com.example.studio")
     }
 
-    func test_endVisit_abortsTheLaunchButKeepsWhatIsOnScreen() {
+    func test_endVisit_dropsTheLaunchHighlightButKeepsWhatIsOnScreen() {
         let state = GridState()
         let ids = ["com.example.a", "com.example.b", "com.example.c"]
         state.apps = ids.map { app($0, $0) }
@@ -63,7 +63,7 @@ final class GridStateTests: XCTestCase {
 
         state.endVisit()
 
-        XCTAssertNil(state.committingBundleID, "a launch waiting on its press burst must not fire")
+        XCTAssertNil(state.committingBundleID)
         XCTAssertNil(state.draggingBundleID)
         XCTAssertFalse(state.lens.isMoving)
         // The panel fades out showing the same icons, search and selection.

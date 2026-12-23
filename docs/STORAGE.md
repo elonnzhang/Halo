@@ -8,34 +8,42 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 | Key | Type | What it holds |
 |---|---|---|
-| `halo.prefs.slotCount` | Int | Configured slot count (4 / 6 / 8 / 10 / 12) |
-| `halo.prefs.profile` | String | Frequency profile (`mfuOnly` / `balanced` / `mruOnly`) |
+| `halo.prefs.slotCount` | Int | Active profile's slot count (4 / 6 / 8 / 10 / 12); mirrored from the active profile for backwards compatibility / cold-path fallback (source of truth is `halo.prefs.profiles.v1`) |
+| `halo.prefs.frequencyProfile` | String | Active profile's ranking strategy (`mfuOnly` / `balanced` / `mruOnly`); mirrored from the active profile for backwards compatibility / cold-path fallback (source of truth is `halo.prefs.profiles.v1`) |
 | `halo.prefs.summonPosition` | String | `mouse` or `center` |
-| `halo.prefs.hotkey.keyCode` | Int | Primary hotkey key code |
-| `halo.prefs.hotkey.mods` | Int | Primary hotkey modifier bitmask |
-| `halo.prefs.cmdDoubleTapGap` | Double | Double-tap window, seconds |
-| `halo.prefs.cmdHoldDuration` | Double | Legacy long-press duration (migration only) |
-| `halo.prefs.autostart` | Bool | LaunchAgent installed |
+| `halo.prefs.hotkey.keyCode` | Int | Primary hotkey key code (default `49` = Space) |
+| `halo.prefs.hotkey.mods` | Int | Primary hotkey modifier bitmask (default `⌘⌥`) |
+| `halo.prefs.cmdDoubleTapGap` | Double | Double-tap window, seconds (`0.15–0.50`, default `0.30`) |
+| `halo.prefs.cmdHoldDuration` | Double | **Legacy (migration only):** old long-press duration (`0.5–3.0`, default `1.5`), no longer surfaced in UI |
+| `halo.prefs.autostart` | Bool | Launch Halo at login (`SMAppService.mainApp` Login Item) |
 | `halo.prefs.languageOverride` | String? | `nil` = follow system, or `"en"` / `"zh-Hans"` |
 | `AppleLanguages` | [String] | Mirrored from `languageOverride` so Foundation picks up the override on next launch |
-| `halo.prefs.doubleTapTrigger` | String | `leftOption` / `rightOption` / `command` / `control` / `middleMouse` |
-| `halo.prefs.scrollToSwitch` | Bool | Scroll-wheel cycles highlighted slot |
-| `halo.prefs.numberKeyCommit` | Bool | Digit keys 1–9 0 - = commit a slot directly |
-| `halo.prefs.highlightFrontmostOnSummon` | Bool | First scroll-tick lands on the previous frontmost app's slot |
-| `halo.prefs.showAllProfile` | Bool | Show the built-in ALL pill that opens the honeycomb grid |
-| `halo.prefs.layout.hudDiameter` | Double | Halo outer diameter, 280–440 pt (legacy key) |
-| `halo.prefs.layout.iconSize` | Double | Slot icon size, 36–64 pt |
-| `halo.prefs.layout.iconRadius` | Double | Icon-to-center distance |
-| `halo.prefs.layout.panelScale` | Double | Renderer-time uniform scale, 0.80–1.50× |
-| `halo.prefs.pinnedSlots.v1` | Data (JSON) | `[String?]` — bundle ID pinned per slot |
-| `halo.prefs.overflowPins.v1` | Data (JSON) | `[String]` — pins that don't fit the current slot count |
-| `halo.prefs.identityOverride.v1` | Data (JSON) | `{ bundleID → OKLCH }` — per-app identity colour override |
+| `halo.prefs.appearanceMode` | String | App-wide theme override (`system` / `light` / `dark`, default `system`) |
+| `halo.prefs.soundEffectsEnabled` | Bool | Master switch for summon / slide / commit system sound effects (default `true`) |
+| `halo.prefs.doubleTapTrigger` | String | Auxiliary double-tap key (`leftOption` / `rightOption` / `command` / `control` / `middleMouse`, default `command`) |
+| `halo.prefs.scrollToSwitch` | Bool | Scroll-wheel cycles highlighted slot (default `true`) |
+| `halo.prefs.numberKeyCommit` | Bool | Digit keys `1–9 0 - =` commit a slot directly (default `true`) |
+| `halo.prefs.highlightFrontmostOnSummon` | Bool | First scroll-tick lands on the previous frontmost app's slot (default `true`) |
+| `halo.prefs.showAllProfile` | Bool | Show the built-in ALL pill that opens the honeycomb grid (default `false`) |
+| `halo.prefs.layout.hudDiameter` | Double | Halo outer diameter, 280–440 pt (default `380`; key retains legacy `hudDiameter` suffix) |
+| `halo.prefs.layout.iconSize` | Double | Slot icon size, 36–64 pt (default `48`) |
+| `halo.prefs.layout.iconRadius` | Double | Icon-to-center distance (clamped to `iconRadiusBounds`) |
+| `halo.prefs.layout.panelScale` | Double | Renderer-time uniform scale, 0.80–1.50× (default `1.0`) |
+| `halo.prefs.allNew.tilt` | Double | ALL grid lens edge tilt in degrees (`0–60`, default `27`) |
+| `halo.prefs.allNew.ellipseAuto` | Bool | Match ALL grid lens ellipse ratio to screen aspect ratio (default `true`) |
+| `halo.prefs.allNew.ellipseRatio` | Double | Manual ALL grid lens long:short axis ratio (`1.00–2.20`, default `1.60`) |
+| `halo.prefs.allNew.rimFade` | Double | ALL grid lens edge fade depth (`0.0–0.8`, default `0.36`) |
+| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, ambient tint, and frequency ranking |
+| `halo.prefs.activeProfileID` | String (UUID) | Currently active `BindingProfile.id` |
+| `halo.prefs.profilesFrequencyMigrated.v1` | Bool | **Migration sentinel:** records that legacy global `halo.prefs.frequencyProfile` was backfilled once into existing profiles |
+| `halo.prefs.pinnedSlots.v1` | Data (JSON) | **Legacy (migration only):** `[String?]` — v1.0 pinned slots, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
+| `halo.prefs.overflowPins.v1` | Data (JSON) | **Legacy (migration only):** `[String]` — v1.0 overflow pins, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
+| `halo.prefs.identityOverride.v1` | Data (JSON) | **Legacy (migration only):** `{ entries: { bundleID → OKLCH } }` — v1.0 identity colour overrides, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.whitelist.v1` | Data (JSON) | `[String]` — bundle IDs where Halo's triggers are suppressed |
-| `halo.prefs.profiles.v1` | Data (JSON) | Binding profiles (pins + overrides per named profile) |
-| `halo.prefs.actions.v1` | Data (JSON) | Per-app Action Arc custom actions |
-| `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write |
-| `halo.welcome.shown` | Bool | First-launch welcome overlay seen |
-| `halo.onboarding.shown` | Bool | First-summon Halo tip seen |
+| `halo.prefs.actionBindings.v1` | Data (JSON) | `{ bundleID → [HaloAction] }` — per-app Action Arc custom actions |
+| `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write (`UsageStore`) |
+| `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
+| `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
 
 ## Diagnostic log
 
@@ -48,9 +56,12 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 `HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log.
 
-## LaunchAgent
+## Login Item (`SMAppService`)
 
-`~/Library/LaunchAgents/com.halo.launcher.plist` — only present when **Launch Halo at login** is enabled. Standard launchd plist pointing at `/Applications/Halo.app/Contents/MacOS/Halo`. Written by `LaunchAgentManager`; removed when you disable autostart.
+**Launch Halo at login** uses Apple's macOS 13+ `SMAppService.mainApp` API (via `LaunchAgentManager.apply(enabled:)`), registering Halo as a native macOS Login Item rather than writing a plist to `~/Library/LaunchAgents/`.
+
+- **Disable:** toggle **Launch Halo at login** off in **Settings → General → System settings**, or disable Halo in macOS **System Settings → General → Login Items & Extensions**.
+- **Legacy v1.0–v1.2 cleanup:** earlier releases wrote a LaunchAgent plist at `~/Library/LaunchAgents/com.halo.launcher.plist`. If you upgraded from v1.0–v1.2 with autostart enabled, remove any leftover plist with `rm -f ~/Library/LaunchAgents/com.halo.launcher.plist`.
 
 ## What is NOT recorded
 
@@ -69,6 +80,8 @@ killall Halo
 defaults delete com.halo.launcher halo.welcome.shown
 defaults delete com.halo.launcher halo.onboarding.shown
 defaults delete com.halo.launcher halo.usage.v1
+defaults delete com.halo.launcher halo.prefs.profiles.v1
+defaults delete com.halo.launcher halo.prefs.activeProfileID
 defaults delete com.halo.launcher halo.prefs.pinnedSlots.v1
 defaults delete com.halo.launcher halo.prefs.overflowPins.v1
 defaults delete com.halo.launcher halo.prefs.identityOverride.v1
@@ -78,12 +91,14 @@ open /Applications/Halo.app
 
 ## Full uninstall
 
+First turn off **Launch Halo at login** in Settings (or remove Halo in macOS **System Settings → General → Login Items & Extensions**), then run:
+
 ```sh
 killall Halo
 rm -rf /Applications/Halo.app
 defaults delete com.halo.launcher
 rm -rf ~/Library/Logs/Halo
-rm -f  ~/Library/LaunchAgents/com.halo.launcher.plist
+rm -f  ~/Library/LaunchAgents/com.halo.launcher.plist  # legacy v1.0–v1.2 cleanup, if present
 ```
 
 ## Live log inspection
@@ -103,4 +118,6 @@ Halo ships with an `OSSignposter`-based perf layer (`HaloCore/PerfSignpost.swift
 HALO_PERF_LOG=1 /Applications/Halo.app/Contents/MacOS/Halo
 ```
 
-Measured sites: `applicationDidFinishLaunching`, `applyPreferences`, `refreshSlots`, `DCE.extract`, `enterGridMode`, `GridState.scanInstalledApps`, `adaptiveSpiralLayout`.
+Measured sites:
+- Events (`PerfSignpost.event`): `process.start` (`main.swift`).
+- Intervals (`PerfSignpost.measure`): `applicationDidFinishLaunching`, `applyPreferences`, `refreshSlots`, `enterGridMode` (`AppDelegate.swift`); `DCE.extract` (`DominantColorExtractor.swift`); `GridState.scanInstalledApps` (`GridState.swift`); `lensSync`, `lensProject` (`HoneycombLensView.swift`); `watchLayout`, `watchViewportProject` (`HoneycombGridView.swift`, legacy `.constellation` path).

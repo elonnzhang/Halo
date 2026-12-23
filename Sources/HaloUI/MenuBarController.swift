@@ -1,16 +1,82 @@
 import AppKit
 
+/// The most recent non-Halo frontmost app, as the menu bar sees it.
+/// `isSuppressed` mirrors whether its bundle ID is in the whitelist.
+public struct MenuBarFocusState: Equatable, Sendable {
+    public let bundleID: String
+    public let appName: String
+    public let isSuppressed: Bool
+
+    public init(bundleID: String, appName: String, isSuppressed: Bool) {
+        self.bundleID = bundleID
+        self.appName = appName
+        self.isSuppressed = isSuppressed
+    }
+}
+
+/// Pure presentation rules for the focus-app item and the status icon.
+/// Kept separate from `MenuBarController` so tests don't need a live
+/// status item.
+public enum MenuBarFocusPresentation {
+    public static let suppressedIconAlpha: CGFloat = 0.45
+    public static let normalIconAlpha: CGFloat = 1.0
+
+    public static func isToggleHidden(for state: MenuBarFocusState?) -> Bool {
+        state == nil
+    }
+
+    public static func toggleTitle(for state: MenuBarFocusState) -> String {
+        let format = state.isSuppressed
+            ? NSLocalizedString("Resume Halo in %@", bundle: .main,
+                                comment: "Menu bar: remove the frontmost app from the whitelist")
+            : NSLocalizedString("Suppress Halo in %@", bundle: .main,
+                                comment: "Menu bar: add the frontmost app to the whitelist")
+        return String(format: format, state.appName)
+    }
+
+    public static func toolTip(for state: MenuBarFocusState?) -> String {
+        guard let state, state.isSuppressed else {
+            return NSLocalizedString("Halo", bundle: .main, comment: "Menu bar icon tooltip")
+        }
+        let format = NSLocalizedString("Halo — Suppressed in %@", bundle: .main,
+                                       comment: "Menu bar icon tooltip while the frontmost app is whitelisted")
+        return String(format: format, state.appName)
+    }
+
+    public static func iconAlpha(for state: MenuBarFocusState?) -> CGFloat {
+        state?.isSuppressed == true ? suppressedIconAlpha : normalIconAlpha
+    }
+}
+
+/// Whitelist edit applied by the menu bar's focus-app toggle.
+public enum MenuBarWhitelist {
+    /// Removes every occurrence of `bundleID` if present, otherwise
+    /// appends it. Applying it twice restores the original list (modulo
+    /// duplicates of `bundleID`, which storage dedupes anyway).
+    public static func toggling(_ bundleID: String,
+                                in list: [String]) -> (list: [String], isSuppressed: Bool)
+    {
+        if list.contains(bundleID) {
+            return (list.filter { $0 != bundleID }, false)
+        }
+        return (list + [bundleID], true)
+    }
+}
+
 @MainActor
 public final class MenuBarController {
     public let statusItem: NSStatusItem
-    private let menu = NSMenu()
+    let menu = NSMenu()
     private let profileMenu = NSMenu()
     private let profileItem: NSMenuItem
+    let focusToggleItem: NSMenuItem
     private let menuBox: MenuBox
+    public private(set) var focusState: MenuBarFocusState?
 
     public init(onSummon: @escaping () -> Void,
                 onSettings: @escaping () -> Void,
                 onProfileSelect: @escaping (UUID) -> Void,
+                onToggleSuppressFocusApp: @escaping (String) -> Void,
                 onQuit: @escaping () -> Void)
     {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -25,32 +91,50 @@ public final class MenuBarController {
             onSummon: onSummon,
             onSettings: onSettings,
             onProfileSelect: onProfileSelect,
+            onToggleSuppressFocusApp: onToggleSuppressFocusApp,
             onQuit: onQuit
         )
         menuBox = box
 
-        let summon = NSMenuItem(title: "Summon Halo",
-                                action: #selector(MenuBox.fire(_:)),
-                                keyEquivalent: "")
+        let summon = NSMenuItem(
+            title: NSLocalizedString("Summon Halo", bundle: .main, comment: "Menu bar item"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: ""
+        )
         summon.target = box
         summon.representedObject = HaloMenuAction.summon
 
-        profileItem = NSMenuItem(title: "Profile", action: nil, keyEquivalent: "")
+        focusToggleItem = NSMenuItem(title: "",
+                                     action: #selector(MenuBox.fireFocusToggle(_:)),
+                                     keyEquivalent: "")
+        focusToggleItem.target = box
+        focusToggleItem.isHidden = true
+
+        profileItem = NSMenuItem(
+            title: NSLocalizedString("Profile", bundle: .main, comment: "Menu bar profile submenu"),
+            action: nil,
+            keyEquivalent: ""
+        )
         profileItem.submenu = profileMenu
 
-        let settings = NSMenuItem(title: "Settings…",
-                                  action: #selector(MenuBox.fire(_:)),
-                                  keyEquivalent: ",")
+        let settings = NSMenuItem(
+            title: NSLocalizedString("Settings…", bundle: .main, comment: "Menu bar item"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: ","
+        )
         settings.target = box
         settings.representedObject = HaloMenuAction.settings
 
-        let quit = NSMenuItem(title: "Quit Halo",
-                              action: #selector(MenuBox.fire(_:)),
-                              keyEquivalent: "q")
+        let quit = NSMenuItem(
+            title: NSLocalizedString("Quit Halo", bundle: .main, comment: "Menu bar item"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: "q"
+        )
         quit.target = box
         quit.representedObject = HaloMenuAction.quit
 
         menu.addItem(summon)
+        menu.addItem(focusToggleItem)
         menu.addItem(.separator())
         menu.addItem(profileItem)
         menu.addItem(.separator())
@@ -58,6 +142,8 @@ public final class MenuBarController {
         menu.addItem(.separator())
         menu.addItem(quit)
         statusItem.menu = menu
+
+        applyFocusState(nil)
     }
 
     /// Rebuild the Profile submenu. Caller (AppDelegate) invokes from
@@ -80,6 +166,29 @@ public final class MenuBarController {
         }
         profileItem.isHidden = entries.count <= 1
     }
+
+    /// Sync the focus-app toggle and the status icon's suppressed look.
+    /// `nil` means there's no frontmost app worth offering (hides the item).
+    public func setFocusApp(_ state: MenuBarFocusState?) {
+        guard state != focusState else { return }
+        applyFocusState(state)
+    }
+
+    private func applyFocusState(_ state: MenuBarFocusState?) {
+        focusState = state
+        focusToggleItem.isHidden = MenuBarFocusPresentation.isToggleHidden(for: state)
+        if let state {
+            focusToggleItem.title = MenuBarFocusPresentation.toggleTitle(for: state)
+            focusToggleItem.state = .off
+            focusToggleItem.representedObject = state.bundleID
+        } else {
+            focusToggleItem.title = ""
+            focusToggleItem.state = .off
+            focusToggleItem.representedObject = nil
+        }
+        statusItem.button?.alphaValue = MenuBarFocusPresentation.iconAlpha(for: state)
+        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(for: state)
+    }
 }
 
 private enum HaloMenuAction {
@@ -91,16 +200,19 @@ private final class MenuBox: NSObject {
     let onSummon: () -> Void
     let onSettings: () -> Void
     let onProfileSelect: (UUID) -> Void
+    let onToggleSuppressFocusApp: (String) -> Void
     let onQuit: () -> Void
 
     init(onSummon: @escaping () -> Void,
          onSettings: @escaping () -> Void,
          onProfileSelect: @escaping (UUID) -> Void,
+         onToggleSuppressFocusApp: @escaping (String) -> Void,
          onQuit: @escaping () -> Void)
     {
         self.onSummon = onSummon
         self.onSettings = onSettings
         self.onProfileSelect = onProfileSelect
+        self.onToggleSuppressFocusApp = onToggleSuppressFocusApp
         self.onQuit = onQuit
     }
 
@@ -116,5 +228,10 @@ private final class MenuBox: NSObject {
     @objc func fireProfile(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         onProfileSelect(id)
+    }
+
+    @objc func fireFocusToggle(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        onToggleSuppressFocusApp(bundleID)
     }
 }

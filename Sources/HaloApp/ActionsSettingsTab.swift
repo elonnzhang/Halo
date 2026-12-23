@@ -202,7 +202,7 @@ struct ActionsTab: View {
     private func chipPreview(
         symbol: String,
         color: Color,
-        label: String,
+        label: LocalizedStringKey,
         builtin: Bool,
         isCustomSlot: Bool = false
     ) -> some View {
@@ -269,7 +269,7 @@ struct ActionsTab: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
+    private func sectionHeader(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
@@ -300,8 +300,14 @@ struct ActionsTab: View {
                 return parsed.displaySymbols
             }
             return action.payload
-        case .runShortcut: return "Shortcut · \(action.payload)"
-        case .appleScript: return action.payload.split(separator: "\n").first.map(String.init) ?? "(empty)"
+        case .runShortcut:
+            return String(
+                format: NSLocalizedString("Shortcut · %@", comment: "Run Shortcut action preview"),
+                action.payload
+            )
+        case .appleScript:
+            return action.payload.split(separator: "\n").first.map(String.init)
+                ?? NSLocalizedString("(empty)", comment: "Empty AppleScript preview")
         }
     }
 }
@@ -336,7 +342,9 @@ struct ActionEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(target.existing == nil ? "Add custom action" : "Edit custom action")
+            Text(target.existing == nil
+                 ? LocalizedStringKey("Add custom action")
+                 : LocalizedStringKey("Edit custom action"))
                 .font(.title3.bold())
 
             Form {
@@ -363,7 +371,9 @@ struct ActionEditorSheet: View {
                 Spacer()
                 Button("Cancel") { onFinish(nil) }
                     .keyboardShortcut(.cancelAction)
-                Button(target.existing == nil ? "Add" : "Save") {
+                Button(target.existing == nil
+                       ? LocalizedStringKey("Add")
+                       : LocalizedStringKey("Save")) {
                     onFinish(buildAction())
                 }
                 .keyboardShortcut(.defaultAction)

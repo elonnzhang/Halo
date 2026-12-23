@@ -12,6 +12,7 @@ struct GeneralTab: View {
     @Binding var pane: GeneralSettingsPane
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var capturing = false
+    @State private var showingConfigDoctor = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,6 +33,9 @@ struct GeneralTab: View {
         }
         .onChange(of: pane) { _ in capturing = false }
         .onDisappear { capturing = false }
+        .sheet(isPresented: $showingConfigDoctor) {
+            ConfigDoctorSheet(prefs: prefs)
+        }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -278,6 +282,9 @@ struct GeneralTab: View {
                     }
                     LabeledContent("Diagnostic log") {
                         Button("Export…") { exportDiagnostics() }
+                    }
+                    LabeledContent("Config health") {
+                        Button("Config Doctor…") { showingConfigDoctor = true }
                     }
                 }
 

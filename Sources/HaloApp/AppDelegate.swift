@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // through the same path Tab / ⇧Tab uses so transient state
         // (scroll anchor, arc) gets reset.
         state.onSwitchProfile = { [weak self] id in
-            guard let self = self else { return }
+            guard let self = self, self.state.phase != .hidden else { return }
             // Built-in ALL profile: enter grid mode (no real prefs
             // mutation — `switchToProfile` would refuse the id since
             // it's not in `_profiles`). Cycle path goes through
@@ -109,6 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onSettings: { [weak self] in self?.openSettings() },
             onProfileSelect: { [weak self] id in
                 self?.prefs.switchToProfile(id)
+            },
+            onToggleSuppressFocusApp: { [weak self] bundleID in
+                self?.toggleSuppressApp(bundleID)
             },
             onQuit: { NSApp.terminate(nil) }
         )
@@ -258,6 +261,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (id: $0.id, name: $0.name, isActive: $0.id == prefs.activeProfileID)
         })
         refreshSlots()
+        updateMenuBarFocusState()
+    }
+
+    // MARK: - Focus-aware menu bar
+
+    /// Menu bar quick toggle: add the app to the whitelist, or remove it
+    /// if it's already there. The prefs observer then re-runs
+    /// `applyPreferences()`, which refreshes `whitelistSet` and the menu.
+    private func toggleSuppressApp(_ bundleID: String) {
+        let result = MenuBarWhitelist.toggling(bundleID, in: prefs.whitelistedBundleIDs)
+        prefs.whitelistedBundleIDs = result.list
+        HaloLog.settings.info("Menu bar \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(bundleID)")
+    }
+
+    /// Push the most recent non-Halo frontmost app to the menu bar. Before
+    /// the first activation notification arrives (right after launch),
+    /// falls back to NSWorkspace's current frontmost app without touching
+    /// `lastFrontmostBundleID`.
+    private func updateMenuBarFocusState() {
+        guard let menuBar else { return }
+        var bundleID = lastFrontmostBundleID
+        if bundleID == nil,
+           let app = NSWorkspace.shared.frontmostApplication,
+           app.activationPolicy == .regular,
+           let bid = app.bundleIdentifier,
+           bid != Bundle.main.bundleIdentifier {
+            bundleID = bid
+            if nameCache[bid] == nil, let name = app.localizedName {
+                nameCache[bid] = name
+            }
+        }
+        guard let bundleID else {
+            menuBar.setFocusApp(nil)
+            return
+        }
+        let name = nameCache[bundleID]
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first?.localizedName
+            ?? bundleID
+        menuBar.setFocusApp(MenuBarFocusState(
+            bundleID: bundleID,
+            appName: name,
+            isSuppressed: whitelistSet.contains(bundleID)
+        ))
     }
 
     /// Push `prefs.appearanceMode` onto `NSApp.appearance` so Settings, the
@@ -332,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.nameCache[bid] = name
                 self.lastFrontmostBundleID = bid
                 self.refreshSlots()
+                self.updateMenuBarFocusState()
             }
         }
     }
@@ -580,16 +628,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // cursor / keyboard selection, then dismiss the grid panel.
         // No slot, no arc — these don't apply to the honeycomb view.
         //
-        // Visually we play a press burst on the selected icon (driven
-        // by `committingBundleID`) before the panel fades — the user
-        // sees the cell snap up then collapse, mirroring the watchOS
-        // app-launch micro-animation, while we wait ~180ms for the
-        // hop into the target app.
+        // The selected icon plays its press burst (driven by
+        // `committingBundleID`) while the panel fades and the target app
+        // comes forward. The switch does not wait for the burst: as on the
+        // wheel, the app opens the moment the user commits.
         if state.isGridMode {
             HaloLog.summon.debug("commit grid bundleID=\(self.state.gridState.selectedBundleID ?? "nil")")
-            // A launch is already playing its press burst: a second Return
-            // or click must not launch twice now that the burst keeps
-            // `committingBundleID` set through the fade-out.
+            // A second Return or click during the fade must not launch twice;
+            // `committingBundleID` stays set until the next entry resets it.
             guard state.gridState.committingBundleID == nil else { return }
             guard let bundleID = state.gridState.selectedBundleID else {
                 cancel()
@@ -597,23 +643,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             SoundEffectPlayer.shared.play(.commit)
             state.gridState.committingBundleID = bundleID
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                guard let self = self else { return }
-                // If the user cancelled (ESC) or left ALL during the burst
-                // animation, endVisit() will have cleared committingBundleID;
-                // bail so the app doesn't launch after an explicit cancel.
-                guard self.state.gridState.committingBundleID == bundleID else { return }
-                // Start the cross-fade. The grid keeps its layout and the
-                // launch highlight while it fades; the next entry resets it.
-                self.gridWindow.dismiss(animated: true)
-                self.state.isGridMode = false
-                self.state.activeProfileID = self.prefs.activeProfileID
-                self.state.phase = .hidden
-                let outcome = self.switcher.switchTo(bundleID: bundleID)
-                if outcome == .failed {
-                    HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
-                }
+            // The grid keeps its layout and the launch highlight while it
+            // fades; the next entry resets it. Also clear the wheel's
+            // previousFrontApp / hiddenForSummon state without restoring focus.
+            window.dismiss(animated: false, restorePreviousFront: false)
+            gridWindow.dismiss(animated: true)
+            state.isGridMode = false
+            state.activeProfileID = prefs.activeProfileID
+            state.phase = .hidden
+            let outcome = switcher.switchTo(bundleID: bundleID)
+            if outcome == .failed {
+                HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
             }
             return
         }

@@ -70,10 +70,9 @@ public final class GridState: ObservableObject {
     @Published public var searchQuery: String = "" {
         didSet { invalidateFilteredAppsCache() }
     }
-    /// Latches to true on commit so the view can play the launch
-    /// burst before the panel fades, and holds through the fade. Cleared
-    /// by `endVisit()` (which aborts the launch) or the next entry's
-    /// `resetViewport()`.
+    /// Set on commit so the view plays the launch burst during the panel's
+    /// fade, and so a second Return or click can't launch twice. Cleared
+    /// by `endVisit()` or the next entry's `resetViewport()`.
     @Published public var committingBundleID: String?
     /// Bundle ID currently being dragged in the grid. This is transient
     /// visual state only; persistence for a custom order/folders can be
@@ -375,8 +374,7 @@ public final class GridState: ObservableObject {
 
     /// Leaving grid mode without launching: stop motion and drop a pending
     /// launch or drag, but keep the layout, search and selection so the
-    /// fading panel doesn't empty out. Clearing `committingBundleID` is
-    /// what aborts a launch still waiting on its press burst.
+    /// fading panel doesn't empty out.
     public func endVisit() {
         viewportMotion.stop()
         lens.stop()

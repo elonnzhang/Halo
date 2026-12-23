@@ -1,0 +1,820 @@
+import AppKit
+import SwiftUI
+import HaloCore
+import HaloUI
+
+/// In-app diagnostic sheet presenting 7-day wheel ranking insights alongside a
+/// live-filterable view of Halo's rolling `halo.log`.
+struct DiagnosticViewerSheet: View {
+    @ObservedObject var prefs: AppPreferences
+    @Environment(\.dismiss) private var dismiss
+
+    enum Tab: String, CaseIterable, Identifiable {
+        case insights
+        case log
+
+        var id: String { rawValue }
+    }
+
+    enum LevelFilter: String, CaseIterable, Identifiable {
+        case all
+        case infoPlus
+        case errorOnly
+
+        var id: String { rawValue }
+
+        var minimumLevel: DiagnosticLogLevel? {
+            switch self {
+            case .all:       return nil
+            case .infoPlus:  return .info
+            case .errorOnly: return .error
+            }
+        }
+    }
+
+    @State private var selectedTab: Tab = .insights
+
+    // Insights state
+    @State private var report: UsageInsightsReport?
+    @State private var runnerUpsExpanded = false
+    @State private var appNameCache: [String: String] = [:]
+
+    // Log viewer state
+    @State private var logEntries: [DiagnosticLogEntry] = []
+    @State private var logRefreshToken = 0
+    @State private var logLoadGeneration: UInt64 = 0
+    @State private var logLoadTask: Task<Void, Never>?
+    @State private var isLoadingLogs = false
+    @State private var selectedCategory: String = ""   // "" == All
+    @State private var levelFilter: LevelFilter = .all
+    @State private var searchText = ""
+    @State private var justCopied = false
+
+    private static let tailLimit = 500
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            Group {
+                switch selectedTab {
+                case .insights:
+                    insightsView
+                case .log:
+                    logView
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 620, idealWidth: 700, minHeight: 460, idealHeight: 540)
+        .onAppear {
+            refreshInsights()
+            refreshLogs()
+        }
+        .onDisappear {
+            logLoadTask?.cancel()
+            logLoadTask = nil
+        }
+        .onChange(of: prefs.activeProfileID) { _ in refreshInsights() }
+        .onChange(of: prefs.slotCount) { _ in refreshInsights() }
+        .onChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
+        .onChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Text("Diagnostics & Insights")
+                .font(.system(size: 14, weight: .semibold))
+
+            Spacer(minLength: 8)
+
+            Picker("", selection: $selectedTab) {
+                Text("Ranking Insights").tag(Tab.insights)
+                Text("Activity Log").tag(Tab.log)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 260)
+
+            Spacer(minLength: 8)
+
+            Button("Done") {
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - Ranking Insights tab
+
+    @ViewBuilder
+    private var insightsView: some View {
+        let current = report ?? UsageInsights.analyze(
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            records: []
+        )
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                insightsSummaryCard(current)
+
+                if current.trackedAppCount == 0 {
+                    emptyUsageBanner
+                }
+
+                slotsSection(current)
+
+                if !current.runnerUps.isEmpty {
+                    runnerUpsSection(current)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func insightsSummaryCard(_ report: UsageInsightsReport) -> some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Active scene")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if let tint = prefs.activeProfile.tint {
+                        Circle()
+                            .fill(tint.swiftUIColor)
+                            .frame(width: 8, height: 8)
+                    }
+                    Text(prefs.activeProfile.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+
+            Divider().frame(height: 28)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Ranking")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(frequencyLabel(report.frequencyProfile))
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(quotaSummary(for: report))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            metricBadge(
+                title: "7-Day Activations",
+                value: "\(report.totalActivations7d)"
+            )
+
+            metricBadge(
+                title: "Tracked Apps",
+                value: "\(report.trackedAppCount)"
+            )
+
+            Button {
+                refreshInsights()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Refresh")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
+        )
+    }
+
+    private func metricBadge(title: LocalizedStringKey, value: String) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+        }
+    }
+
+    private var emptyUsageBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "chart.bar.xaxis")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("No usage recorded in the last 7 days yet.")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Switch between apps while Halo is running to populate frequency and recency rankings.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+        )
+    }
+
+    private func slotsSection(_ report: UsageInsightsReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Wheel Slots")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(report.slotCount)")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(report.slots.enumerated()), id: \.element.id) { idx, slot in
+                    slotRow(slot, referenceDate: report.generatedAt)
+                    if idx < report.slots.count - 1 {
+                        Divider()
+                            .padding(.leading, 42)
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(.regularMaterial)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
+            )
+        }
+    }
+
+    private func slotRow(_ slot: SlotExplanation, referenceDate: Date) -> some View {
+        HStack(spacing: 10) {
+            Text("\(slot.slotIndex + 1)")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 22, alignment: .trailing)
+
+            appIconView(bundleID: slot.bundleID, size: 22)
+
+            VStack(alignment: .leading, spacing: 1) {
+                if let bundleID = slot.bundleID {
+                    Text(displayName(for: bundleID, fallback: slot.appName))
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    Text(bundleID)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                } else {
+                    Text("Empty slot")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
+
+            sourceBadge(slot.source)
+
+            activationBar(score: slot.normalizedScore, color: sourceColor(slot.source))
+                .frame(width: 84, height: 6)
+
+            Text(slot.activations7d > 0 ? "\(slot.activations7d)" : "—")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(slot.activations7d > 0 ? .primary : .tertiary)
+                .frame(width: 34, alignment: .trailing)
+
+            Text(relativeTime(for: slot.lastUsed, relativeTo: referenceDate))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .trailing)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func runnerUpsSection(_ report: UsageInsightsReport) -> some View {
+        DisclosureGroup(isExpanded: $runnerUpsExpanded) {
+            VStack(spacing: 0) {
+                ForEach(Array(report.runnerUps.enumerated()), id: \.element.id) { idx, app in
+                    runnerUpRow(rank: idx + 1, app: app, referenceDate: report.generatedAt)
+                    if idx < report.runnerUps.count - 1 {
+                        Divider()
+                            .padding(.leading, 40)
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(.regularMaterial)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
+            )
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                Text("Runner-ups")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(report.runnerUps.count)")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                Text("Next in line from the 7-day window")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func runnerUpRow(rank: Int, app: AppUsageSummary, referenceDate: Date) -> some View {
+        HStack(spacing: 10) {
+            Text("#\(rank)")
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: 22, alignment: .trailing)
+
+            appIconView(bundleID: app.bundleID, size: 18)
+
+            Text(displayName(for: app.bundleID, fallback: app.appName))
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+
+            activationBar(score: app.normalizedScore, color: .secondary)
+                .frame(width: 84, height: 5)
+
+            Text("\(app.activations7d)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .trailing)
+
+            Text(relativeTime(for: app.lastUsed, relativeTo: referenceDate))
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .frame(width: 72, alignment: .trailing)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private func appIconView(bundleID: String?, size: CGFloat) -> some View {
+        if let bundleID, let icon = AppIconResolver.icon(for: bundleID) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                Image(systemName: bundleID == nil ? "plus" : "app")
+                    .font(.system(size: size * 0.45))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+
+    private func sourceBadge(_ source: SlotSource) -> some View {
+        let color = sourceColor(source)
+        return Text(sourceLabel(source))
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(source == .empty ? Color.secondary : color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .frame(minWidth: 54)
+            .background(
+                Capsule()
+                    .fill(color.opacity(source == .empty ? 0.10 : 0.14))
+            )
+    }
+
+    private func activationBar(score: Double, color: Color) -> some View {
+        let clamped = max(0, min(1, score))
+        return GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                if clamped > 0 {
+                    Capsule()
+                        .fill(color.opacity(0.75))
+                        .frame(width: max(4, proxy.size.width * clamped))
+                }
+            }
+        }
+    }
+
+    private func sourceColor(_ source: SlotSource) -> Color {
+        switch source {
+        case .pinned: return .accentColor
+        case .mfu:    return .purple
+        case .mru:    return .teal
+        case .empty:  return .secondary
+        }
+    }
+
+    private func sourceLabel(_ source: SlotSource) -> LocalizedStringKey {
+        switch source {
+        case .pinned: return "Pinned"
+        case .mfu:    return "MFU"
+        case .mru:    return "MRU"
+        case .empty:  return "Empty"
+        }
+    }
+
+    private func frequencyLabel(_ profile: FrequencyProfile) -> LocalizedStringKey {
+        switch profile {
+        case .mfuOnly:  return "MFU"
+        case .balanced: return "Balanced"
+        case .mruOnly:  return "MRU"
+        }
+    }
+
+    private func quotaSummary(for report: UsageInsightsReport) -> String {
+        let autoSlots = report.mfuQuota + report.mruQuota
+        guard autoSlots > 0 else {
+            return NSLocalizedString("All slots pinned", comment: "Insights quota summary")
+        }
+        switch report.frequencyProfile {
+        case .balanced:
+            return String(
+                format: NSLocalizedString("%d MFU · %d MRU auto slots", comment: "Insights balanced quota"),
+                report.mfuQuota,
+                report.mruQuota
+            )
+        case .mfuOnly:
+            return String(
+                format: NSLocalizedString("%d MFU auto slots", comment: "Insights MFU quota"),
+                report.mfuQuota
+            )
+        case .mruOnly:
+            return String(
+                format: NSLocalizedString("%d MRU auto slots", comment: "Insights MRU quota"),
+                report.mruQuota
+            )
+        }
+    }
+
+    private func relativeTime(for date: Date?, relativeTo now: Date) -> String {
+        guard let date else {
+            return NSLocalizedString("No activity", comment: "Empty relative timestamp")
+        }
+        return Self.relativeFormatter.localizedString(for: date, relativeTo: now)
+    }
+
+    // MARK: - Activity Log tab
+
+    private var filteredLogEntries: [DiagnosticLogEntry] {
+        DiagnosticLogParser.filter(
+            logEntries,
+            category: selectedCategory.isEmpty ? nil : selectedCategory,
+            minimumLevel: levelFilter.minimumLevel,
+            searchText: searchText
+        )
+    }
+
+    private var availableCategories: [String] {
+        DiagnosticLogParser.categories(in: logEntries)
+    }
+
+    private var hasActiveLogFilters: Bool {
+        !selectedCategory.isEmpty || levelFilter != .all || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var logView: some View {
+        let filtered = filteredLogEntries
+        return VStack(spacing: 0) {
+            logFilterBar
+            Divider()
+            logContent(filtered)
+            Divider()
+            logFooterBar(filtered: filtered)
+        }
+    }
+
+    private var logFilterBar: some View {
+        HStack(spacing: 10) {
+            Picker("Category", selection: $selectedCategory) {
+                Text("All").tag("")
+                Divider()
+                ForEach(availableCategories, id: \.self) { cat in
+                    Text(cat).tag(cat)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 132)
+
+            Picker("Level", selection: $levelFilter) {
+                Text("All").tag(LevelFilter.all)
+                Text("INFO+").tag(LevelFilter.infoPlus)
+                Text("ERROR").tag(LevelFilter.errorOnly)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 168)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField("Filter log messages…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func logContent(_ filtered: [DiagnosticLogEntry]) -> some View {
+        if isLoadingLogs && logEntries.isEmpty {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if filtered.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(.tertiary)
+                Text(logEntries.isEmpty ? "No log entries yet." : "No matching log entries.")
+                    .font(.system(size: 13, weight: .medium))
+                if hasActiveLogFilters {
+                    Text("Try clearing your category, level, or search filters.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Button("Clear filters") {
+                        selectedCategory = ""
+                        levelFilter = .all
+                        searchText = ""
+                    }
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filtered) { entry in
+                            logRow(entry)
+                                .id(entry.id)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .textSelection(.enabled)
+                }
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+                .onAppear {
+                    if let lastID = filtered.last?.id {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
+                }
+                .onChange(of: logRefreshToken) { _ in
+                    if let lastID = filtered.last?.id {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+
+    private func logRow(_ entry: DiagnosticLogEntry) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(formattedTimestamp(entry))
+                .foregroundStyle(.tertiary)
+                .frame(width: 86, alignment: .leading)
+                .lineLimit(1)
+
+            Text(entry.level.label)
+                .fontWeight(.semibold)
+                .foregroundStyle(levelColor(entry.level))
+                .frame(width: 44, alignment: .leading)
+                .lineLimit(1)
+
+            if !entry.category.isEmpty {
+                Text("[\(entry.category)]")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 92, alignment: .leading)
+                    .lineLimit(1)
+            }
+
+            Text(entry.message)
+                .foregroundStyle(entry.level == .error ? Color.red : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(entry.level == .error ? Color.red.opacity(0.08) : Color.clear)
+        )
+    }
+
+    private func logFooterBar(filtered: [DiagnosticLogEntry]) -> some View {
+        HStack(spacing: 10) {
+            Text(logCountSummary(shown: filtered.count, total: logEntries.count))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            Text("·").foregroundStyle(.tertiary)
+
+            Text(HaloLog.logFileURL.lastPathComponent)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                refreshLogs()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .controlSize(.small)
+
+            Button {
+                copyFilteredLogs(filtered)
+            } label: {
+                Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
+            }
+            .controlSize(.small)
+            .disabled(filtered.isEmpty)
+
+            Button("Export…") {
+                exportFullLog()
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Actions & helpers
+
+    private func refreshInsights() {
+        let now = Date()
+        let rawRecords = UsageStore().allRecords().filter {
+            !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
+        }
+        report = UsageInsights.analyze(
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            records: rawRecords,
+            now: now
+        )
+    }
+
+    private func refreshLogs() {
+        logLoadTask?.cancel()
+        logLoadGeneration &+= 1
+        let generation = logLoadGeneration
+        isLoadingLogs = true
+        let limit = Self.tailLimit
+        logLoadTask = Task.detached(priority: .userInitiated) {
+            let parsed = DiagnosticLogParser.readTail(limit: limit)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard logLoadGeneration == generation else { return }
+                logEntries = parsed
+                logRefreshToken &+= 1
+                isLoadingLogs = false
+            }
+        }
+    }
+
+    private func copyFilteredLogs(_ entries: [DiagnosticLogEntry]) {
+        let payload = entries.map(\.rawLine).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(payload, forType: .string)
+        justCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            justCopied = false
+        }
+    }
+
+    private func exportFullLog() {
+        do {
+            let url = try DiagnosticLog.export()
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = NSLocalizedString(
+                "Could not export diagnostic log",
+                comment: "Alert title shown when log export fails"
+            )
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+            alert.runModal()
+        }
+    }
+
+    private func displayName(for bundleID: String, fallback: String?) -> String {
+        if let cached = appNameCache[bundleID] { return cached }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let resolved = (url.lastPathComponent as NSString).deletingPathExtension
+            DispatchQueue.main.async { appNameCache[bundleID] = resolved }
+            return resolved
+        }
+        if let fallback, !fallback.isEmpty { return fallback }
+        return bundleID
+    }
+
+    private func formattedTimestamp(_ entry: DiagnosticLogEntry) -> String {
+        if let date = entry.timestamp {
+            return Self.timeFormatter.string(from: date)
+        }
+        return "—"
+    }
+
+    private func levelColor(_ level: DiagnosticLogLevel) -> Color {
+        switch level {
+        case .debug:   return .secondary
+        case .info:    return .accentColor
+        case .warning: return .orange
+        case .error:   return .red
+        case .unknown: return .secondary
+        }
+    }
+
+    private func logCountSummary(shown: Int, total: Int) -> String {
+        if shown == total {
+            return String(
+                format: NSLocalizedString("%d entries", comment: "Log viewer entry count"),
+                total
+            )
+        }
+        return String(
+            format: NSLocalizedString("Showing %d of %d entries", comment: "Log viewer filtered count"),
+            shown,
+            total
+        )
+    }
+}

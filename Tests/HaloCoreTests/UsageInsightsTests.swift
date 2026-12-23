@@ -1,0 +1,385 @@
+import XCTest
+@testable import HaloCore
+
+final class UsageInsightsTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 2_000_000)
+
+    private func makeSampleRecords() -> [UsageRecord] {
+        // 10 apps: activations descend (100..55), recency ascends (app 9 is newest).
+        (0..<10).map { idx in
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.app\(idx)", name: "App\(idx)"),
+                activations: 100 - idx * 5,
+                lastUsed: now.addingTimeInterval(TimeInterval(-3600 * (10 - idx)))
+            )
+        }
+    }
+
+    // MARK: - UsageInsights vs HaloEngine parity
+
+    func test_analyze_matchesHaloEngine_forAllFrequencyProfiles() {
+        let records = makeSampleRecords()
+
+        for profile in FrequencyProfile.allCases {
+            for slotCount in [4, 6, 8, 12] {
+                let engine = HaloEngine(profile: profile, pinned: [])
+                let expected = engine.top(n: slotCount, from: records).map(\.bundleID)
+
+                let report = UsageInsights.analyze(
+                    slotCount: slotCount,
+                    frequencyProfile: profile,
+                    pinnedBundleIDs: Array(repeating: nil, count: slotCount),
+                    records: records,
+                    now: now
+                )
+
+                XCTAssertEqual(
+                    report.slots.compactMap(\.bundleID),
+                    expected,
+                    "Mismatch for profile=\(profile) slotCount=\(slotCount)"
+                )
+                XCTAssertEqual(report.slots.count, max(1, min(expected.count + 1, slotCount)))
+                XCTAssertEqual(report.slotCount, slotCount)
+                XCTAssertEqual(report.trackedAppCount, records.count)
+                XCTAssertEqual(report.totalActivations7d, records.reduce(0) { $0 + $1.activations })
+            }
+        }
+    }
+
+    func test_analyze_balancedQuotasAndSources_8SlotsNoPins() {
+        let records = makeSampleRecords()
+        let report = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            records: records,
+            now: now
+        )
+
+        // remaining = 8 -> ceil(8 * 0.6) = 5 MFU, 3 MRU
+        XCTAssertEqual(report.mfuQuota, 5)
+        XCTAssertEqual(report.mruQuota, 3)
+
+        // First 5 are MFU (app0..app4), next 3 are MRU (app9, app8, app7)
+        XCTAssertEqual(report.slots.prefix(5).map(\.source), Array(repeating: .mfu, count: 5))
+        XCTAssertEqual(report.slots.prefix(5).compactMap(\.bundleID), (0..<5).map { "com.example.app\($0)" })
+        XCTAssertEqual(report.slots.suffix(3).map(\.source), Array(repeating: .mru, count: 3))
+        XCTAssertEqual(report.slots.suffix(3).compactMap(\.bundleID), ["com.example.app9", "com.example.app8", "com.example.app7"])
+
+        // Normalized score: top app (100) == 1.0, app1 (95) == 0.95
+        XCTAssertEqual(report.slots[0].normalizedScore, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(report.slots[1].normalizedScore, 0.95, accuracy: 0.0001)
+
+        // Runner-ups should be the 2 unslotted apps (app5, app6) in MFU order.
+        XCTAssertEqual(report.runnerUps.map(\.bundleID), ["com.example.app5", "com.example.app6"])
+    }
+
+    func test_analyze_mfuOnlyAndMruOnlySourcesAndRunnerUps() {
+        let records = makeSampleRecords()
+
+        let mfuReport = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mfuReport.slots.map(\.source), [.mfu, .mfu, .mfu, .mfu])
+        XCTAssertEqual(mfuReport.slots.compactMap(\.bundleID), ["com.example.app0", "com.example.app1", "com.example.app2", "com.example.app3"])
+        XCTAssertEqual(mfuReport.runnerUps.first?.bundleID, "com.example.app4")
+        XCTAssertEqual(mfuReport.runnerUps.count, 6)
+
+        let mruReport = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mruReport.slots.map(\.source), [.mru, .mru, .mru, .mru])
+        XCTAssertEqual(mruReport.slots.compactMap(\.bundleID), ["com.example.app9", "com.example.app8", "com.example.app7", "com.example.app6"])
+        // Runner-ups for MRU profile are ordered most-recent first (app5 next in line).
+        XCTAssertEqual(mruReport.runnerUps.first?.bundleID, "com.example.app5")
+        XCTAssertEqual(mruReport.runnerUps.count, 6)
+    }
+
+    func test_analyze_pinnedSlotsMatchAppDelegateWheelPlacement() {
+        let records = makeSampleRecords()
+
+        // Mirrors AppDelegate.refreshSlotsBody():
+        // 8 slots, Balanced, pinning high-frequency app0 at slot 0.
+        // Full 8-slot top-N = 5 MFU (app0..app4) + 3 MRU (app9, app8, app7).
+        // Filtering out pinned app0 leaves 4 MFU (app1..app4) + 3 MRU (app9, app8, app7).
+        let report8 = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil, nil, nil, nil, nil],
+            records: records,
+            now: now
+        )
+        let engine8 = HaloEngine(profile: .balanced, pinned: [])
+        let freqApps8 = engine8.top(n: 8, from: records).filter { $0.bundleID != "com.example.app0" }
+        XCTAssertEqual(report8.slots.count, 8)
+        XCTAssertEqual(report8.slots[0].bundleID, "com.example.app0")
+        XCTAssertEqual(report8.slots[0].source, .pinned)
+        XCTAssertEqual(report8.slots.dropFirst().compactMap(\.bundleID), freqApps8.map(\.bundleID))
+        XCTAssertEqual(report8.slots.dropFirst().prefix(4).map(\.source), Array(repeating: .mfu, count: 4))
+        XCTAssertEqual(report8.slots.suffix(3).map(\.source), Array(repeating: .mru, count: 3))
+        XCTAssertEqual(report8.mfuQuota, 5)
+        XCTAssertEqual(report8.mruQuota, 3)
+
+        // Positional pin at slot 3 stays at slot 3; untracked pin at slot 1 gets 0 activations.
+        let positionalReport = UsageInsights.analyze(
+            slotCount: 6,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [nil, "com.example.untracked", nil, "com.example.app8", nil, nil],
+            records: records,
+            now: now
+        )
+        let engine6 = HaloEngine(profile: .balanced, pinned: [])
+        let freqApps6 = engine6.top(n: 6, from: records).filter {
+            $0.bundleID != "com.example.untracked" && $0.bundleID != "com.example.app8"
+        }
+        XCTAssertEqual(positionalReport.slots[1].bundleID, "com.example.untracked")
+        XCTAssertEqual(positionalReport.slots[1].source, .pinned)
+        XCTAssertEqual(positionalReport.slots[1].activations7d, 0)
+        XCTAssertNil(positionalReport.slots[1].lastUsed)
+        XCTAssertEqual(positionalReport.slots[3].bundleID, "com.example.app8")
+        XCTAssertEqual(positionalReport.slots[3].source, .pinned)
+        XCTAssertEqual(positionalReport.slots[3].activations7d, 60)
+        // Unpinned slots (0, 2, 4, 5) receive freqApps6 in order (up to 4 slots).
+        let unpinnedSlots = [0, 2, 4, 5].compactMap { positionalReport.slots[$0].bundleID }
+        XCTAssertEqual(unpinnedSlots, Array(freqApps6.prefix(4)).map(\.bundleID))
+        XCTAssertFalse(positionalReport.runnerUps.contains { $0.bundleID == "com.example.app8" })
+    }
+
+    func test_analyze_unpinnedSparseRecordsMatchDynamicWheelSize() {
+        let records = [
+            UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "Safari"), activations: 12, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.Finder", name: "Finder"), activations: 8, lastUsed: now.addingTimeInterval(-120)),
+        ]
+        let report = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            records: records,
+            now: now
+        )
+        // Matches AppDelegate: no pins -> displayN = max(1, min(2 + 1, 8)) = 3 (2 apps + 1 empty "+").
+        XCTAssertEqual(report.slots.count, 3)
+        XCTAssertEqual(report.slots[0].bundleID, "com.apple.Safari")
+        XCTAssertEqual(report.slots[1].bundleID, "com.apple.Finder")
+        XCTAssertEqual(report.slots[2].source, .empty)
+        XCTAssertNil(report.slots[2].bundleID)
+
+        // Zero records with no pins -> single "+" slot.
+        let emptyReport = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: [],
+            now: now
+        )
+        XCTAssertEqual(emptyReport.slots.count, 1)
+        XCTAssertEqual(emptyReport.slots[0].source, .empty)
+    }
+
+    func test_analyze_emptySlotsAndWindowFilteringAndCanonicalisation() {
+        let staleDate = now.addingTimeInterval(-(UsageStore.windowSeconds + 60))
+        let records: [UsageRecord] = [
+            // Duplicate bundleID under two localized names -> should collapse to 1 app with 15 activations.
+            UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "Calendar"), activations: 5, lastUsed: now.addingTimeInterval(-3600)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "日历"), activations: 10, lastUsed: now.addingTimeInterval(-600)),
+            // Stale record outside 7-day window -> excluded.
+            UsageRecord(app: AppRef(bundleID: "com.example.old", name: "OldApp"), activations: 99, lastUsed: staleDate),
+        ]
+
+        let report = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [nil, "com.apple.Safari", nil, nil],
+            records: records,
+            now: now
+        )
+
+        XCTAssertEqual(report.trackedAppCount, 1)
+        XCTAssertEqual(report.totalActivations7d, 15)
+        XCTAssertEqual(report.slots[0].bundleID, "com.apple.iCal")
+        XCTAssertEqual(report.slots[0].appName, "日历")
+        XCTAssertEqual(report.slots[0].activations7d, 15)
+        XCTAssertEqual(report.slots[0].source, .mfu)
+        XCTAssertEqual(report.slots[1].bundleID, "com.apple.Safari")
+        XCTAssertEqual(report.slots[1].source, .pinned)
+        XCTAssertEqual(report.slots[2].source, .empty)
+        XCTAssertNil(report.slots[2].bundleID)
+        XCTAssertEqual(report.slots[3].source, .empty)
+        XCTAssertTrue(report.runnerUps.isEmpty)
+    }
+
+    // MARK: - DiagnosticLogParser
+
+    func test_parser_normalAndMultiWordMessages() {
+        let text = """
+        2026-06-15T08:30:00.123Z [INFO ] [lifecycle] Halo started cleanly (v1.3.0)
+        2026-06-15T08:30:01.456Z [DEBUG] [hotkey] Bound [⌘⌥Space] -> summon wheel
+        2026-06-15T08:30:02Z [ERROR] [switcher] Failed to activate com.example.App: code 42
+        """
+
+        let entries = DiagnosticLogParser.parse(text)
+
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries[0].level, .info)
+        XCTAssertEqual(entries[0].category, "lifecycle")
+        XCTAssertEqual(entries[0].message, "Halo started cleanly (v1.3.0)")
+        XCTAssertNotNil(entries[0].timestamp)
+
+        XCTAssertEqual(entries[1].level, .debug)
+        XCTAssertEqual(entries[1].category, "hotkey")
+        XCTAssertEqual(entries[1].message, "Bound [⌘⌥Space] -> summon wheel")
+
+        XCTAssertEqual(entries[2].level, .error)
+        XCTAssertEqual(entries[2].category, "switcher")
+        XCTAssertEqual(entries[2].message, "Failed to activate com.example.App: code 42")
+        XCTAssertNotNil(entries[2].timestamp)
+    }
+
+    func test_parser_handlesMalformedAndContinuationLines() {
+        let text = """
+        ===== Halo diagnostic banner =====
+        2026-06-15T08:30:00.100Z [ERROR] [switcher] Activation failed:
+          reason: application not responding
+          bundle: com.example.Broken
+        2026-06-15T08:30:05.200Z [INFO ] [summon] Wheel dismissed
+        """
+
+        let entries = DiagnosticLogParser.parse(text)
+
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries[0].level, .unknown)
+        XCTAssertNil(entries[0].timestamp)
+        XCTAssertEqual(entries[0].message, "===== Halo diagnostic banner =====")
+
+        XCTAssertEqual(entries[1].level, .error)
+        XCTAssertEqual(entries[1].category, "switcher")
+        XCTAssertEqual(
+            entries[1].message,
+            "Activation failed:\n  reason: application not responding\n  bundle: com.example.Broken"
+        )
+        XCTAssertTrue(entries[1].rawLine.contains("bundle: com.example.Broken"))
+
+        XCTAssertEqual(entries[2].level, .info)
+        XCTAssertEqual(entries[2].category, "summon")
+        XCTAssertEqual(entries[2].message, "Wheel dismissed")
+    }
+
+    func test_parser_filtersByCategoryLevelAndSearchText() {
+        let text = """
+        2026-06-15T08:30:00.001Z [DEBUG] [perf] refreshSlots took 1.2ms
+        2026-06-15T08:30:00.002Z [INFO ] [hotkey] Registered double-tap Command
+        2026-06-15T08:30:00.003Z [ERROR] [hotkey] Carbon registration failed (-50)
+        2026-06-15T08:30:00.004Z [INFO ] [settings] Profile switched to Work
+        2026-06-15T08:30:00.005Z [ERROR] [switcher] Switcher timeout for Safari
+        """
+        let entries = DiagnosticLogParser.parse(text)
+
+        // Category filter
+        let hotkeyOnly = DiagnosticLogParser.filter(entries, category: "hotkey")
+        XCTAssertEqual(hotkeyOnly.count, 2)
+
+        // Minimum level INFO+
+        let infoPlus = DiagnosticLogParser.filter(entries, minimumLevel: .info)
+        XCTAssertEqual(infoPlus.count, 4)
+
+        // Minimum level ERROR
+        let errorsOnly = DiagnosticLogParser.filter(entries, minimumLevel: .error)
+        XCTAssertEqual(errorsOnly.count, 2)
+
+        // Combined category + level + case-insensitive search
+        let combined = DiagnosticLogParser.filter(
+            entries,
+            category: "hotkey",
+            minimumLevel: .error,
+            searchText: "carbon"
+        )
+        XCTAssertEqual(combined.count, 1)
+        XCTAssertEqual(combined.first?.message, "Carbon registration failed (-50)")
+    }
+
+    func test_parser_tailLimitAndReadTailFromFile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("halo.log")
+        let lines = (0..<25).map { idx in
+            String(format: "2026-06-15T08:30:%02d.000Z [INFO ] [usage] event %d", idx, idx)
+        }.joined(separator: "\n") + "\n"
+        try lines.write(to: logURL, atomically: true, encoding: .utf8)
+
+        let tail = DiagnosticLogParser.readTail(from: logURL, limit: 5, flush: false)
+        XCTAssertEqual(tail.count, 5)
+        XCTAssertEqual(tail.map(\.message), ["event 20", "event 21", "event 22", "event 23", "event 24"])
+
+        XCTAssertTrue(DiagnosticLogParser.parse(lines, tailLimit: 0).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: dir.appendingPathComponent("missing.log"), limit: 10, flush: false).isEmpty)
+    }
+
+    func test_parser_readTail_handlesLargeFileOverReadWindow() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-large-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("halo.log")
+        // Write > 600 KB so `readTail` exercises its seek-from-end path.
+        let padding = String(repeating: "x", count: 180)
+        let total = 3200
+        let content = (0..<total).map { idx in
+            "2026-06-15T08:30:00.000Z [INFO ] [perf] entry-\(idx) \(padding)"
+        }.joined(separator: "\n") + "\n"
+        try content.write(to: logURL, atomically: true, encoding: .utf8)
+
+        let tail = DiagnosticLogParser.readTail(from: logURL, limit: 10, flush: false)
+        XCTAssertEqual(tail.count, 10)
+        XCTAssertTrue(tail.first?.message.hasPrefix("entry-3190 ") == true)
+        XCTAssertTrue(tail.last?.message.hasPrefix("entry-3199 ") == true)
+
+        // Long multi-line records whose total bytes exceed the initial 256 KB
+        // chunk must expand backward until all requested entries are collected.
+        let multiLogURL = dir.appendingPathComponent("multiline.log")
+        let bigLine = String(repeating: "m", count: 1500)
+        let multiContent = (0..<260).map { idx in
+            "2026-06-15T08:30:00.000Z [INFO ] [switcher] multi-\(idx)\n  detail-1 \(bigLine)\n  detail-2 \(bigLine)"
+        }.joined(separator: "\n") + "\n"
+        try multiContent.write(to: multiLogURL, atomically: true, encoding: .utf8)
+
+        let multiTail = DiagnosticLogParser.readTail(from: multiLogURL, limit: 200, flush: false)
+        XCTAssertEqual(multiTail.count, 200)
+        XCTAssertTrue(multiTail.first?.message.hasPrefix("multi-60\n") == true)
+        XCTAssertTrue(multiTail.last?.message.hasPrefix("multi-259\n") == true)
+    }
+
+    func test_parser_categoriesAndDuplicatePinsDeduped() {
+        let entries = DiagnosticLogParser.parse("""
+        2026-06-15T08:30:00.000Z [INFO ] [customcat] hello
+        2026-06-15T08:30:01.000Z [INFO ] [hotkey] world
+        """)
+        let categories = DiagnosticLogParser.categories(in: entries)
+        XCTAssertTrue(categories.contains("hotkey"))
+        XCTAssertEqual(categories.last, "customcat")
+
+        let records = makeSampleRecords()
+        let report = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.app9", "com.example.app9", nil, nil],
+            records: records,
+            now: now
+        )
+        let pinnedCount = report.slots.filter { $0.bundleID == "com.example.app9" }.count
+        XCTAssertEqual(pinnedCount, 1)
+        XCTAssertEqual(report.slots[0].source, .pinned)
+        XCTAssertEqual(report.slots[1].source, .mfu)
+    }
+}

@@ -11,9 +11,9 @@
 
 ## 状态
 
-**v1.1.2**（2026-05-15）—— Action Arc（按 ⇧ 或右键弹出四片 chip：Quit / Fullscreen / Hide / Custom）；多 profile pin 集合（顶部 pill bar 切换）；设置面板重建为 `NavigationSplitView`；白名单标签；面板缩放（0.80–1.50×）；滚轮切换槽位；macOS 26 完整 Liquid Glass。
+**v1.2.1**（2026-05-19）—— watchOS 风格 ALL 网格、Action Arc（按 ⇧ 或右键弹出四片 chip：Quit / Fullscreen / Hide / Custom）、多 profile pin 集合、白名单标签、`panelScale`（0.80–1.50×）同时覆盖轮盘与 ALL、滚轮切换槽位、`OSSignposter` 性能埋点、图标 `NSCache` + 网格预热、macOS 26 完整 Liquid Glass。
 
-v1.1.2 之后在 `main` 上的更新：watchOS 风格的 ALL 网格（见下文 [使用](#使用)）、`panelScale` 现在覆盖 ALL 网格、`OSSignposter` 性能埋点、图标 NSCache + 网格预热、pan/zoom 期间挂起 shadow。
+v1.2.1 之后在 `main` 上的更新：透镜蜂窝 ALL 网格（边缘倾角 / 椭圆比例 / 边缘透明度，见下文 [使用](#使用)）、设置 → Apps 自动换行的场景胶囊、按场景独立的槽位数 / 环境色 / 排序策略（MFU / 平衡 / MRU）并支持拖拽重排与槽位互换、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、`make smoke` 黄金路径 UI 冒烟测试、日志后台队列写入及提交波纹面板复用。
 
 ## 安装
 
@@ -81,6 +81,7 @@ watchOS 风格的全屏蜂窝网格，把全部安装的应用平铺出来 —�
 make build             # debug 构建
 make test              # 单元测试（HaloCoreTests + HaloUITests）
 make app               # 产出 dist/Halo.app（release，ad-hoc 签名）
+make smoke             # 基于 dist/Halo.app 临时副本运行黄金路径 UI 冒烟测试
 make clean             # 清除 .build 和 dist
 ```
 
@@ -89,10 +90,10 @@ make clean             # 清除 .build 和 dist
 ```
 Sources/HaloCore        无 UI 内核：engine、usage、OKLCH、prefs、profiles、actions、perf signpost
 Sources/HaloUI          SwiftUI 视图 + Carbon 热键 + DoubleTapMonitor + 网格 + arc + NSPanel
-Sources/HaloApp         AppDelegate、设置窗口、各标签、Pin 选择器、LaunchAgent
+Sources/HaloApp         AppDelegate、设置窗口、各标签、Pin 选择器、登录项（SMAppService）
 Tests/Halo{Core,UI}Tests  纯逻辑 + 视图层几何 / 状态测试
 Resources/              Info.plist、*.lproj/Localizable.strings（en + zh-Hans）、Halo.icns
-scripts/                build-app.sh、render-icon.swift
+scripts/                build-app.sh、smoke.sh、notarize.sh、render-icon.swift
 docs/                   产品 / 交互 / 视觉 / 设置规格（中文）
 ```
 
@@ -106,7 +107,7 @@ Halo 核心切换 **不需要辅助功能权限**。两条触发路径都是被�
 
 Halo **完全在本地运行**。无网络请求、无遥测、无分析。「设置 → 通用 → 导出诊断日志…」是唯一会暴露本地数据的入口，且也只是把文件写到 `~/Downloads/`，由你自己决定是否分享。
 
-存了什么：`com.halo.launcher` 下的 user defaults（槽位配置、热键、pin、覆写、profile、Custom 动作、7 天使用日志）、`~/Library/Logs/Halo/` 下的文本活动日志、启用自启时的 LaunchAgent plist。日志包含切换过的应用 bundle ID —— 不含应用内容、按键、窗口标题、截图。
+存了什么：`com.halo.launcher` 下的 user defaults（槽位配置、热键、pin、覆写、profile、Custom 动作、7 天使用日志）、`~/Library/Logs/Halo/` 下的文本活动日志、启用自启时通过 `SMAppService.mainApp` 注册的 macOS 登录项。日志包含切换过的应用 bundle ID —— 不含应用内容、按键、窗口标题、截图。
 
 完整存储清单、重置与卸载脚本、perf 埋点 env：[docs/STORAGE.md](docs/STORAGE.md)。
 

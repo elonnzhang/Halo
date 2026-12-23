@@ -1,10 +1,6 @@
 import Foundation
 import CoreGraphics
 
-#if canImport(AppKit)
-import AppKit
-#endif
-
 public enum SummonPosition: String, Codable, Sendable, CaseIterable {
     case mouse
     case center
@@ -400,6 +396,33 @@ public final class AppPreferences: ObservableObject {
         let n = _profiles.count
         let next = ((idx + delta) % n + n) % n
         switchToProfile(_profiles[next].id)
+    }
+
+    /// Append pre-built profiles (e.g. from `.haloprofile` import) in a
+    /// single atomic write. When `switchingToFirst` is true, activates the
+    /// first appended profile and mirrors its legacy keys.
+    internal func appendProfiles(_ newProfiles: [BindingProfile], switchingToFirst: Bool) {
+        guard !newProfiles.isEmpty else { return }
+        loadProfilesIfNeeded()
+        objectWillChange.send()
+        _profiles.append(contentsOf: newProfiles)
+        if switchingToFirst, let first = newProfiles.first {
+            _activeProfileID = first.id
+            defaults.set(max(4, min(12, first.slotCount)), forKey: Keys.slotCount)
+            defaults.set(first.frequencyProfile.rawValue, forKey: Keys.profile)
+        }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Mutate the full profile array in a single atomic write (used by
+    /// `ConfigDoctor` cleanup). Returning `false` from `mutate` skips
+    /// notifications and persistence.
+    internal func mutateProfiles(_ mutate: (inout [BindingProfile]) -> Bool) {
+        loadProfilesIfNeeded()
+        var copy = _profiles
+        guard mutate(&copy) else { return }
+        objectWillChange.send()
+        writeProfiles(copy, activeID: _activeProfileID)
     }
 
     private func registerDefaults() {
@@ -981,6 +1004,11 @@ public final class AppPreferences: ObservableObject {
     /// iteration order (undefined), so callers sort however they need.
     public var actionBoundBundleIDs: [String] {
         Array(loadActionMap().keys)
+    }
+
+    /// Snapshot of every per-app custom action binding map (`bundleID` → actions).
+    public var allActionBindings: [String: [HaloAction]] {
+        loadActionMap()
     }
 
     public func setActions(_ actions: [HaloAction], forBundleID bundleID: String) {

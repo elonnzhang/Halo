@@ -187,7 +187,10 @@ struct WhitelistTab: View {
                 confirmingRecommendedReplace = true
             }
 
-            Text("\(prefs.whitelistedBundleIDs.count) apps")
+            Text(String.localizedStringWithFormat(
+                NSLocalizedString("%d apps", comment: "Whitelist app count"),
+                prefs.whitelistedBundleIDs.count
+            ))
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }

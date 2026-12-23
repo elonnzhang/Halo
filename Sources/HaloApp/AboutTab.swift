@@ -7,6 +7,9 @@ import HaloCore
 /// links, metadata grid, and an Export Diagnostic Log shortcut so users
 /// filing bugs aren't forced back to the General tab.
 struct AboutTab: View {
+    @ObservedObject var prefs: AppPreferences = .shared
+    @State private var showingDiagnostics = false
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -38,8 +41,13 @@ struct AboutTab: View {
                 metadataGrid
                     .padding(.top, 6)
 
-                Button("Export diagnostic log…") {
-                    exportDiagnostics()
+                HStack(spacing: 10) {
+                    Button("Inspect Logs & Insights…") {
+                        showingDiagnostics = true
+                    }
+                    Button("Export diagnostic log…") {
+                        exportDiagnostics()
+                    }
                 }
                 .padding(.top, 6)
 
@@ -47,6 +55,9 @@ struct AboutTab: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
+        }
+        .sheet(isPresented: $showingDiagnostics) {
+            DiagnosticViewerSheet(prefs: prefs)
         }
     }
 
@@ -78,7 +89,7 @@ struct AboutTab: View {
         VStack(alignment: .leading, spacing: 4) {
             metaRow("Swift", "6.0 · macOS 13+ universal")
             metaRow("Bundle ID", Bundle.main.bundleIdentifier ?? "—")
-            metaRow("Subsystem", "app.halo / unified log")
+            metaRow("Subsystem", "\(HaloLog.subsystem) / unified log")
         }
         .font(.system(size: 11))
         .padding(.horizontal, 12)

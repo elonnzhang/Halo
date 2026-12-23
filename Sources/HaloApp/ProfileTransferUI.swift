@@ -1,0 +1,666 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import HaloCore
+import HaloUI
+
+/// Pending `.haloprofile` import awaiting user confirmation in `ProfileImportPreviewSheet`.
+struct PendingProfileImport: Identifiable {
+    let id = UUID()
+    let sourceFilename: String
+    let preview: ProfileImportPreview
+}
+
+/// Native macOS file panels and helpers for `.haloprofile` export/import and Config Doctor.
+@MainActor
+enum ProfileTransferUI {
+    static var haloProfileType: UTType {
+        UTType(filenameExtension: ProfileTransfer.fileExtension, conformingTo: .json) ?? .json
+    }
+
+    static var allowedTransferTypes: [UTType] {
+        var types: [UTType] = [haloProfileType]
+        if haloProfileType != .json {
+            types.append(.json)
+        }
+        return types
+    }
+
+    nonisolated static func isAppInstalled(_ bundleID: String) -> Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+    }
+
+    nonisolated static func displayName(for bundleID: String) -> String {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return (url.lastPathComponent as NSString).deletingPathExtension
+        }
+        return bundleID
+    }
+
+    /// Open a native `NSSavePanel` and write one or more profiles as a `.haloprofile` JSON file.
+    static func exportProfiles(_ profiles: [BindingProfile], suggestedFileName: String) {
+        let data: Data
+        do {
+            data = try ProfileTransfer.encode(profiles: profiles)
+        } catch {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not export profile", comment: ""),
+                message: localizedMessage(for: error)
+            )
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = profiles.count > 1
+            ? NSLocalizedString("Export Profiles", comment: "")
+            : NSLocalizedString("Export Profile", comment: "")
+        panel.allowedContentTypes = allowedTransferTypes
+        panel.allowsOtherFileTypes = true
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(sanitizedFilename(suggestedFileName)).\(ProfileTransfer.fileExtension)"
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try data.write(to: url, options: .atomic)
+            HaloLog.settings.info("Exported \(profiles.count) profile(s) to \(url.lastPathComponent)")
+        } catch {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not export profile", comment: ""),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    /// Open a native `NSOpenPanel` for `.haloprofile` / `.json`, decode and build an import preview.
+    static func chooseImportFile(existingProfileNames: [String]) -> PendingProfileImport? {
+        let panel = NSOpenPanel()
+        panel.title = NSLocalizedString("Import Profile", comment: "")
+        panel.allowedContentTypes = allowedTransferTypes
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let document = try ProfileTransfer.decode(data)
+            let preview = ProfileImportPreview(
+                document: document,
+                existingProfileNames: existingProfileNames,
+                isAppInstalled: isAppInstalled
+            )
+            return PendingProfileImport(sourceFilename: url.lastPathComponent, preview: preview)
+        } catch {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not import profile", comment: ""),
+                message: localizedMessage(for: error)
+            )
+            return nil
+        }
+    }
+
+    static func localizedMessage(for error: Error) -> String {
+        guard let transferError = error as? ProfileTransferError else {
+            return error.localizedDescription
+        }
+        switch transferError {
+        case .invalidJSON(let detail):
+            return String(
+                format: NSLocalizedString("Invalid profile file: %@", comment: ""),
+                detail
+            )
+        case .unsupportedSchemaVersion(let version):
+            return String(
+                format: NSLocalizedString("Unsupported profile schema version %d. Update Halo to import this file.", comment: ""),
+                version
+            )
+        case .emptyProfiles:
+            return NSLocalizedString("The profile file does not contain any profiles.", comment: "")
+        }
+    }
+
+    private static func sanitizedFilename(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = trimmed.isEmpty ? "Halo-Profile" : trimmed
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        return fallback
+            .components(separatedBy: invalid)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+    }
+
+    private static func presentErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+        alert.runModal()
+    }
+}
+
+// MARK: - Profile Import Preview Sheet
+
+struct ProfileImportPreviewSheet: View {
+    let pending: PendingProfileImport
+    let onCancel: () -> Void
+    let onImport: (_ skipMissingApps: Bool) -> Void
+
+    @State private var skipMissingApps = false
+
+    private var preview: ProfileImportPreview { pending.preview }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            Divider()
+            profileList
+            if preview.hasMissingApps {
+                missingAppsToggle
+            }
+            Divider()
+            footer
+        }
+        .padding(18)
+        .frame(width: 480)
+        .frame(minHeight: 340, maxHeight: 560)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.and.arrow.down")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(LocalizedStringKey(preview.profiles.count == 1 ? "Import Profile" : "Import Profiles"))
+                    .font(.headline)
+                Text(headerSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var headerSubtitle: String {
+        let countKey = preview.profiles.count == 1 ? "%d profile" : "%d profiles"
+        let countText = String(format: NSLocalizedString(countKey, comment: ""), preview.profiles.count)
+        return "\(pending.sourceFilename) · \(countText)"
+    }
+
+    private var profileList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(preview.profiles) { entry in
+                    profileCard(entry)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func profileCard(_ entry: ProfileImportPreview.ProfileEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(entry.ambientTint?.swiftUIColor ?? Color.secondary.opacity(0.45))
+                    .frame(width: 9, height: 9)
+                Text(entry.resolvedName)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                metaBadge(
+                    String(format: NSLocalizedString("%d slots", comment: ""), entry.slotCount),
+                    tint: .secondary
+                )
+                metaBadge(frequencyLabel(entry.frequencyProfile), tint: .secondary)
+            }
+
+            if entry.resolvedName != entry.originalName {
+                Text(String(
+                    format: NSLocalizedString("Renamed from \"%@\" to avoid name conflict.", comment: ""),
+                    entry.originalName
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                statusPill(
+                    systemImage: "checkmark.circle.fill",
+                    text: String(
+                        format: NSLocalizedString("%d installed", comment: ""),
+                        entry.installedBundleIDs.count
+                    ),
+                    color: .green
+                )
+                if !entry.missingBundleIDs.isEmpty {
+                    statusPill(
+                        systemImage: "exclamationmark.triangle.fill",
+                        text: String(
+                            format: NSLocalizedString("%d missing", comment: ""),
+                            entry.missingBundleIDs.count
+                        ),
+                        color: .orange
+                    )
+                }
+            }
+
+            if entry.totalAppCount == 0 {
+                Text("No pinned apps — empty slots fill automatically by frequency.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(entry.installedBundleIDs, id: \.self) { bundleID in
+                        HStack(spacing: 7) {
+                            if let icon = AppIconResolver.icon(for: bundleID) {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 16, height: 16)
+                                    .cornerRadius(3)
+                            } else {
+                                Image(systemName: "app.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 16, height: 16)
+                            }
+                            Text(ProfileTransferUI.displayName(for: bundleID))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(bundleID)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+
+                    ForEach(entry.missingBundleIDs, id: \.self) { bundleID in
+                        HStack(spacing: 7) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                                .frame(width: 16, height: 16)
+                            Text(bundleID)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text("Not installed")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+
+    private var missingAppsToggle: some View {
+        Toggle(isOn: $skipMissingApps) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Skip missing apps on import")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Leave empty slots instead of keeping references to apps not installed on this Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Spacer()
+            Button("Cancel", action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            Button("Import") {
+                onImport(skipMissingApps)
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func metaBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.primary.opacity(0.06)))
+    }
+
+    private func statusPill(systemImage: String, text: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5))
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .foregroundStyle(color)
+    }
+
+    private func frequencyLabel(_ profile: FrequencyProfile) -> String {
+        switch profile {
+        case .mfuOnly:  return NSLocalizedString("MFU", comment: "")
+        case .balanced: return NSLocalizedString("Balanced", comment: "")
+        case .mruOnly:  return NSLocalizedString("MRU", comment: "")
+        }
+    }
+}
+
+// MARK: - Config Doctor Sheet
+
+struct ConfigDoctorSheet: View {
+    @ObservedObject var prefs: AppPreferences
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var report = ConfigDoctorReport(findings: [])
+    @State private var pendingCleanup: CleanupTarget?
+    @State private var lastCleanupCount: Int?
+
+    private struct CleanupTarget: Identifiable {
+        let id = UUID()
+        let categories: Set<ConfigDoctorCategory>
+        let title: String
+        let issueCount: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+
+            if let fixed = lastCleanupCount, fixed > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(cleanupConfirmationText(fixed))
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.green.opacity(0.10))
+                )
+            }
+
+            Divider()
+
+            if report.isHealthy {
+                healthyEmptyState
+            } else {
+                issuesSummaryBar
+                issuesList
+            }
+
+            Divider()
+            footer
+        }
+        .padding(18)
+        .frame(width: 520, height: 470)
+        .onAppear { rescan() }
+        .alert(
+            pendingCleanup?.title ?? "",
+            isPresented: Binding(
+                get: { pendingCleanup != nil },
+                set: { if !$0 { pendingCleanup = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { pendingCleanup = nil }
+            Button("Clean up", role: .destructive) {
+                guard let target = pendingCleanup else { return }
+                let result = ConfigDoctor.applyCleanup(
+                    report: report,
+                    categories: target.categories,
+                    to: prefs
+                )
+                lastCleanupCount = result.totalFixed
+                pendingCleanup = nil
+                rescan()
+            }
+        } message: {
+            if let target = pendingCleanup {
+                Text(cleanupAlertMessage(target.issueCount))
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: report.isHealthy ? "checkmark.seal.fill" : "stethoscope")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(report.isHealthy ? Color.green : Color.accentColor)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Config Doctor")
+                    .font(.headline)
+                Text("Inspects profiles, actions, and whitelist for broken references on this Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var healthyEmptyState: some View {
+        VStack(spacing: 10) {
+            Spacer(minLength: 0)
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(.green)
+            Text("All healthy")
+                .font(.title3.weight(.semibold))
+            Text("No missing apps, duplicate pins, or stale references were found.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var issuesSummaryBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(issueCountLabel(report.issueCount))
+                .font(.system(size: 13, weight: .medium))
+            Spacer(minLength: 8)
+            Button("Fix all") {
+                pendingCleanup = CleanupTarget(
+                    categories: Set(report.nonEmptyCategories),
+                    title: NSLocalizedString("Fix all configuration issues?", comment: ""),
+                    issueCount: report.issueCount
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.orange.opacity(0.10))
+        )
+    }
+
+    private var issuesList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(report.nonEmptyCategories, id: \.self) { category in
+                    let items = report.findings(in: category)
+                    categoryCard(category, findings: items)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func categoryCard(
+        _ category: ConfigDoctorCategory,
+        findings: [ConfigDoctorFinding]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: categoryIcon(category))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text(categoryTitle(category))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text("\(findings.count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                Spacer(minLength: 8)
+                Button("Fix") {
+                    pendingCleanup = CleanupTarget(
+                        categories: [category],
+                        title: String(
+                            format: NSLocalizedString("Clean up %@?", comment: ""),
+                            categoryTitle(category)
+                        ),
+                        issueCount: findings.count
+                    )
+                }
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(findings) { finding in
+                    HStack(spacing: 8) {
+                        Text(findingContext(finding))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(finding.bundleID)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+
+    private var footer: some View {
+        HStack {
+            Button("Rescan") {
+                lastCleanupCount = nil
+                rescan()
+            }
+            Spacer()
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func rescan() {
+        report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: ProfileTransferUI.isAppInstalled
+        )
+    }
+
+    private func categoryIcon(_ category: ConfigDoctorCategory) -> String {
+        switch category {
+        case .missingPinnedApps:    return "pin.slash"
+        case .duplicatePins:        return "square.on.square"
+        case .staleOverflowPins:    return "tray.full"
+        case .missingActionTargets: return "bolt.slash"
+        case .missingWhitelistApps: return "shield.slash"
+        }
+    }
+
+    private func categoryTitle(_ category: ConfigDoctorCategory) -> String {
+        switch category {
+        case .missingPinnedApps:
+            return NSLocalizedString("Missing pinned apps", comment: "")
+        case .duplicatePins:
+            return NSLocalizedString("Duplicate pins", comment: "")
+        case .staleOverflowPins:
+            return NSLocalizedString("Stale overflow pins", comment: "")
+        case .missingActionTargets:
+            return NSLocalizedString("Orphaned action bindings", comment: "")
+        case .missingWhitelistApps:
+            return NSLocalizedString("Missing whitelist apps", comment: "")
+        }
+    }
+
+    private func findingContext(_ finding: ConfigDoctorFinding) -> String {
+        switch finding {
+        case .missingPinnedApp(_, let profileName, let slotIndex, _):
+            return String(
+                format: NSLocalizedString("%@ · Slot %d", comment: ""),
+                profileName,
+                slotIndex + 1
+            )
+        case .duplicatePin(_, let profileName, let slotIndices, _):
+            let slots = slotIndices.map { "#\($0 + 1)" }.joined(separator: ", ")
+            return String(
+                format: NSLocalizedString("%@ · Slots %@", comment: ""),
+                profileName,
+                slots
+            )
+        case .staleOverflowPin(_, let profileName, _):
+            return String(
+                format: NSLocalizedString("%@ · Overflow", comment: ""),
+                profileName
+            )
+        case .missingActionTarget:
+            return NSLocalizedString("Action Arc", comment: "")
+        case .missingWhitelistApp:
+            return NSLocalizedString("Whitelist", comment: "")
+        }
+    }
+
+    private func issueCountLabel(_ count: Int) -> String {
+        let key = count == 1 ? "%d issue found" : "%d issues found"
+        return String(format: NSLocalizedString(key, comment: ""), count)
+    }
+
+    private func cleanupConfirmationText(_ count: Int) -> String {
+        let key = count == 1 ? "Cleaned up %d issue." : "Cleaned up %d issues."
+        return String(format: NSLocalizedString(key, comment: ""), count)
+    }
+
+    private func cleanupAlertMessage(_ count: Int) -> String {
+        let key = count == 1
+            ? "This will remove %d broken or stale reference. Valid pins, actions, and settings are unaffected."
+            : "This will remove %d broken or stale references. Valid pins, actions, and settings are unaffected."
+        return String(format: NSLocalizedString(key, comment: ""), count)
+    }
+}

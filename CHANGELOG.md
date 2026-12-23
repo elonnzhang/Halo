@@ -4,6 +4,21 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Profile sharing & Config Doctor
+
+- **Profile export & import (`.haloprofile`)**: Export the active profile (or all profiles) from Settings → Apps (profile `⋯` menu or chip right-click menu) as a privacy-safe, versioned `.haloprofile` JSON file (pins, overflow pins, slot count, ambient tint, ranking, and identity-colour overrides — no usage history or local paths). Importing shows a preview of installed vs. missing apps on this Mac, avoids name collisions automatically, and optionally skips missing apps.
+- **Config Doctor**: Settings → General → System → Diagnostics now includes a one-click offline health check that finds uninstalled/missing pinned apps, duplicate pins, stale overflow pins, orphaned custom actions, and missing whitelist entries, with per-category or one-click cleanup.
+
+### Diagnostics & ranking insights
+
+- **In-app Diagnostic Viewer & 7-Day Ranking Insights**: Settings → About now opens a live viewer with two tabs — **Ranking Insights** explains how every slot in the active profile was chosen (Pinned / MFU / MRU), its 7-day activation count, and runner-up apps; **Activity Log** tails `halo.log` with category/level filters, search, copy, and export.
+- Fixed Settings → About displaying `app.halo` instead of `com.halo.launcher` as the unified-log subsystem.
+
+### Focus-aware menu bar & localization
+
+- **Menu bar quick whitelist**: Clicking the menu-bar icon now offers a one-click **Suppress Halo in `<App>` / Resume Halo in `<App>`** toggle for the current frontmost app (AX-free, using `NSWorkspace`). When Halo is suppressed in the frontmost app, the menu-bar icon dims to 45% opacity with an explanatory tooltip.
+- Completed English / `zh-Hans` localization parity across the menu bar, Action Arc chips, Actions settings tab, Whitelist counter, ALL grid loading state, and all new v1.3 surfaces; synced `README.md`, `README_zh.md`, `docs/STORAGE.md`, and `docs/SETTING.md` to the current macOS 13+ / `SMAppService` implementation.
+
 ### Wheel selection
 
 - Switching slots with the scroll wheel or the arrow keys no longer fights the hover highlight. The 60 Hz cursor poll re-read a parked cursor every frame, so a slot chosen with the wheel was cleared back to idle when the pointer sat in the hub, or snapped back to the slot under a resting pointer. The wheel and keys now own the highlight until the pointer genuinely moves (4 pt from where the latest wheel or arrow step left it); then hover takes over again. Each step measures afresh, so slow jitter across many notches never adds up to a takeover, and a notch right after the pointer took over is not undone by the parked cursor. Clicks and drags still follow the pointer, and hiding the wheel or switching profile ends the takeover.
@@ -29,6 +44,7 @@ All notable changes to Halo.
 - A classic mouse wheel now steps ALL one neighbour per notch (up / down by row, horizontal by column) and centres it. A notch used to pan a few points and the settle snapped straight back, so the wheel appeared to do nothing; trackpad and Magic Mouse scrolling still pan freely.
 - An arrow key pressed while a scroll was settling now keeps its target; the pending settle used to snap back to the app that had been in the middle. A cursor leaving the panel while the lens glides to a keyboard or search pick no longer replaces that pick.
 - Leaving ALL keeps its icons on screen while the panel fades out; they used to vanish at the first frame. Each entry still starts centred with an empty search. A launch keeps its highlight through the fade, and a second Return during the press burst no longer launches twice.
+- Opening an app from ALL no longer waits 180 ms for the press burst before switching. The app comes forward as soon as you press Return or click, as it does from the wheel, and the burst plays while the grid fades out.
 - ESC in ALL hands focus back to the app Halo was summoned from, as ESC on the wheel does.
 - On macOS 13, launching from ALL no longer brings the faded wheel (or a dismissed onboarding hint) back on screen. The windows Halo hides around activation on macOS 13 are now only regular windows such as Settings.
 - Space types into the ALL search once a query is under way (app names have spaces); with an empty search it still opens the selected app.

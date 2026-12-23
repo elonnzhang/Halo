@@ -10,9 +10,9 @@ Single, self-contained macOS app. **No Accessibility permission** required for t
 ![Halo](./attachment/launcher.png)
 ## Status
 
-**v1.1.2** (2026-05-15) — Action Arc (⇧ / right-click to open a 4-chip fan: Quit / Fullscreen / Hide / Custom). Multi-profile pins (named pin bundles, switchable from a top pill bar). Settings rebuilt around `NavigationSplitView`. Whitelist tab. Panel-size renderer scale (0.80–1.50×). Scroll-wheel slot cycling. Full Liquid Glass on macOS 26.
+**v1.2.1** (2026-05-19) — watchOS-style ALL grid, Action Arc (⇧ / right-click 4-chip fan: Quit / Fullscreen / Hide / Custom), multi-profile pins, Whitelist tab, `panelScale` (0.80–1.50×) across both wheel and ALL, scroll-wheel slot cycling, `OSSignposter` perf instrumentation, icon `NSCache` + grid prefetch, full Liquid Glass on macOS 26.
 
-Post-v1.1.2 on `main`: watchOS-style ALL grid (see [Use](#use) below), `panelScale` now applies to the ALL grid, `OSSignposter` perf instrumentation, icon NSCache + grid prefetch, pan/zoom shadow gating.
+On `main` since v1.2.1: lens honeycomb ALL grid (edge tilt / ellipse ratio / edge fade; see [Use](#use) below), wrapping profile chips in Settings → Apps, per-profile slot count / ambient tint / frequency ranking (MFU / Balanced / MRU) with drag-to-reorder and drag-to-swap, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, `make smoke` golden-path UI smoke test, off-main log writes, and reused commit ripple panel.
 
 ## Install
 
@@ -80,6 +80,7 @@ Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md
 make build             # debug build
 make test              # unit tests across HaloCoreTests + HaloUITests
 make app               # produce dist/Halo.app (release, ad-hoc signed)
+make smoke             # golden-path UI smoke test on a throwaway copy of dist/Halo.app
 make clean             # remove .build and dist
 ```
 
@@ -88,10 +89,10 @@ make clean             # remove .build and dist
 ```
 Sources/HaloCore        UI-free core: engine, usage store, OKLCH, prefs, profiles, actions, perf signpost
 Sources/HaloUI          SwiftUI views + Carbon hotkey + DoubleTapMonitor + grid + arc + NSPanel
-Sources/HaloApp         AppDelegate, Settings window, tabs, Pin picker, LaunchAgent
+Sources/HaloApp         AppDelegate, Settings window, tabs, Pin picker, Login Item (SMAppService)
 Tests/Halo{Core,UI}Tests  Pure logic + view-layer geometry / state tests
 Resources/              Info.plist, *.lproj/Localizable.strings (en + zh-Hans), Halo.icns
-scripts/                build-app.sh, render-icon.swift
+scripts/                build-app.sh, smoke.sh, notarize.sh, render-icon.swift
 docs/                   Product / interaction / visual / settings specs (Chinese)
 ```
 
@@ -105,7 +106,7 @@ Accessibility is requested only when you commit an Action Arc chip that needs it
 
 Halo runs **entirely on-device**. No network calls, no telemetry, no analytics. The only path that surfaces local data is Settings → General → **Export diagnostic log…**, which writes a file to `~/Downloads/` for you to share manually.
 
-What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a LaunchAgent plist when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots.
+What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a macOS Login Item registration via `SMAppService.mainApp` when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots.
 
 Full storage breakdown, reset and uninstall recipes, perf instrumentation env var: [docs/STORAGE.md](docs/STORAGE.md).
 
