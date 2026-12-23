@@ -33,6 +33,10 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
     public let pinnedBundleIDs: [String?]
     public let overflowPins: [String]
     public let identityOverrides: [String: IdentityColor]
+    /// Optional auto-switch trigger bundle IDs (added in v1 schema as a
+    /// backwards-compatible optional field). Older `.haloprofile` files
+    /// decode this as `nil`.
+    public let triggerBundleIDs: [String]?
 
     public init(
         name: String,
@@ -41,7 +45,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         frequencyProfile: FrequencyProfile = .balanced,
         pinnedBundleIDs: [String?],
         overflowPins: [String] = [],
-        identityOverrides: [String: IdentityColor] = [:]
+        identityOverrides: [String: IdentityColor] = [:],
+        triggerBundleIDs: [String]? = nil
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = trimmedName.isEmpty ? "Imported Profile" : trimmedName
@@ -88,6 +93,18 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             cleanedOverrides[trimmed] = color
         }
         self.identityOverrides = cleanedOverrides
+
+        if let triggerBundleIDs {
+            var seenTriggers: Set<String> = []
+            let cleanedTriggers = triggerBundleIDs.compactMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { return nil }
+                return trimmed
+            }
+            self.triggerBundleIDs = cleanedTriggers.isEmpty ? nil : cleanedTriggers
+        } else {
+            self.triggerBundleIDs = nil
+        }
     }
 
     public init(from profile: BindingProfile) {
@@ -98,7 +115,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             frequencyProfile: profile.frequencyProfile,
             pinnedBundleIDs: profile.pinnedBundleIDs,
             overflowPins: profile.overflowPinnedBundleIDs,
-            identityOverrides: profile.identityOverrides
+            identityOverrides: profile.identityOverrides,
+            triggerBundleIDs: profile.triggerBundleIDs.isEmpty ? nil : profile.triggerBundleIDs
         )
     }
 
@@ -110,6 +128,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         case pinnedBundleIDs
         case overflowPins
         case identityOverrides
+        case triggerBundleIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -121,6 +140,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let pinnedBundleIDs = try c.decode([String?].self, forKey: .pinnedBundleIDs)
         let overflowPins = try c.decodeIfPresent([String].self, forKey: .overflowPins) ?? []
         let identityOverrides = try c.decodeIfPresent([String: IdentityColor].self, forKey: .identityOverrides) ?? [:]
+        let triggerBundleIDs = try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)
 
         self.init(
             name: name,
@@ -129,19 +149,22 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             frequencyProfile: frequencyProfile,
             pinnedBundleIDs: pinnedBundleIDs,
             overflowPins: overflowPins,
-            identityOverrides: identityOverrides
+            identityOverrides: identityOverrides,
+            triggerBundleIDs: triggerBundleIDs
         )
     }
 
     /// Materialize a fresh `BindingProfile` with a brand-new UUID.
     /// Pass `skipMissingApps` to drop uninstalled bundle IDs on import;
-    /// omit (`nil`) to preserve all pins intact.
+    /// omit (`nil`) to preserve all pins and trigger rules intact.
     public func makeBindingProfile(
         name resolvedName: String,
         skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
     ) -> BindingProfile {
         let finalPins: [String?]
         let finalOverflow: [String]
+        let rawTriggers = triggerBundleIDs ?? []
+        let finalTriggers: [String]
 
         if let isAppInstalled {
             finalPins = pinnedBundleIDs.map { id in
@@ -149,9 +172,11 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
                 return id
             }
             finalOverflow = overflowPins.filter { isAppInstalled($0) }
+            finalTriggers = rawTriggers.filter { isAppInstalled($0) }
         } else {
             finalPins = pinnedBundleIDs
             finalOverflow = overflowPins
+            finalTriggers = rawTriggers
         }
 
         return BindingProfile(
@@ -162,7 +187,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             identityOverrides: identityOverrides,
             slotCount: slotCount,
             tint: ambientTint,
-            frequencyProfile: frequencyProfile
+            frequencyProfile: frequencyProfile,
+            triggerBundleIDs: finalTriggers
         )
     }
 }
@@ -422,11 +448,16 @@ extension AppPreferences {
     /// Insert every profile from `document` with collision-free names and
     /// switch the active profile to the first imported one.
     ///
+    /// Trigger-rule conflict policy: any `triggerBundleIDs` already claimed
+    /// by an existing profile (or by an earlier profile in the same document)
+    /// are skipped on import so existing rules are never silently stolen and
+    /// the 1-app-to-1-profile invariant holds across all profiles.
+    ///
     /// - Parameters:
     ///   - document: A decoded `ProfileTransferDocument`.
     ///   - isAppInstalled: Optional predicate; when provided, uninstalled
-    ///     pinned and overflow apps are omitted on import. When `nil`, all
-    ///     exported bindings are preserved.
+    ///     pinned, overflow, and trigger apps are omitted on import. When
+    ///     `nil`, all exported bindings are preserved.
     /// - Returns: The newly created `BindingProfile` instances in import order.
     @discardableResult
     public func importProfiles(
@@ -436,6 +467,7 @@ extension AppPreferences {
         guard !document.profiles.isEmpty else { return [] }
 
         var usedNames = profiles.map(\.name)
+        var claimedTriggers = Set(profiles.flatMap(\.triggerBundleIDs))
         var created: [BindingProfile] = []
         created.reserveCapacity(document.profiles.count)
 
@@ -445,9 +477,16 @@ extension AppPreferences {
                 existingNames: usedNames
             )
             usedNames.append(name)
-            created.append(
-                exported.makeBindingProfile(name: name, skipMissingApps: isAppInstalled)
+            var materialized = exported.makeBindingProfile(
+                name: name,
+                skipMissingApps: isAppInstalled
             )
+            if !materialized.triggerBundleIDs.isEmpty {
+                materialized.triggerBundleIDs = materialized.triggerBundleIDs.filter { bid in
+                    claimedTriggers.insert(bid).inserted
+                }
+            }
+            created.append(materialized)
         }
 
         appendProfiles(created, switchingToFirst: true)

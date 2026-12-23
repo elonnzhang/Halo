@@ -222,6 +222,8 @@ struct AppsTab: View {
                 ProfileBar(prefs: prefs)
                 heroCard
                     .padding(.horizontal, 24)
+                AutoSwitchRulesCard(prefs: prefs)
+                    .padding(.horizontal, 24)
                 if !prefs.overflowPinnedBundleIDs.isEmpty {
                     hiddenPinsCard
                         .padding(.horizontal, 24)

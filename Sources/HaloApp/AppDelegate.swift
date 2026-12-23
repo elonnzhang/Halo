@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
 
     private var lastFrontmostBundleID: String?
+    private var autoSwitcher = ProfileAutoSwitcher()
 
     private let usageStore = UsageStore()
     private let resolver = IdentityConflictResolver()
@@ -85,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state.scrollAnchor = nil
                 self.state.hideArc()
                 self.leaveGridMode()
+                self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
                 self.prefs.switchToProfile(id)
                 SoundEffectPlayer.shared.play(.slide)
                 return
@@ -93,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.state.scrollAnchor = nil
             self.state.hideArc()
             self.state.phase = .idle
+            self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
             self.prefs.switchToProfile(id)
             SoundEffectPlayer.shared.play(.slide)
         }
@@ -131,7 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onSummon: { [weak self] in self?.summonFromMenu() },
             onSettings: { [weak self] in self?.openSettings() },
             onProfileSelect: { [weak self] id in
-                self?.prefs.switchToProfile(id)
+                guard let self else { return }
+                self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
+                self.prefs.switchToProfile(id)
             },
             onToggleSuppressFocusApp: { [weak self] bundleID in
                 self?.toggleSuppressApp(bundleID)
@@ -397,6 +402,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.usageStore.recordActivation(of: ref)
                 self.nameCache[bid] = name
                 self.lastFrontmostBundleID = bid
+                if !self.state.isGridMode && self.state.phase == .hidden,
+                   let targetID = self.autoSwitcher.targetProfile(
+                       forFrontmostBundleID: bid,
+                       profiles: self.prefs.profiles,
+                       activeProfileID: self.prefs.activeProfileID,
+                       isEnabled: self.prefs.autoSwitchProfileEnabled
+                   )
+                {
+                    let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
+                    self.prefs.switchToProfile(targetID)
+                    HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
+                }
                 self.refreshSlots()
                 self.updateMenuBarFocusState()
             }
@@ -804,10 +821,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             enterGridMode()
         } else if state.isGridMode {
             leaveGridMode()
+            autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.switchToProfile(nextID)
         } else {
+            autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.cycleActiveProfile(by: delta)
         }
+    }
+
+    /// Frontmost non-Halo regular app bundle ID used to latch per-app
+    /// manual profile overrides. Falls back to `NSWorkspace.frontmostApplication`
+    /// if no activation notification has arrived yet since launch.
+    private func currentNonHaloFrontmostBundleID() -> String? {
+        if let lastFrontmostBundleID { return lastFrontmostBundleID }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.activationPolicy == .regular,
+              let bid = app.bundleIdentifier,
+              bid != Bundle.main.bundleIdentifier
+        else { return nil }
+        return bid
     }
 
     // MARK: - Grid mode (built-in ALL profile)

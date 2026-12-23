@@ -380,3 +380,11 @@
 "Resume Halo in %@" = "Resume Halo in %@";
 "Halo" = "Halo";
 "Halo — Suppressed in %@" = "Halo — Suppressed in %@";
+
+// MARK: - Auto-Switch Profile
+"Auto-switch on app focus" = "Auto-switch on app focus";
+"Enable automatic profile switching when bound apps gain focus" = "Enable automatic profile switching when bound apps gain focus";
+"Automatically switch to this profile when any chosen app becomes active. Manual Tab switches stay sticky until you switch apps." = "Automatically switch to this profile when any chosen app becomes active. Manual Tab switches stay sticky until you switch apps.";
+"Auto-switch is currently turned off for all profiles." = "Auto-switch is currently turned off for all profiles.";
+"Remove %@ from auto-switch" = "Remove %@ from auto-switch";
+"Reassigned %@ from \"%@\" to this profile." = "Reassigned %@ from \"%@\" to this profile.";

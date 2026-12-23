@@ -27,6 +27,10 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// `AppPreferences` migration backfills the legacy global value on
     /// the first v1.3 load so users don't silently lose their setting.
     public var frequencyProfile: FrequencyProfile
+    /// Bundle IDs of apps whose activation automatically switches Halo
+    /// to this profile when global auto-switch is enabled. Decoder
+    /// defaults to `[]` so existing stored profiles load without migration.
+    public var triggerBundleIDs: [String]
 
     public init(
         id: UUID = UUID(),
@@ -36,7 +40,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         identityOverrides: [String: IdentityColor] = [:],
         slotCount: Int = 8,
         tint: IdentityColor? = nil,
-        frequencyProfile: FrequencyProfile = .balanced
+        frequencyProfile: FrequencyProfile = .balanced,
+        triggerBundleIDs: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -46,15 +51,16 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         self.slotCount = max(4, min(12, slotCount))
         self.tint = tint
         self.frequencyProfile = frequencyProfile
+        self.triggerBundleIDs = triggerBundleIDs
     }
 
-    /// Custom decoder so v1.2 plists (which lack `slotCount`, `tint`,
-    /// and `frequencyProfile`) still load. Missing `slotCount` inherits
-    /// the pin-array length so the profile keeps rendering at whatever
-    /// width it was last sized to; missing `tint` stays `nil`; missing
-    /// `frequencyProfile` defaults to `.balanced` and gets overwritten
-    /// by `AppPreferences.migrateFrequencyIntoProfilesIfNeeded()` on
-    /// first launch after upgrade.
+    /// Custom decoder so v1.2/v1.3 plists (which lack `slotCount`, `tint`,
+    /// `frequencyProfile`, or `triggerBundleIDs`) still load. Missing
+    /// `slotCount` inherits the pin-array length so the profile keeps
+    /// rendering at whatever width it was last sized to; missing `tint`
+    /// stays `nil`; missing `frequencyProfile` defaults to `.balanced`
+    /// and gets overwritten by `AppPreferences.migrateFrequencyIntoProfilesIfNeeded()`
+    /// on first launch after upgrade; missing `triggerBundleIDs` defaults to `[]`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(UUID.self, forKey: .id)
@@ -66,6 +72,7 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         let slotCount = (try c.decodeIfPresent(Int.self, forKey: .slotCount)) ?? inferredSlotCount
         let tint = try c.decodeIfPresent(IdentityColor.self, forKey: .tint)
         let frequency = (try c.decodeIfPresent(FrequencyProfile.self, forKey: .frequencyProfile)) ?? .balanced
+        let triggers = (try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)) ?? []
         self.init(
             id: id,
             name: name,
@@ -74,7 +81,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             identityOverrides: overrides,
             slotCount: slotCount,
             tint: tint,
-            frequencyProfile: frequency
+            frequencyProfile: frequency,
+            triggerBundleIDs: triggers
         )
     }
 }

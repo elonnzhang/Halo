@@ -159,8 +159,10 @@ extension AppPreferences {
         if let sourceID = sourceID,
            let source = _profiles.first(where: { $0.id == sourceID })
         {
-            // Clone inherits every field including slotCount, tint,
-            // and frequencyProfile.
+            // Clone inherits bindings, slotCount, tint, and
+            // frequencyProfile. Auto-switch trigger rules intentionally
+            // start empty so a duplicated profile never conflicts with
+            // its source (1 app -> at most 1 profile).
             new = BindingProfile(
                 id: UUID(),
                 name: name,
@@ -169,7 +171,8 @@ extension AppPreferences {
                 identityOverrides: source.identityOverrides,
                 slotCount: source.slotCount,
                 tint: source.tint,
-                frequencyProfile: source.frequencyProfile
+                frequencyProfile: source.frequencyProfile,
+                triggerBundleIDs: []
             )
         } else {
             // Fresh profile inherits the *current* slot count and
@@ -381,6 +384,100 @@ extension AppPreferences {
         if profileID == _activeProfileID {
             defaults.set(profile.rawValue, forKey: Keys.profile)
         }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    // MARK: - Auto-switch trigger rules
+
+    /// Global switch controlling whether Halo automatically switches
+    /// profiles when an app bound to a profile becomes frontmost.
+    public var autoSwitchProfileEnabled: Bool {
+        get { defaults.bool(forKey: Keys.autoSwitchProfile) }
+        set {
+            guard newValue != autoSwitchProfileEnabled else { return }
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.autoSwitchProfile)
+        }
+    }
+
+    /// Return the auto-switch trigger bundle IDs bound to `profileID`.
+    public func triggerBundleIDs(for profileID: UUID) -> [String] {
+        loadProfilesIfNeeded()
+        return _profiles.first(where: { $0.id == profileID })?.triggerBundleIDs ?? []
+    }
+
+    /// Bind `bundleID` as an auto-switch trigger for `profileID`.
+    /// Deduped within the target profile and enforces the global
+    /// 1-app-to-1-profile invariant by moving `bundleID` out of any
+    /// other profile that previously claimed it.
+    public func addTriggerApp(_ bundleID: String, to profileID: UUID) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        loadProfilesIfNeeded()
+        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+
+        var changed = false
+        for idx in _profiles.indices where idx != targetIdx {
+            let beforeCount = _profiles[idx].triggerBundleIDs.count
+            _profiles[idx].triggerBundleIDs.removeAll { $0 == trimmed }
+            if _profiles[idx].triggerBundleIDs.count != beforeCount {
+                changed = true
+            }
+        }
+        if !_profiles[targetIdx].triggerBundleIDs.contains(trimmed) {
+            _profiles[targetIdx].triggerBundleIDs.append(trimmed)
+            changed = true
+        }
+        guard changed else { return }
+
+        objectWillChange.send()
+        writeProfiles(_profiles, activeID: _activeProfileID)
+        HaloLog.settings.info("Bound trigger app \(trimmed) to profile '\(_profiles[targetIdx].name)'")
+    }
+
+    /// Remove `bundleID` from `profileID`'s auto-switch trigger list.
+    public func removeTriggerApp(_ bundleID: String, from profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        let beforeCount = _profiles[targetIdx].triggerBundleIDs.count
+        _profiles[targetIdx].triggerBundleIDs.removeAll { $0 == bundleID }
+        guard _profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return }
+
+        objectWillChange.send()
+        writeProfiles(_profiles, activeID: _activeProfileID)
+        HaloLog.settings.info("Removed trigger app \(bundleID) from profile '\(_profiles[targetIdx].name)'")
+    }
+
+    /// Replace `profileID`'s auto-switch trigger list with `bundleIDs`
+    /// (trimmed, deduped in order) while removing any of those bundle IDs
+    /// from other profiles so 1 app never triggers multiple profiles.
+    public func setTriggerApps(_ bundleIDs: [String], for profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+
+        var seen: Set<String> = []
+        let cleaned = bundleIDs.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return nil }
+            return trimmed
+        }
+        let claimed = Set(cleaned)
+
+        var changed = false
+        for idx in _profiles.indices where idx != targetIdx {
+            let beforeCount = _profiles[idx].triggerBundleIDs.count
+            _profiles[idx].triggerBundleIDs.removeAll { claimed.contains($0) }
+            if _profiles[idx].triggerBundleIDs.count != beforeCount {
+                changed = true
+            }
+        }
+        if _profiles[targetIdx].triggerBundleIDs != cleaned {
+            _profiles[targetIdx].triggerBundleIDs = cleaned
+            changed = true
+        }
+        guard changed else { return }
+
+        objectWillChange.send()
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
 

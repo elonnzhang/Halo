@@ -100,6 +100,7 @@ public final class AppPreferences: ObservableObject {
         // `identityOverride(for:)`) read from the active profile only.
         static let profilesV1      = "halo.prefs.profiles.v1"
         static let activeProfile   = "halo.prefs.activeProfileID"
+        static let autoSwitchProfile = "halo.prefs.autoSwitchProfile"
         // v1.3.0 frequency-per-profile migration sentinel. Set once
         // after the legacy global `Keys.profile` value has been
         // backfilled into every existing profile's `frequencyProfile`
@@ -147,6 +148,7 @@ public final class AppPreferences: ObservableObject {
             Keys.soundEffects: true,
             Keys.appearanceMode: AppearanceMode.system.rawValue,
             Keys.showAllProfile: false,
+            Keys.autoSwitchProfile: true,
             Keys.lensTilt: Double(Self.lensTiltDefault),
             Keys.lensEllipseAuto: true,
             Keys.lensEllipse: Double(Self.lensEllipseDefault),

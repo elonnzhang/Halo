@@ -379,3 +379,11 @@
 "Resume Halo in %@" = "在「%@」中恢复 Halo";
 "Halo" = "Halo";
 "Halo — Suppressed in %@" = "Halo — 已在「%@」中屏蔽";
+
+// MARK: - Auto-Switch Profile
+"Auto-switch on app focus" = "随应用焦点自动切换";
+"Enable automatic profile switching when bound apps gain focus" = "开启后，当绑定的应用获得焦点时自动切换场景";
+"Automatically switch to this profile when any chosen app becomes active. Manual Tab switches stay sticky until you switch apps." = "当所选应用成为前台应用时自动切换到此场景。手动按 Tab 切换后会保持当前场景，直到你切换到其他应用。";
+"Auto-switch is currently turned off for all profiles." = "全局自动切换当前已关闭。";
+"Remove %@ from auto-switch" = "从自动切换中移除 %@";
+"Reassigned %@ from \"%@\" to this profile." = "已将「%@」从「%@」重新绑定到此场景。";
