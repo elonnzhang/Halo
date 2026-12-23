@@ -1,0 +1,221 @@
+import Foundation
+
+/// Visual surface theme for a rendered shareable profile card.
+public enum ProfileCardTheme: String, CaseIterable, Sendable, Hashable {
+    case dark
+    case light
+}
+
+/// Privacy-clean description of a single radial wheel slot on a profile card.
+/// Deliberately carries no bundle IDs, file paths, or usage metrics.
+public struct ProfileCardSlot: Identifiable, Equatable, Sendable {
+    public let index: Int
+    public let displayName: String?
+    public let identityColor: IdentityColor?
+    public let isPinned: Bool
+    public let isEmpty: Bool
+
+    public var id: Int { index }
+
+    public init(
+        index: Int,
+        displayName: String?,
+        identityColor: IdentityColor?,
+        isPinned: Bool,
+        isEmpty: Bool
+    ) {
+        self.index = index
+        self.displayName = displayName
+        self.identityColor = identityColor
+        self.isPinned = isPinned
+        self.isEmpty = isEmpty
+    }
+}
+
+/// Pure, UI-free, privacy-clean snapshot used to render a shareable Halo Profile Card.
+/// Contains only user-facing profile metadata, sanitized app display names, ambient tint,
+/// and resolved OKLCH identity colors — never bundle IDs, local paths, or usage counts.
+public struct ProfileCardModel: Equatable, Sendable {
+    public static let defaultFooterTagline = "Halo · Radial Launcher for macOS"
+
+    public let profileName: String
+    public let slotCount: Int
+    public let pinnedCount: Int
+    public let frequencyProfile: FrequencyProfile
+    public let ambientTint: IdentityColor?
+    public let slots: [ProfileCardSlot]
+    public let footerTagline: String
+
+    public init(
+        profileName: String,
+        slotCount: Int,
+        pinnedCount: Int,
+        frequencyProfile: FrequencyProfile,
+        ambientTint: IdentityColor?,
+        slots: [ProfileCardSlot],
+        footerTagline: String = Self.defaultFooterTagline
+    ) {
+        self.profileName = profileName
+        self.slotCount = slotCount
+        self.pinnedCount = pinnedCount
+        self.frequencyProfile = frequencyProfile
+        self.ambientTint = ambientTint
+        self.slots = slots
+        self.footerTagline = footerTagline
+    }
+
+    /// Build a privacy-safe card model from a `BindingProfile`.
+    ///
+    /// - Parameters:
+    ///   - profile: Source profile to project onto the card.
+    ///   - displayNameForBundleID: Lookup returning a human-readable app name (or `nil`).
+    ///     Any returned value that looks like a local path or raw reverse-DNS bundle ID is sanitized.
+    ///   - extractedColorForBundleID: Lookup returning the icon-extracted OKLCH color when no
+    ///     explicit `identityOverrides` entry exists for the app.
+    ///   - resolver: Hue-collision resolver applied in slot order (`0..<slotCount`).
+    ///   - footerTagline: Subtle brand mark displayed at the bottom of the card.
+    public static func build(
+        profile: BindingProfile,
+        displayNameForBundleID: (String) -> String?,
+        extractedColorForBundleID: (String) -> IdentityColor?,
+        resolver: IdentityConflictResolver = IdentityConflictResolver(),
+        footerTagline: String = Self.defaultFooterTagline
+    ) -> ProfileCardModel {
+        let clampedSlotCount = max(4, min(12, profile.slotCount))
+        let trimmedProfileName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedProfileName = trimmedProfileName.isEmpty ? "Default" : trimmedProfileName
+
+        let normalizedBundleIDs: [String?] = (0..<clampedSlotCount).map { index in
+            guard index < profile.pinnedBundleIDs.count,
+                  let raw = profile.pinnedBundleIDs[index]
+            else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        let candidates: [IdentityColor?] = normalizedBundleIDs.map { bundleID in
+            guard let bundleID else { return nil }
+            if let override = profile.identityOverrides[bundleID] {
+                return override
+            }
+            return extractedColorForBundleID(bundleID)
+        }
+
+        let resolvedPalette = resolver.resolve(
+            candidates: candidates,
+            usageOrder: Array(0..<clampedSlotCount),
+            n: clampedSlotCount
+        )
+
+        var pinnedCount = 0
+        let slots: [ProfileCardSlot] = (0..<clampedSlotCount).map { index in
+            guard let bundleID = normalizedBundleIDs[index] else {
+                return ProfileCardSlot(
+                    index: index,
+                    displayName: nil,
+                    identityColor: nil,
+                    isPinned: false,
+                    isEmpty: true
+                )
+            }
+            pinnedCount += 1
+            let rawName = displayNameForBundleID(bundleID)
+            let safeName = sanitizeDisplayName(rawName, fallbackBundleID: bundleID)
+            return ProfileCardSlot(
+                index: index,
+                displayName: safeName,
+                identityColor: resolvedPalette[index],
+                isPinned: true,
+                isEmpty: false
+            )
+        }
+
+        return ProfileCardModel(
+            profileName: resolvedProfileName,
+            slotCount: clampedSlotCount,
+            pinnedCount: pinnedCount,
+            frequencyProfile: profile.frequencyProfile,
+            ambientTint: profile.tint,
+            slots: slots,
+            footerTagline: footerTagline
+        )
+    }
+
+    // MARK: - Privacy-Safe Name Sanitization
+
+    private static let commonReverseDNSTLDs: Set<String> = [
+        "com", "org", "net", "io", "app", "dev", "co", "edu", "gov",
+        "me", "ai", "uk", "de", "jp", "cn", "fr", "ch", "nl", "se",
+        "ca", "au", "tv", "gg", "sh", "so", "to", "xyz", "info", "biz",
+        "tech", "cloud", "studio", "design", "software", "systems", "company",
+    ]
+
+    /// Sanitize an app display name so raw reverse-DNS bundle IDs or local filesystem paths
+    /// never leak into an exported profile card.
+    public static func sanitizeDisplayName(
+        _ rawName: String?,
+        fallbackBundleID bundleID: String
+    ) -> String {
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let rawName {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let candidate = stripPathAndAppExtension(trimmed)
+                if !candidate.isEmpty,
+                   candidate != trimmedBundleID,
+                   !looksLikeReverseDNS(candidate) {
+                    return candidate
+                }
+                if !candidate.isEmpty && looksLikeReverseDNS(candidate) {
+                    return lastReverseDNSComponent(from: candidate)
+                }
+            }
+        }
+
+        let fallback = stripPathAndAppExtension(trimmedBundleID)
+        guard !fallback.isEmpty else { return "App" }
+        return lastReverseDNSComponent(from: fallback)
+    }
+
+    private static func stripPathAndAppExtension(_ input: String) -> String {
+        var value = input
+        if value.contains("/") || value.contains("\\") {
+            let normalized = value.replacingOccurrences(of: "\\", with: "/")
+            let parts = normalized.split(separator: "/").filter { !$0.isEmpty }
+            if let last = parts.last {
+                value = String(last)
+            }
+        }
+        if value.lowercased().hasSuffix(".app"), value.count > 4 {
+            value = String(value.dropLast(4))
+        }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func looksLikeReverseDNS(_ value: String) -> Bool {
+        guard value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !value.contains("/"),
+              !value.contains("\\")
+        else { return false }
+
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty }) else { return false }
+
+        let first = String(parts[0])
+        if parts.count >= 3 {
+            return first.allSatisfy { ch in
+                ch.isASCII && (ch.isLowercase || ch.isNumber || ch == "-")
+            }
+        }
+        return commonReverseDNSTLDs.contains(first.lowercased())
+    }
+
+    private static func lastReverseDNSComponent(from identifier: String) -> String {
+        let parts = identifier.split(separator: ".").filter { !$0.isEmpty }
+        if let last = parts.last, !last.isEmpty {
+            return String(last)
+        }
+        return "App"
+    }
+}

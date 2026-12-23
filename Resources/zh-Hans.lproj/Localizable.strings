@@ -387,3 +387,19 @@
 "Auto-switch is currently turned off for all profiles." = "全局自动切换当前已关闭。";
 "Remove %@ from auto-switch" = "从自动切换中移除 %@";
 "Reassigned %@ from \"%@\" to this profile." = "已将「%@」从「%@」重新绑定到此场景。";
+
+// MARK: - Shareable Profile Card
+"Share Profile Card…" = "分享场景卡片…";
+"Share Profile Card" = "分享场景卡片";
+"Privacy-safe visual card — no bundle IDs, paths, or usage stats." = "隐私安全的可视化卡片 — 不含 Bundle ID、本地路径或使用统计。";
+"%d pinned" = "%d 个固定";
+"HALO PROFILE" = "HALO 场景";
+"Halo · Radial Launcher for macOS" = "Halo · macOS 径向启动器";
+"Dynamic wheel — empty slots adapt automatically by frequency." = "动态轮盘 — 空槽位将按使用频率自动填充。";
+"Copy Image" = "复制图片";
+"Save PNG…" = "存储为 PNG…";
+"Save Profile Card" = "存储场景卡片";
+"Could not export profile card" = "无法导出场景卡片";
+"Could not render the profile card image." = "无法渲染场景卡片图像。";
+"1200×760 @2x PNG" = "1200×760 @2x PNG";
+"Profile Card Preview" = "场景卡片预览";

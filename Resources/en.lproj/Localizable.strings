@@ -388,3 +388,19 @@
 "Auto-switch is currently turned off for all profiles." = "Auto-switch is currently turned off for all profiles.";
 "Remove %@ from auto-switch" = "Remove %@ from auto-switch";
 "Reassigned %@ from \"%@\" to this profile." = "Reassigned %@ from \"%@\" to this profile.";
+
+// MARK: - Shareable Profile Card
+"Share Profile Card…" = "Share Profile Card…";
+"Share Profile Card" = "Share Profile Card";
+"Privacy-safe visual card — no bundle IDs, paths, or usage stats." = "Privacy-safe visual card — no bundle IDs, paths, or usage stats.";
+"%d pinned" = "%d pinned";
+"HALO PROFILE" = "HALO PROFILE";
+"Halo · Radial Launcher for macOS" = "Halo · Radial Launcher for macOS";
+"Dynamic wheel — empty slots adapt automatically by frequency." = "Dynamic wheel — empty slots adapt automatically by frequency.";
+"Copy Image" = "Copy Image";
+"Save PNG…" = "Save PNG…";
+"Save Profile Card" = "Save Profile Card";
+"Could not export profile card" = "Could not export profile card";
+"Could not render the profile card image." = "Could not render the profile card image.";
+"1200×760 @2x PNG" = "1200×760 @2x PNG";
+"Profile Card Preview" = "Profile Card Preview";

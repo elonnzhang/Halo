@@ -1,0 +1,1048 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import HaloCore
+import HaloUI
+
+// MARK: - Shareable Profile Card Sheet
+
+/// Interactive sheet that previews a privacy-safe, Retina-sharp Halo Profile Card
+/// and exports it to the clipboard or a `@2x` PNG file (1200×760 pt / 2400×1520 px).
+struct ProfileCardSheet: View {
+    let profile: BindingProfile
+    @ObservedObject var prefs: AppPreferences
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var theme: ProfileCardTheme
+    @State private var cardModel: ProfileCardModel?
+    @State private var slotIcons: [Int: NSImage] = [:]
+    @State private var copiedFeedback = false
+    @State private var copiedResetTask: Task<Void, Never>?
+
+    private let previewWidth: CGFloat = 672
+    private var previewScale: CGFloat {
+        previewWidth / ProfileCardCanvas.cardSize.width
+    }
+    private var previewHeight: CGFloat {
+        ProfileCardCanvas.cardSize.height * previewScale
+    }
+
+    init(profile: BindingProfile, prefs: AppPreferences) {
+        self.profile = profile
+        self.prefs = prefs
+        let initialTheme: ProfileCardTheme = prefs.appearanceMode == .light ? .light : .dark
+        _theme = State(initialValue: initialTheme)
+    }
+
+    private var currentProfile: BindingProfile {
+        prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            previewStage
+            footer
+        }
+        .padding(18)
+        .frame(width: previewWidth + 36)
+        .onAppear { rebuildCardSnapshot() }
+        .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
+        .onDisappear { copiedResetTask?.cancel() }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "photo.artframe")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Share Profile Card")
+                    .font(.headline)
+                Text("Privacy-safe visual card — no bundle IDs, paths, or usage stats.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 12)
+
+            Picker("Theme", selection: $theme) {
+                Text("Dark").tag(ProfileCardTheme.dark)
+                Text("Light").tag(ProfileCardTheme.light)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 148)
+        }
+    }
+
+    // MARK: - Preview Stage
+
+    private var previewStage: some View {
+        let model = cardModel ?? makeFallbackModel()
+        return ZStack {
+            ProfileCardCanvas(
+                model: model,
+                slotIcons: slotIcons,
+                theme: theme
+            )
+            .scaleEffect(previewScale, anchor: .center)
+            .frame(width: previewWidth, height: previewHeight)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        theme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                        lineWidth: 1
+                    )
+            )
+            .shadow(color: Color.black.opacity(theme == .dark ? 0.34 : 0.14), radius: 18, x: 0, y: 8)
+        }
+        .frame(width: previewWidth, height: previewHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Profile Card Preview"))
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Text("1200×760 @2x PNG")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+
+            Button {
+                copyCardToClipboard()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
+                    Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
+                }
+            }
+
+            Button("Save PNG…") {
+                saveCardAsPNG()
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    // MARK: - Snapshot & Export
+
+    private func rebuildCardSnapshot() {
+        let source = currentProfile
+        let extractor = DominantColorExtractor()
+        var iconsBySlot: [Int: NSImage] = [:]
+        var iconByBundleID: [String: NSImage] = [:]
+
+        let clampedCount = max(4, min(12, source.slotCount))
+        for index in 0..<clampedCount {
+            guard index < source.pinnedBundleIDs.count,
+                  let raw = source.pinnedBundleIDs[index]
+            else { continue }
+            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if let icon = iconByBundleID[bundleID] ?? AppIconResolver.icon(for: bundleID) {
+                iconByBundleID[bundleID] = icon
+                iconsBySlot[index] = icon
+            }
+        }
+
+        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
+        let built = ProfileCardModel.build(
+            profile: source,
+            displayNameForBundleID: { bundleID in
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                    return nil
+                }
+                return (url.lastPathComponent as NSString).deletingPathExtension
+            },
+            extractedColorForBundleID: { bundleID in
+                guard let icon = iconByBundleID[bundleID] else { return nil }
+                return extractor.extract(from: icon)
+            },
+            footerTagline: tagline
+        )
+
+        slotIcons = iconsBySlot
+        cardModel = built
+    }
+
+    private func makeFallbackModel() -> ProfileCardModel {
+        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
+        return ProfileCardModel.build(
+            profile: currentProfile,
+            displayNameForBundleID: { _ in nil },
+            extractedColorForBundleID: { _ in nil },
+            footerTagline: tagline
+        )
+    }
+
+    private func renderRetinaCard() -> (image: NSImage, pngData: Data)? {
+        let model = cardModel ?? makeFallbackModel()
+        let canvas = ProfileCardCanvas(
+            model: model,
+            slotIcons: slotIcons,
+            theme: theme
+        )
+        let renderer = ImageRenderer(content: canvas)
+        renderer.proposedSize = ProposedViewSize(ProfileCardCanvas.cardSize)
+        renderer.scale = 2.0
+
+        guard let cgImage = renderer.cgImage else { return nil }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        bitmap.size = ProfileCardCanvas.cardSize
+        guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let image = NSImage(size: ProfileCardCanvas.cardSize)
+        image.addRepresentation(bitmap)
+        return (image, pngData)
+    }
+
+    private func copyCardToClipboard() {
+        guard let rendered = renderRetinaCard() else {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not export profile card", comment: ""),
+                message: NSLocalizedString("Could not render the profile card image.", comment: "")
+            )
+            return
+        }
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setData(rendered.pngData, forType: .png)
+        if let tiffData = rendered.image.tiffRepresentation {
+            item.setData(tiffData, forType: .tiff)
+        }
+        pasteboard.writeObjects([item])
+
+        HaloLog.settings.info("Copied profile card image to clipboard (\(rendered.pngData.count) bytes)")
+        showCopiedConfirmation()
+    }
+
+    private func showCopiedConfirmation() {
+        copiedResetTask?.cancel()
+        copiedFeedback = true
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            copiedFeedback = false
+        }
+    }
+
+    private func saveCardAsPNG() {
+        guard let rendered = renderRetinaCard() else {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not export profile card", comment: ""),
+                message: NSLocalizedString("Could not render the profile card image.", comment: "")
+            )
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = NSLocalizedString("Save Profile Card", comment: "")
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(sanitizedFilename(currentProfile.name))-halo-card.png"
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try rendered.pngData.write(to: url, options: .atomic)
+            HaloLog.settings.info("Saved profile card PNG to \(url.lastPathComponent)")
+        } catch {
+            presentErrorAlert(
+                title: NSLocalizedString("Could not export profile card", comment: ""),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func sanitizedFilename(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = trimmed.isEmpty ? "Halo-Profile" : trimmed
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = fallback
+            .components(separatedBy: invalid)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+        return cleaned.isEmpty ? "Halo-Profile" : cleaned
+    }
+
+    private func presentErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+        alert.runModal()
+    }
+}
+
+// MARK: - Profile Card Canvas (1200×760)
+
+/// Pure SwiftUI vector & bitmap canvas rendered at `@2x` via `ImageRenderer`.
+/// Avoids `NSVisualEffectView` / system materials so offscreen rasterization is
+/// crisp and identical across macOS 13 through macOS 26.
+struct ProfileCardCanvas: View {
+    static let cardSize = CGSize(width: 1200, height: 760)
+
+    let model: ProfileCardModel
+    let slotIcons: [Int: NSImage]
+    let theme: ProfileCardTheme
+
+    private var palette: CardPalette {
+        CardPalette(theme: theme, accent: resolvedAmbientColor)
+    }
+
+    private var resolvedAmbientColor: Color {
+        if let tint = model.ambientTint {
+            return tint.swiftUIColor
+        }
+        if let firstChromatic = model.slots.compactMap(\.identityColor).first(where: { $0.chroma > 0.02 }) {
+            return firstChromatic.swiftUIColor
+        }
+        return IdentityColor(lightness: 0.64, chroma: 0.16, hue: 256).swiftUIColor
+    }
+
+    private var pinnedSlots: [ProfileCardSlot] {
+        model.slots.filter(\.isPinned)
+    }
+
+    var body: some View {
+        ZStack {
+            backdropLayer
+            contentLayer
+            innerFrameHighlight
+        }
+        .frame(width: Self.cardSize.width, height: Self.cardSize.height)
+        .clipped()
+    }
+
+    // MARK: - Atmospheric Backdrop
+
+    private var backdropLayer: some View {
+        ZStack {
+            LinearGradient(
+                colors: palette.backgroundGradient,
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Primary OKLCH atmospheric wash behind the radial wheel.
+            RadialGradient(
+                colors: [
+                    palette.accent.opacity(theme == .dark ? 0.28 : 0.20),
+                    palette.accent.opacity(theme == .dark ? 0.10 : 0.06),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 880.0 / Self.cardSize.width, y: 0.50),
+                startRadius: 30,
+                endRadius: 520
+            )
+
+            // Secondary studio key-light wash from upper-left.
+            RadialGradient(
+                colors: [
+                    palette.secondaryGlow,
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.12, y: 0.14),
+                startRadius: 10,
+                endRadius: 460
+            )
+
+            // Subtle architectural concentric halo rings framing the wheel zone.
+            ZStack {
+                Circle()
+                    .strokeBorder(palette.guideRing, lineWidth: 1)
+                    .frame(width: 540, height: 540)
+                Circle()
+                    .strokeBorder(palette.guideRing.opacity(0.65), lineWidth: 1)
+                    .frame(width: 650, height: 650)
+            }
+            .position(x: 880, y: Self.cardSize.height * 0.50)
+        }
+    }
+
+    private var innerFrameHighlight: some View {
+        Rectangle()
+            .strokeBorder(
+                LinearGradient(
+                    colors: [
+                        palette.frameHighlightTop,
+                        palette.frameHighlightBottom,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 1.5
+            )
+    }
+
+    // MARK: - Two-Column Layout
+
+    private var contentLayer: some View {
+        HStack(alignment: .center, spacing: 44) {
+            leftColumn
+                .frame(width: 516, alignment: .leading)
+                .frame(maxHeight: .infinity)
+
+            wheelShowcase
+                .frame(width: 500, height: 540)
+        }
+        .padding(.horizontal, 68)
+        .padding(.vertical, 56)
+    }
+
+    // MARK: - Left Column (Metadata & Legend)
+
+    private var leftColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Eyebrow badge
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 9, height: 9)
+                    .shadow(color: palette.accent.opacity(0.65), radius: 5)
+                Text("HALO PROFILE")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .tracking(2.0)
+                    .foregroundStyle(palette.eyebrowText)
+            }
+            .padding(.bottom, 14)
+
+            // Profile title
+            Text(model.profileName)
+                .font(.system(size: 46, weight: .bold, design: .rounded))
+                .tracking(-0.8)
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(2)
+                .minimumScaleFactor(0.72)
+                .padding(.bottom, 18)
+
+            // Subtitle metadata pills
+            HStack(spacing: 10) {
+                metadataBadge(
+                    icon: "circle.grid.cross",
+                    text: String(format: NSLocalizedString("%d slots", comment: ""), model.slotCount)
+                )
+                metadataBadge(
+                    icon: frequencySymbol(model.frequencyProfile),
+                    text: frequencyLabel(model.frequencyProfile)
+                )
+                metadataBadge(
+                    icon: "pin.fill",
+                    text: String(format: NSLocalizedString("%d pinned", comment: ""), model.pinnedCount)
+                )
+            }
+            .padding(.bottom, 30)
+
+            // Pinned slots legend
+            legendSection
+
+            Spacer(minLength: 18)
+
+            // Footer brand mark
+            footerMark
+        }
+    }
+
+    private func metadataBadge(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(palette.accent)
+            Text(text)
+                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.badgeText)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7)
+        .background(
+            Capsule(style: .circular)
+                .fill(palette.badgeFill)
+        )
+        .overlay(
+            Capsule(style: .circular)
+                .strokeBorder(palette.badgeStroke, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var legendSection: some View {
+        if pinnedSlots.isEmpty {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(palette.accent)
+                Text("Dynamic wheel — empty slots adapt automatically by frequency.")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.legendRowFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.legendRowStroke, lineWidth: 1)
+            )
+        } else if pinnedSlots.count > 6 {
+            let columns = [
+                GridItem(.flexible(minimum: 0), spacing: 12),
+                GridItem(.flexible(minimum: 0), spacing: 12),
+            ]
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                ForEach(pinnedSlots) { slot in
+                    legendRow(slot, compact: true)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(pinnedSlots) { slot in
+                    legendRow(slot, compact: false)
+                }
+            }
+        }
+    }
+
+    private func legendRow(_ slot: ProfileCardSlot, compact: Bool) -> some View {
+        let dotColor = slotDotColor(for: slot)
+        return HStack(spacing: compact ? 10 : 12) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: compact ? 10 : 11, height: compact ? 10 : 11)
+                .shadow(color: dotColor.opacity(theme == .dark ? 0.55 : 0.28), radius: 4)
+
+            Text(slot.displayName ?? "")
+                .font(.system(size: compact ? 14.5 : 16, weight: .medium))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 6)
+
+            Text(String(format: "%02d", slot.index + 1))
+                .font(.system(size: compact ? 11 : 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.slotNumberText)
+        }
+        .padding(.horizontal, compact ? 13 : 16)
+        .padding(.vertical, compact ? 10 : 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.legendRowFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(palette.legendRowStroke, lineWidth: 1)
+        )
+    }
+
+    private func slotDotColor(for slot: ProfileCardSlot) -> Color {
+        if let color = slot.identityColor, color.chroma > 0.01 {
+            return color.swiftUIColor
+        }
+        return palette.neutralDot
+    }
+
+    private var footerMark: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            colors: [
+                                palette.accent,
+                                palette.accent.opacity(0.45),
+                                palette.primaryText.opacity(0.45),
+                                palette.accent,
+                            ],
+                            center: .center
+                        ),
+                        lineWidth: 2.2
+                    )
+                    .frame(width: 18, height: 18)
+                Circle()
+                    .fill(palette.accent.opacity(0.85))
+                    .frame(width: 4.5, height: 4.5)
+            }
+
+            Text(model.footerTagline)
+                .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                .foregroundStyle(palette.footerText)
+        }
+    }
+
+    // MARK: - Right Column (Vector Radial Halo Wheel)
+
+    private let wheelDiameter: CGFloat = 456
+    private let hubDiameter: CGFloat = 120
+
+    private var iconOrbitRadius: CGFloat {
+        let outerRim = wheelDiameter / 2 * 0.89
+        let innerRim = hubDiameter / 2
+        return (outerRim + innerRim) / 2
+    }
+
+    private var iconSize: CGFloat {
+        switch model.slotCount {
+        case ...6:  return 64
+        case 7...8: return 56
+        case 9...10: return 48
+        default:    return 42
+        }
+    }
+
+    private var wheelShowcase: some View {
+        ZStack {
+            // Outer atmospheric halo ring glow
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            palette.accent.opacity(theme == .dark ? 0.30 : 0.22),
+                            palette.accent.opacity(theme == .dark ? 0.08 : 0.05),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: wheelDiameter / 2 - 42,
+                        endRadius: wheelDiameter / 2 + 44
+                    )
+                )
+                .frame(width: wheelDiameter + 88, height: wheelDiameter + 88)
+
+            // Wheel glass disc + sectors + specular highlight
+            ZStack {
+                // Base translucent glass disc
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: palette.wheelDiscGradient,
+                            center: UnitPoint(x: 0.36, y: 0.28),
+                            startRadius: 12,
+                            endRadius: wheelDiameter / 2
+                        )
+                    )
+
+                // Sector wedges softly lit by each app's resolved OKLCH identity color
+                ForEach(model.slots) { slot in
+                    sectorWedge(for: slot)
+                }
+
+                // Bottom weight shadow for physical depth
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.clear, palette.wheelWeightShadow],
+                            startPoint: UnitPoint(x: 0.5, y: 0.56),
+                            endPoint: .bottom
+                        )
+                    )
+
+                // Outer rim stroke
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [palette.wheelRimTop, palette.wheelRimBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.4
+                    )
+
+                // 12 o'clock liquid-glass specular arc
+                SpecularArc(startAngleDegrees: -138, endAngleDegrees: -42)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0),
+                                palette.wheelSpecular,
+                                Color.white.opacity(0),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                    )
+                    .padding(1.5)
+            }
+            .frame(width: wheelDiameter, height: wheelDiameter)
+            .clipShape(Circle())
+            .shadow(
+                color: Color.black.opacity(theme == .dark ? 0.52 : 0.16),
+                radius: 34,
+                x: 0,
+                y: 18
+            )
+
+            // App icons or empty slot markers positioned with RadialGeometry
+            ForEach(model.slots) { slot in
+                slotGlyph(for: slot)
+                    .offset(slotOffset(for: slot.index))
+            }
+
+            // Center recessed glass hub lens
+            centerHubLens
+        }
+    }
+
+    private func sectorWedge(for slot: ProfileCardSlot) -> some View {
+        let shape = SectorShape(
+            index: slot.index,
+            sectorCount: model.slotCount,
+            gapDegrees: 1.4
+        )
+        let hasChromaticColor = slot.isPinned && (slot.identityColor?.chroma ?? 0) > 0.01
+        let accent = slot.identityColor?.swiftUIColor ?? palette.neutralSectorTint
+
+        let innerOpacity: Double = hasChromaticColor
+            ? (theme == .dark ? 0.34 : 0.24)
+            : (theme == .dark ? 0.05 : 0.04)
+        let outerOpacity: Double = hasChromaticColor
+            ? (theme == .dark ? 0.10 : 0.07)
+            : (theme == .dark ? 0.02 : 0.015)
+
+        return shape
+            .fill(
+                RadialGradient(
+                    stops: [
+                        .init(color: accent.opacity(innerOpacity), location: 0.0),
+                        .init(color: accent.opacity(innerOpacity * 0.72), location: 0.42),
+                        .init(color: accent.opacity(outerOpacity), location: 1.0),
+                    ],
+                    center: .center,
+                    startRadius: hubDiameter / 2,
+                    endRadius: wheelDiameter / 2
+                )
+            )
+            .overlay(
+                shape.stroke(palette.sectorDivider, lineWidth: 0.8)
+            )
+    }
+
+    @ViewBuilder
+    private func slotGlyph(for slot: ProfileCardSlot) -> some View {
+        if slot.isPinned {
+            if let icon = slotIcons[slot.index] {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: iconSize, height: iconSize)
+                    .shadow(
+                        color: Color.black.opacity(theme == .dark ? 0.36 : 0.16),
+                        radius: 8,
+                        x: 0,
+                        y: 4
+                    )
+            } else {
+                // Privacy-safe monogram fallback when a pinned app isn't installed on this Mac
+                let tint = slotDotColor(for: slot)
+                let initial = String((slot.displayName ?? "A").prefix(1)).uppercased()
+                ZStack {
+                    RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [tint.opacity(0.45), tint.opacity(0.22)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
+                        .strokeBorder(tint.opacity(0.65), lineWidth: 1.2)
+                    Text(initial)
+                        .font(.system(size: iconSize * 0.42, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.primaryText)
+                }
+                .frame(width: iconSize * 0.86, height: iconSize * 0.86)
+            }
+        } else {
+            // Subtle architectural empty/auto slot marker
+            let markerSize = iconSize * 0.56
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        palette.emptySlotStroke,
+                        style: StrokeStyle(lineWidth: 1.3, dash: [4, 4])
+                    )
+                Circle()
+                    .fill(palette.emptySlotDot)
+                    .frame(width: 5, height: 5)
+            }
+            .frame(width: markerSize, height: markerSize)
+        }
+    }
+
+    private var centerHubLens: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: palette.hubGradient,
+                        center: UnitPoint(x: 0.44, y: 0.34),
+                        startRadius: 4,
+                        endRadius: hubDiameter / 2
+                    )
+                )
+
+            // Recessed inner rim shadow
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [palette.hubInnerShadow, Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    ),
+                    lineWidth: 3.5
+                )
+                .blur(radius: 2.5)
+                .clipShape(Circle())
+
+            // Crisp lens rim
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [palette.hubRimTop, palette.hubRimBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.2
+                )
+
+            // Subtle specular crescent on the hub lens
+            SpecularArc(startAngleDegrees: -135, endAngleDegrees: -45)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.clear, palette.hubSpecular, Color.clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 1.3, lineCap: .round)
+                )
+                .padding(3)
+
+            VStack(spacing: 2) {
+                Text("Halo")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .tracking(-0.3)
+                    .foregroundStyle(palette.primaryText)
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: palette.accent.opacity(0.7), radius: 4)
+            }
+        }
+        .frame(width: hubDiameter, height: hubDiameter)
+        .shadow(
+            color: Color.black.opacity(theme == .dark ? 0.46 : 0.14),
+            radius: 12,
+            x: 0,
+            y: 5
+        )
+    }
+
+    private func slotOffset(for index: Int) -> CGSize {
+        let point = RadialGeometry.center(
+            of: index,
+            sectorCount: model.slotCount,
+            radius: iconOrbitRadius
+        )
+        return CGSize(width: point.x, height: -point.y)
+    }
+
+    private func frequencyLabel(_ profile: FrequencyProfile) -> String {
+        switch profile {
+        case .mfuOnly:  return NSLocalizedString("MFU", comment: "")
+        case .balanced: return NSLocalizedString("Balanced", comment: "")
+        case .mruOnly:  return NSLocalizedString("MRU", comment: "")
+        }
+    }
+
+    private func frequencySymbol(_ profile: FrequencyProfile) -> String {
+        switch profile {
+        case .mfuOnly:  return "flame.fill"
+        case .balanced: return "circle.lefthalf.filled"
+        case .mruOnly:  return "clock.arrow.circlepath"
+        }
+    }
+}
+
+// MARK: - Theme Palette
+
+private struct CardPalette {
+    let theme: ProfileCardTheme
+    let accent: Color
+
+    var isDark: Bool { theme == .dark }
+
+    var backgroundGradient: [Color] {
+        if isDark {
+            return [
+                Color(red: 0.055, green: 0.067, blue: 0.118),
+                Color(red: 0.043, green: 0.051, blue: 0.094),
+                Color(red: 0.031, green: 0.035, blue: 0.067),
+            ]
+        }
+        return [
+            Color(red: 0.976, green: 0.980, blue: 0.992),
+            Color(red: 0.941, green: 0.953, blue: 0.976),
+            Color(red: 0.914, green: 0.929, blue: 0.961),
+        ]
+    }
+
+    var secondaryGlow: Color {
+        isDark ? accent.opacity(0.14) : Color.white.opacity(0.90)
+    }
+
+    var guideRing: Color {
+        isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.055)
+    }
+
+    var frameHighlightTop: Color {
+        isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)
+    }
+
+    var frameHighlightBottom: Color {
+        isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.08)
+    }
+
+    var primaryText: Color {
+        isDark ? Color.white.opacity(0.95) : Color(red: 0.09, green: 0.11, blue: 0.16)
+    }
+
+    var secondaryText: Color {
+        isDark ? Color.white.opacity(0.68) : Color(red: 0.28, green: 0.32, blue: 0.42)
+    }
+
+    var eyebrowText: Color {
+        isDark ? Color.white.opacity(0.62) : Color(red: 0.30, green: 0.34, blue: 0.45)
+    }
+
+    var footerText: Color {
+        isDark ? Color.white.opacity(0.48) : Color(red: 0.36, green: 0.40, blue: 0.50)
+    }
+
+    var slotNumberText: Color {
+        isDark ? Color.white.opacity(0.36) : Color.black.opacity(0.34)
+    }
+
+    var badgeText: Color {
+        isDark ? Color.white.opacity(0.88) : Color(red: 0.16, green: 0.20, blue: 0.29)
+    }
+
+    var badgeFill: Color {
+        isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.74)
+    }
+
+    var badgeStroke: Color {
+        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+    }
+
+    var legendRowFill: Color {
+        isDark ? Color.white.opacity(0.052) : Color.white.opacity(0.68)
+    }
+
+    var legendRowStroke: Color {
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)
+    }
+
+    var neutralDot: Color {
+        isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.30)
+    }
+
+    var wheelDiscGradient: [Color] {
+        if isDark {
+            return [
+                Color(red: 0.145, green: 0.165, blue: 0.235).opacity(0.88),
+                Color(red: 0.086, green: 0.098, blue: 0.150).opacity(0.94),
+                Color(red: 0.060, green: 0.068, blue: 0.108).opacity(0.96),
+            ]
+        }
+        return [
+            Color.white.opacity(0.92),
+            Color(red: 0.945, green: 0.955, blue: 0.980).opacity(0.88),
+            Color(red: 0.905, green: 0.920, blue: 0.955).opacity(0.86),
+        ]
+    }
+
+    var wheelWeightShadow: Color {
+        isDark ? Color.black.opacity(0.30) : Color.black.opacity(0.06)
+    }
+
+    var wheelRimTop: Color {
+        isDark ? Color.white.opacity(0.28) : Color.white.opacity(0.95)
+    }
+
+    var wheelRimBottom: Color {
+        isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.11)
+    }
+
+    var wheelSpecular: Color {
+        isDark ? Color.white.opacity(0.62) : Color.white.opacity(0.95)
+    }
+
+    var sectorDivider: Color {
+        isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.05)
+    }
+
+    var neutralSectorTint: Color {
+        isDark ? Color.white : Color.black
+    }
+
+    var emptySlotStroke: Color {
+        isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.18)
+    }
+
+    var emptySlotDot: Color {
+        isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.20)
+    }
+
+    var hubGradient: [Color] {
+        if isDark {
+            return [
+                Color(red: 0.110, green: 0.125, blue: 0.185),
+                Color(red: 0.062, green: 0.072, blue: 0.112),
+            ]
+        }
+        return [
+            Color.white,
+            Color(red: 0.925, green: 0.938, blue: 0.968),
+        ]
+    }
+
+    var hubInnerShadow: Color {
+        isDark ? Color.black.opacity(0.55) : Color.black.opacity(0.12)
+    }
+
+    var hubRimTop: Color {
+        isDark ? Color.white.opacity(0.30) : Color.white.opacity(0.95)
+    }
+
+    var hubRimBottom: Color {
+        isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.12)
+    }
+
+    var hubSpecular: Color {
+        isDark ? Color.white.opacity(0.42) : Color.white.opacity(0.90)
+    }
+}

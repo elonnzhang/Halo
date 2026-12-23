@@ -23,6 +23,7 @@ struct ProfileBar: View {
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
     @State private var pendingImport: PendingProfileImport?
+    @State private var sharingCardProfile: BindingProfile?
 
     /// Fallback color palette used when a profile has no `tint` set.
     /// Six OKLCH-tuned hues at perceptually-matched lightness/chroma —
@@ -63,6 +64,9 @@ struct ProfileBar: View {
                     handleImport(pending, skipMissing: skipMissing)
                 }
             )
+        }
+        .sheet(item: $sharingCardProfile) { profile in
+            ProfileCardSheet(profile: profile, prefs: prefs)
         }
         .alert(
             "Delete profile?",
@@ -233,6 +237,9 @@ struct ProfileBar: View {
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
         Divider()
+        Button("Share Profile Card…") {
+            sharingCardProfile = profile
+        }
         Button("Export Profile…") {
             ProfileTransferUI.exportProfiles([profile], suggestedFileName: profile.name)
         }
