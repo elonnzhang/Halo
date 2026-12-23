@@ -1,0 +1,471 @@
+import Foundation
+
+extension AppPreferences {
+    // MARK: - Migrations
+
+    internal func migrateLegacyKeysIntoDefaultProfile() {
+        // Read legacy keys raw; the projection getters below aren't
+        // safe to call before profiles.v1 is initialised. SlotCount
+        // determines the pin array length.
+        let slot: Int = {
+            let raw = defaults.integer(forKey: Keys.slotCount)
+            return max(4, min(12, raw == 0 ? 8 : raw))
+        }()
+
+        let pins: [String?] = {
+            if let data = defaults.data(forKey: Keys.pinnedSlots),
+               let decoded = try? JSONDecoder().decode([String?].self, from: data),
+               decoded.count == slot {
+                return decoded
+            }
+            return Array(repeating: nil, count: slot)
+        }()
+
+        let overflow: [String] = {
+            guard let data = defaults.data(forKey: Keys.overflowPins),
+                  let arr = try? JSONDecoder().decode([String].self, from: data)
+            else { return [] }
+            return arr
+        }()
+
+        let overrides: [String: IdentityColor] = {
+            struct M: Codable { var entries: [String: IdentityColor] }
+            guard let data = defaults.data(forKey: Keys.identityOver),
+                  let map = try? JSONDecoder().decode(M.self, from: data)
+            else { return [:] }
+            return map.entries
+        }()
+
+        let migrated = BindingProfile(
+            name: "Default",
+            pinnedBundleIDs: pins,
+            overflowPinnedBundleIDs: overflow,
+            identityOverrides: overrides,
+            slotCount: slot
+        )
+        writeProfiles([migrated], activeID: migrated.id)
+        HaloLog.settings.info("Migrated legacy prefs into Default profile (slots: \(slot), pins: \(pins.compactMap { $0 }.count), overrides: \(overrides.count))")
+    }
+
+    /// One-shot backfill of the legacy global `Keys.profile` ranking
+    /// value into every profile's per-profile `frequencyProfile`. Runs
+    /// at most once thanks to the `profilesFrequencyMigrated.v1`
+    /// sentinel; subsequent launches no-op even if the legacy key is
+    /// later mirrored by a v1.2 rollback or a `defaults write`.
+    internal func migrateFrequencyIntoProfilesIfNeeded() {
+        guard !defaults.bool(forKey: Keys.profilesFrequencyMigrated) else { return }
+        loadProfilesIfNeeded()
+        let raw = defaults.string(forKey: Keys.profile) ?? FrequencyProfile.balanced.rawValue
+        let legacy = FrequencyProfile(rawValue: raw) ?? .balanced
+        var changed = 0
+        for idx in _profiles.indices where _profiles[idx].frequencyProfile != legacy {
+            _profiles[idx].frequencyProfile = legacy
+            changed += 1
+        }
+        if changed > 0 {
+            writeProfiles(_profiles, activeID: _activeProfileID)
+            HaloLog.settings.info("Migrated \(changed) profiles to per-profile frequency: \(legacy.rawValue)")
+        }
+        defaults.set(true, forKey: Keys.profilesFrequencyMigrated)
+    }
+
+    // MARK: - Profile accessors & persistence
+
+    public var profiles: [BindingProfile] {
+        loadProfilesIfNeeded()
+        return _profiles
+    }
+
+    public var activeProfileID: UUID {
+        loadProfilesIfNeeded()
+        return _activeProfileID
+    }
+
+    public var activeProfile: BindingProfile {
+        loadProfilesIfNeeded()
+        if let p = _profiles.first(where: { $0.id == _activeProfileID }) { return p }
+        // Self-heal: stale active id points at a missing profile.
+        if let first = _profiles.first {
+            HaloLog.settings.info("activeProfileID \(_activeProfileID) missing; falling back to \(first.id)")
+            _activeProfileID = first.id
+            persistActiveID()
+            return first
+        }
+        // Last-resort: empty array (only happens if the plist was hand-edited).
+        let fresh = BindingProfile.freshDefault()
+        _profiles = [fresh]
+        _activeProfileID = fresh.id
+        writeProfiles(_profiles, activeID: _activeProfileID)
+        return fresh
+    }
+
+    private func loadProfilesIfNeeded() {
+        guard !_profilesLoaded else { return }
+        _profilesLoaded = true
+        if let data = defaults.data(forKey: Keys.profilesV1),
+           let decoded = try? JSONDecoder().decode([BindingProfile].self, from: data),
+           !decoded.isEmpty {
+            _profiles = decoded
+            if let raw = defaults.string(forKey: Keys.activeProfile),
+               let uuid = UUID(uuidString: raw) {
+                _activeProfileID = uuid
+            } else {
+                _activeProfileID = decoded[0].id
+            }
+        } else {
+            let fresh = BindingProfile.freshDefault()
+            _profiles = [fresh]
+            _activeProfileID = fresh.id
+            writeProfiles(_profiles, activeID: _activeProfileID)
+        }
+    }
+
+    private func writeProfiles(_ profiles: [BindingProfile], activeID: UUID) {
+        _profiles = profiles
+        _activeProfileID = activeID
+        _profilesLoaded = true
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: Keys.profilesV1)
+        }
+        defaults.set(activeID.uuidString, forKey: Keys.activeProfile)
+    }
+
+    private func persistActiveID() {
+        defaults.set(_activeProfileID.uuidString, forKey: Keys.activeProfile)
+    }
+
+    /// Mutate the active profile in place and persist. Caller is
+    /// responsible for `objectWillChange.send()`.
+    private func updateActiveProfile(_ mutate: (inout BindingProfile) -> Void) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == _activeProfileID }) else {
+            _ = activeProfile   // self-heal
+            return updateActiveProfile(mutate)
+        }
+        var profile = _profiles[idx]
+        mutate(&profile)
+        _profiles[idx] = profile
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    // MARK: - Profile management
+
+    @discardableResult
+    public func addProfile(name: String, cloning sourceID: UUID?) -> BindingProfile {
+        loadProfilesIfNeeded()
+        let n = slotCount
+        let inheritedFrequency = (_profiles.first(where: { $0.id == _activeProfileID })?.frequencyProfile) ?? .balanced
+        let new: BindingProfile
+        if let sourceID = sourceID,
+           let source = _profiles.first(where: { $0.id == sourceID })
+        {
+            // Clone inherits every field including slotCount, tint,
+            // and frequencyProfile.
+            new = BindingProfile(
+                id: UUID(),
+                name: name,
+                pinnedBundleIDs: source.pinnedBundleIDs,
+                overflowPinnedBundleIDs: source.overflowPinnedBundleIDs,
+                identityOverrides: source.identityOverrides,
+                slotCount: source.slotCount,
+                tint: source.tint,
+                frequencyProfile: source.frequencyProfile
+            )
+        } else {
+            // Fresh profile inherits the *current* slot count and
+            // ranking strategy so the user keeps the same wheel width
+            // and Top-N behaviour they were configuring on before. The
+            // pin array is empty, so they start from a clean slate.
+            new = BindingProfile(
+                name: name,
+                pinnedBundleIDs: Array(repeating: nil, count: n),
+                slotCount: n,
+                frequencyProfile: inheritedFrequency
+            )
+        }
+        objectWillChange.send()
+        _profiles.append(new)
+        writeProfiles(_profiles, activeID: _activeProfileID)
+        HaloLog.settings.info("Added profile '\(name)' (clone of: \(sourceID?.uuidString ?? "blank"))")
+        return new
+    }
+
+    public func renameProfile(_ id: UUID, to newName: String) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        _profiles[idx].name = newName
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    public func deleteProfile(_ id: UUID) {
+        loadProfilesIfNeeded()
+        guard _profiles.count > 1 else {
+            HaloLog.settings.error("Refusing to delete the last profile (id: \(id))")
+            return
+        }
+        guard let idx = _profiles.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        _profiles.remove(at: idx)
+        if _activeProfileID == id {
+            _activeProfileID = _profiles[0].id
+        }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    public func switchToProfile(_ id: UUID) {
+        loadProfilesIfNeeded()
+        guard let target = _profiles.first(where: { $0.id == id }) else {
+            HaloLog.settings.error("switchToProfile(\(id)) — id not found")
+            return
+        }
+        guard id != _activeProfileID else { return }
+        objectWillChange.send()
+        _activeProfileID = id
+        persistActiveID()
+        // Mirror the new active profile's slotCount into the legacy key
+        // so a v1.2 rollback (or a `defaults read` snapshot) lands on the
+        // currently-visible wheel size.
+        defaults.set(max(4, min(12, target.slotCount)), forKey: Keys.slotCount)
+        HaloLog.settings.info("Switched to profile '\(target.name)' (slots: \(target.slotCount))")
+    }
+
+    /// Move `id` to `newIndex` in the profile list. Clamps to the
+    /// current bounds; no-op if the profile is already at the target.
+    /// Pure presentation — the active profile stays active.
+    public func reorderProfile(_ id: UUID, to newIndex: Int) {
+        loadProfilesIfNeeded()
+        guard let current = _profiles.firstIndex(where: { $0.id == id }) else { return }
+        let target = max(0, min(_profiles.count - 1, newIndex))
+        guard current != target else { return }
+        objectWillChange.send()
+        let moved = _profiles.remove(at: current)
+        _profiles.insert(moved, at: target)
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Activate the next profile in the user's pill order, wrapping
+    /// around. No-op when there's only one profile. `delta` is +1 for
+    /// "next" / -1 for "previous" — matches the slot-cycle convention.
+    public func cycleActiveProfile(by delta: Int) {
+        loadProfilesIfNeeded()
+        guard _profiles.count > 1 else { return }
+        guard let idx = _profiles.firstIndex(where: { $0.id == _activeProfileID }) else {
+            // Active id is stale; activeProfile getter would self-heal,
+            // but we're moving anyway — just jump to the first profile.
+            switchToProfile(_profiles[0].id)
+            return
+        }
+        let n = _profiles.count
+        let next = ((idx + delta) % n + n) % n
+        switchToProfile(_profiles[next].id)
+    }
+
+    /// Append pre-built profiles (e.g. from `.haloprofile` import) in a
+    /// single atomic write. When `switchingToFirst` is true, activates the
+    /// first appended profile and mirrors its legacy keys.
+    internal func appendProfiles(_ newProfiles: [BindingProfile], switchingToFirst: Bool) {
+        guard !newProfiles.isEmpty else { return }
+        loadProfilesIfNeeded()
+        objectWillChange.send()
+        _profiles.append(contentsOf: newProfiles)
+        if switchingToFirst, let first = newProfiles.first {
+            _activeProfileID = first.id
+            defaults.set(max(4, min(12, first.slotCount)), forKey: Keys.slotCount)
+            defaults.set(first.frequencyProfile.rawValue, forKey: Keys.profile)
+        }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Mutate the full profile array in a single atomic write (used by
+    /// `ConfigDoctor` cleanup). Returning `false` from `mutate` skips
+    /// notifications and persistence.
+    internal func mutateProfiles(_ mutate: (inout [BindingProfile]) -> Bool) {
+        loadProfilesIfNeeded()
+        var copy = _profiles
+        guard mutate(&copy) else { return }
+        objectWillChange.send()
+        writeProfiles(copy, activeID: _activeProfileID)
+    }
+
+    // MARK: - Per-profile properties
+
+    /// Slot count now belongs to the *active* profile — switching profile
+    /// changes the wheel width, per the v1.3 handoff. The legacy
+    /// `Keys.slotCount` defaults are still mirrored on every write so a
+    /// v1.2 rollback (or an old `defaults read` snapshot) gets the most
+    /// recently-active profile's slotCount. Reads fall back to the legacy
+    /// key only if the profile array isn't loaded yet (cold path during
+    /// migration); once profiles are in memory the active profile is the
+    /// source of truth.
+    public var slotCount: Int {
+        get {
+            if _profilesLoaded {
+                return max(4, min(12, activeProfile.slotCount))
+            }
+            return max(4, min(12, defaults.integer(forKey: Keys.slotCount)))
+        }
+        set {
+            let clamped = max(4, min(12, newValue))
+            guard clamped != slotCount else { return }
+            objectWillChange.send()
+            defaults.set(clamped, forKey: Keys.slotCount)
+            updateActiveProfile { profile in
+                profile = profile.resizing(slotCount: clamped)
+            }
+        }
+    }
+
+    /// Set slot count for an arbitrary profile (not necessarily the
+    /// active one). Used by the Settings UI when the user has multiple
+    /// profile pills and tweaks the slot count on a non-active one.
+    public func setSlotCount(_ count: Int, for profileID: UUID) {
+        let clamped = max(4, min(12, count))
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        guard _profiles[idx].slotCount != clamped else { return }
+        objectWillChange.send()
+        _profiles[idx] = _profiles[idx].resizing(slotCount: clamped)
+        if profileID == _activeProfileID {
+            defaults.set(clamped, forKey: Keys.slotCount)
+        }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Update the tint of an arbitrary profile. Passing `nil` clears it
+    /// (no ambient glow on the wheel).
+    public func setTint(_ tint: IdentityColor?, for profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        guard _profiles[idx].tint != tint else { return }
+        objectWillChange.send()
+        _profiles[idx].tint = tint
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Ranking strategy for the *active* profile. v1.3.0 reverses the
+    /// v1.2 contract (which kept this global) — see
+    /// `docs/superpowers/specs/2026-05-14-multi-profile-design.md` §3.
+    /// The setter mirrors the new value back to the legacy
+    /// `Keys.profile` global so a v1.2 rollback (or an outside
+    /// `defaults read`) lands on the most-recently-active profile's
+    /// ranking. Reads fall back to the legacy key only on the cold
+    /// path before `_profilesLoaded`.
+    public var frequencyProfile: FrequencyProfile {
+        get {
+            if _profilesLoaded {
+                return activeProfile.frequencyProfile
+            }
+            let raw = defaults.string(forKey: Keys.profile) ?? FrequencyProfile.balanced.rawValue
+            return FrequencyProfile(rawValue: raw) ?? .balanced
+        }
+        set {
+            guard newValue != frequencyProfile else { return }
+            objectWillChange.send()
+            defaults.set(newValue.rawValue, forKey: Keys.profile)
+            updateActiveProfile { profile in
+                profile.frequencyProfile = newValue
+            }
+        }
+    }
+
+    /// Set the ranking strategy for an arbitrary profile, not
+    /// necessarily the active one. Used by the Apps tab when the user
+    /// edits a non-active profile pill.
+    public func setFrequencyProfile(_ profile: FrequencyProfile, for profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        guard _profiles[idx].frequencyProfile != profile else { return }
+        objectWillChange.send()
+        _profiles[idx].frequencyProfile = profile
+        if profileID == _activeProfileID {
+            defaults.set(profile.rawValue, forKey: Keys.profile)
+        }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    // MARK: - Pinned slots (projected from active profile)
+
+    /// `nil` at index i means "let the engine fill this slot from Top-N".
+    public var pinnedBundleIDs: [String?] {
+        let n = slotCount
+        let pins = activeProfile.pinnedBundleIDs
+        if pins.count == n { return pins }
+        // The active profile's pin array was sized for a different
+        // global slotCount — clamp on read; the next setter call
+        // through `updateActiveProfile` re-aligns the stored value.
+        if pins.count > n {
+            return Array(pins.prefix(n))
+        }
+        return pins + Array(repeating: nil, count: n - pins.count)
+    }
+
+    /// Bundle IDs that were pinned at a higher slot index than the current
+    /// `slotCount` allows; preserved per VISUAL §11 ("Pin 超出部分保留但暂不显示").
+    public var overflowPinnedBundleIDs: [String] {
+        activeProfile.overflowPinnedBundleIDs
+    }
+
+    public func setPinnedBundleID(_ id: String?, at slot: Int) {
+        let n = slotCount
+        guard (0..<n).contains(slot) else { return }
+        objectWillChange.send()
+        updateActiveProfile { profile in
+            // Realign before the mutation in case the array drifted
+            // from `slotCount`.
+            if profile.pinnedBundleIDs.count != n {
+                profile = profile.resizing(slotCount: n)
+            }
+            profile.pinnedBundleIDs[slot] = id
+        }
+    }
+
+    /// Swap the pinned bundle IDs at two slots within the active
+    /// profile. No-op when either index is out of range or both
+    /// indices are equal. One write through `updateActiveProfile` so
+    /// observers see a single transition rather than the intermediate
+    /// state.
+    public func swapPins(at slotA: Int, and slotB: Int) {
+        let n = slotCount
+        guard (0..<n).contains(slotA), (0..<n).contains(slotB), slotA != slotB else { return }
+        objectWillChange.send()
+        updateActiveProfile { profile in
+            if profile.pinnedBundleIDs.count != n {
+                profile = profile.resizing(slotCount: n)
+            }
+            let tmp = profile.pinnedBundleIDs[slotA]
+            profile.pinnedBundleIDs[slotA] = profile.pinnedBundleIDs[slotB]
+            profile.pinnedBundleIDs[slotB] = tmp
+        }
+    }
+
+    // MARK: - Identity color override (projected from active profile)
+
+    public func identityOverride(for bundleID: String) -> IdentityColor? {
+        activeProfile.identityOverrides[bundleID]
+    }
+
+    public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String) {
+        objectWillChange.send()
+        updateActiveProfile { profile in
+            if let color = color {
+                profile.identityOverrides[bundleID] = color
+            } else {
+                profile.identityOverrides.removeValue(forKey: bundleID)
+            }
+        }
+    }
+
+    // MARK: - Bindings
+
+    public func clearAllBindings() {
+        objectWillChange.send()
+        let n = slotCount
+        updateActiveProfile { profile in
+            profile.pinnedBundleIDs = Array(repeating: nil, count: n)
+            profile.overflowPinnedBundleIDs = []
+            profile.identityOverrides = [:]
+        }
+        HaloLog.settings.info("Cleared bindings in profile '\(activeProfile.name)' (slots: \(n))")
+    }
+}

@@ -1,11 +1,10 @@
 import Foundation
-import AppKit
 import ServiceManagement
 
 /// Manages the Halo login item so the user can opt into auto-launch on login,
 /// via `SMAppService.mainApp`.
 @MainActor
-enum LaunchAgentManager {
+enum LoginItemManager {
     static func apply(enabled: Bool) {
         let service = SMAppService.mainApp
         do {

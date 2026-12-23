@@ -1,0 +1,109 @@
+import Foundation
+
+extension AppPreferences {
+    // MARK: - Whitelist
+
+    /// Bundle IDs of frontmost apps where Halo's triggers (chord +
+    /// double-tap) are suppressed entirely. Edits dedupe in stable order
+    /// so the UI's row order matches storage order.
+    public var whitelistedBundleIDs: [String] {
+        get {
+            guard let data = defaults.data(forKey: Keys.whitelist),
+                  let arr = try? JSONDecoder().decode([String].self, from: data)
+            else { return [] }
+            return arr
+        }
+        set {
+            objectWillChange.send()
+            var seen: Set<String> = []
+            let deduped = newValue.filter { seen.insert($0).inserted }
+            if let data = try? JSONEncoder().encode(deduped) {
+                defaults.set(data, forKey: Keys.whitelist)
+            }
+        }
+    }
+
+    /// O(1) suppression check for the event-tap hot path. Frontmost may
+    /// be `nil` during transitions (lockscreen, app launch); treat that
+    /// as "not whitelisted" so we don't drop the trigger when the user
+    /// is trying to recover focus.
+    public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool {
+        guard let bundleID = bundleID else { return false }
+        return whitelistedBundleIDs.contains(bundleID)
+    }
+
+    // MARK: - Action bindings (Action Ring layer 2)
+
+    /// JSON-encoded map of bundleID → ordered list of HaloAction. Stored as
+    /// a single Data blob so the existing `objectWillChange` plumbing fires
+    /// on any edit and so we don't pollute UserDefaults with one key per
+    /// bundle. Cap-free at storage; the renderer takes the first
+    /// `slotCount` entries (spec §7).
+    public func actions(forBundleID bundleID: String) -> [HaloAction] {
+        loadActionMap()[bundleID] ?? []
+    }
+
+    /// All bundleIDs that currently have at least one bound action.
+    /// Used by Settings to list configured apps. Order is the JSON dictionary's
+    /// iteration order (undefined), so callers sort however they need.
+    public var actionBoundBundleIDs: [String] {
+        Array(loadActionMap().keys)
+    }
+
+    /// Snapshot of every per-app custom action binding map (`bundleID` → actions).
+    public var allActionBindings: [String: [HaloAction]] {
+        loadActionMap()
+    }
+
+    public func setActions(_ actions: [HaloAction], forBundleID bundleID: String) {
+        objectWillChange.send()
+        var map = loadActionMap()
+        if actions.isEmpty {
+            map.removeValue(forKey: bundleID)
+        } else {
+            map[bundleID] = actions
+        }
+        saveActionMap(map)
+    }
+
+    /// Convenience: replace the action at `index`. No-op when out of bounds.
+    public func updateAction(_ action: HaloAction, at index: Int, forBundleID bundleID: String) {
+        var current = actions(forBundleID: bundleID)
+        guard current.indices.contains(index) else { return }
+        current[index] = action
+        setActions(current, forBundleID: bundleID)
+    }
+
+    public func removeAction(at index: Int, forBundleID bundleID: String) {
+        var current = actions(forBundleID: bundleID)
+        guard current.indices.contains(index) else { return }
+        current.remove(at: index)
+        setActions(current, forBundleID: bundleID)
+    }
+
+    private func loadActionMap() -> [String: [HaloAction]] {
+        if let cached = _actionMapCache {
+            return cached
+        }
+        guard let data = defaults.data(forKey: Keys.actionBindings),
+              let decoded = try? JSONDecoder().decode([String: [HaloAction]].self, from: data)
+        else {
+            _actionMapCache = [:]
+            return [:]
+        }
+        _actionMapCache = decoded
+        return decoded
+    }
+
+    private func saveActionMap(_ map: [String: [HaloAction]]) {
+        if map.isEmpty {
+            defaults.removeObject(forKey: Keys.actionBindings)
+            _actionMapCache = [:]
+            return
+        }
+        if let data = try? JSONEncoder().encode(map) {
+            defaults.set(data, forKey: Keys.actionBindings)
+            _actionMapCache = map
+        }
+    }
+}

@@ -124,7 +124,6 @@
 "Reset layout" = "重置布局";
 
 "Startup & diagnostics" = "启动与诊断";
-"Startup" = "启动";
 "Diagnostics" = "诊断";
 "Welcome guide" = "欢迎引导";
 "Replay" = "重新播放";
@@ -148,7 +147,6 @@
 "Replace whitelist with recommended apps?" = "用推荐白名单替换当前列表?";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "当前白名单会被替换为系统中已安装的推荐 App (IDE / 设计工具 / 3D 引擎 / 远程桌面)。";
 "Replace" = "替换";
-"%d apps" = "%d 个应用";
 "Add app" = "添加应用";
 "Remove selected" = "移除所选";
 

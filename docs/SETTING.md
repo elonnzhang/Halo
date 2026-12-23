@@ -148,7 +148,7 @@ Halo 召唤后，除了"移动鼠标到目标方向"这条主路径外，还提�
 
 | 配置项 | 控件 | 默认 | 说明 |
 |---|---|---|---|
-| 开机自启 | Toggle | 关 | 通过 `LaunchAgentManager.apply(enabled:)` 注册 / 注销 `SMAppService.mainApp` 登录项（macOS 13+） |
+| 开机自启 | Toggle | 关 | 通过 `LoginItemManager.apply(enabled:)` 注册 / 注销 `SMAppService.mainApp` 登录项（macOS 13+） |
 | 重播欢迎引导 | Button | — | 重新展示 `WelcomeWindow` |
 | 重置 onboarding 蒙层 | Button | — | 让首次召唤的浮层提示再次出现 |
 | 导出诊断日志 | Button | — | 抽取最近一小时 Halo 子系统的 unified log，写入 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中 |

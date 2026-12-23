@@ -266,7 +266,7 @@ struct GeneralTab: View {
                         get: { prefs.autostart },
                         set: {
                             prefs.autostart = $0
-                            LaunchAgentManager.apply(enabled: $0)
+                            LoginItemManager.apply(enabled: $0)
                         }
                     ))
                 }

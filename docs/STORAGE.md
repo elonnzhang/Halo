@@ -58,7 +58,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 ## Login Item (`SMAppService`)
 
-**Launch Halo at login** uses Apple's macOS 13+ `SMAppService.mainApp` API (via `LaunchAgentManager.apply(enabled:)`), registering Halo as a native macOS Login Item rather than writing a plist to `~/Library/LaunchAgents/`.
+**Launch Halo at login** uses Apple's macOS 13+ `SMAppService.mainApp` API (via `LoginItemManager.apply(enabled:)`), registering Halo as a native macOS Login Item rather than writing a plist to `~/Library/LaunchAgents/`.
 
 - **Disable:** toggle **Launch Halo at login** off in **Settings → General → System settings**, or disable Halo in macOS **System Settings → General → Login Items & Extensions**.
 - **Legacy v1.0–v1.2 cleanup:** earlier releases wrote a LaunchAgent plist at `~/Library/LaunchAgents/com.halo.launcher.plist`. If you upgraded from v1.0–v1.2 with autostart enabled, remove any leftover plist with `rm -f ~/Library/LaunchAgents/com.halo.launcher.plist`.

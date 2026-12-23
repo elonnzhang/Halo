@@ -126,7 +126,6 @@
 "Reset layout" = "Reset layout";
 
 "Startup & diagnostics" = "Startup & diagnostics";
-"Startup" = "Startup";
 "Diagnostics" = "Diagnostics";
 "Welcome guide" = "Welcome guide";
 "Replay" = "Replay";
@@ -150,7 +149,6 @@
 "Replace whitelist with recommended apps?" = "Replace whitelist with recommended apps?";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop).";
 "Replace" = "Replace";
-"%d apps" = "%d apps";
 "Add app" = "Add app";
 "Remove selected" = "Remove selected";
 
