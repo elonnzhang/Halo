@@ -46,7 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var prefsObserver: AnyCancellable?
     private var nameCache: [String: String] = [:]
-    private var identityColorCache: [String: IdentityColor] = [:]
+    /// `nil` entries record icons with no chromatic pixels, so the observer
+    /// does not re-extract them on every app activation.
+    private var identityColorCache: [String: IdentityColor?] = [:]
     private var doubleTapMonitor: DoubleTapMonitor?
 
     /// Snapshots of prefs the hot-path needs without going through
@@ -501,12 +503,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let cached = self.identityColorCache[bundleID] {
                     return cached
                 }
-                if let icon = AppIconResolver.icon(for: bundleID),
-                   let extracted = self.extractor.extract(from: icon) {
-                    self.identityColorCache[bundleID] = extracted
-                    return extracted
-                }
-                return nil
+                // No icon yet (pinned app not installed) stays uncached.
+                guard let icon = AppIconResolver.icon(for: bundleID) else { return nil }
+                let extracted = self.extractor.extract(from: icon)
+                self.identityColorCache[bundleID] = .some(extracted)
+                return extracted
             },
             resolver: resolver,
             blocklist: Self.systemBundleBlocklist
