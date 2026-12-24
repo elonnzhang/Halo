@@ -11,9 +11,7 @@
 
 ## 状态
 
-**v1.2.1**（2026-05-19）—— watchOS 风格 ALL 网格、Action Arc（按 ⇧ 或右键弹出四片 chip：Quit / Fullscreen / Hide / Custom）、多 profile pin 集合、白名单标签、`panelScale`（0.80–1.50×）同时覆盖轮盘与 ALL、滚轮切换槽位、`OSSignposter` 性能埋点、图标 `NSCache` + 网格预热、macOS 26 完整 Liquid Glass。
-
-v1.2.1 之后在 `main` 上的更新：透镜蜂窝 ALL 网格（边缘倾角 / 椭圆比例 / 边缘透明度，见下文 [使用](#使用)）、设置 → 应用与场景 自动换行的场景胶囊、按场景独立的槽位数 / 环境色 / 排序策略（MFU / 平衡 / MRU）并支持拖拽重排与槽位互换、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、`make smoke` 黄金路径 UI 冒烟测试、日志后台队列写入及提交波纹面板复用。
+**v1.3.0**（2026-12-24）—— watchOS Launchpad 风格 ALL 网格（曲面边界平台、120 Hz Metal `Canvas` 渲染、自由惯性与双指触控板平移、Digital Crown 捏合/滚轮连续缩放、身份色光晕、运行绿点、首字母缩写与模糊搜索）、Halo Studio 场景主题工作台、按前台应用自动切换场景、可分享场景视觉卡片、互动式练习场（Practice Arena）、`.haloprofile` 导出导入、Config Doctor 配置诊断、7 天排序洞察与活动日志查看器、前台感知菜单栏一键排除、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、以及 macOS 26 完整 Liquid Glass。
 
 ## 安装
 
@@ -71,7 +69,7 @@ watchOS 风格的全屏蜂窝网格，把全部安装的应用平铺出来 —�
 - **外观** —— 调整主题、音效、轮盘尺寸和 ALL 网格的透镜效果。
 - **应用与场景** —— 用绑定轮盘把应用钉到槽位；每个槽位弹窗内可改身份色或取消 pin。顶部一排会自动换行的场景胶囊（所有场景始终可见）在多个 **profile** 之间切换；每个场景各自记住 pin、槽位数、环境色、排序方式（MFU / 平衡 / MRU）以及可选的前台应用自动切换规则；`⋯` 或右键菜单支持导入导出 `.haloprofile` 与导出 Retina 视觉分享卡。胶囊旁的 **Show ALL** 开关加入内置的 ALL 场景。
 - **操作** —— 配置 Action Arc 的 Custom chip（键盘快捷键 / Run Shortcut / AppleScript）。
-- **白名单** —— 在指定 bundle ID 内屏蔽 Halo 触发（IDE、设计工具、远程桌面、游戏）。「应用推荐」按系统中实际安装的应用过滤。
+- **排除应用** —— 在指定 bundle ID 内屏蔽 Halo 触发（IDE、设计工具、远程桌面、游戏）。「应用推荐」按系统中实际安装的应用过滤。
 - **系统** —— 管理登录自启、语言、使用引导、互动手感训练场、配置体检和日志导出。
 - **关于** —— 版本号、GitHub / 许可证链接、运行时元数据、诊断日志与排序洞察查看器及日志导出。
 

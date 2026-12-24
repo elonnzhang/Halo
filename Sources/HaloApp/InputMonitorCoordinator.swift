@@ -33,6 +33,10 @@ final class InputMonitorCoordinator {
     private var rightMouseMonitor: Any?
     private var clickOutsideMonitor: Any?
     private var scrollMonitor: Any?
+    private var magnifyMonitor: Any?
+    private var gridGestureGlobalMonitor: Any?
+    private var lastGridScrollTimestamp: TimeInterval = -1
+    private var lastGridMagnifyTimestamp: TimeInterval = -1
     private var scrollAccumDelta: Double = 0
     /// Tracks ⇧ press/release transitions in `installFlagsMonitor` so we
     /// only react on edges. NSEvent.modifierFlags reads the live HID
@@ -65,13 +69,15 @@ final class InputMonitorCoordinator {
         installRightMouseMonitor()
         installClickOutsideMonitor()
         installScrollMonitor()
+        installMagnifyMonitor()
+        installGridGestureGlobalMonitor()
     }
 
     /// Removes every installed monitor. Halo keeps its monitors for the
     /// whole process lifetime today; this exists for symmetry with
     /// `install()`.
     func uninstall() {
-        for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, clickOutsideMonitor, scrollMonitor] {
+        for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, clickOutsideMonitor, scrollMonitor, magnifyMonitor, gridGestureGlobalMonitor] {
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
         keyMonitor = nil
@@ -79,6 +85,8 @@ final class InputMonitorCoordinator {
         rightMouseMonitor = nil
         clickOutsideMonitor = nil
         scrollMonitor = nil
+        magnifyMonitor = nil
+        gridGestureGlobalMonitor = nil
     }
 
     // MARK: - Transient state
@@ -233,12 +241,13 @@ final class InputMonitorCoordinator {
     private func installScrollMonitor() {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
             guard let self = self,
-                  self.state.phase != .hidden
+                  self.state.phase != .hidden || self.state.isGridMode
             else { return event }
 
-            // Grid mode: the grid pans / steps its lens and consumes the
-            // scroll regardless of `scrollToSwitch`.
+            // Grid mode: the grid pans / zooms its honeycomb and consumes
+            // the scroll regardless of `scrollToSwitch`.
             if self.state.isGridMode {
+                self.lastGridScrollTimestamp = event.timestamp
                 self.grid.handleScroll(event)
                 return nil
             }
@@ -261,6 +270,46 @@ final class InputMonitorCoordinator {
                 self.state.advanceSelection(by: 1)   // down → clockwise
             }
             return nil   // Halo is overlay-focused; no one else needs this
+        }
+    }
+
+    private func installMagnifyMonitor() {
+        magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { [weak self] event in
+            guard let self = self,
+                  self.state.isGridMode
+            else { return event }
+            self.lastGridMagnifyTimestamp = event.timestamp
+            self.grid.handleMagnify(event)
+            return nil
+        }
+    }
+
+    /// Global fallback for trackpad two-finger scroll and pinch while ALL is
+    /// visible. On macOS 14+, cooperative `NSApp.activate()` on a
+    /// `.nonactivatingPanel` can leave the previous app active, in which case
+    /// gesture events can route outside Halo's local monitor. Pointer/scroll/
+    /// gesture global monitors do not require Accessibility permission.
+    private func installGridGestureGlobalMonitor() {
+        gridGestureGlobalMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.scrollWheel, .magnify]
+        ) { [weak self] event in
+            let type = event.type
+            let timestamp = event.timestamp
+            Task { @MainActor [weak self] in
+                guard let self, self.state.isGridMode else { return }
+                switch type {
+                case .scrollWheel:
+                    guard timestamp != self.lastGridScrollTimestamp else { return }
+                    self.lastGridScrollTimestamp = timestamp
+                    self.grid.handleScroll(event)
+                case .magnify:
+                    guard timestamp != self.lastGridMagnifyTimestamp else { return }
+                    self.lastGridMagnifyTimestamp = timestamp
+                    self.grid.handleMagnify(event)
+                default:
+                    break
+                }
+            }
         }
     }
 

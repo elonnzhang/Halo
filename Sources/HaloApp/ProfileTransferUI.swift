@@ -453,7 +453,7 @@ struct ConfigDoctorSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Config Doctor")
                     .font(.headline)
-                Text("Inspects profiles, actions, and whitelist for broken references on this Mac.")
+                Text("Inspects profiles, actions, and excluded apps for broken references on this Mac.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -616,7 +616,7 @@ struct ConfigDoctorSheet: View {
         case .missingActionTargets:
             return NSLocalizedString("Orphaned action bindings", comment: "")
         case .missingWhitelistApps:
-            return NSLocalizedString("Missing whitelist apps", comment: "")
+            return NSLocalizedString("Missing excluded apps", comment: "")
         }
     }
 
@@ -643,7 +643,7 @@ struct ConfigDoctorSheet: View {
         case .missingActionTarget:
             return NSLocalizedString("Action Arc", comment: "")
         case .missingWhitelistApp:
-            return NSLocalizedString("Whitelist", comment: "")
+            return NSLocalizedString("Excluded Apps", comment: "")
         }
     }
 

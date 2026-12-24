@@ -50,6 +50,27 @@ struct StudioSectorFill: View {
 
             sector.stroke(rimGradient, lineWidth: sector.shape == .leaf ? 0.95 : 0.8)
         }
+        .mask {
+            if sector.shape == .glass || sector.shape == .classic {
+                // Match `wheelBackground`'s soft-edge fade so `.glass` and textured
+                // `.classic` never extend visually past the feathered glass disc.
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: .black, location: 0.0),
+                                .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: radius
+                        )
+                    )
+            } else {
+                Rectangle()
+            }
+        }
         .opacity(artwork.theme.opacity)
     }
 

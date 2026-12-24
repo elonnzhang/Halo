@@ -83,6 +83,9 @@ public final class AppPreferences: ObservableObject {
         static let doubleTapTrigger = "halo.prefs.doubleTapTrigger"
         static let whitelist       = "halo.prefs.whitelist.v1"
         static let soundEffects    = "halo.prefs.soundEffectsEnabled"
+        static let alwaysShowSlotLabels = "halo.prefs.alwaysShowSlotLabels"
+        static let largeSlotNumbers     = "halo.prefs.largeSlotNumbers"
+        static let highContrastWheel    = "halo.prefs.highContrastWheel"
         static let actionBindings  = "halo.prefs.actionBindings.v1"
         static let appearanceMode  = "halo.prefs.appearanceMode"
         static let onboardingShown = "halo.onboarding.shown"
@@ -146,6 +149,9 @@ public final class AppPreferences: ObservableObject {
             Keys.highlightFront: true,
             Keys.doubleTapTrigger: DoubleTapTrigger.command.rawValue,
             Keys.soundEffects: true,
+            Keys.alwaysShowSlotLabels: false,
+            Keys.largeSlotNumbers: false,
+            Keys.highContrastWheel: false,
             Keys.appearanceMode: AppearanceMode.system.rawValue,
             Keys.showAllProfile: false,
             Keys.autoSwitchProfile: true,
@@ -304,6 +310,36 @@ public final class AppPreferences: ObservableObject {
         set {
             objectWillChange.send()
             defaults.set(newValue, forKey: Keys.soundEffects)
+        }
+    }
+
+    /// When true, compact app name labels remain visible around the wheel
+    /// without needing to hover a slot first. Off by default.
+    public var alwaysShowSlotLabels: Bool {
+        get { defaults.bool(forKey: Keys.alwaysShowSlotLabels) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.alwaysShowSlotLabels)
+        }
+    }
+
+    /// When true, outer-rim 1–9 shortcut numbers render larger with a crisp
+    /// backing for faster scanning. Off by default.
+    public var largeSlotNumbers: Bool {
+        get { defaults.bool(forKey: Keys.largeSlotNumbers) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.largeSlotNumbers)
+        }
+    }
+
+    /// When true, uses higher-contrast disc backing, crisp borders, and stronger
+    /// typography. Also activates automatically under macOS Increase Contrast.
+    public var highContrastWheel: Bool {
+        get { defaults.bool(forKey: Keys.highContrastWheel) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.highContrastWheel)
         }
     }
 

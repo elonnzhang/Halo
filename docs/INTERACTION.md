@@ -209,7 +209,7 @@
 | ALL 蜂窝展开 | spring（response 0.38 / damping 0.86） | 整体 0.94 → 1 并淡入 |
 | ALL 搜索重排 | spring（response 0.28 / damping 0.88） | 短促收敛 |
 
-ALL 使用透镜蜂窝（移植自 onevra `honeycomb.go`）：拖动或滚动移动蜂窝，越过边界时只跟手 35%；松手后按速度惯性 0.3 秒，再用 420ms ease-in-out 对齐到最近的应用并选中，滚动停止 150ms 后同样对齐。ALL 不再缩放。悬停原地选中，方向键选中会把应用移到中间。蜂窝运动中槽位不变；静止后，会落在 Bar 下的应用移到最近的空槽（gridReflow 弹簧）。Reduce Motion 下对齐与重排直接到位。早期的平面视口实现见 [ALL 动效设计](superpowers/specs/2026-10-13-all-watch-motion.md)。
+ALL 使用 watchOS Launchpad 风格曲面蜂窝：中央视口平台保持大片清晰无畸变的 macOS 原生图标，图标进入四周圆角曲面边界后按 C¹ smoothstep 曲线平滑缩小、沿法线向内收拢并淡出。拖动或触控板双指移动支持 1:1 自由惯性平移（即使按住召唤修饰键也始终响应双指移动，不强行吸附回中），越过边界触发 35% 橡皮筋阻尼并在松手/惯性结束后临界阻尼弹簧回弹；触控板双指捏合、经典鼠标滚轮与 `⌘+`/`⌘-`/`⌘0` 支持以指针为锚点的连续缩放（0.45×–1.65×）。悬停图标附带身份色底层光晕、运行中绿点与相邻图标微推开反馈；支持前缀 / 首字母缩写 / 模糊子序列搜索（`⌘⌫` 一键清空），搜索结果平滑聚拢居中；入场为由内向外的径向绽放，提交时选中应用放大、周围图标向外散开淡出。Profile 切换条与轻量搜索胶囊固定于顶部居中，图标槽位始终稳定不跳槽。Reduce Motion 下禁用绽放、散开、推开与弹簧惯性。早期的平面视口设计见 [ALL 动效设计](superpowers/specs/2026-10-13-all-watch-motion.md)。
 
 > 所有时长统一通过 `Animation.Halo.snap / echo / surface / chipPop` 在 `Sources/HaloUI/Animation+Halo.swift` 集中维护；调参一键改，无需在 RadialView / ActionArcView / WelcomeWindow 间扫描。Reduce Motion 开启时全部 ease 时长收窄到 0.05s。
 

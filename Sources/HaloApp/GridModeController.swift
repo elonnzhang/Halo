@@ -174,10 +174,30 @@ final class GridModeController {
             || (keyCode == 49 && state.gridState.searchQuery.isEmpty) {
             return .commitRequested
         }
-        // Backspace → trim the search query.
+        // Backspace → trim the search query; ⌘⌫ clears it completely.
         if keyCode == 51 {
-            state.gridState.backspaceSearch()
+            if event.modifierFlags.contains(.command) {
+                state.gridState.clearSearch()
+            } else {
+                state.gridState.backspaceSearch()
+            }
             return .handled
+        }
+        // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0.
+        if event.modifierFlags.contains(.command) {
+            switch keyCode {
+            case 24, 69: // = / + (main & keypad)
+                state.gridState.lens.zoomBy(factor: 1.18)
+                return .handled
+            case 27, 78: // - (main & keypad)
+                state.gridState.lens.zoomBy(factor: 1 / 1.18)
+                return .handled
+            case 29, 82: // 0 (main & keypad)
+                state.gridState.lens.resetZoom()
+                return .handled
+            default:
+                return .handled
+            }
         }
         // Arrow keys → step the keyboard selection. Delta
         // ±1 for ←→, ±columns for ↑↓ so the user can walk
@@ -214,31 +234,68 @@ final class GridModeController {
         return .handled
     }
 
-    /// Route a scroll through to the grid's pan offset. Two-finger trackpad
-    /// scroll and mouse-wheel both feed `scrollingDelta{X,Y}`. Disregards
-    /// `scrollToSwitch` — that toggle gates slot cycling; grid pan is a
-    /// separate affordance. Every scroll is consumed.
+    /// Route a scroll through to the grid's fluid pan or Digital Crown zoom.
+    /// - Trackpad two-finger movement (`hasPreciseScrollingDeltas` or active
+    ///   gesture `phase` / `momentumPhase`): ALWAYS 1:1 free 2D pan with
+    ///   native macOS momentum and rubber-band edge bounce — even while
+    ///   holding `⌥` / `⌘` from the summon hotkey.
+    /// - Classic discrete mouse scroll wheel: continuous Digital Crown zoom
+    ///   anchored at the cursor (horizontal tilt still pans).
     func handleScroll(_ event: NSEvent) {
         let gs = state.gridState
-        // The lens renderer has no zoom: every scroll pans it,
-        // then it settles on the nearest app.
-        if event.hasPreciseScrollingDeltas {
-            gs.lens.scroll(by: CGSize(width: event.scrollingDeltaX,
-                                      height: event.scrollingDeltaY))
+        let anchor = cursorOffsetFromViewportCenter()
+        let isTrackpadGesture = event.hasPreciseScrollingDeltas
+            || !event.phase.isEmpty
+            || !event.momentumPhase.isEmpty
+
+        if isTrackpadGesture {
+            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+            gs.lens.scroll(
+                by: CGSize(
+                    width: event.scrollingDeltaX * scale,
+                    height: event.scrollingDeltaY * scale
+                ),
+                phase: event.phase,
+                momentumPhase: event.momentumPhase
+            )
             return
         }
-        // A classic wheel notch pans a few points, and the settle
-        // then snaps straight back to the app it left. Step one
-        // neighbour per notch along the dominant axis instead, in
-        // the direction a precise scroll would pan.
-        let dx = event.scrollingDeltaX
+
+        // Classic mouse wheel acts as Apple Watch's Digital Crown: smooth
+        // critically-damped zoom anchored under the pointer.
         let dy = event.scrollingDeltaY
-        let cols = columnsEstimate()
-        if dy != 0, abs(dy) >= abs(dx) {
-            stepSelection(by: dy > 0 ? -cols : cols, columns: cols)
+        let dx = event.scrollingDeltaX
+        if abs(dy) >= abs(dx), dy != 0 {
+            let clamped = min(max(dy, -5), 5)
+            let factor = exp(clamped * 0.11)
+            gs.lens.zoomBy(factor: factor, anchorOffset: anchor)
         } else if dx != 0 {
-            stepSelection(by: dx > 0 ? -1 : 1, columns: cols)
+            gs.lens.scroll(by: CGSize(width: dx * 28, height: 0), phase: .ended)
         }
+    }
+
+    /// Route trackpad pinch magnification into continuous cursor-anchored zoom.
+    func handleMagnify(_ event: NSEvent) {
+        let anchor = cursorOffsetFromViewportCenter()
+        state.gridState.lens.magnify(
+            by: event.magnification,
+            phase: event.phase,
+            anchorOffset: anchor
+        )
+    }
+
+    /// Cursor offset relative to the honeycomb viewport center in SwiftUI view
+    /// coordinates (y-down). Returns `.zero` if the cursor is outside the panel.
+    private func cursorOffsetFromViewportCenter() -> CGSize {
+        let mouse = NSEvent.mouseLocation
+        let frame = gridWindow.panel.frame
+        guard frame.contains(mouse) else { return .zero }
+        let topSafeInset: CGFloat = state.profilePills.count > 1 ? 86 : 52
+        let localX = mouse.x - frame.minX
+        let localY = frame.maxY - mouse.y
+        let centreX = frame.width / 2
+        let centreY = topSafeInset + max(1, frame.height - topSafeInset) / 2
+        return CGSize(width: localX - centreX, height: localY - centreY)
     }
 
     /// Mirror of the column formula in `HoneycombGridView`: 7-9 columns most
@@ -251,11 +308,10 @@ final class GridModeController {
     }
 
     /// Move the grid selection to the visual neighbour: ±1 horizontally,
-    /// ±columns vertically. Arrow keys and classic wheel notches both step
-    /// through here. Stepping pans the lens to the app; pointer hover
-    /// selects in place.
+    /// ±columns vertically. Stepping glides the lens smoothly to the app.
     private func stepSelection(by delta: Int, columns: Int) {
         let gs = state.gridState
+        gs.hoveredBundleID = nil
         let next = gs.neighbourBundleID(of: gs.selectedBundleID, delta: delta, columns: columns)
         gs.selectedBundleID = next
         if let next {

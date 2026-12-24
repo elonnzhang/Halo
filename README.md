@@ -10,9 +10,7 @@ Single, self-contained macOS app. **No Accessibility permission** required for t
 ![Halo](./attachment/launcher.png)
 ## Status
 
-**v1.2.1** (2026-05-19) — watchOS-style ALL grid, Action Arc (⇧ / right-click 4-chip fan: Quit / Fullscreen / Hide / Custom), multi-profile pins, Whitelist tab, `panelScale` (0.80–1.50×) across both wheel and ALL, scroll-wheel slot cycling, `OSSignposter` perf instrumentation, icon `NSCache` + grid prefetch, full Liquid Glass on macOS 26.
-
-On `main` since v1.2.1: lens honeycomb ALL grid (edge tilt / ellipse ratio / edge fade; see [Use](#use) below), wrapping profile chips in Settings → Apps & Profiles, per-profile slot count / ambient tint / frequency ranking (MFU / Balanced / MRU) with drag-to-reorder and drag-to-swap, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, `make smoke` golden-path UI smoke test, off-main log writes, and reused commit ripple panel.
+**v1.3.0** (2026-12-24) — watchOS Launchpad ALL grid (curved-bezel plateau, 120 Hz Metal `Canvas`, free inertial & two-finger trackpad pan, Digital Crown pinch/wheel zoom, identity-color glow, running dots, fuzzy/acronym search), Halo Studio per-profile themes, auto-switch profiles by frontmost app, shareable profile visual cards, interactive Practice Arena, `.haloprofile` export/import, Config Doctor, 7-day Ranking Insights & Activity Log viewer, focus-aware menu bar quick exclude, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, and full Liquid Glass on macOS 26.
 
 ## Install
 
@@ -70,7 +68,7 @@ The sidebar opens seven pages directly. The window starts at 960 × 760 and resi
 - **Appearance** — adjust the theme, sound effects, wheel size and ALL grid lens.
 - **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), and optional frontmost-app auto-switch rules. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
 - **Actions** — per-app custom chip for the Action Arc (keyboard shortcut / Run Shortcut / AppleScript).
-- **Whitelist** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
+- **Excluded Apps** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
 - **System** — manage login startup, language, onboarding, interactive Practice Arena, Config Doctor and log export.
 - **About** — version, GitHub / License links, runtime metadata, diagnostic-log & ranking-insights viewer, and log export.
 

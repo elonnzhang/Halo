@@ -2,55 +2,124 @@ import AppKit
 import Foundation
 import SwiftUI
 
-/// Pan state of the ALL lens honeycomb: the honeycomb point drawn in
-/// the middle of the view, the glide that eases it to a cell, and pointer /
-/// scroll input. Every pan settles with the nearest app centred and
-/// selected, so Return opens what sits in the middle.
+/// High-frequency VSync-driven physics & animation model for the ALL watchOS
+/// Launchpad honeycomb.
 ///
-/// Apps occupy honeycomb slots. Slots that would be drawn under the profile
-/// strip are reserved, and their apps take the nearest free slot. The
-/// reservation is recomputed only when the honeycomb comes to rest, so no
-/// app changes slot mid-motion; the reflow then animates.
+/// Performance design:
+/// - Hot per-frame state (`at`, `zoom`, `displayCells`, `entryProgress`,
+///   `commitProgress`, `hoverBlend`) is intentionally non-`@Published` so
+///   120 Hz `TimelineView(.animation)` frames step physics and draw the Metal
+///   `Canvas` with **zero SwiftUI view-tree diffing** and **zero `Task.sleep`
+///   jitter**.
+/// - `needsDisplayTick` wakes `TimelineView` whenever physics or visual
+///   transitions are running, and pauses it completely (0% CPU) at rest.
+/// - `inputRevision` bumps only on direct input/sync events so discrete
+///   interactions render immediately even before VSync engages.
 @MainActor
 public final class HoneycombLensModel: ObservableObject {
-    @Published public private(set) var at: CGPoint = .zero
-    /// Each app's current slot centre, indexed like `ids`.
-    @Published public private(set) var cells: [CGPoint] = []
+    /// Two-finger trackpad pan responsiveness multiplier (>1 feels airy and
+    /// effortless across 140+ apps on large Mac displays).
+    public static let trackpadPanGain: CGFloat = 1.28
+
+    // MARK: - Live simulation state (read directly by Metal Canvas at 120 Hz)
+
+    /// World-space honeycomb coordinate currently drawn at the viewport center.
+    public private(set) var at: CGPoint = .zero
+    /// Continuous Digital Crown zoom scale (1.0 = canonical watchOS size).
+    public private(set) var zoom: CGFloat = 1.0
+    /// Target hexagonal lattice slot centers, indexed like `ids`.
+    public private(set) var cells: [CGPoint] = []
+    /// Smoothly animated per-cell world positions (glides on search reflow).
+    public private(set) var displayCells: [CGPoint] = []
     public private(set) var ids: [String] = []
-    /// Spiral slots: one per app plus spares for strip-displaced apps.
-    private var slots: [CGPoint] = []
-    private var reservation: Reservation?
-    private var reservedAt: CGPoint?
     public private(set) var metrics = HoneycombLensGeometry.Metrics.scaled(1)
+
+    /// Entry radial bloom progress in `0...1`.
+    public private(set) var entryProgress: CGFloat = 1
+    /// Commit zoom-to-launch scatter progress in `0...1`.
+    public private(set) var commitProgress: CGFloat = 0
+    /// Smoothly blended hover intensity per bundle ID (`0...1`) for silky
+    /// lift and neighbor repulsion inside `Canvas`.
+    public private(set) var hoverBlend: CGFloat = 0
+    public private(set) var activeHoverCenter: CGPoint?
+    public private(set) var lastHoveredID: String?
+
+    // MARK: - Low-frequency published signals (isolated to Canvas / ZoomBadge)
+
+    /// Drives `TimelineView(.animation(paused: !needsDisplayTick))`.
+    @Published public private(set) var needsDisplayTick: Bool = false
+    /// Bumped on direct user gestures (`scroll`, `drag`, `magnify`, `sync`)
+    /// so `Canvas` redraws immediately on the current turn.
+    @Published public private(set) var inputRevision: UInt64 = 0
+    /// Non-nil briefly while/after zooming away from 100% (observed only by
+    /// the tiny isolated `ZoomBadgeOverlay`).
+    @Published public private(set) var zoomBadgePercent: Int?
+
+    public var showZoomBadge: Bool { zoomBadgePercent != nil }
+
     private var bounds: CGRect = .zero
     private weak var state: GridState?
 
-    private var glideFrom: CGPoint = .zero
-    private var glideTo: CGPoint?
-    private var glideStart: TimeInterval = 0
-    private var ticker: Task<Void, Never>?
-    private var settleTask: Task<Void, Never>?
+    // MARK: - Internal physics state
+
+    private var panVelocity: CGPoint = .zero
+    private var panTarget: CGPoint?
+    private var isCoasting: Bool = false
+
+    private var zoomTarget: CGFloat?
+    private var zoomVelocity: CGFloat = 0
+    private var zoomAnchorOffset: CGSize = .zero
+    private var isPinching: Bool = false
+    private var rawPinchZoom: CGFloat = 1.0
+
+    private var isReflowingCells: Bool = false
+    private var isEntryAnimating: Bool = false
+    private var entryStartTime: TimeInterval = 0
+    private let entryDuration: TimeInterval = 0.34
+    private var isCommitAnimating: Bool = false
+    private var commitStartTime: TimeInterval = 0
+    private let commitDuration: TimeInterval = 0.22
+
+    private var lastDisplayDate: TimeInterval = 0
+    private var pauseScheduled: Bool = false
+    private var scrollIdleTask: Task<Void, Never>?
+    private var zoomBadgeTask: Task<Void, Never>?
+    private var isScrollingActive: Bool = false
 
     private var dragLast: CGPoint?
     private var dragTravel: CGFloat = 0
-    private var velocity: CGSize = .zero
-    private var lastMove: TimeInterval = 0
+    private var dragVelocity: CGPoint = .zero
+    private var lastDragTime: TimeInterval = 0
 
     public var isDragging: Bool { dragLast != nil }
-    /// True while dragging, gliding or waiting to settle; hover selection
-    /// pauses so icons sliding under a still cursor don't steal it.
-    public var isMoving: Bool { dragLast != nil || glideTo != nil || settleTask != nil }
 
-    /// The app drawn in the middle of the lens.
-    public var centredID: String? {
-        HoneycombLensGeometry.nearest(in: cells, to: at).map { ids[$0] }
+    /// True while the honeycomb is actively panning, coasting, gliding,
+    /// scrolling, or pinching; hover selection pauses so icons sliding under
+    /// a stationary cursor don't jitter or steal selection.
+    public var isMoving: Bool {
+        dragLast != nil
+            || isPinching
+            || isScrollingActive
+            || isCoasting
+            || panTarget != nil
+            || zoomTarget != nil
     }
 
-    /// Where the strip sits, refreshed by the view each layout.
-    struct Reservation: Equatable {
-        var viewSize: CGSize
-        var centre: CGPoint
-        var strip: CGRect?
+    /// True while any physics or visual animation needs the VSync loop.
+    public var hasActiveAnimation: Bool {
+        isCoasting
+            || panTarget != nil
+            || zoomTarget != nil
+            || isReflowingCells
+            || isEntryAnimating
+            || isCommitAnimating
+            || (state?.hoveredBundleID != nil && hoverBlend < 0.995)
+            || (state?.hoveredBundleID == nil && hoverBlend > 0.005)
+    }
+
+    /// The app currently closest to the viewport center.
+    public var centredID: String? {
+        HoneycombLensGeometry.nearest(in: cells, to: at).map { ids[$0] }
     }
 
     init(state: GridState) { self.state = state }
@@ -58,216 +127,723 @@ public final class HoneycombLensModel: ObservableObject {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    /// Rebuild cells when the app list or metrics change. A changed count
-    /// (search, rescan) jumps straight to the selected app, as onevra does.
-    func sync(ids: [String], metrics: HoneycombLensGeometry.Metrics) {
-        guard ids != self.ids || metrics != self.metrics else { return }
-        let rebuild = ids.count != self.ids.count || metrics.spacing != self.metrics.spacing
-            || metrics.stretch != self.metrics.stretch
+    // MARK: - Sync & reflow
+
+    /// Synchronize cell coordinates when the filtered app list or layout
+    /// metrics change. On search filtering (`animated: true`), existing icons
+    /// smoothly glide from their previous world position into their new
+    /// hexagonal slot instead of popping.
+    public func sync(ids: [String], metrics: HoneycombLensGeometry.Metrics, animated: Bool = false) {
+        let idsChanged = ids != self.ids
+        let layoutChanged = ids.count != self.ids.count
+            || abs(metrics.spacing - self.metrics.spacing) > 0.01
+            || abs(metrics.stretch.width - self.metrics.stretch.width) > 0.001
+            || abs(metrics.stretch.height - self.metrics.stretch.height) > 0.001
+            || abs(metrics.maxTilt - self.metrics.maxTilt) > 0.01
+            || abs(metrics.rimFade - self.metrics.rimFade) > 0.001
+            || abs(metrics.topInset - self.metrics.topInset) > 0.5
+
+        let oldPosByID: [String: CGPoint]
+        if animated && !reduceMotion && !self.ids.isEmpty && self.displayCells.count == self.ids.count {
+            var map: [String: CGPoint] = [:]
+            map.reserveCapacity(self.ids.count)
+            for i in self.ids.indices {
+                map[self.ids[i]] = self.displayCells[i]
+            }
+            oldPosByID = map
+        } else {
+            oldPosByID = [:]
+        }
+
         self.ids = ids
         self.metrics = metrics
-        guard rebuild else {
-            // Same count, different apps (search): centre the selection.
-            if let id = state?.selectedBundleID { centre(on: id) }
+        guard idsChanged || layoutChanged else { return }
+
+        let nextCells = HoneycombLensGeometry.cells(
+            count: ids.count,
+            spacing: metrics.spacing,
+            stretch: metrics.stretch
+        )
+        let nextBounds = HoneycombLensGeometry.bounds(of: nextCells)
+
+        cells = nextCells
+        bounds = nextBounds
+
+        if animated && !reduceMotion && !oldPosByID.isEmpty {
+            displayCells = ids.enumerated().map { idx, id in
+                oldPosByID[id] ?? nextCells[idx]
+            }
+            isReflowingCells = true
+        } else {
+            displayCells = nextCells
+            isReflowingCells = false
+        }
+
+        guard !ids.isEmpty else {
+            stop()
+            at = .zero
+            bumpInput()
             return
         }
-        stop()
-        slots = HoneycombLensGeometry.cells(
-            count: ids.isEmpty ? 0 : ids.count + HoneycombLensGeometry.spareCells,
-            spacing: metrics.spacing, stretch: metrics.stretch)
-        cells = Array(slots.prefix(ids.count))
-        bounds = HoneycombLensGeometry.bounds(of: cells)
-        reservedAt = nil
-        guard !ids.isEmpty else { at = .zero; return }
-        let index = state?.selectedBundleID.flatMap { ids.firstIndex(of: $0) } ?? 0
-        at = cells[index]
-        if state?.selectedBundleID != ids[index] { state?.selectedBundleID = ids[index] }
-        reflow(animated: false)
-    }
 
-    /// The view reports the strip's position; a change re-reserves at rest.
-    func reserve(_ reservation: Reservation) {
-        guard reservation != self.reservation else { return }
-        let first = self.reservation == nil
-        self.reservation = reservation
-        reservedAt = nil
-        if !isMoving { reflow(animated: !first) }
-    }
-
-    /// Re-reserve the strip for the current pan. Unblocked apps keep their
-    /// slot; the focal app is never under the strip, so it stays centred.
-    private func reflow(animated: Bool) {
-        guard let r = reservation, !ids.isEmpty, slots.count >= ids.count, reservedAt != at else { return }
-        reservedAt = at
-        let blocked = HoneycombLensGeometry.blockedSlots(
-            slots, at: at, viewSize: r.viewSize, centre: r.centre, metrics: metrics, strip: r.strip)
-        let assignment = HoneycombLensGeometry.assign(
-            count: ids.count, slots: slots, blocked: blocked, metrics: metrics)
-        let next = assignment.map { slots[$0] }
-        guard next != cells else { return }
-        let middle = HoneycombLensGeometry.nearest(in: cells, to: at)
-        let apply = { [self] in
-            cells = next
-            bounds = HoneycombLensGeometry.bounds(of: next)
-            // Keep the focal app centred if the reflow moved it.
-            if let middle, cells[middle] != at { at = cells[middle]; reservedAt = at }
+        if idsChanged {
+            let targetIndex = state?.selectedBundleID.flatMap { ids.firstIndex(of: $0) } ?? 0
+            let targetPoint = nextCells[targetIndex]
+            if state?.selectedBundleID != ids[targetIndex] {
+                state?.selectedBundleID = ids[targetIndex]
+            }
+            if animated && !reduceMotion && hypot(at.x - targetPoint.x, at.y - targetPoint.y) > 0.5 {
+                glide(to: targetPoint)
+            } else {
+                cancelPanMotion()
+                at = targetPoint
+            }
+        } else if !isDragging {
+            at = HoneycombLensGeometry.clamp(at, to: nextBounds)
         }
-        if animated && !reduceMotion {
-            withAnimation(.Halo.gridReflow(reduceMotion: false), apply)
+
+        if isReflowingCells { wakeDisplay() }
+        bumpInput()
+    }
+
+    // MARK: - Entry bloom, commit scatter, and hover wake
+
+    public func startEntryBloom(reduceMotion: Bool) {
+        isCommitAnimating = false
+        commitProgress = 0
+        if reduceMotion {
+            isEntryAnimating = false
+            entryProgress = 1
+            bumpInput()
+            return
+        }
+        entryProgress = 0
+        entryStartTime = now
+        isEntryAnimating = true
+        wakeDisplay()
+        bumpInput()
+    }
+
+    public func startCommitAnimation(reduceMotion: Bool) {
+        if reduceMotion {
+            isCommitAnimating = false
+            commitProgress = 1
+            bumpInput()
+            return
+        }
+        commitProgress = 0
+        commitStartTime = now
+        isCommitAnimating = true
+        wakeDisplay()
+        bumpInput()
+    }
+
+    public func notifyHoverChanged() {
+        if let id = state?.hoveredBundleID {
+            lastHoveredID = id
+        }
+        if reduceMotion {
+            hoverBlend = state?.hoveredBundleID == nil ? 0 : 1
         } else {
-            apply()
+            wakeDisplay()
+        }
+        bumpInput()
+    }
+
+    /// Keep the VSync loop alive for one more frame when the Canvas throttled
+    /// cold icon decoding to stay within the 8.3 ms frame budget.
+    public func requestDecodeContinuation() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.bumpInput()
+            self.wakeDisplay()
         }
     }
 
-    /// Keyboard or search selection pans the chosen app to the middle. It
-    /// replaces a pending scroll settle, which would otherwise snap back to
-    /// whatever sits nearest the middle and undo the selection.
+    // MARK: - Allocation-free hit testing
+
+    /// Hit-test a SwiftUI view-coordinate point directly against rendered
+    /// honeycomb placements with zero heap allocation.
+    public func hitTest(viewPoint: CGPoint, viewSize: CGSize, topSafeInset: CGFloat) -> String? {
+        guard !ids.isEmpty, displayCells.count == ids.count, viewSize.width > 0, viewSize.height > 0 else {
+            return nil
+        }
+        let effectiveHeight = max(1, viewSize.height - topSafeInset)
+        let centre = CGPoint(x: viewSize.width / 2, y: topSafeInset + effectiveHeight / 2)
+        var hitMetrics = metrics
+        hitMetrics.topInset = topSafeInset
+
+        var best: (index: Int, distance: CGFloat)?
+        for i in displayCells.indices {
+            let p = HoneycombLensGeometry.place(
+                cell: displayCells[i],
+                at: at,
+                viewSize: viewSize,
+                metrics: hitMetrics,
+                zoom: zoom,
+                centre: centre
+            )
+            guard p.opacity > 0.15 else { continue }
+            let d = hypot(viewPoint.x - p.center.x, viewPoint.y - p.center.y)
+            if d <= p.size * 0.54, best == nil || d < best!.distance {
+                best = (i, d)
+            }
+        }
+        return best.map { ids[$0.index] }
+    }
+
+    // MARK: - Programmatic navigation
+
     public func centre(on bundleID: String) {
-        guard !isDragging, let index = ids.firstIndex(of: bundleID), index < cells.count else { return }
-        settleTask?.cancel()
-        settleTask = nil
+        guard !isDragging,
+              let index = ids.firstIndex(of: bundleID),
+              index < cells.count
+        else { return }
         glide(to: cells[index])
     }
 
-    /// Native scroll deltas: content follows the fingers, as in ALL.
-    public func scroll(by delta: CGSize) {
-        guard !cells.isEmpty else { return }
-        cancelGlide()
-        let ratio = metrics.panRatio
-        at = HoneycombLensGeometry.pan(
-            at, by: CGSize(width: -delta.width * ratio, height: -delta.height * ratio), within: bounds)
-        settleTask?.cancel()
-        settleTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(HoneycombLensGeometry.settleDelay * 1e9)) }
-            catch { return }
-            // A cancel can land after the sleep finished but before this
-            // resumed; it must not clear a newer task or settle over a glide.
-            guard !Task.isCancelled, let self, !self.isDragging else { return }
-            self.settleTask = nil
-            self.settle(toward: self.at)
-            if self.glideTo == nil { self.didComeToRest() }
+    private func glide(to target: CGPoint) {
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
+        isScrollingActive = false
+        if reduceMotion {
+            cancelPanMotion()
+            at = target
+            bumpInput()
+            return
         }
+        if hypot(at.x - target.x, at.y - target.y) < 0.25 && hypot(panVelocity.x, panVelocity.y) < 2 {
+            cancelPanMotion()
+            at = target
+            bumpInput()
+            return
+        }
+        isCoasting = false
+        panTarget = target
+        wakeDisplay()
     }
 
-    /// A press catches a moving honeycomb.
-    func drag(to location: CGPoint) {
+    // MARK: - Direct drag + free inertia
+
+    public func drag(to location: CGPoint) {
         let time = now
         guard let last = dragLast else {
-            cancelGlide()
-            settleTask?.cancel()
-            settleTask = nil
+            cancelPanMotion()
+            scrollIdleTask?.cancel()
+            scrollIdleTask = nil
+            isScrollingActive = false
+            state?.hoveredBundleID = nil
             dragLast = location
             dragTravel = 0
-            velocity = .zero
-            lastMove = time
+            dragVelocity = .zero
+            lastDragTime = time
             return
         }
         let dx = location.x - last.x
         let dy = location.y - last.y
         dragLast = location
         dragTravel += hypot(dx, dy)
-        let ratio = metrics.panRatio
-        at = HoneycombLensGeometry.pan(
-            at, by: CGSize(width: -dx * ratio, height: -dy * ratio), within: bounds)
-        let dt = CGFloat(time - lastMove)
-        if dt > 0 {
-            velocity = CGSize(width: 0.7 * (-dx / dt) + 0.3 * velocity.width,
-                              height: 0.7 * (-dy / dt) + 0.3 * velocity.height)
+
+        let invZoom = 1 / max(zoom, 0.1)
+        let worldDelta = CGSize(width: -dx * invZoom, height: -dy * invZoom)
+        at = HoneycombLensGeometry.pan(at, by: worldDelta, within: bounds)
+
+        let dt = CGFloat(time - lastDragTime)
+        if dt > 0.0005 {
+            let vx = worldDelta.width / dt
+            let vy = worldDelta.height / dt
+            let blend: CGFloat = 0.65
+            dragVelocity = CGPoint(
+                x: blend * vx + (1 - blend) * dragVelocity.x,
+                y: blend * vy + (1 - blend) * dragVelocity.y
+            )
         }
-        lastMove = time
+        lastDragTime = time
+        bumpInput()
     }
 
-    /// Returns true for a click, which the view hit-tests. A released drag
-    /// continues at its speed and settles on the nearest app.
     @discardableResult
-    func endDrag() -> Bool {
+    public func endDrag() -> Bool {
         defer { dragLast = nil }
         guard dragLast != nil else { return false }
         if dragTravel < HoneycombLensGeometry.tapSlop {
-            if glideTo == nil { didComeToRest() }
+            snapBackIfOutOfBounds()
             return true
         }
-        if now - lastMove > 0.08 { velocity = .zero }
-        let inertia = HoneycombLensGeometry.inertia
-        settle(toward: CGPoint(x: at.x + velocity.width * inertia, y: at.y + velocity.height * inertia))
+        let stale = (now - lastDragTime) > 0.08
+        let speed = hypot(dragVelocity.x, dragVelocity.y)
+        if reduceMotion {
+            at = HoneycombLensGeometry.clamp(at, to: bounds)
+            bumpInput()
+            return false
+        }
+        if !stale && speed > 16 {
+            let maxSpeed: CGFloat = 3800 / max(zoom, 0.45)
+            let scale = speed > maxSpeed ? maxSpeed / speed : 1
+            panVelocity = CGPoint(x: dragVelocity.x * scale, y: dragVelocity.y * scale)
+            panTarget = nil
+            isCoasting = true
+            wakeDisplay()
+        } else {
+            snapBackIfOutOfBounds()
+        }
         return false
     }
 
-    /// Leaving the grid forgets the pan; the next entry starts centred.
-    func reset() {
-        stop()
-        dragLast = nil
-        ids = []
-        cells = []
-        slots = []
-        reservation = nil
-        reservedAt = nil
-        at = .zero
-    }
+    // MARK: - Trackpad 2-finger pan scroll
 
-    func stop() {
-        settleTask?.cancel()
-        settleTask = nil
-        cancelGlide()
-    }
-
-    /// Called once a glide ends or a scroll settles.
-    private func didComeToRest() {
-        settleTask = nil
-        reflow(animated: true)
-    }
-
-    private func settle(toward point: CGPoint) {
-        guard let index = HoneycombLensGeometry.nearest(in: cells, to: point) else { return }
-        glide(to: cells[index])
-        if state?.selectedBundleID != ids[index] { state?.selectedBundleID = ids[index] }
-    }
-
-    private func glide(to target: CGPoint) {
-        if glideTo == target { return }
-        if glideTo == nil, at == target { didComeToRest(); return }
-        if reduceMotion {
-            cancelGlide()
-            at = target
-            didComeToRest()
+    public func scroll(
+        by delta: CGSize,
+        phase: NSEvent.Phase = [],
+        momentumPhase: NSEvent.Phase = []
+    ) {
+        guard !cells.isEmpty else { return }
+        if phase == .mayBegin, delta.width == 0, delta.height == 0 {
             return
         }
-        glideFrom = at
-        glideTo = target
-        glideStart = now
-        guard ticker == nil else { return }
-        let fps = min(120, max(60, NSScreen.main?.maximumFramesPerSecond ?? 60))
-        let interval = UInt64(1_000_000_000 / fps)
-        ticker = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.advance(at: self.now) else { return }
-                do { try await Task.sleep(nanoseconds: interval) }
-                catch { return }
+
+        panTarget = nil
+        isCoasting = false
+        panVelocity = .zero
+        if state?.hoveredBundleID != nil {
+            state?.hoveredBundleID = nil
+        }
+
+        let gain = Self.trackpadPanGain / max(zoom, 0.1)
+        let worldDelta = CGSize(width: -delta.width * gain, height: -delta.height * gain)
+        let inMomentum = !momentumPhase.isEmpty && momentumPhase != .ended && momentumPhase != .cancelled
+
+        if worldDelta.width != 0 || worldDelta.height != 0 {
+            if inMomentum {
+                let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
+                if clamped != at {
+                    at = HoneycombLensGeometry.pan(
+                        at,
+                        by: CGSize(width: worldDelta.width * 0.25, height: worldDelta.height * 0.25),
+                        within: bounds
+                    )
+                } else {
+                    at = HoneycombLensGeometry.pan(at, by: worldDelta, within: bounds)
+                }
+            } else {
+                at = HoneycombLensGeometry.pan(at, by: worldDelta, within: bounds)
+            }
+            bumpInput()
+        }
+
+        if momentumPhase == .ended || momentumPhase == .cancelled {
+            isScrollingActive = false
+            scrollIdleTask?.cancel()
+            scrollIdleTask = nil
+            snapBackIfOutOfBounds()
+            return
+        }
+
+        let idleDelayNs: UInt64 = (phase == .ended || phase == .cancelled)
+            ? 55_000_000
+            : 140_000_000
+
+        isScrollingActive = true
+        scrollIdleTask?.cancel()
+        scrollIdleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: idleDelayNs) }
+            catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.isScrollingActive = false
+            self.scrollIdleTask = nil
+            self.snapBackIfOutOfBounds()
+        }
+    }
+
+    // MARK: - Digital Crown Continuous Zoom (Pinch + Scroll Wheel + Keyboard)
+
+    public func magnify(
+        by delta: CGFloat,
+        phase: NSEvent.Phase,
+        anchorOffset: CGSize = .zero
+    ) {
+        guard !cells.isEmpty else { return }
+        if phase == .began || !isPinching {
+            isPinching = true
+            zoomTarget = nil
+            zoomVelocity = 0
+            rawPinchZoom = zoom
+            state?.hoveredBundleID = nil
+        }
+
+        if phase == .ended || phase == .cancelled {
+            isPinching = false
+            let clamped = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+            if abs(clamped - zoom) > 0.002 {
+                zoomAnchorOffset = anchorOffset
+                if reduceMotion {
+                    applyZoom(clamped, anchorOffset: anchorOffset)
+                    bumpInput()
+                } else {
+                    zoomTarget = clamped
+                    wakeDisplay()
+                }
+            }
+            snapBackIfOutOfBounds()
+            bumpZoomBadge()
+            return
+        }
+
+        rawPinchZoom = max(0.15, rawPinchZoom * (1 + delta))
+        let nextZoom = HoneycombLensGeometry.softClampZoom(rawPinchZoom)
+        applyZoom(nextZoom, anchorOffset: anchorOffset)
+        bumpInput()
+        bumpZoomBadge()
+    }
+
+    public func zoomBy(factor: CGFloat, anchorOffset: CGSize = .zero) {
+        guard !cells.isEmpty, factor > 0 else { return }
+        let base = zoomTarget ?? zoom
+        let nextTarget = min(
+            max(base * factor, HoneycombLensGeometry.minZoom),
+            HoneycombLensGeometry.maxZoom
+        )
+        zoomAnchorOffset = anchorOffset
+        state?.hoveredBundleID = nil
+        bumpZoomBadge(target: nextTarget)
+
+        if reduceMotion {
+            zoomTarget = nil
+            zoomVelocity = 0
+            applyZoom(nextTarget, anchorOffset: anchorOffset)
+            at = HoneycombLensGeometry.clamp(at, to: bounds)
+            bumpInput()
+            return
+        }
+        zoomTarget = nextTarget
+        wakeDisplay()
+    }
+
+    public func resetZoom() {
+        zoomAnchorOffset = .zero
+        bumpZoomBadge(target: 1.0)
+        if reduceMotion {
+            cancelPanMotion()
+            zoomTarget = nil
+            zoomVelocity = 0
+            zoom = 1.0
+            at = cells.first ?? .zero
+            bumpInput()
+            return
+        }
+        zoomTarget = 1.0
+        if let first = cells.first {
+            panTarget = first
+            isCoasting = false
+        }
+        wakeDisplay()
+    }
+
+    // MARK: - Lifecycle
+
+    public func reset() {
+        stop()
+        dragLast = nil
+        isPinching = false
+        isScrollingActive = false
+        ids = []
+        cells = []
+        displayCells = []
+        bounds = .zero
+        at = .zero
+        zoom = 1.0
+        rawPinchZoom = 1.0
+        entryProgress = 1
+        commitProgress = 0
+        hoverBlend = 0
+        activeHoverCenter = nil
+        lastHoveredID = nil
+        zoomBadgePercent = nil
+        bumpInput()
+    }
+
+    public func stop() {
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
+        zoomBadgeTask?.cancel()
+        zoomBadgeTask = nil
+        isScrollingActive = false
+        isPinching = false
+        isReflowingCells = false
+        isEntryAnimating = false
+        isCommitAnimating = false
+        cancelPanMotion()
+        zoomTarget = nil
+        zoomVelocity = 0
+        if needsDisplayTick { needsDisplayTick = false }
+    }
+
+    // MARK: - VSync display stepping
+
+    /// Called directly by `TimelineView(.animation)` at exact display VSync
+    /// (60 / 120 Hz) right before drawing the Metal `Canvas`. Mutates ONLY
+    /// non-`@Published` simulation fields so SwiftUI performs zero view diffing.
+    public func stepDisplay(at date: Date) {
+        let t = date.timeIntervalSinceReferenceDate
+        let dt: CGFloat
+        if lastDisplayDate > 0 {
+            dt = CGFloat(min(max(t - lastDisplayDate, 1.0 / 240.0), 1.0 / 24.0))
+        } else {
+            dt = 1.0 / 120.0
+        }
+        lastDisplayDate = t
+
+        let stillActive = advance(dt: dt)
+        if !stillActive && !pauseScheduled {
+            pauseScheduled = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pauseScheduled = false
+                if !self.hasActiveAnimation && self.needsDisplayTick {
+                    self.needsDisplayTick = false
+                    self.lastDisplayDate = 0
+                }
             }
         }
     }
 
-    /// Internal for deterministic tests.
+    /// Deterministic physics & visual-animation step (used both by VSync
+    /// `stepDisplay` and unit tests). Returns `true` while motion continues.
     @discardableResult
-    func advance(at time: TimeInterval) -> Bool {
-        guard let target = glideTo else { ticker = nil; return false }
-        let t = CGFloat((time - glideStart) / HoneycombLensGeometry.glideDuration)
-        if t >= 1 {
-            at = target
-            glideTo = nil
-            ticker = nil
-            didComeToRest()
-            return false
+    public func advance(dt: CGFloat) -> Bool {
+        var active = false
+
+        // 1. Zoom spring
+        if let zTarget = zoomTarget {
+            let step = HoneycombLensGeometry.springStep(
+                value: zoom,
+                velocity: zoomVelocity,
+                target: zTarget,
+                omega: HoneycombLensGeometry.zoomSpringOmega,
+                dt: dt
+            )
+            zoomVelocity = step.velocity
+            if abs(step.value - zTarget) < 0.0008 && abs(zoomVelocity) < 0.005 {
+                applyZoom(zTarget, anchorOffset: zoomAnchorOffset)
+                zoomTarget = nil
+                zoomVelocity = 0
+                if !isDragging && panTarget == nil && !isCoasting {
+                    let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
+                    if hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 {
+                        panTarget = clamped
+                        active = true
+                    }
+                }
+            } else {
+                applyZoom(step.value, anchorOffset: zoomAnchorOffset)
+                active = true
+            }
         }
-        let e = HoneycombLensGeometry.easeInOut(t)
-        at = CGPoint(x: glideFrom.x + (target.x - glideFrom.x) * e,
-                     y: glideFrom.y + (target.y - glideFrom.y) * e)
-        return true
+
+        // 2. Programmatic glide or boundary return spring
+        if let target = panTarget {
+            let omega = isOutsideBounds(at)
+                ? HoneycombLensGeometry.boundarySpringOmega
+                : HoneycombLensGeometry.glideSpringOmega
+            let sx = HoneycombLensGeometry.springStep(
+                value: at.x, velocity: panVelocity.x, target: target.x, omega: omega, dt: dt
+            )
+            let sy = HoneycombLensGeometry.springStep(
+                value: at.y, velocity: panVelocity.y, target: target.y, omega: omega, dt: dt
+            )
+            at = CGPoint(x: sx.value, y: sy.value)
+            panVelocity = CGPoint(x: sx.velocity, y: sy.velocity)
+            if hypot(at.x - target.x, at.y - target.y) < 0.25
+                && hypot(panVelocity.x, panVelocity.y) < 2.0 {
+                at = target
+                panVelocity = .zero
+                panTarget = nil
+            } else {
+                active = true
+            }
+        } else if isCoasting {
+            // 3. Free inertial coasting with smooth exponential decay;
+            //    seamlessly hands off to boundary spring if overscrolled.
+            let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
+            let outX = at.x != clamped.x
+            let outY = at.y != clamped.y
+
+            var nextX = at.x
+            var nextY = at.y
+            var vx = panVelocity.x
+            var vy = panVelocity.y
+
+            if outX {
+                let sx = HoneycombLensGeometry.springStep(
+                    value: at.x, velocity: vx, target: clamped.x,
+                    omega: HoneycombLensGeometry.boundarySpringOmega, dt: dt
+                )
+                nextX = sx.value
+                vx = sx.velocity
+            } else {
+                let k = HoneycombLensGeometry.inertiaDecay
+                let decay = exp(-k * dt)
+                nextX = at.x + vx * (1 - decay) / k
+                vx *= decay
+            }
+
+            if outY {
+                let sy = HoneycombLensGeometry.springStep(
+                    value: at.y, velocity: vy, target: clamped.y,
+                    omega: HoneycombLensGeometry.boundarySpringOmega, dt: dt
+                )
+                nextY = sy.value
+                vy = sy.velocity
+            } else {
+                let k = HoneycombLensGeometry.inertiaDecay
+                let decay = exp(-k * dt)
+                nextY = at.y + vy * (1 - decay) / k
+                vy *= decay
+            }
+
+            at = CGPoint(x: nextX, y: nextY)
+            panVelocity = CGPoint(x: vx, y: vy)
+
+            let finalClamped = HoneycombLensGeometry.clamp(at, to: bounds)
+            let outDist = hypot(at.x - finalClamped.x, at.y - finalClamped.y)
+            let speed = hypot(vx, vy)
+            if outDist < 0.25 && speed < 8 {
+                if outDist > 0 { at = finalClamped }
+                panVelocity = .zero
+                isCoasting = false
+            } else {
+                active = true
+            }
+        }
+
+        // 4. Smooth per-cell search reflow interpolation
+        if isReflowingCells && displayCells.count == cells.count {
+            let alpha = 1 - exp(-18 * dt)
+            var maxErr: CGFloat = 0
+            for i in cells.indices {
+                let dx = cells[i].x - displayCells[i].x
+                let dy = cells[i].y - displayCells[i].y
+                let err = hypot(dx, dy)
+                if err < 0.25 {
+                    displayCells[i] = cells[i]
+                } else {
+                    displayCells[i] = CGPoint(
+                        x: displayCells[i].x + dx * alpha,
+                        y: displayCells[i].y + dy * alpha
+                    )
+                    if err > maxErr { maxErr = err }
+                }
+            }
+            if maxErr < 0.25 {
+                isReflowingCells = false
+            } else {
+                active = true
+            }
+        }
+
+        // 5. Entry radial bloom
+        if isEntryAnimating {
+            let elapsed = now - entryStartTime
+            let raw = CGFloat(min(max(elapsed / entryDuration, 0), 1))
+            entryProgress = raw
+            if raw >= 1 {
+                isEntryAnimating = false
+            } else {
+                active = true
+            }
+        }
+
+        // 6. Commit zoom-to-launch scatter
+        if isCommitAnimating {
+            let elapsed = now - commitStartTime
+            let raw = CGFloat(min(max(elapsed / commitDuration, 0), 1))
+            commitProgress = raw
+            if raw >= 1 {
+                isCommitAnimating = false
+            } else {
+                active = true
+            }
+        }
+
+        // 7. Smooth hover lift & neighbor repulsion blend
+        let hoverTarget: CGFloat = (state?.hoveredBundleID != nil && !isMoving) ? 1 : 0
+        if abs(hoverTarget - hoverBlend) > 0.004 {
+            let rate: CGFloat = hoverTarget > hoverBlend ? 22 : 16
+            hoverBlend += (hoverTarget - hoverBlend) * (1 - exp(-rate * dt))
+            if abs(hoverTarget - hoverBlend) <= 0.004 {
+                hoverBlend = hoverTarget
+                if hoverBlend == 0 { lastHoveredID = nil }
+            } else {
+                active = true
+            }
+        }
+
+        return active
     }
 
-    private func cancelGlide() {
-        ticker?.cancel()
-        ticker = nil
-        glideTo = nil
+    // MARK: - Helpers
+
+    private func wakeDisplay() {
+        if !needsDisplayTick {
+            lastDisplayDate = 0
+            needsDisplayTick = true
+        }
+    }
+
+    private func bumpInput() {
+        inputRevision &+= 1
+    }
+
+    private func snapBackIfOutOfBounds() {
+        let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
+        guard hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 else { return }
+        if reduceMotion {
+            cancelPanMotion()
+            at = clamped
+            bumpInput()
+            return
+        }
+        isCoasting = false
+        panTarget = clamped
+        wakeDisplay()
+    }
+
+    private func cancelPanMotion() {
+        panTarget = nil
+        isCoasting = false
+        panVelocity = .zero
+    }
+
+    private func applyZoom(_ nextZoom: CGFloat, anchorOffset: CGSize) {
+        let oldZoom = zoom
+        guard abs(nextZoom - oldZoom) > 0.00001 else { return }
+        at = HoneycombLensGeometry.zoomAnchorPan(
+            at: at,
+            oldZoom: oldZoom,
+            newZoom: nextZoom,
+            anchorOffset: anchorOffset
+        )
+        zoom = nextZoom
+    }
+
+    private func bumpZoomBadge(target: CGFloat? = nil) {
+        let displayZoom = target ?? zoom
+        let pct = Int((displayZoom * 100).rounded())
+        if abs(displayZoom - 1.0) > 0.02 {
+            if zoomBadgePercent != pct { zoomBadgePercent = pct }
+        }
+        zoomBadgeTask?.cancel()
+        zoomBadgeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 850_000_000) }
+            catch { return }
+            guard !Task.isCancelled, let self, !self.isPinching else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                self.zoomBadgePercent = nil
+            }
+        }
+    }
+
+    private func isOutsideBounds(_ p: CGPoint) -> Bool {
+        p.x < bounds.minX || p.x > bounds.maxX || p.y < bounds.minY || p.y > bounds.maxY
     }
 }

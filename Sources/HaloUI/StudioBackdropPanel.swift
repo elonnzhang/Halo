@@ -37,9 +37,21 @@ final class StudioBackdropPanel {
             }
         }.frame(width: frame.width, height: frame.height))
         host.sizingOptions = []
+        let wasVisible = window.isVisible
         window.setFrame(frame, display: false)
         window.contentView = host
-        window.order(.below, relativeTo: wheel.windowNumber)
+        if !wasVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.alphaValue = 0
+            window.order(.below, relativeTo: wheel.windowNumber)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().alphaValue = 1
+            }
+        } else {
+            window.alphaValue = 1
+            window.order(.below, relativeTo: wheel.windowNumber)
+        }
     }
 
     func hide() {

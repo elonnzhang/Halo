@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import HaloCore
@@ -16,14 +17,20 @@ public final class HaloState: ObservableObject {
     @Published public var phase: Phase = .hidden {
         didSet {
             if phase == .hidden || phase == .idle { inputOwnsSelection = false }
+            if phase == .hidden {
+                profileToastGeneration &+= 1
+                profileSwitchToast = nil
+            }
         }
     }
     @Published public var slots: [HaloSlot] = []
     @Published public var artwork = StudioArtwork()
     public let studioActivity = StudioActivity()
 
+    /// Live wheel scale is governed solely by Settings → Appearance → Panel size.
+    /// Studio themes customize visual style only and never alter wheel dimensions.
     public var wheelScale: CGFloat {
-        min(1.5, max(0.65, HaloUI.Geometry.panelScale * artwork.theme.scale))
+        min(1.5, max(0.65, HaloUI.Geometry.panelScale))
     }
     /// Currently-summoned Action Arc. When non-nil the RadialView overlays
     /// `ActionArcView` on top of layer 1. See
@@ -69,6 +76,36 @@ public final class HaloState: ObservableObject {
     /// matching pill; `Tab` / `⇧Tab` shortcut and pill taps both feed
     /// through `onSwitchProfile` below.
     @Published public var activeProfileID: UUID?
+
+    /// Brief confirmation banner shown on the wheel when the user switches
+    /// profiles mid-summon (Tab / ⇧Tab / pill tap). Auto-clears after 1.4 s.
+    @Published public var profileSwitchToast: String?
+    private var profileToastGeneration: UInt = 0
+
+    /// Announce a profile switch both visually (brief toast) and to VoiceOver.
+    public func announceProfileSwitch(_ profileName: String) {
+        profileToastGeneration &+= 1
+        let gen = profileToastGeneration
+        let text = String(
+            format: NSLocalizedString("Profile: %@", comment: "Wheel profile-switch toast"),
+            profileName
+        )
+        profileSwitchToast = text
+        if let app = NSApp {
+            NSAccessibility.post(
+                element: app,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: text,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ]
+            )
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            guard let self, self.profileToastGeneration == gen else { return }
+            self.profileSwitchToast = nil
+        }
+    }
 
     /// Tap handler for the profile pill strip. AppDelegate wires this to
     /// `prefs.switchToProfile(...)`. `nil` outside of the HaloApp host

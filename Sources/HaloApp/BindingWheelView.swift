@@ -44,11 +44,37 @@ struct BindingWheelView: View {
         return (visibleOuter + hubOuter) / 2
     }
 
+    private var resolvedSlots: [Int: WheelResolvedSlot] {
+        let snapshot: WheelSlotSnapshot
+        if let delegate = NSApp.delegate as? AppDelegate {
+            snapshot = delegate.wheelSnapshot()
+        } else {
+            let records = UsageStore().allRecords()
+            snapshot = WheelSlotResolver.resolve(
+                slotCount: prefs.slotCount,
+                frequencyProfile: prefs.frequencyProfile,
+                pinnedBundleIDs: prefs.pinnedBundleIDs,
+                usageRecords: records,
+                identityOverride: { prefs.identityOverride(for: $0) },
+                appRef: { bundleID in
+                    let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                        .map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
+                    return AppRef(bundleID: bundleID, name: name)
+                },
+                extractColor: { bundleID in
+                    AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
+                }
+            )
+        }
+        return Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })
+    }
+
     var body: some View {
+        let liveSlots = resolvedSlots
         ZStack {
             wheelBackground
-            sectors
-            slotButtons
+            sectors(liveSlots: liveSlots)
+            slotButtons(liveSlots: liveSlots)
             centerHub
         }
         .frame(width: diameter + 60, height: diameter + 60)
@@ -62,6 +88,7 @@ struct BindingWheelView: View {
         // Profile switch wipes drag state so a half-finished drag from
         // the old profile doesn't carry into the new one.
         .compatOnChange(of: prefs.activeProfileID) { _ in
+            editingSlot = nil
             draggedSlot = nil
             hoverSlot = nil
         }
@@ -106,14 +133,14 @@ struct BindingWheelView: View {
         .shadow(color: .black.opacity(0.20), radius: 16, x: 0, y: 6)
     }
 
-    private var sectors: some View {
+    private func sectors(liveSlots: [Int: WheelResolvedSlot]) -> some View {
         ForEach(0..<prefs.slotCount, id: \.self) { slot in
             SectorShape(
                 index: slot,
                 sectorCount: prefs.slotCount,
                 gapDegrees: 1.0
             )
-            .fill(sectorFill(for: slot))
+            .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
             .overlay(
                 SectorShape(index: slot, sectorCount: prefs.slotCount, gapDegrees: 1.0)
                     .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
@@ -123,9 +150,9 @@ struct BindingWheelView: View {
         }
     }
 
-    private var slotButtons: some View {
+    private func slotButtons(liveSlots: [Int: WheelResolvedSlot]) -> some View {
         ForEach(0..<prefs.slotCount, id: \.self) { slot in
-            slotButton(slot: slot)
+            slotButton(slot: slot, resolved: liveSlots[slot])
                 .offset(slotOffset(slot: slot))
         }
     }
@@ -149,20 +176,22 @@ struct BindingWheelView: View {
     // MARK: Slot button
 
     @ViewBuilder
-    private func slotButton(slot: Int) -> some View {
-        let bundleID = prefs.pinnedBundleIDs[safe: slot] ?? nil
-        let isPinned = bundleID != nil
+    private func slotButton(slot: Int, resolved: WheelResolvedSlot?) -> some View {
+        let pinnedID = prefs.pinnedBundleIDs[safe: slot] ?? nil
+        let isPinned = pinnedID != nil
+        let autoApp = isPinned ? nil : resolved?.app
+        let effectiveBundleID = pinnedID ?? autoApp?.bundleID
         let isDragSource = draggedSlot == slot
         let isDropTarget = hoverSlot == slot && draggedSlot != nil && draggedSlot != slot
 
         Button {
-            if isPinned {
+            if isPinned || autoApp != nil {
                 editingSlot = slot
             } else {
                 pickerForSlot = slot
             }
         } label: {
-            slotIcon(bundleID: bundleID)
+            slotIcon(bundleID: effectiveBundleID, isPinned: isPinned)
                 .frame(width: iconBoxSize, height: iconBoxSize)
                 .contentShape(Rectangle())
         }
@@ -172,14 +201,16 @@ struct BindingWheelView: View {
         .popover(isPresented: editingBinding(for: slot), arrowEdge: .top) {
             SlotEditorPopover(
                 slot: slot,
+                autoApp: autoApp,
                 prefs: prefs,
                 onChangeApp: {
                     editingSlot = nil
                     pickerForSlot = slot
-                }
+                },
+                onClose: { editingSlot = nil }
             )
         }
-        .help(helpText(slot: slot, bundleID: bundleID))
+        .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp))
         // Only pinned slots can be drag sources — dragging an empty
         // slot would surprise users by clearing an unrelated pin via
         // the swap semantic.
@@ -204,13 +235,55 @@ struct BindingWheelView: View {
     }
 
     @ViewBuilder
-    private func slotIcon(bundleID: String?) -> some View {
+    private func slotIcon(bundleID: String?, isPinned: Bool) -> some View {
         if let id = bundleID, let icon = AppIconResolver.icon(for: id) {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: iconVisualSize, height: iconVisualSize)
+            ZStack {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: iconVisualSize, height: iconVisualSize)
+                    .opacity(isPinned ? 1.0 : 0.78)
+                    .overlay {
+                        if !isPinned {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(
+                                    Color.primary.opacity(0.32),
+                                    style: StrokeStyle(lineWidth: 1, dash: [3, 2.5])
+                                )
+                                .padding(-2)
+                        }
+                    }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(3)
+                        .background(Circle().fill(Color.accentColor))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .offset(x: 4, y: -4)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !isPinned {
+                    Text("Auto")
+                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary.opacity(0.88))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(.regularMaterial)
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
+                                )
+                        )
+                        .offset(y: 6)
+                }
+            }
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -228,23 +301,20 @@ struct BindingWheelView: View {
 
     // MARK: Helpers
 
-    private func sectorFill(for slot: Int) -> Color {
+    private func sectorFill(for slot: Int, resolved: WheelResolvedSlot?) -> Color {
+        if let resolved, resolved.hasChromaticColor {
+            return resolved.identityColor.swiftUIColor.opacity(resolved.isPinned ? 0.12 : 0.06)
+        }
         guard let id = prefs.pinnedBundleIDs[safe: slot] ?? nil else {
-            return Color.primary.opacity(0.04)
+            return Color.primary.opacity(0.03)
         }
-        // 1. user-set colour wins
         if let override = prefs.identityOverride(for: id) {
-            return override.swiftUIColor.opacity(0.10)
+            return override.swiftUIColor.opacity(0.12)
         }
-        // 2. icon-derived identity colour — trusted as-is, no chroma floor.
-        // Matches the live wheel exactly: every app's sector reflects its
-        // own icon, never a borrowed palette entry.
         if let icon = AppIconResolver.icon(for: id),
            let extracted = extractor.extract(from: icon) {
-            return extracted.swiftUIColor.opacity(0.10)
+            return extracted.swiftUIColor.opacity(0.12)
         }
-        // 3. extractor returned nil (greyscale icon, no chromatic pixels) →
-        // neutral, identical to the live wheel's chroma-0 fallback.
         return Color.primary.opacity(0.04)
     }
 
@@ -273,15 +343,20 @@ struct BindingWheelView: View {
         )
     }
 
-    private func helpText(slot: Int, bundleID: String?) -> String {
-        if let id = bundleID,
+    private func helpText(slot: Int, pinnedID: String?, autoApp: AppRef?) -> String {
+        if let id = pinnedID,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             let name = (url.lastPathComponent as NSString).deletingPathExtension
-            return String(format: NSLocalizedString("%@ · drag to swap slots",
+            return String(format: NSLocalizedString("%@ (Pinned) · drag to swap slots",
                                                     comment: "Slot tooltip when pinned"),
                           name)
         }
-        return NSLocalizedString("Auto · drop an app here to move it",
+        if let autoApp {
+            return String(format: NSLocalizedString("%@ (Auto-filled) · click to pin to this slot",
+                                                    comment: "Slot tooltip when auto-filled"),
+                          autoApp.name)
+        }
+        return NSLocalizedString("Empty · click to pin an app",
                                  comment: "Slot tooltip when empty")
     }
 }
@@ -359,26 +434,35 @@ private struct WheelSlotID: Identifiable {
 
 private struct SlotEditorPopover: View {
     let slot: Int
+    let autoApp: AppRef?
     @ObservedObject var prefs: AppPreferences
     let onChangeApp: () -> Void
+    let onClose: () -> Void
 
     @State private var swatch: Color = .gray
 
-    private var bundleID: String? {
+    private var pinnedBundleID: String? {
         prefs.pinnedBundleIDs[safe: slot] ?? nil
     }
 
+    private var isPinned: Bool { pinnedBundleID != nil }
+
+    private var bundleID: String? {
+        pinnedBundleID ?? autoApp?.bundleID
+    }
+
     private var displayName: String {
-        guard let id = bundleID else { return NSLocalizedString("Auto", comment: "") }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
-            return id
+        if let id = pinnedBundleID,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+            return (url.lastPathComponent as NSString).deletingPathExtension
         }
-        return (url.lastPathComponent as NSString).deletingPathExtension
+        if let autoApp { return autoApp.name }
+        return pinnedBundleID ?? NSLocalizedString("Auto", comment: "")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Header — icon + name + slot label
+            // Header — icon + name + pinned/auto slot badge
             HStack(spacing: 10) {
                 if let id = bundleID, let icon = AppIconResolver.icon(for: id) {
                     Image(nsImage: icon)
@@ -392,15 +476,35 @@ private struct SlotEditorPopover: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 40, height: 40)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(slotLabel)
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(slotLabel)
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                        Text(isPinned
+                             ? NSLocalizedString("Pinned", comment: "Slot badge")
+                             : NSLocalizedString("Auto-filled", comment: "Slot badge"))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(isPinned ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isPinned ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.08))
+                            )
+                    }
                     Text(displayName)
                         .font(.headline)
                 }
                 Spacer(minLength: 0)
+            }
+
+            if !isPinned, autoApp != nil {
+                Text("Filled automatically from your recent usage. Pin it to keep it locked in this direction.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -431,20 +535,33 @@ private struct SlotEditorPopover: View {
 
             // Action row
             HStack {
-                Button("Change…") { onChangeApp() }
-                Spacer()
-                Button("Clear pin", role: .destructive) {
-                    prefs.setPinnedBundleID(nil, at: slot)
+                if !isPinned, let autoID = autoApp?.bundleID {
+                    Button {
+                        prefs.setPinnedBundleID(autoID, at: slot)
+                        onClose()
+                    } label: {
+                        Label("Pin to this slot", systemImage: "pin.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Spacer()
+                    Button("Change…") { onChangeApp() }
+                } else {
+                    Button("Change…") { onChangeApp() }
+                    Spacer()
+                    Button("Clear pin", role: .destructive) {
+                        prefs.setPinnedBundleID(nil, at: slot)
+                        onClose()
+                    }
                 }
             }
         }
         .padding(16)
-        .frame(width: 280)
+        .frame(width: 296)
         .onAppear(perform: loadSwatch)
     }
 
     private var slotLabel: String {
-        String(format: NSLocalizedString("Slot %d", comment: "Slot index label in editor"), slot)
+        String(format: NSLocalizedString("Slot %d", comment: "Slot index label in editor"), slot + 1)
     }
 
     private func loadSwatch() {

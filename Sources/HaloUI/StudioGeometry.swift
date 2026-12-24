@@ -25,11 +25,14 @@ public struct StudioSector: Shape {
     private var halfAngle: Double { .pi / Double(count) }
 
     func outerFraction(at fraction: Double) -> Double {
+        // Native `.classic` is opaque to `0.80R` and feathers smoothly to `1.0R`
+        // (perceived rim around `0.88R`). Matching `.leaf` and `.petal` crisp rims
+        // to `0.88R` keeps themed wheels visually identical in diameter to `.classic`.
         switch shape {
         case .leaf:
-            return 1 - (0.04 + curve * 0.22) * pow(abs(fraction), 2 + shoulder * 4)
+            return 0.88 * (1 - (0.04 + curve * 0.22) * pow(abs(fraction), 2 + shoulder * 4))
         case .petal:
-            return 1 - (0.25 + curve * 0.5) * (1 - sqrt(max(0, 1 - pow(abs(fraction), 1.4 + shoulder * 2))))
+            return 0.88 * (1 - (0.25 + curve * 0.5) * (1 - sqrt(max(0, 1 - pow(abs(fraction), 1.4 + shoulder * 2)))))
         default:
             return 1
         }

@@ -2,153 +2,439 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// ALL renderer: the onevra lens honeycomb. Dragging or scrolling pans a
-/// point of the honeycomb under the middle of the view; it then settles with
-/// the nearest app centred and selected. Hovering an app selects it; clicking
-/// opens it. Apps that would rest under the profile strip move aside.
+/// High-frame-rate Metal-backed `Canvas` renderer for the ALL watchOS
+/// Launchpad honeycomb.
+///
+/// Renders 140+ native macOS icons, soft depth shadows, identity-color ambient
+/// halos, glowing green running dots, hover lift, neighbor repulsion, radial
+/// entry bloom, search reflow, and watchOS zoom-to-launch scatter in a single
+/// GPU pass — driven by a VSync-locked `TimelineView(.animation)` that pauses
+/// automatically (0% CPU) at rest.
 struct HoneycombLensView: View {
     @ObservedObject var gridState: GridState
     @ObservedObject var lens: HoneycombLensModel
-    /// Tilt, ellipse ratio and edge fade come from Settings → General → Appearance.
     @ObservedObject private var prefs = AppPreferences.shared
-    /// True while the grid panel is on screen. The hosting view survives
-    /// orderOut, so re-entry resyncs here rather than in onAppear.
     let active: Bool
-    let appear: Double
-    let strip: CGRect?
+    let topSafeInset: CGFloat
     let onCommit: () -> Void
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(gridState: GridState, active: Bool, appear: Double, strip: CGRect?,
-         onCommit: @escaping () -> Void) {
+    private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
+
+    init(
+        gridState: GridState,
+        active: Bool,
+        topSafeInset: CGFloat,
+        onCommit: @escaping () -> Void
+    ) {
         self.gridState = gridState
         self.lens = gridState.lens
         self.active = active
-        self.appear = appear
-        self.strip = strip
+        self.topSafeInset = topSafeInset
         self.onCommit = onCommit
     }
 
-    /// onevra sizes a 400×240 widget. Scale its lengths so the cell pitch
-    /// matches the flat sheet's 100pt at full-screen size.
-    /// The lens is an ellipse of the screen's proportions unless the user
-    /// sets a ratio.
     private func metrics(for size: CGSize) -> HoneycombLensGeometry.Metrics {
         HoneycombLensGeometry.Metrics.scaled(
-            HoneycombLensGeometry.baseSpacing / 66 * HaloUI.Geometry.panelScale, viewSize: size,
+            HaloUI.Geometry.panelScale,
+            viewSize: size,
             ratio: prefs.lensEllipseAuto ? nil : prefs.lensEllipseRatio,
-            maxTilt: prefs.lensTilt)
-    }
-
-    private struct Cell: Identifiable {
-        let index: Int
-        let app: GridState.GridApp
-        let placement: HoneycombLensGeometry.Placement
-        let fade: Double
-        /// Strip occlusion alone; rim dimming never blocks a click.
-        let stripFade: Double
-        var id: String { app.bundleID }
+            maxTilt: prefs.lensTilt,
+            rimFade: prefs.lensRimFade,
+            topInset: topSafeInset
+        )
     }
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             let lensMetrics = metrics(for: size)
-            let centre = HoneycombLensGeometry.lensCentre(
-                viewSize: size, strip: strip, clearance: lensMetrics.large / 2 + 8)
-            let cells = visibleCells(in: size, centre: centre, metrics: lensMetrics)
-            let frames = hoverFrames(cells)
-            let reservation = HoneycombLensModel.Reservation(viewSize: size, centre: centre, strip: strip)
-            let middle = HoneycombLensGeometry.nearest(in: lens.cells, to: lens.at)
+            let isEmptySearch = !gridState.searchQuery.isEmpty && gridState.filteredApps.isEmpty
+
             ZStack {
-                ForEach(cells) { cell in
-                    let selected = gridState.selectedBundleID == cell.app.bundleID
-                    LensIcon(bundleID: cell.app.bundleID, name: cell.app.name,
-                             placement: cell.placement, ringed: selected,
-                             lifted: selected && cell.index != middle,
-                             ringWidth: lensMetrics.ring,
-                             isCommitting: gridState.committingBundleID == cell.app.bundleID,
-                             onActivate: { launch(cell.app.bundleID) })
-                        .opacity(cell.fade * appear * commitOpacity(for: cell.app.bundleID))
-                        .position(cell.placement.center)
+                if isEmptySearch {
+                    emptySearchView
+                } else {
+                    TimelineView(.animation(minimumInterval: nil, paused: !active || !lens.needsDisplayTick)) { timeline in
+                        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
+                            // Touch low-frequency triggers so SwiftUI invalidates Canvas
+                            // on direct input, async icon/color completion, or selection changes.
+                            _ = lens.inputRevision
+                            _ = gridState.iconCacheRevision
+                            _ = gridState.identityColorRevision
+                            _ = gridState.selectedBundleID
+                            _ = gridState.hoveredBundleID
+                            _ = gridState.committingBundleID
+
+                            if active && lens.needsDisplayTick {
+                                lens.stepDisplay(at: timeline.date)
+                            }
+
+                            drawHoneycomb(
+                                in: &context,
+                                size: canvasSize,
+                                metrics: lensMetrics
+                            )
+                        }
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .contentShape(Rectangle())
+                    .gesture(dragGesture(viewSize: size))
                 }
             }
             .frame(width: size.width, height: size.height)
-            .scaleEffect(reduceMotion ? 1 : 0.94 + 0.06 * appear)
-            .contentShape(Rectangle())
-            .gesture(dragGesture(cells: cells))
             .onAppear {
-                syncModel(lensMetrics)
-                lens.reserve(reservation)
-                gridState.cellFrames = frames
+                syncModel(lensMetrics, animated: false)
+                if active { lens.startEntryBloom(reduceMotion: reduceMotion) }
             }
             .onChange(of: active) { visible in
                 guard visible else { return }
-                syncModel(lensMetrics)
-                lens.reserve(reservation)
+                syncModel(lensMetrics, animated: false)
+                lens.startEntryBloom(reduceMotion: reduceMotion)
             }
-            .onChange(of: lensMetrics) { syncModel($0) }
-            // Off screen (a first scan landing after the user left ALL) the
-            // rebuild waits for the next entry, which resyncs through `active`.
+            .onChange(of: lensMetrics) { syncModel($0, animated: false) }
             .onChange(of: gridState.filteredApps.map(\.bundleID)) { _ in
                 guard active else { return }
-                syncModel(lensMetrics)
+                syncModel(lensMetrics, animated: true)
             }
-            .onChange(of: reservation) { lens.reserve($0) }
-            // Hover hit-testing (HaloGridWindow) reads the rendered frames.
-            .onChange(of: frames) { gridState.cellFrames = $0 }
+            .onChange(of: gridState.hoveredBundleID) { _ in
+                lens.notifyHoverChanged()
+            }
+            .onChange(of: gridState.committingBundleID) { target in
+                if target != nil {
+                    lens.startCommitAnimation(reduceMotion: reduceMotion)
+                }
+            }
         }
     }
 
-    private func syncModel(_ metrics: HoneycombLensGeometry.Metrics) {
-        PerfSignpost.measure("lensSync") {
-            lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: metrics)
-        }
+    // MARK: - Single-pass Metal Canvas drawing
+
+    private struct DrawItem {
+        let index: Int
+        let app: GridState.GridApp
+        let placement: HoneycombLensGeometry.Placement
+        let isSelected: Bool
+        let isHovered: Bool
+        let isCommitting: Bool
+        let isRunning: Bool
+        let zRank: Int
     }
 
-    /// Only clickable icons are hoverable: none under the strip.
-    private func hoverFrames(_ cells: [Cell]) -> [String: CGRect] {
-        cells.reduce(into: [String: CGRect]()) { frames, cell in
-            guard cell.stripFade > 0.5, cell.placement.opacity > 0.15 else { return }
-            let p = cell.placement
-            frames[cell.id] = CGRect(x: p.center.x - p.size / 2, y: p.center.y - p.size / 2,
-                                     width: p.size, height: p.size)
-        }
-    }
-
-    private func visibleCells(in size: CGSize, centre: CGPoint,
-                              metrics: HoneycombLensGeometry.Metrics) -> [Cell] {
+    private func drawHoneycomb(
+        in context: inout GraphicsContext,
+        size: CGSize,
+        metrics: HoneycombLensGeometry.Metrics
+    ) {
         let apps = gridState.filteredApps
-        guard apps.count == lens.cells.count else { return [] }
-        let rimRadius = min(size.width, size.height)
-            * HoneycombGeometry.focusRadiusFactor(count: apps.count)
-        return PerfSignpost.measure("lensProject") {
-            lens.cells.enumerated().compactMap { index, point in
+        let cells = lens.displayCells
+        guard !apps.isEmpty, apps.count == cells.count, size.width > 0, size.height > 0 else { return }
+
+        let effectiveHeight = max(1, size.height - topSafeInset)
+        let centre = CGPoint(x: size.width / 2, y: topSafeInset + effectiveHeight / 2)
+        let maxRadius = hypot(size.width / 2, effectiveHeight / 2)
+        let zoom = lens.zoom
+        let at = lens.at
+        let running = gridState.runningBundleIDs
+        let selectedID = gridState.selectedBundleID
+        let hoveredID = lens.isMoving ? nil : (gridState.hoveredBundleID ?? lens.lastHoveredID)
+        let committingID = gridState.committingBundleID
+        let hoverStrength = reduceMotion ? (gridState.hoveredBundleID == nil ? 0 : 1) : lens.hoverBlend
+        let entryP = reduceMotion ? CGFloat(1) : lens.entryProgress
+        let commitP = lens.commitProgress
+
+        var visible: [DrawItem] = []
+        visible.reserveCapacity(min(apps.count, 160))
+
+        var hoveredCenter: CGPoint?
+        var commitAnchor: CGPoint = centre
+
+        PerfSignpost.measure("lensProject") {
+            for i in cells.indices {
                 let placement = HoneycombLensGeometry.place(
-                    cell: point, at: lens.at, viewSize: size, metrics: metrics, centre: centre)
-                guard placement.opacity > 0.01 else { return nil }
-                // ALL's rim dimming, measured over the same elliptical lens.
-                let dx = (placement.center.x - centre.x) / metrics.stretch.width
-                let dy = (placement.center.y - centre.y) / metrics.stretch.height
-                let rim = HoneycombGeometry.rimOpacity(
-                    distance: hypot(dx, dy), radius: rimRadius, depth: prefs.lensRimFade)
-                let half = placement.size / 2
-                let fade = HoneycombGeometry.stripFadeOpacity(
-                    cellCenter: placement.center,
-                    strip: strip?.insetBy(dx: -half, dy: -half),
-                    band: max(8, half * 0.7))
-                return Cell(index: index, app: apps[index], placement: placement,
-                            fade: Double(placement.opacity) * fade * rim, stripFade: fade)
+                    cell: cells[i],
+                    at: at,
+                    viewSize: size,
+                    metrics: metrics,
+                    zoom: zoom,
+                    centre: centre
+                )
+                guard placement.opacity > 0.015 else { continue }
+                let app = apps[i]
+                let isSel = app.bundleID == selectedID
+                let isHov = app.bundleID == hoveredID && hoverStrength > 0.01
+                let isCom = app.bundleID == committingID
+                if isHov { hoveredCenter = placement.center }
+                if isCom { commitAnchor = placement.center }
+                let zRank = isCom ? 3 : (isHov ? 2 : (isSel ? 1 : 0))
+                visible.append(DrawItem(
+                    index: i,
+                    app: app,
+                    placement: placement,
+                    isSelected: isSel,
+                    isHovered: isHov,
+                    isCommitting: isCom,
+                    isRunning: running.contains(app.bundleID),
+                    zRank: zRank
+                ))
             }
+        }
+
+        // Keep elevated icons (selected / hovered / committing) drawn last so
+        // their glow, shadow, and label float cleanly above neighbors.
+        visible.sort { lhs, rhs in
+            if lhs.zRank != rhs.zRank { return lhs.zRank < rhs.zRank }
+            return lhs.index < rhs.index
+        }
+
+        let pitch = metrics.spacing * zoom
+        let showSearchLabels = !gridState.searchQuery.isEmpty && visible.count <= 14
+        // Cap synchronous cold icon decodes per frame so even the very first
+        // frame stays within the 120 Hz budget (< 8 ms); remaining icons stream
+        // in center-out across the next few VSync frames during the entry bloom.
+        var coldDecodesLeft = 6
+        var needsMoreDecodes = false
+
+        for item in visible {
+            let entry = entryP >= 0.999
+                ? (center: item.placement.center, scale: CGFloat(1), opacity: CGFloat(1))
+                : HoneycombLensGeometry.entryTransform(
+                    for: item.placement,
+                    centre: centre,
+                    progress: entryP,
+                    maxRadius: maxRadius
+                )
+
+            let repulsion: CGSize
+            if !reduceMotion, let hoverPt = hoveredCenter, !item.isHovered, committingID == nil, hoverStrength > 0.01 {
+                let raw = HoneycombLensGeometry.repulsionOffset(
+                    for: item.placement.center,
+                    from: hoverPt,
+                    pitch: pitch
+                )
+                repulsion = CGSize(width: raw.width * hoverStrength, height: raw.height * hoverStrength)
+            } else {
+                repulsion = .zero
+            }
+
+            let commit: (offset: CGSize, scale: CGFloat, opacity: CGFloat)
+            if committingID != nil {
+                if reduceMotion {
+                    commit = (.zero, 1, item.isCommitting ? 1 : 0.15)
+                } else {
+                    commit = HoneycombLensGeometry.commitTransform(
+                        for: item.placement,
+                        anchor: commitAnchor,
+                        isTarget: item.isCommitting,
+                        progress: commitP
+                    )
+                }
+            } else {
+                commit = (.zero, 1, 1)
+            }
+
+            let liftScale: CGFloat
+            if item.isHovered {
+                liftScale = 1 + 0.12 * hoverStrength
+            } else if item.isSelected {
+                liftScale = 1.05
+            } else {
+                liftScale = 1.0
+            }
+
+            let finalAlpha = Double(item.placement.opacity * entry.opacity * commit.opacity)
+            guard finalAlpha > 0.01 else { continue }
+
+            let drawSide = item.placement.size * entry.scale * commit.scale * liftScale
+            let drawCenter = CGPoint(
+                x: entry.center.x + repulsion.width + commit.offset.width,
+                y: entry.center.y + repulsion.height + commit.offset.height
+            )
+            let active = item.isHovered || item.isSelected || item.isCommitting
+
+            // 1. Identity-color ambient glow behind active icon ("lit from within")
+            if active {
+                let accent = gridState.identityColor(for: item.app.bundleID)
+                let haloColor = accent?.swiftUIColor ?? Color.white
+                let haloStrength = item.isCommitting
+                    ? 1.0
+                    : (item.isHovered ? Double(0.4 + 0.6 * hoverStrength) : 0.65)
+                let haloRadius = drawSide * 0.80
+                let haloRect = CGRect(
+                    x: drawCenter.x - haloRadius,
+                    y: drawCenter.y - haloRadius,
+                    width: haloRadius * 2,
+                    height: haloRadius * 2
+                )
+                var glowCtx = context
+                glowCtx.opacity = finalAlpha * haloStrength
+                glowCtx.blendMode = .plusLighter
+                glowCtx.fill(
+                    Path(ellipseIn: haloRect),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            haloColor.opacity(0.52),
+                            haloColor.opacity(0.18),
+                            Color.clear,
+                        ]),
+                        center: drawCenter,
+                        startRadius: drawSide * 0.12,
+                        endRadius: haloRadius
+                    )
+                )
+            }
+
+            // 2. Fast contact shadow disc (zero offscreen Gaussian blur pass)
+            if drawSide >= 24 {
+                let shadowR = drawSide * (active ? 0.58 : 0.50)
+                let shadowCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * (active ? 0.11 : 0.07))
+                let shadowRect = CGRect(
+                    x: shadowCenter.x - shadowR,
+                    y: shadowCenter.y - shadowR,
+                    width: shadowR * 2,
+                    height: shadowR * 2
+                )
+                var shadowCtx = context
+                shadowCtx.opacity = finalAlpha * (active ? 0.42 : 0.28)
+                shadowCtx.fill(
+                    Path(ellipseIn: shadowRect),
+                    with: .radialGradient(
+                        Gradient(colors: [Color.black.opacity(0.75), Color.clear]),
+                        center: shadowCenter,
+                        startRadius: shadowR * 0.18,
+                        endRadius: shadowR
+                    )
+                )
+            }
+
+            // 3. Pre-decoded native macOS icon bitmap (budgeted cold decode)
+            let iconRect = CGRect(
+                x: drawCenter.x - drawSide / 2,
+                y: drawCenter.y - drawSide / 2,
+                width: drawSide,
+                height: drawSide
+            )
+            var iconCtx = context
+            iconCtx.opacity = finalAlpha
+            let resolvedCG: CGImage?
+            if let cached = AppIconResolver.cachedCGIcon(for: item.app.bundleID) {
+                resolvedCG = cached
+            } else if coldDecodesLeft > 0 {
+                coldDecodesLeft -= 1
+                resolvedCG = AppIconResolver.cgIcon(for: item.app.bundleID, url: item.app.url)
+            } else {
+                needsMoreDecodes = true
+                resolvedCG = nil
+            }
+            if let cg = resolvedCG {
+                iconCtx.draw(Image(decorative: cg, scale: 2.0), in: iconRect)
+            } else {
+                iconCtx.fill(
+                    Path(roundedRect: iconRect, cornerRadius: drawSide * 0.22),
+                    with: .color(Color.white.opacity(0.08))
+                )
+            }
+
+            // 4. Running status green dot
+            let dotAlpha = item.isRunning ? Double(min(max((drawSide - 26) / 22, 0), 1)) : 0
+            let dotSize = max(4, min(6, drawSide * 0.08))
+            if dotAlpha > 0.02 {
+                let dotCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * 0.5 + dotSize * 0.85)
+                let glowR = dotSize * 1.4
+                var dotCtx = context
+                dotCtx.opacity = finalAlpha * dotAlpha
+                dotCtx.fill(
+                    Path(ellipseIn: CGRect(
+                        x: dotCenter.x - glowR,
+                        y: dotCenter.y - glowR,
+                        width: glowR * 2,
+                        height: glowR * 2
+                    )),
+                    with: .radialGradient(
+                        Gradient(colors: [Self.runningDotGreen.opacity(0.65), Color.clear]),
+                        center: dotCenter,
+                        startRadius: dotSize * 0.3,
+                        endRadius: glowR
+                    )
+                )
+                dotCtx.fill(
+                    Path(ellipseIn: CGRect(
+                        x: dotCenter.x - dotSize / 2,
+                        y: dotCenter.y - dotSize / 2,
+                        width: dotSize,
+                        height: dotSize
+                    )),
+                    with: .color(Self.runningDotGreen)
+                )
+            }
+
+            // 5. Crisp inline micro-label on hover or narrowed search
+            let labelAlpha: Double
+            if item.isHovered && committingID == nil && drawSide >= 38 {
+                labelAlpha = Double(hoverStrength)
+            } else if showSearchLabels && committingID == nil && drawSide >= 40 {
+                labelAlpha = 0.92
+            } else {
+                labelAlpha = 0
+            }
+
+            if labelAlpha > 0.03 {
+                let resolvedText = context.resolve(
+                    Text(item.app.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.96))
+                )
+                let textSize = resolvedText.measure(in: CGSize(width: 140, height: 20))
+                let pillW = min(textSize.width, 136) + 14
+                let pillH = textSize.height + 5
+                let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
+                let pillRect = CGRect(
+                    x: drawCenter.x - pillW / 2,
+                    y: labelY - pillH / 2,
+                    width: pillW,
+                    height: pillH
+                )
+                var labelCtx = context
+                labelCtx.opacity = finalAlpha * labelAlpha
+                labelCtx.fill(
+                    Path(roundedRect: pillRect, cornerRadius: pillH / 2),
+                    with: .color(Color.black.opacity(0.52))
+                )
+                labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
+            }
+        }
+
+        if needsMoreDecodes {
+            lens.requestDecodeContinuation()
         }
     }
 
-    private func commitOpacity(for bundleID: String) -> Double {
-        guard let committing = gridState.committingBundleID else { return 1 }
-        return committing == bundleID ? 1 : 0.12
+    // MARK: - Helpers & gestures
+
+    @ViewBuilder
+    private var emptySearchView: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.38))
+            Text("No matching apps")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.82))
+            Text("Try a different name or initials")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.45))
+        }
+        .allowsHitTesting(false)
     }
 
-    private func dragGesture(cells: [Cell]) -> some Gesture {
+    private func syncModel(_ metrics: HoneycombLensGeometry.Metrics, animated: Bool) {
+        PerfSignpost.measure("lensSync") {
+            lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: metrics, animated: animated)
+        }
+    }
+
+    private func dragGesture(viewSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 guard gridState.committingBundleID == nil else { return }
@@ -156,75 +442,19 @@ struct HoneycombLensView: View {
             }
             .onEnded { value in
                 guard lens.endDrag() else { return }
-                let hits = cells.filter { $0.stripFade > 0.5 }.map { ($0.index, $0.placement) }
-                guard let index = HoneycombLensGeometry.hit(hits, at: value.location),
-                      index < lens.ids.count else { return }
-                // Open where it is: centring first could slide the app under
-                // the profile strip, where it can no longer be clicked.
-                launch(lens.ids[index])
+                guard let hitID = lens.hitTest(
+                    viewPoint: value.location,
+                    viewSize: viewSize,
+                    topSafeInset: topSafeInset
+                ) else { return }
+                launch(hitID)
             }
     }
 
-    /// Click and VoiceOver press share one launch path.
     private func launch(_ bundleID: String) {
         guard gridState.committingBundleID == nil else { return }
         lens.stop()
         gridState.selectedBundleID = bundleID
         onCommit()
-    }
-}
-
-/// Native app icon placed on the ball: squashed along its radial direction
-/// with one affine transform, never a per-frame mask.
-private struct LensIcon: View {
-    let bundleID: String
-    let name: String
-    let placement: HoneycombLensGeometry.Placement
-    let ringed: Bool
-    /// Hovered but not centred: a small lift, as in the flat sheet.
-    let lifted: Bool
-    let ringWidth: CGFloat
-    let isCommitting: Bool
-    /// VoiceOver's press opens the app, as a click does.
-    let onActivate: () -> Void
-    @State private var image: NSImage?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let side = placement.size
-        ZStack {
-            if let image {
-                Image(nsImage: image).resizable().interpolation(.medium)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                RoundedRectangle(cornerRadius: side * 0.22, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
-            }
-            RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(ringed ? 0.5 : 0), lineWidth: ringWidth)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.21), value: ringed)
-        }
-        .frame(width: side, height: side)
-        .transformEffect(squash(side: side))
-        .scaleEffect(isCommitting ? 1.12 : (lifted ? 1.08 : 1))
-        .animation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.88), value: lifted)
-        .animation(reduceMotion ? nil : .timingCurve(0.2, 0.7, 0.2, 1, duration: 0.18), value: isCommitting)
-        .task(id: bundleID) { image = AppIconResolver.icon(for: bundleID) }
-        .accessibilityLabel(Text(name))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onActivate() }
-    }
-
-    /// M = I + (s - 1) u uᵀ about the icon centre, u the radial unit vector.
-    private func squash(side: CGFloat) -> CGAffineTransform {
-        let s = placement.squash
-        guard s < 0.999 else { return .identity }
-        let c = cos(placement.angle), n = sin(placement.angle), k = s - 1
-        let m = CGAffineTransform(a: 1 + k * c * c, b: k * c * n,
-                                  c: k * c * n, d: 1 + k * n * n, tx: 0, ty: 0)
-        let half = side / 2
-        return CGAffineTransform(translationX: -half, y: -half)
-            .concatenating(m)
-            .concatenating(CGAffineTransform(translationX: half, y: half))
     }
 }

@@ -355,26 +355,26 @@ final class RadialGeometryHitTestTests: XCTestCase {
     }
 
     @MainActor
-    func test_haloWindow_setArtworkScaleChange_syncsEdgeAnchorAndPreservesSelectionAndArc() throws {
+    func test_haloWindow_setArtworkDoesNotChangeWheelScaleOrResizePanel_andPanelScaleChangeSyncsEdgeAnchor() throws {
         let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
         let visible = screen.visibleFrame
+        let savedPanelScale = AppPreferences.shared.panelScale
+        addTeardownBlock { AppPreferences.shared.panelScale = savedPanelScale }
 
-        var smallTheme = StudioTheme()
-        smallTheme.scale = 0.75
-        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * smallTheme.scale))
+        AppPreferences.shared.panelScale = 0.80
+        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale))
         let smallHalfPanel = HaloUI.Geometry.totalDiameter * smallScale / 2
-        // Anchor just far enough below top edge that small theme has .none,
-        // while growing to scale 1.25 pushes frame.maxY past visible.maxY - 4 (.top).
         let nearTopAnchor = CGPoint(x: visible.midX, y: visible.maxY - smallHalfPanel - 16)
         let (state, window) = makeVisibleWindow(
             anchor: nearTopAnchor,
-            artwork: StudioArtwork(theme: smallTheme),
+            artwork: StudioArtwork(),
             screen: screen
         )
         XCTAssertEqual(state.edgeAnchor, .none)
 
         // Seed keyboard-owned selection and an active Action Arc; live artwork
-        // changes must not drop either.
+        // changes must not drop either or resize the panel even if a saved theme
+        // carries a non-1.0 `scale`.
         state.advanceSelection(by: 1)
         let selectedSlot = try XCTUnwrap(state.currentHoverSlot)
         let activeArc = ActiveArc(
@@ -388,55 +388,50 @@ final class RadialGeometryHitTestTests: XCTestCase {
         state.showArc(activeArc)
         state.arcHoverChip = 1
 
-        var largeTheme = StudioTheme()
-        largeTheme.scale = 1.25
-        largeTheme.backdrop = .pond
-        let expectedLargeScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * largeTheme.scale))
-        let updatesBeforeGrow = window.panelFrameUpdateCount
-        window.setArtwork(StudioArtwork(theme: largeTheme))
+        var themed = StudioTheme()
+        themed.scale = 1.25
+        themed.backdrop = .pond
+        let frameBeforeTheme = window.panel.frame
+        let updatesBeforeTheme = window.panelFrameUpdateCount
+        window.setArtwork(StudioArtwork(theme: themed))
 
-        XCTAssertEqual(window.panelFrameUpdateCount, updatesBeforeGrow + 1)
-        XCTAssertEqual(window.panel.frame.width, HaloUI.Geometry.totalDiameter * expectedLargeScale, accuracy: 1.0)
-        XCTAssertEqual(state.edgeAnchor, .top)
-        XCTAssertEqual(state.center.x, window.panel.frame.midX, accuracy: 1.0)
-        XCTAssertEqual(state.center.y, window.panel.frame.midY, accuracy: 1.0)
+        XCTAssertEqual(state.wheelScale, smallScale, accuracy: 0.0001)
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesBeforeTheme)
+        XCTAssertEqual(window.panel.frame, frameBeforeTheme)
+        XCTAssertEqual(state.edgeAnchor, .none)
         XCTAssertTrue(window.isBackdropPresented)
         XCTAssertEqual(state.currentHoverSlot, selectedSlot)
         XCTAssertTrue(state.inputOwnsSelection)
         XCTAssertEqual(state.activeArc, activeArc)
         XCTAssertEqual(state.arcHoverChip, 1)
 
-        // Same-scale theme edit must NOT redundantly move/resize the panel.
-        var sameScaleTheme = largeTheme
-        sameScaleTheme.color = "#EF98B5"
-        let updatesBeforeSameScale = window.panelFrameUpdateCount
-        window.setArtwork(StudioArtwork(theme: sameScaleTheme))
-        XCTAssertEqual(window.panelFrameUpdateCount, updatesBeforeSameScale)
-        XCTAssertEqual(state.currentHoverSlot, selectedSlot)
-        XCTAssertTrue(state.inputOwnsSelection)
+        // Global Panel size change (Settings → Appearance) resizes the panel and updates edgeAnchor.
+        AppPreferences.shared.panelScale = 1.25
+        let expectedLargeScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale))
+        window.setArtwork(StudioArtwork(theme: themed))
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesBeforeTheme + 1)
+        XCTAssertEqual(window.panel.frame.width, HaloUI.Geometry.totalDiameter * expectedLargeScale, accuracy: 1.0)
+        XCTAssertEqual(state.edgeAnchor, .top)
+        XCTAssertEqual(state.center.x, window.panel.frame.midX, accuracy: 1.0)
+        XCTAssertEqual(state.center.y, window.panel.frame.midY, accuracy: 1.0)
 
-        // Switching back to transparent small theme hides backdrop and clears .top if room permits.
-        window.setArtwork(StudioArtwork(theme: smallTheme))
+        // Switching back to transparent built-in theme hides backdrop without resizing panel.
+        window.setArtwork(StudioArtwork())
         XCTAssertFalse(window.isBackdropPresented)
-        XCTAssertEqual(window.panel.frame.width, HaloUI.Geometry.totalDiameter * smallScale, accuracy: 1.0)
-        let expectedShrinkPlacement = RadialPanelFrame.placement(
-            forAnchor: state.center,
-            in: visible,
-            panelSize: HaloUI.Geometry.totalDiameter * smallScale,
-            discSize: HaloUI.Geometry.haloDiameter * smallScale
-        )
-        XCTAssertEqual(state.edgeAnchor, expectedShrinkPlacement.edgeAnchor)
+        XCTAssertEqual(window.panel.frame.width, HaloUI.Geometry.totalDiameter * expectedLargeScale, accuracy: 1.0)
     }
 
     @MainActor
     func test_haloWindow_allGridSkipThenResume_reconcilesFrameEdgeAnchorBackdropAndHitTest() throws {
         let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
         let visible = screen.visibleFrame
+        let savedPanelScale = AppPreferences.shared.panelScale
+        addTeardownBlock { AppPreferences.shared.panelScale = savedPanelScale }
 
+        AppPreferences.shared.panelScale = 0.80
         var initialTheme = StudioTheme()
-        initialTheme.scale = 0.75
         initialTheme.backdrop = .pond
-        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * initialTheme.scale))
+        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale))
         let nearTopAnchor = CGPoint(x: visible.midX, y: visible.maxY - (HaloUI.Geometry.totalDiameter * smallScale / 2) - 16)
         let (state, window) = makeVisibleWindow(
             anchor: nearTopAnchor,
@@ -452,15 +447,15 @@ final class RadialGeometryHitTestTests: XCTestCase {
         window.pauseCursorTracking()
         XCTAssertFalse(window.isBackdropPresented)
 
-        // Artwork with larger scale arrives while ALL is active: must defer panel
+        // Panel scale + artwork change arrive while ALL is active: must defer panel
         // resize and must NOT show a backdrop behind ALL.
-        var largeTheme = StudioTheme()
-        largeTheme.scale = 1.25
-        largeTheme.backdrop = .night
-        let largeScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * largeTheme.scale))
+        AppPreferences.shared.panelScale = 1.25
+        var nightTheme = StudioTheme()
+        nightTheme.backdrop = .night
+        let largeScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale))
         let frameBeforeAllUpdate = window.panel.frame
         let updatesBeforeAllUpdate = window.panelFrameUpdateCount
-        window.setArtwork(StudioArtwork(theme: largeTheme))
+        window.setArtwork(StudioArtwork(theme: nightTheme))
 
         XCTAssertEqual(window.panel.frame, frameBeforeAllUpdate)
         XCTAssertEqual(window.panelFrameUpdateCount, updatesBeforeAllUpdate)
@@ -478,8 +473,7 @@ final class RadialGeometryHitTestTests: XCTestCase {
         XCTAssertEqual(state.center.y, window.panel.frame.midY, accuracy: 1.0)
         XCTAssertTrue(window.isBackdropPresented)
 
-        // Verify hit-test coordinates match the reconciled panel frame:
-        // panel center → hub nil; 12 o'clock icon radius → slot 0; below rim → strip corridor.
+        // Verify hit-test coordinates match the reconciled panel frame.
         let hubCentered = RadialGeometry.centeredPoint(
             forScreenCursor: CGPoint(x: window.panel.frame.midX, y: window.panel.frame.midY),
             inPanelFrame: window.panel.frame,
@@ -541,7 +535,7 @@ final class RadialGeometryHitTestTests: XCTestCase {
         // must never re-present a residual backdrop.
         window.dismiss(animated: false)
         XCTAssertFalse(window.isBackdropPresented)
-        window.setArtwork(StudioArtwork(theme: largeTheme))
+        window.setArtwork(StudioArtwork(theme: nightTheme))
         XCTAssertFalse(window.isBackdropPresented)
     }
 
@@ -549,46 +543,85 @@ final class RadialGeometryHitTestTests: XCTestCase {
     func test_haloWindow_setArtworkNearBottomLeftRightEdges_keepsDiscClampedAndAnchorSynced() throws {
         let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
         let visible = screen.visibleFrame
+        let savedPanelScale = AppPreferences.shared.panelScale
+        addTeardownBlock { AppPreferences.shared.panelScale = savedPanelScale }
 
-        var smallTheme = StudioTheme()
-        smallTheme.scale = 0.75
-        var largeTheme = StudioTheme()
-        largeTheme.scale = 1.25
-        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * smallTheme.scale))
-        let largeScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale * largeTheme.scale))
+        AppPreferences.shared.panelScale = 0.80
+        let smallScale = min(1.5, max(0.65, HaloUI.Geometry.panelScale))
+        let largeScale: CGFloat = 1.25
         let largeDiscRadius = HaloUI.Geometry.haloDiameter * largeScale / 2
         let smallHalfPanel = HaloUI.Geometry.totalDiameter * smallScale / 2
 
-        // Bottom edge: .none → .bottom on scale up, disc bottom stays >= visible.minY.
+        // Bottom edge: .none → .bottom on global panelScale up, disc bottom stays >= visible.minY.
         let nearBottom = CGPoint(x: visible.midX, y: visible.minY + smallHalfPanel + 16)
         let (bottomState, bottomWindow) = makeVisibleWindow(
             anchor: nearBottom,
-            artwork: StudioArtwork(theme: smallTheme),
+            artwork: StudioArtwork(),
             screen: screen
         )
         XCTAssertEqual(bottomState.edgeAnchor, .none)
-        bottomWindow.setArtwork(StudioArtwork(theme: largeTheme))
+        AppPreferences.shared.panelScale = largeScale
+        bottomWindow.setArtwork(StudioArtwork())
         XCTAssertEqual(bottomState.edgeAnchor, .bottom)
         XCTAssertGreaterThanOrEqual(bottomWindow.panel.frame.midY - largeDiscRadius, visible.minY - 1.0)
 
         // Left edge: disc left stays >= visible.minX on scale up.
+        AppPreferences.shared.panelScale = smallScale
         let nearLeft = CGPoint(x: visible.minX + 10, y: visible.midY)
         let (_, leftWindow) = makeVisibleWindow(
             anchor: nearLeft,
-            artwork: StudioArtwork(theme: smallTheme),
+            artwork: StudioArtwork(),
             screen: screen
         )
-        leftWindow.setArtwork(StudioArtwork(theme: largeTheme))
+        AppPreferences.shared.panelScale = largeScale
+        leftWindow.setArtwork(StudioArtwork())
         XCTAssertGreaterThanOrEqual(leftWindow.panel.frame.midX - largeDiscRadius, visible.minX - 1.0)
 
         // Right edge: disc right stays <= visible.maxX on scale up.
+        AppPreferences.shared.panelScale = smallScale
         let nearRight = CGPoint(x: visible.maxX - 10, y: visible.midY)
         let (_, rightWindow) = makeVisibleWindow(
             anchor: nearRight,
-            artwork: StudioArtwork(theme: smallTheme),
+            artwork: StudioArtwork(),
             screen: screen
         )
-        rightWindow.setArtwork(StudioArtwork(theme: largeTheme))
+        AppPreferences.shared.panelScale = largeScale
+        rightWindow.setArtwork(StudioArtwork())
         XCTAssertLessThanOrEqual(rightWindow.panel.frame.midX + largeDiscRadius, visible.maxX + 1.0)
+    }
+
+    @MainActor
+    func test_haloWindow_activeSummon_preservesTabStripSideAndSizeAcrossThemedProfileSwitch() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let visible = screen.visibleFrame
+
+        let state = HaloState()
+        state.slotCount = 6
+        state.profilePills = [
+            ProfilePill(id: UUID(), name: "日常", tint: nil),
+            ProfilePill(id: UUID(), name: "开发", tint: nil),
+        ]
+        let window = HaloWindow(state: state)
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let baseHalf = HaloUI.Geometry.totalDiameter * HaloUI.Geometry.panelScale / 2
+        let nearTop = CGPoint(x: visible.midX, y: visible.maxY - baseHalf - 12)
+        window.summon(at: nearTop)
+        let initialFrame = window.panel.frame
+        let initialEdge = state.edgeAnchor
+
+        var themed = StudioTheme()
+        themed.shape = .leaf
+        themed.backdrop = .blur
+        themed.scale = 1.25
+        window.setArtwork(StudioArtwork(theme: themed))
+
+        // Theme must never alter panel size or flip the tab strip side.
+        XCTAssertEqual(window.panel.frame, initialFrame)
+        XCTAssertEqual(state.edgeAnchor, initialEdge)
+
+        window.setArtwork(StudioArtwork())
+        XCTAssertEqual(window.panel.frame, initialFrame)
+        XCTAssertEqual(state.edgeAnchor, initialEdge)
     }
 }

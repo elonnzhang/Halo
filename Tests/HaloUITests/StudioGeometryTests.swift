@@ -120,4 +120,14 @@ final class StudioGeometryTests: XCTestCase {
         XCTAssertEqual(activity.status, .needsInput)
         XCTAssertEqual(activity.tool, "Codex CLI")
     }
+
+    @MainActor
+    func testProfileSwitchToastAnnouncesAndClearsOnHide() {
+        let state = HaloState()
+        state.phase = .idle
+        state.announceProfileSwitch("Work")
+        XCTAssertEqual(state.profileSwitchToast, "Profile: Work")
+        state.phase = .hidden
+        XCTAssertNil(state.profileSwitchToast)
+    }
 }

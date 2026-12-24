@@ -87,7 +87,6 @@ struct StudioInspector: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        slider("Wheel size", \.scale, 0.75...1.25)
         if theme.shape != .classic || theme.texture != nil {
             colorPicker("Wheel color", hex: model.binding(\.color))
             slider("Opacity", \.opacity, 0.15...1)

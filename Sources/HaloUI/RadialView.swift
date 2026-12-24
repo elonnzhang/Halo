@@ -59,10 +59,12 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
 /// windows, and Halo lives in a non-activating panel.
 public struct RadialView: View {
     @ObservedObject var state: HaloState
+    @ObservedObject var prefs: AppPreferences = .shared
     let practice: RadialPracticeOverlay?
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.colorSchemeContrast) var colorSchemeContrast
 
     /// Shared namespace so the wheel disc and label chip morph as one Liquid
     /// Glass system on macOS 26+. Unused on older systems but the @Namespace
@@ -74,8 +76,12 @@ public struct RadialView: View {
         self.practice = practice
     }
 
+    var isHighContrast: Bool {
+        prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
+
     var chrome: WheelChrome {
-        WheelChrome(isDark: colorScheme == .dark)
+        WheelChrome(isDark: colorScheme == .dark, highContrast: isHighContrast)
     }
 
     private var effectiveScale: CGFloat {
@@ -129,6 +135,7 @@ public struct RadialView: View {
             // floats independently of the wheel's centred geometry.
             if practice == nil {
                 profileTabStrip
+                profileSwitchToastOverlay
             }
         }
         // Motion ① + ⑤: scale + opacity driven by state.summonProgress
@@ -225,6 +232,46 @@ public struct RadialView: View {
         .allowsHitTesting(state.profilePills.count > 1)
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion),
                    value: state.edgeAnchor)
+    }
+
+    @ViewBuilder
+    private var profileSwitchToastOverlay: some View {
+        if let toast = state.profileSwitchToast {
+            let placeBelow = state.edgeAnchor == .top
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(profileTint ?? Color.accentColor)
+                    .frame(width: 7, height: 7)
+                Text(toast)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(colorScheme == .dark ? .white : .primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(colorScheme == .dark
+                          ? Color.black.opacity(isHighContrast ? 0.86 : 0.64)
+                          : Color.white.opacity(isHighContrast ? 0.94 : 0.78))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                (profileTint ?? Color.primary).opacity(isHighContrast ? 0.7 : 0.35),
+                                lineWidth: isHighContrast ? 1.2 : 0.8
+                            )
+                    )
+            )
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+            .padding(.top, placeBelow ? 0 : 54)
+            .padding(.bottom, placeBelow ? 54 : 0)
+            .frame(width: HaloUI.Geometry.totalDiameter,
+                   height: HaloUI.Geometry.totalDiameter,
+                   alignment: placeBelow ? .bottom : .top)
+            .allowsHitTesting(false)
+            .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            .animation(Animation.Halo.echo(reduceMotion: reduceMotion), value: state.profileSwitchToast)
+        }
     }
 
     // MARK: - Phase helpers

@@ -168,4 +168,21 @@ final class AppPreferencesTests: XCTestCase {
         prefs.doubleTapTrigger = .leftOption
         XCTAssertEqual(AppPreferences(defaults: defaults).doubleTapTrigger, .leftOption)
     }
+
+    func test_readabilityOptions_defaultOff_andPersist() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.alwaysShowSlotLabels)
+        XCTAssertFalse(prefs.largeSlotNumbers)
+        XCTAssertFalse(prefs.highContrastWheel)
+
+        prefs.alwaysShowSlotLabels = true
+        prefs.largeSlotNumbers = true
+        prefs.highContrastWheel = true
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertTrue(reloaded.alwaysShowSlotLabels)
+        XCTAssertTrue(reloaded.largeSlotNumbers)
+        XCTAssertTrue(reloaded.highContrastWheel)
+    }
 }

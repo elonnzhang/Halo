@@ -162,7 +162,10 @@ public final class HaloGridWindow {
             // Same pause as `hoverSelect`: while the lens glides to a keyboard
             // or search pick, a cursor leaving the panel must not replace it.
             guard !state.gridState.isPointerSelectionPaused else { return }
-            // The lens keeps its centred app selected.
+            if state.gridState.hoveredBundleID != nil {
+                state.gridState.hoveredBundleID = nil
+            }
+            // Keep the centred app selected so Return remains predictable.
             let fallback = state.gridState.lens.centredID
             if state.gridState.selectedBundleID != fallback {
                 state.gridState.selectedBundleID = fallback
@@ -173,8 +176,12 @@ public final class HaloGridWindow {
         // top-left (y-down): flip y within the panel height.
         let localX = mouse.x - f.minX
         let localY = f.maxY - mouse.y
-        let iconSize = HoneycombGridView.baseIconSize * HaloUI.Geometry.panelScale
-        state.gridState.hoverSelect(at: CGPoint(x: localX, y: localY), iconSize: iconSize)
+        let topSafeInset: CGFloat = state.profilePills.count > 1 ? 86 : 52
+        state.gridState.hoverSelect(
+            at: CGPoint(x: localX, y: localY),
+            viewSize: f.size,
+            topSafeInset: topSafeInset
+        )
     }
 
     /// Hide the grid, optionally with a fade-out. The fade matches the

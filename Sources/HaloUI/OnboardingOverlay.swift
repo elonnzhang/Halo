@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HaloCore
 
 /// One-shot tip shown the first time the user summons Halo. Renders as
 /// a **small floating chip positioned next to Halo**, not as a
@@ -24,9 +25,9 @@ public final class OnboardingOverlay {
     /// Show the tip beside the Halo panel. Auto-dismisses after
     /// `displaySeconds`. Records a UserDefaults flag so it only ever
     /// appears once.
-    public func showIfNeeded(over panel: NSWindow) {
+    public func showIfNeeded(over panel: NSWindow, trigger: DoubleTapTrigger = AppPreferences.shared.doubleTapTrigger) {
         guard !Self.hasBeenShown else { return }
-        present(over: panel)
+        present(over: panel, trigger: trigger)
         UserDefaults.standard.set(true, forKey: Self.defaultsKey)
     }
 
@@ -35,13 +36,8 @@ public final class OnboardingOverlay {
         window = nil
     }
 
-    private func present(over halo: NSWindow) {
-        // Visible chip vs. outer panel: the panel is much larger so the
-        // soft drop shadow has room to fade out to fully transparent
-        // before hitting the panel's rectangular bound. Positioning uses
-        // chip-center math (not panel-corner math) so the visible chip
-        // still lands just below Halo regardless of the panel padding.
-        let chipSize = NSSize(width: 320, height: 76)
+    private func present(over halo: NSWindow, trigger: DoubleTapTrigger) {
+        let chipSize = NSSize(width: 368, height: 86)
         let panelMargin: CGFloat = 50
         let panelSize = NSSize(
             width: chipSize.width + 2 * panelMargin,
@@ -66,7 +62,7 @@ public final class OnboardingOverlay {
         // informational, not interactive.
         w.ignoresMouseEvents = true
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.contentView = NSHostingView(rootView: OnboardingChip())
+        w.contentView = NSHostingView(rootView: OnboardingChip(gestureFlow: trigger.gestureFlowHint))
         w.alphaValue = 0
         w.orderFrontRegardless()
         window = w
@@ -121,6 +117,7 @@ public final class OnboardingOverlay {
 // MARK: - SwiftUI chip
 
 private struct OnboardingChip: View {
+    let gestureFlow: String
     @State private var appear = false
 
     private let cornerRadius: CGFloat = 12
@@ -138,7 +135,7 @@ private struct OnboardingChip: View {
             chipShape
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
         }
-        .frame(width: 320, height: 76)
+        .frame(width: 368, height: 86)
         // Two-layer shadow: a tight contact shadow + a much softer halo
         // that fades to transparent over 30+ points. The host panel has
         // 50pt of margin around the chip so the halo has room to die out
@@ -177,33 +174,36 @@ private struct OnboardingChip: View {
     }
 
     private var chipContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Image(systemName: "cursorarrow.rays")
-                    .font(.system(size: 13, weight: .medium))
+                Image(systemName: "hand.tap.fill")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text("Point a direction, release to switch")
-                    .font(.system(size: 12, weight: .medium))
+                Text(gestureFlow)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             HStack(spacing: 6) {
-                Text("ESC")
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .tracking(0.4)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
+                Text("Center / ESC")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                     .background(
                         Capsule(style: .continuous)
                             .fill(Color.primary.opacity(0.10))
                     )
                     .foregroundStyle(.secondary)
-                Text("cancels · digit keys jump")
+                Text("cancel · digit keys jump · hold 2nd press")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(width: 320, height: 76, alignment: .leading)
+        .padding(.vertical, 12)
+        .frame(width: 368, height: 86, alignment: .leading)
     }
 }

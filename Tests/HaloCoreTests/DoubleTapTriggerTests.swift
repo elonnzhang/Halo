@@ -19,4 +19,13 @@ final class DoubleTapTriggerTests: XCTestCase {
             XCTAssertEqual(decoded, trigger)
         }
     }
+
+    func test_allCases_haveDistinctShortNamesAndGestureFlowHints() {
+        let shortNames = Set(DoubleTapTrigger.allCases.map(\.shortKeyName))
+        XCTAssertEqual(shortNames.count, DoubleTapTrigger.allCases.count)
+        for trigger in DoubleTapTrigger.allCases {
+            XCTAssertTrue(trigger.gestureFlowHint.contains(trigger.shortKeyName))
+            XCTAssertFalse(trigger.gestureFlowHint.isEmpty)
+        }
+    }
 }

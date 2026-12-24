@@ -26,6 +26,29 @@ public enum DoubleTapTrigger: String, Codable, Sendable, CaseIterable {
         }
     }
 
+    /// Short key name used inside inline gesture instructions.
+    public var shortKeyName: String {
+        switch self {
+        case .leftOption:  return NSLocalizedString("Left Option", comment: "Short trigger name")
+        case .rightOption: return NSLocalizedString("Right Option", comment: "Short trigger name")
+        case .command:     return NSLocalizedString("Command", comment: "Short trigger name")
+        case .control:     return NSLocalizedString("Control", comment: "Short trigger name")
+        case .middleMouse: return NSLocalizedString("Middle Mouse", comment: "Short trigger name")
+        }
+    }
+
+    /// Explicit four-step gesture instruction emphasising that the second press
+    /// must be held while pointing to an app.
+    public var gestureFlowHint: String {
+        String(
+            format: NSLocalizedString(
+                "Double-tap %@ → hold → select → release",
+                comment: "Double-tap hold gesture flow"
+            ),
+            shortKeyName
+        )
+    }
+
     /// True when the trigger is a keyboard key polled via
     /// `CGEventSource.flagsState` / `NSEvent.modifierFlags`. The
     /// middle-mouse path polls `NSEvent.pressedMouseButtons` instead.

@@ -102,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.state.phase = .idle
             self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
             self.prefs.switchToProfile(id)
+            if let name = self.prefs.profiles.first(where: { $0.id == id })?.name {
+                self.state.announceProfileSwitch(name)
+            }
             SoundEffectPlayer.shared.play(.slide)
         }
         window = HaloWindow(state: state)
@@ -183,6 +186,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the card's "Customize" tip without it being absent from the bar.
         DispatchQueue.main.async { [weak self] in
             self?.welcome.showIfNeeded()
+        }
+
+        // Silently pre-index ALL apps and cooperatively pre-decode CGImage icons
+        // once startup settles, so the first Tab into ALL opens instantaneously
+        // without contending with an immediate post-launch summon.
+        if prefs.showAllProfile {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, self.prefs.showAllProfile, self.state.phase == .hidden else { return }
+                let records = self.usageStore.allRecords().filter {
+                    !Self.systemBundleBlocklist.contains($0.app.bundleID)
+                }
+                let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+                    guard app.activationPolicy == .regular,
+                          let bundleID = app.bundleIdentifier,
+                          !Self.systemBundleBlocklist.contains(bundleID)
+                    else { return nil }
+                    return bundleID
+                })
+                self.state.gridState.warmUpIfNeeded(usageRecords: records, runningBundleIDs: runningIDs)
+            }
         }
     }
 
@@ -551,7 +575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         applyFrontmostHighlight()
         input.resetScrollAccumulator()
-        onboarding.showIfNeeded(over: window.panel)
+        onboarding.showIfNeeded(over: window.panel, trigger: prefs.doubleTapTrigger)
         SoundEffectPlayer.shared.play(.summon)
     }
 
@@ -593,16 +617,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func loadArtwork(for id: UUID) {
         artworkLoad?.cancel()
         artworkProfileID = id
-        if state.artwork.theme != StudioTheme() { window.setArtwork(StudioArtwork()) }
         artworkLoad = Task { [weak self, studioStorage] in
+            let nextArtwork: StudioArtwork
             do {
                 let theme = try await studioStorage.load(id)
-                guard theme != StudioTheme() else { return }
-                let artwork = try await studioStorage.artwork(for: theme)
-                guard let self, !Task.isCancelled, self.prefs.activeProfileID == id else { return }
-                self.window.setArtwork(artwork)
+                if theme == StudioTheme() {
+                    nextArtwork = StudioArtwork()
+                } else {
+                    nextArtwork = try await studioStorage.artwork(for: theme)
+                }
             } catch {
                 HaloLog.settings.info("Studio artwork unavailable, using built-in appearance")
+                nextArtwork = StudioArtwork()
+            }
+            guard let self, !Task.isCancelled, self.prefs.activeProfileID == id else { return }
+            if self.state.artwork.theme != nextArtwork.theme
+                || (self.state.artwork.image == nil) != (nextArtwork.image == nil)
+                || (self.state.artwork.texture == nil) != (nextArtwork.texture == nil) {
+                self.window.setArtwork(nextArtwork)
             }
         }
     }
@@ -824,9 +856,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             enterGridMode()
         } else if state.isGridMode {
             leaveGridMode(switchingTo: nextID)
+            if let name = prefs.profiles.first(where: { $0.id == nextID })?.name {
+                state.announceProfileSwitch(name)
+            }
         } else {
             autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.cycleActiveProfile(by: delta)
+            state.announceProfileSwitch(prefs.activeProfile.name)
         }
     }
 

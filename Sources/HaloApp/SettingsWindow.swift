@@ -273,13 +273,17 @@ struct AppsTab: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 6)
 
-            Text("Tap a slot on the wheel to pin an app or adjust its identity colour. Empty slots are filled by frequency at summon time.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 18)
+            HStack(spacing: 14) {
+                Label("Pinned (locked)", systemImage: "pin.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Label("Auto-filled (click to pin)", systemImage: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 16)
         }
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -512,8 +516,33 @@ struct AppsTab: View {
     ]
 
     private var bindingSummary: String {
-        let pinned = prefs.pinnedBundleIDs.compactMap { $0 }.count
         let slots = prefs.slotCount
+        let pinned = prefs.pinnedBundleIDs.prefix(slots).compactMap { $0 }.count
+        let autoCount: Int
+        if let delegate = NSApp.delegate as? AppDelegate {
+            let live = delegate.wheelSnapshot()
+            autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
+        } else {
+            let records = UsageStore().allRecords()
+            let live = WheelSlotResolver.resolve(
+                slotCount: slots,
+                frequencyProfile: prefs.frequencyProfile,
+                pinnedBundleIDs: prefs.pinnedBundleIDs,
+                usageRecords: records,
+                identityOverride: { prefs.identityOverride(for: $0) },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in nil }
+            )
+            autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
+        }
+        if autoCount > 0 {
+            return String(
+                format: NSLocalizedString("%d pinned · %d auto · %d slots", comment: "Apps tab binding summary with auto-fill count"),
+                pinned,
+                autoCount,
+                slots
+            )
+        }
         return String(
             format: NSLocalizedString("%d pinned · %d slots", comment: "Apps tab binding summary"),
             pinned,

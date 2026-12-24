@@ -19,6 +19,32 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.mail"])
     }
 
+    func test_filteredApps_supportsAcronymCamelCaseAndFuzzyRanking() {
+        let state = GridState()
+        state.apps = [
+            app("com.apple.Finder", "Finder"),
+            app("com.microsoft.VSCode", "Visual Studio Code"),
+            app("com.apple.ActivityMonitor", "Activity Monitor"),
+            app("com.apple.Safari", "Safari"),
+            app("com.apple.dt.Xcode", "Xcode"),
+        ]
+
+        // Initials / acronym match
+        state.searchQuery = "vsc"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.microsoft.VSCode")
+
+        state.searchQuery = "am"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.ActivityMonitor")
+
+        // Fuzzy subsequence match
+        state.searchQuery = "fdr"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.Finder")
+
+        // Prefix beats loose fuzzy match
+        state.searchQuery = "saf"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.Safari")
+    }
+
     func test_filteredApps_invalidatesWhenAppsAreReplacedOrMoved() {
         let state = GridState()
         state.apps = [app("com.example.a", "Alpha"), app("com.example.b", "Beta")]
@@ -32,13 +58,16 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.c"])
     }
 
-    func test_searchInput_seedsFirstMatchForReturnCommit() {
+    func test_searchInput_seedsFirstMatchForReturnCommit_andClearResetsQuery() {
         let state = GridState()
         state.apps = [app("com.example.alpha", "Alpha"), app("com.example.beta", "Beta")]
 
         state.appendSearch("b")
-
         XCTAssertEqual(state.selectedBundleID, "com.example.beta")
+
+        state.clearSearch()
+        XCTAssertEqual(state.searchQuery, "")
+        XCTAssertEqual(state.filteredApps.count, 2)
     }
 
     func test_searchAcceptsSpaces_soMultiWordNamesStayFindable() {
@@ -51,6 +80,15 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.selectedBundleID, "com.example.studio")
     }
 
+    func test_runningAppsBoostEvenWithoutUsageHistory() {
+        let apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.z", "Zeta"),
+        ]
+        let ordered = GridState.orderApps(apps, usageRecords: [], runningBundleIDs: ["com.example.z"])
+        XCTAssertEqual(ordered.first?.bundleID, "com.example.z")
+    }
+
     func test_endVisit_dropsTheLaunchHighlightButKeepsWhatIsOnScreen() {
         let state = GridState()
         let ids = ["com.example.a", "com.example.b", "com.example.c"]
@@ -58,13 +96,14 @@ final class GridStateTests: XCTestCase {
         state.lens.sync(ids: ids, metrics: .scaled(1))
         state.searchQuery = "example"
         state.selectedBundleID = "com.example.b"
+        state.hoveredBundleID = "com.example.b"
         state.committingBundleID = "com.example.b"
 
         state.endVisit()
 
         XCTAssertNil(state.committingBundleID)
+        XCTAssertNil(state.hoveredBundleID)
         XCTAssertFalse(state.lens.isMoving)
-        // The panel fades out showing the same icons, search and selection.
         XCTAssertEqual(state.lens.cells.count, ids.count)
         XCTAssertEqual(state.searchQuery, "example")
         XCTAssertEqual(state.selectedBundleID, "com.example.b")
@@ -80,8 +119,8 @@ final class GridStateTests: XCTestCase {
 
         let ids = ["com.example.a", "com.example.b"]
         state.lens.sync(ids: ids, metrics: .scaled(1))
-        state.lens.scroll(by: CGSize(width: 10, height: 0))
-        XCTAssertTrue(state.isPointerSelectionPaused, "a pending lens settle pauses the pointer")
+        state.lens.scroll(by: CGSize(width: 10, height: 0), phase: .changed)
+        XCTAssertTrue(state.isPointerSelectionPaused, "active scroll pauses pointer selection")
         state.lens.stop()
         XCTAssertFalse(state.isPointerSelectionPaused)
     }

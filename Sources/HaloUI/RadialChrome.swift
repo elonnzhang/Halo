@@ -144,6 +144,16 @@ extension RadialView {
                 .blur(radius: 0.35)
                 .padding(1.2)
                 .allowsHitTesting(false)
+
+            if chrome.highContrast {
+                Circle()
+                    .fill(chrome.highContrastPlate)
+                    .allowsHitTesting(false)
+                Circle()
+                    .strokeBorder(chrome.highContrastRim, lineWidth: 1.5)
+                    .padding(1)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(width: d, height: d)
         .compositingGroup()
@@ -326,6 +336,17 @@ extension RadialView {
 /// pebble with a recessed lens) reads correctly against either appearance.
 struct WheelChrome {
     let isDark: Bool
+    let highContrast: Bool
+
+    init(isDark: Bool, highContrast: Bool = false) {
+        self.isDark = isDark
+        self.highContrast = highContrast
+    }
+
+    // High-contrast backing plate and outer rim (only applied when `highContrast` is true).
+    var highContrastPlate: Color { isDark ? .black.opacity(0.62) : .white.opacity(0.76) }
+    var highContrastRim:   Color { isDark ? .white.opacity(0.65) : .black.opacity(0.48) }
+    var highContrastSectorStroke: Color { isDark ? .white.opacity(0.28) : .black.opacity(0.22) }
 
     // Disc depth ramp — radial gradient from upper-left bright to far-rim dim.
     var depthHigh: Color { isDark ? .white.opacity(0.09) : .white.opacity(0.65) }
@@ -335,43 +356,44 @@ struct WheelChrome {
     // Bottom weight shadow, picks up "gravity" on the disc.
     var weightShadow: Color { .black.opacity(isDark ? 0.10 : 0.05) }
 
-    // Specular arc at the top. Pure white in both modes — it's a literal
-    // light-catching highlight; only the alpha tones down for light.
-    // Dark mode bumped 0.78 → 0.88 so the 12-o'clock highlight reads
-    // through the weight-shadow on OLED backdrops; light mode unchanged
-    // (it was already plenty bright on a near-white pebble).
+    // Specular arc at the top.
     var specularBright: Color { isDark ? .white.opacity(0.88) : .white.opacity(0.92) }
 
-    // Centre hub recess. The hub is meant to read as a depression in the
-    // glass, not a hole punched through it. Both modes were sitting at
-    // values that made the hub read as a "well" (light) or "black hole"
-    // (dark) against the surrounding glass; softened both so the lens
-    // rim + inner shadow carry the recess cue instead of fill contrast.
-    var hubFill: Color { isDark ? .black.opacity(0.32) : .black.opacity(0.10) }
+    // Centre hub recess.
+    var hubFill: Color {
+        if highContrast { return isDark ? .black.opacity(0.76) : .white.opacity(0.88) }
+        return isDark ? .black.opacity(0.32) : .black.opacity(0.10)
+    }
     var hubInnerShadow: Color { isDark ? .black.opacity(0.40) : .black.opacity(0.22) }
-    var hubRimTop: Color { isDark ? .white.opacity(0.24) : .black.opacity(0.18) }
-    var hubRimBottom: Color { isDark ? .white.opacity(0.06) : .black.opacity(0.04) }
+    var hubRimTop: Color {
+        if highContrast { return isDark ? .white.opacity(0.72) : .black.opacity(0.55) }
+        return isDark ? .white.opacity(0.24) : .black.opacity(0.18)
+    }
+    var hubRimBottom: Color {
+        if highContrast { return isDark ? .white.opacity(0.36) : .black.opacity(0.28) }
+        return isDark ? .white.opacity(0.06) : .black.opacity(0.04)
+    }
 
-    // Sector idle fill. Idle stroke was removed in the polish pass —
-    // the 1° angular gap in `SectorShape` carries the "this disc is
-    // divided" cue on its own; a stroke on top read as a pizza-slice
-    // frame pasted on the disc.
-    var sectorIdleFill: Color { isDark ? .white.opacity(0.015) : .black.opacity(0.012) }
+    // Sector idle fill.
+    var sectorIdleFill: Color {
+        if highContrast { return isDark ? .white.opacity(0.06) : .black.opacity(0.05) }
+        return isDark ? .white.opacity(0.015) : .black.opacity(0.012)
+    }
 
     // Label chip text + its tight legibility shadow.
     var labelText:       Color { .primary }
-    var labelTextShadow: Color { isDark ? .black.opacity(0.55) : .white.opacity(0.85) }
+    var labelTextShadow: Color { isDark ? .black.opacity(highContrast ? 0.85 : 0.55) : .white.opacity(0.85) }
 
     // Empty-slot dashed placeholder.
-    var emptyMarkStroke: Color { .primary.opacity(isDark ? 0.18 : 0.32) }
-    var emptyMarkStrokeActive: Color { .primary.opacity(isDark ? 0.30 : 0.50) }
-    var emptyMarkText:   Color { .primary.opacity(isDark ? 0.35 : 0.45) }
-    var emptyMarkTextActive: Color { .primary.opacity(isDark ? 0.55 : 0.70) }
+    var emptyMarkStroke: Color { .primary.opacity(highContrast ? 0.55 : (isDark ? 0.18 : 0.32)) }
+    var emptyMarkStrokeActive: Color { .primary.opacity(highContrast ? 0.85 : (isDark ? 0.30 : 0.50)) }
+    var emptyMarkText:   Color { .primary.opacity(highContrast ? 0.72 : (isDark ? 0.35 : 0.45)) }
+    var emptyMarkTextActive: Color { .primary.opacity(highContrast ? 0.95 : (isDark ? 0.55 : 0.70)) }
 
     // Outer-ring digit-key hint glyph.
-    var keyHintIdle:   Color { .primary.opacity(isDark ? 0.38 : 0.45) }
+    var keyHintIdle:   Color { .primary.opacity(highContrast ? 0.92 : (isDark ? 0.38 : 0.45)) }
     var keyHintActive: Color { .primary }
 
     // Centre-hub idle fallback glyph (`circle.dotted`).
-    var hubFallback: Color { .primary.opacity(isDark ? 0.40 : 0.50) }
+    var hubFallback: Color { .primary.opacity(highContrast ? 0.75 : (isDark ? 0.40 : 0.50)) }
 }

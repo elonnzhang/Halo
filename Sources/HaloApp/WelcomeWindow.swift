@@ -261,8 +261,8 @@ private struct WelcomeOverlay: View {
             tipRow(
                 index: 1,
                 icon: "cursorarrow.rays",
-                title: "Navigate",
-                body: "Point the cursor at a slot and release the hotkey to switch. ESC cancels."
+                title: "Navigate & Cancel",
+                body: "Point at an app and release to switch, or press a number key. Release in the center or press ESC to cancel."
             )
             tipRow(
                 index: 2,
@@ -292,14 +292,34 @@ private struct WelcomeOverlay: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
-                Text("Press ⌘⌥Space or double-tap ⌘ to bring up Halo.")
+                Text(prefs.doubleTapTrigger.gestureFlowHint)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(isDark ? 0.22 : 0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.7)
+                            )
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(String(
+                    format: NSLocalizedString(
+                        "Hold the second press while selecting — or press %@.",
+                        comment: "Welcome summon hold reminder"
+                    ),
+                    currentHotkeyDisplay
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(currentHotkeyHint)
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(
-                        summonDetected ? successColor : Color.primary.opacity(0.40)
+                        summonDetected ? successColor : Color.primary.opacity(0.45)
                     )
             }
             Spacer(minLength: 0)
@@ -387,20 +407,28 @@ private struct WelcomeOverlay: View {
         .animation(.easeOut(duration: 0.4).delay(0.30), value: appear)
     }
 
-    /// Quiet secondary action under the primary pill. No keyboard shortcut,
-    /// so Return still means "Get Started".
+    /// Secondary action under the primary pill inviting new users to rehearse
+    /// the double-tap-and-hold gesture safely in Practice Arena.
     private var tryPracticeButton: some View {
         Button(action: onTryPractice) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "target")
-                    .font(.system(size: 11, weight: .semibold))
-                Text("Try Practice…")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Practice the gesture…")
+                    .font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 10)
-            .contentShape(Rectangle())
+            .foregroundStyle(.primary.opacity(0.85))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.10 : 0.06))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
+                    )
+            )
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .padding(.top, 10)

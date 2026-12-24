@@ -16,7 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: NSLocalizedString("Appearance", comment: "Settings sidebar label")
         case .apps:       NSLocalizedString("Apps & Profiles", comment: "Settings sidebar label")
         case .actions:    NSLocalizedString("Actions", comment: "Settings sidebar label")
-        case .whitelist:  NSLocalizedString("Whitelist", comment: "Settings sidebar label")
+        case .whitelist:  NSLocalizedString("Excluded Apps", comment: "Settings sidebar label")
         case .system:     NSLocalizedString("System Settings", comment: "Settings sidebar label")
         case .about:      NSLocalizedString("About", comment: "Settings sidebar label")
         }

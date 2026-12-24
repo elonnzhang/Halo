@@ -16,10 +16,8 @@ struct StudioStage: View {
             let side = min(proxy.size.width, proxy.size.height)
             let disc = HaloUI.Geometry.haloDiameter
             let total = HaloUI.Geometry.totalDiameter
-            // Fit the wheel comfortably with margin even at 900x600 and 125% wheel scale.
-            let baseDiscFit = min(disc, max(160, side * 0.68))
-            let maxDiscFit = max(140, side - 28)
-            let targetDisc = min(maxDiscFit, baseDiscFit * model.theme.scale)
+            // Fit the wheel comfortably with margin even at 900x600; theme never resizes wheel.
+            let targetDisc = min(disc, max(160, side * 0.68))
             let fitDiameter = targetDisc * (total / disc)
             let clampedFit = min(total, fitDiameter)
             let overflowScale = fitDiameter > total ? fitDiameter / total : 1.0

@@ -156,6 +156,21 @@ struct AppearanceSettings: View {
                 }
             }
 
+            Section("Readability") {
+                Toggle(isOn: $prefs.alwaysShowSlotLabels) {
+                    Text("Always show app names")
+                    Text("Display compact app labels around the wheel without hovering.")
+                }
+                Toggle(isOn: $prefs.largeSlotNumbers) {
+                    Text("Large slot numbers")
+                    Text("Enlarge 1–9 shortcut numbers on the rim for faster scanning.")
+                }
+                Toggle(isOn: $prefs.highContrastWheel) {
+                    Text("High contrast mode")
+                    Text("Stronger disc contrast, borders, and labels. Automatically enabled with macOS Increase Contrast.")
+                }
+            }
+
             Section {
                 sliderRow("Panel size", value: $prefs.panelScale, range: 0.80...1.50,
                           step: 0.05, display: String(format: "%.2f×", prefs.panelScale))
@@ -178,7 +193,7 @@ struct AppearanceSettings: View {
             }
 
             Section {
-                sliderRow("Edge tilt", value: $prefs.lensTilt, range: AppPreferences.lensTiltRange,
+                sliderRow("Edge curve", value: $prefs.lensTilt, range: AppPreferences.lensTiltRange,
                           step: 1, display: "\(Int(prefs.lensTilt))°")
                 Toggle("Match screen proportions", isOn: $prefs.lensEllipseAuto)
                 if !prefs.lensEllipseAuto {
@@ -196,7 +211,7 @@ struct AppearanceSettings: View {
                         .buttonStyle(.borderless)
                 }
             } footer: {
-                Text("Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle.")
+                Text("Edge curve controls how strongly icons shrink and tuck along the curved bezel; 0° is a flat grid. The ellipse ratio sets the viewport proportions (1 : 1 is a circular watch face). Edge fade dims icons near the horizon.")
             }
         }
     }

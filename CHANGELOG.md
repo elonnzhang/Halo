@@ -4,6 +4,23 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-24
+
+### watchOS Launchpad ALL grid
+
+- **Curved-bezel watchOS Launchpad projection**: Replaced the single-point exponential lens with a rounded-rectangle plateau + smooth C¹ curved bezel horizon. Icons across the central plateau render crisp and undistorted (`squash = 1`), while outer icons scale down smoothly, tuck monotonically inward along the bezel normal without overlapping, and dissolve cleanly at the edge. Appearance settings (`Edge curve`, `Match screen proportions` / `Ellipse ratio`, `Edge fade`) tune the bezel curvature from flat (`0°`) to circular watch face (`1 : 1`).
+- **Free inertial pan, two-finger trackpad movement & Digital Crown zoom**: Dragging and two-finger trackpad panning now glide freely with 1:1 tracking, native momentum, and soft 35% rubber-band overscroll that springs back into bounds (never force-snapping onto a single cell inside bounds, and always panning even while holding summon modifiers like `⌥`/`⌘`). Trackpad pinch, classic mouse wheel, and `⌘+`/`⌘-`/`⌘0` drive continuous pointer-anchored zoom (`0.45×–1.65×`) with critically-damped spring physics.
+- **120 Hz Metal Canvas renderer & pre-decoded icon pipeline**: Rebuilt the ALL renderer as a single Metal-backed SwiftUI `Canvas` driven by a VSync-locked `TimelineView(.animation)` (pauses at 0% CPU when idle), paired with pre-rasterized `160×160` BGRA `CGImage` icon caching, budgeted cold-frame decoding, asynchronous `DominantColorExtractor` identity halos, running-app green status dots, hover neighbor repulsion, radial bloom entry, zoom-to-launch scatter, and isolated top/bottom Liquid Glass chrome with zero slot jumping.
+- **Fuzzy & acronym search**: Typing in ALL now ranks exact, prefix, word/CamelCase initial acronyms (e.g. `vsc`, `am`), contiguous substrings, and fuzzy subsequences (e.g. `fdr`), smoothly gliding matching apps into the center with `⌘⌫` and a clear button.
+
+### Onboarding, readability & UX clarity
+
+- **Double-tap hold onboarding**: Welcome card and first-summon tip now dynamically show the exact four-step gesture for the active trigger (e.g. `Double-tap Left Option → hold → select → release`), clarify center-release / `ESC` cancellation, and surface a prominent button to rehearse in Practice Arena.
+- **Pinned vs. Auto-filled slot preview**: Settings → Apps & Profiles now mirrors the live wheel snapshot, clearly distinguishing **Pinned** (locked with pin badge) from **Auto-filled** (dashed ring + `Auto` tag) slots, updating the profile summary to show both counts, and allowing one-click **Pin to this slot** on any auto-filled app.
+- **Wheel readability & accessibility**: Added opt-in **Always show app names**, **Large slot numbers**, and **High contrast mode** toggles under Settings → Appearance (also follows macOS Increase Contrast automatically). Status indicators are now shape-coded (filled dot = running, hollow ring = not running, rotated red diamond = failed) with concise text cues in hover labels and VoiceOver announcements.
+- **Consistent profile switching**: Switching profiles while summoned now preserves the original summon anchor without edge drift, avoids flashing a blank backdrop while loading the next profile's theme, and displays a brief `Profile: <Name>` confirmation toast.
+- **Excluded Apps naming**: Renamed user-facing "Whitelist" labels to **Excluded Apps** (`排除应用`) across Settings, Config Doctor, and docs while keeping the existing `UserDefaults` key for seamless upgrades.
+
 ### Halo Studio
 
 - Open Studio in Settings → Appearance to design a wheel and background for each profile. Adjust individual petals, import local images, place a clock and task status, preview full screen, and exchange .halotheme files.

@@ -33,7 +33,7 @@ public struct StudioRequest: Sendable {
         prompt = """
         Edit a macOS launcher theme. Return only version 1 JSON with an array of changes.
         Each object describes one layer. Include only properties that change. Use #RRGGBB colours.
-        wheel: shape (leaf, petal, glass, bubble), color, curve and shoulder (0..1), opacity (0.15..1), scale (0.75..1.25), ripple (boolean).
+        wheel: shape (leaf, petal, glass, bubble), color, curve and shoulder (0..1), opacity (0.15..1), ripple (boolean).
         slot: target (one of \(targets.keys.sorted().joined(separator: ", "))), color, length (0.84..1.02), iconScale (0.74..1.1), mount (none, drop, tile).
         background: style (transparent, dim, blur, gradient, pond, dawn, night), color, dim (0..0.85), cropX, cropY.
         clock or agents: visible (boolean), x and y (0..1 from top left), scale (0.6..1.6). agents filter: all or needsInput.
@@ -50,7 +50,7 @@ public struct StudioRequest: Sendable {
     }
 
     private static let fields: [String: [String]] = [
-        "wheel": ["shape", "color", "curve", "shoulder", "scale", "opacity", "ripple"],
+        "wheel": ["shape", "color", "curve", "shoulder", "opacity", "ripple"],
         "slot": ["target", "color", "length", "iconScale", "mount"],
         "background": ["style", "color", "dim", "cropX", "cropY"],
         "clock": ["visible", "x", "y", "scale"],

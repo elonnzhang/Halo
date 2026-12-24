@@ -38,6 +38,12 @@ public final class HaloWindow {
     /// summon animation back to the hub.
     private var presentation: UInt = 0
     private let backdrop = StudioBackdropPanel()
+    /// Original un-clamped anchor and edge-anchor captured at summon time so
+    /// switching between profiles with different wheel scales or slot counts
+    /// always re-clamps from the same origin and never flips the profile tab
+    /// bar between top and bottom mid-summon.
+    private var summonAnchor: CGPoint?
+    private var summonEdgeAnchor: SummonEdgeAnchor?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
 
@@ -104,7 +110,10 @@ public final class HaloWindow {
         guard let screen = screenContaining(cursor) ?? NSScreen.main ?? NSScreen.screens.first else {
             return
         }
+        summonAnchor = cursor
+        summonEdgeAnchor = nil
         let placement = applyPanelPlacement(forAnchor: cursor, on: screen, forceFrameUpdate: true)
+        summonEdgeAnchor = placement.edgeAnchor
 
         // Always warp the cursor to the panel centre on summon. When the
         // summon was already cursor-anchored AND no edge clamp happened
@@ -179,6 +188,8 @@ public final class HaloWindow {
 
     public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) {
         hideBackdrop()
+        summonAnchor = nil
+        summonEdgeAnchor = nil
         cursorGeneration &+= 1
         uninstallCursorTimer()
         state.phase = .hidden
@@ -412,7 +423,8 @@ public final class HaloWindow {
     }
 
     private func currentAnchorPoint() -> CGPoint {
-        state.center == .zero
+        if let summonAnchor { return summonAnchor }
+        return state.center == .zero
             ? CGPoint(x: panel.frame.midX, y: panel.frame.midY)
             : state.center
     }
@@ -441,17 +453,35 @@ public final class HaloWindow {
             panelSize: HaloUI.Geometry.totalDiameter * scale,
             discSize: HaloUI.Geometry.haloDiameter * scale
         )
-        if forceFrameUpdate || !Self.framesMatch(panel.frame, placement.frame) {
-            panel.setFrame(placement.frame, display: true)
+        var frame = placement.frame
+        let resolvedEdgeAnchor: SummonEdgeAnchor
+        if let locked = summonEdgeAnchor {
+            // Keep the profile tab bar on the same side for the whole summon
+            // session so pressing Tab across profiles with different Studio
+            // scales never teleports the tab bar between top and bottom.
+            resolvedEdgeAnchor = locked
+            let stripClearance: CGFloat = 12 * scale
+            if locked != .top, frame.maxY > screen.visibleFrame.maxY + stripClearance {
+                frame.origin.y -= (frame.maxY - (screen.visibleFrame.maxY + stripClearance))
+            } else if locked == .top, frame.minY < screen.visibleFrame.minY - stripClearance {
+                frame.origin.y += (screen.visibleFrame.minY - stripClearance) - frame.minY
+            }
+        } else {
+            resolvedEdgeAnchor = placement.edgeAnchor
+        }
+
+        if forceFrameUpdate || !Self.framesMatch(panel.frame, frame) {
+            panel.setFrame(frame, display: true)
             panelFrameUpdateCount &+= 1
         }
-        if state.edgeAnchor != placement.edgeAnchor {
-            state.edgeAnchor = placement.edgeAnchor
+        if state.edgeAnchor != resolvedEdgeAnchor {
+            state.edgeAnchor = resolvedEdgeAnchor
         }
-        if state.center != placement.center {
-            state.center = placement.center
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        if state.center != center {
+            state.center = center
         }
-        return placement
+        return RadialPanelPlacement(frame: frame, edgeAnchor: resolvedEdgeAnchor)
     }
 
     private func syncVisiblePresentation(on screen: NSScreen) {

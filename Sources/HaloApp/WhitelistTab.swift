@@ -53,7 +53,7 @@ struct WhitelistTab: View {
                 selectedBundleID = bid
             }
         }
-        .alert("Replace whitelist with recommended apps?", isPresented: $confirmingRecommendedReplace) {
+        .alert("Replace excluded apps with recommended apps?", isPresented: $confirmingRecommendedReplace) {
             Button("Cancel", role: .cancel) {}
             Button("Replace", role: .destructive) {
                 prefs.whitelistedBundleIDs = WhitelistSuggestions.installedSubset()
@@ -74,7 +74,7 @@ struct WhitelistTab: View {
                 .font(.system(size: 36, weight: .light))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("Whitelist is empty.").font(.headline)
+            Text("No excluded apps.").font(.headline)
             Text("Add apps that use the same shortcuts as Halo, such as games or editors.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -108,7 +108,7 @@ struct WhitelistTab: View {
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
-        .accessibilityLabel(Text("Whitelist"))
+        .accessibilityLabel(Text("Excluded Apps"))
     }
 
     private var footerBar: some View {

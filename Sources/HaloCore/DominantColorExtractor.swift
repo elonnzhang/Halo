@@ -51,6 +51,28 @@ public struct DominantColorExtractor {
         return extract(fromBitmap: cg)
     }
 
+    /// Thread-safe extraction directly from a pre-decoded `CGImage`. Safe to
+    /// call on any background executor without touching `NSGraphicsContext`.
+    public func extract(from cgImage: CGImage) -> IdentityColor? {
+        PerfSignpost.measure("DCE.extract") {
+            guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                    data: nil,
+                    width: renderSide,
+                    height: renderSide,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else { return nil }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: renderSide, height: renderSide))
+            guard let scaled = ctx.makeImage() else { return nil }
+            return extract(fromBitmap: scaled)
+        }
+    }
+
     // MARK: - Internals
 
     private func rasterize(image: NSImage, size: Int) -> CGImage? {

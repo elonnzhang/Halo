@@ -3,22 +3,19 @@ import Foundation
 import SwiftUI
 import HaloCore
 
-/// Source of truth for the ALL honeycomb grid.
+/// Source of truth for the ALL watchOS Launchpad honeycomb.
 ///
 /// Owns:
 /// - the catalogued list of installable apps (scanned once on first
 ///   activation, then reused across summons until invalidated);
-/// - the lens pan model (`lens`) while the grid is on screen;
-/// - which app the cursor (or keyboard) currently has selected so the
-///   shared `commitSelection()` path can launch it.
-///
-/// `@MainActor` because every consumer (HaloState, HoneycombGridView,
-/// AppDelegate.commitSelection) is already main-actor-isolated, and
-/// SwiftUI's `@Published` integration assumes main-actor mutation.
+/// - the set of currently running app bundle IDs (for subtle status dots);
+/// - the fluid physics & viewport model (`lens`);
+/// - fuzzy/acronym search filtering and selection state (`selectedBundleID`
+///   for Return commit, `hoveredBundleID` for pointer lift + neighbor push);
+/// - lazy cached identity color extraction for hovered/selected icons.
 @MainActor
 public final class GridState: ObservableObject {
-    /// One installed app surfaced into the grid. Sortable by name; the
-    /// `bundleID` is the stable key for icon lookup + launch dispatch.
+    /// One installed app surfaced into the grid.
     public struct GridApp: Identifiable, Equatable, Sendable {
         public let bundleID: String
         public let name: String
@@ -40,47 +37,102 @@ public final class GridState: ObservableObject {
     @Published public var apps: [GridApp] = [] {
         didSet { invalidateFilteredAppsCache() }
     }
+    /// Regular apps currently running on macOS; refreshed on every ALL entry.
+    @Published public var runningBundleIDs: Set<String> = []
     /// Suppresses hover retargeting while the grid entry animation plays.
     public var pointerSelectionSuppressed = false
-    /// Bundle ID currently under the cursor (or selected via keyboard).
-    /// `nil` while the user is between cells. `commitSelection()` reads
-    /// this to decide what to launch.
+    /// Bundle ID actively selected (via pointer hover, keyboard navigation,
+    /// search, or fallback to the centered app). `commitSelection()` reads this.
     @Published public var selectedBundleID: String?
-    /// True while `loadApps()` is in flight on a background actor. The
-    /// view shows a placeholder so the first summon doesn't render an
-    /// empty grid. Cleared as soon as `apps` is published.
+    /// Bundle ID specifically under the live pointer (drives hover lift and
+    /// subtle neighbor repulsion). Cleared when moving off an icon, panning,
+    /// zooming, or stepping with the keyboard.
+    @Published public var hoveredBundleID: String?
+    /// True while `loadApps()` is in flight on a background actor.
     @Published public var isLoading: Bool = false
-    /// Live search input. Updates filtered list + drives the search
-    /// chip's appearance. Cleared on `resetViewport()`.
+    /// Live search input. Drives fuzzy/acronym filtering and the search bar.
     @Published public var searchQuery: String = "" {
         didSet { invalidateFilteredAppsCache() }
     }
-    /// Set on commit so the view plays the launch burst during the panel's
-    /// fade, and so a second Return or click can't launch twice. Cleared
-    /// by `endVisit()` or the next entry's `resetViewport()`.
+    /// Set on commit so the view plays the watchOS zoom-to-launch transition
+    /// during the panel fade, and prevents duplicate launches.
     @Published public var committingBundleID: String?
 
-    /// Pan state for the lens renderer. Lives here so AppDelegate's scroll
-    /// monitor and the view drive the same model.
+    /// Fluid pan & Digital Crown zoom model shared between view and monitors.
     public private(set) lazy var lens = HoneycombLensModel(state: self)
 
-    /// Projected hit-test frames for the currently visible cells, in SwiftUI
-    /// view coordinates (top-left origin, y-down). Written by the view's layout
-    /// pass; read by the grid window's cursor-poll timer to resolve which app
-    /// the pointer is over. Plain (not `@Published`) so updating it every
-    /// layout doesn't churn the view.
+    /// Projected hit-test frames for currently visible cells in SwiftUI view
+    /// coordinates (top-left origin, y-down). Plain (non-`@Published`) so
+    /// layout updates never churn SwiftUI.
     public var cellFrames: [String: CGRect] = [:]
 
-    /// True while the pointer must not retarget the selection: the lens is
-    /// moving, or the entry animation is still suppressing pointer selection.
+    /// Lazy cache of extracted dominant brand colors per bundle ID.
+    /// Populated asynchronously off the main thread so sweeping the cursor
+    /// across icons never hitches.
+    private var identityColorCache: [String: IdentityColor?] = [:]
+    private var identityColorInFlight: Set<String> = []
+    /// Bumped whenever an async identity-color extraction completes so
+    /// observing views (atmosphere / halo) refresh without blocking frames.
+    @Published public private(set) var identityColorRevision: Int = 0
+    /// Bumped as background CGImage icon prefetching finishes batches so the
+    /// Canvas picks up newly decoded icons cleanly.
+    @Published public private(set) var iconCacheRevision: Int = 0
+    private var iconPrefetchTask: Task<Void, Never>?
+
+    /// True while the pointer must not retarget selection.
     public var isPointerSelectionPaused: Bool {
         pointerSelectionSuppressed || lens.isMoving
     }
 
-    /// Resolve the hovered app from a cursor point (view coordinates) and set
-    /// it as the selection so the bottom name badge follows the pointer.
-    /// Picks the cell whose frame contains the point, else the nearest within
-    /// a small radius. No-op while pointer selection is paused.
+    /// Non-blocking identity color lookup for rendering hot paths.
+    /// Returns user override or cached value immediately; triggers an off-main
+    /// extraction on cache miss and bumps `identityColorRevision` once ready.
+    public func identityColor(for bundleID: String) -> IdentityColor? {
+        if let override = AppPreferences.shared.activeProfile.identityOverrides[bundleID] {
+            return override
+        }
+        if let cached = identityColorCache[bundleID] {
+            return cached
+        }
+        guard !identityColorInFlight.contains(bundleID) else { return nil }
+        identityColorInFlight.insert(bundleID)
+        let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+            ?? AppIconResolver.cgIcon(for: bundleID)
+        guard let cg else {
+            identityColorInFlight.remove(bundleID)
+            identityColorCache[bundleID] = nil
+            return nil
+        }
+        Task.detached(priority: .utility) {
+            let extracted = DominantColorExtractor().extract(from: cg)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.identityColorInFlight.remove(bundleID)
+                self.identityColorCache[bundleID] = extracted
+                self.identityColorRevision &+= 1
+            }
+        }
+        return nil
+    }
+
+    /// Resolve the hovered app using allocation-free geometry hit-testing
+    /// (zero per-frame dictionary rebuilds).
+    public func hoverSelect(at point: CGPoint, viewSize: CGSize, topSafeInset: CGFloat) {
+        guard !isPointerSelectionPaused else { return }
+        let hitID = lens.hitTest(viewPoint: point, viewSize: viewSize, topSafeInset: topSafeInset)
+        if hoveredBundleID != hitID {
+            hoveredBundleID = hitID
+        }
+        let next = hitID ?? lens.centredID
+        if selectedBundleID != next {
+            selectedBundleID = next
+        }
+    }
+
+    /// Resolve the hovered app from a cursor point (view coordinates) and
+    /// update `hoveredBundleID` + `selectedBundleID`. When the cursor rests
+    /// off any icon, `hoveredBundleID` clears while `selectedBundleID` falls
+    /// back to the centered app so Return remains predictable.
     public func hoverSelect(at point: CGPoint, iconSize: CGFloat) {
         guard !isPointerSelectionPaused else { return }
         var best: (id: String, d: CGFloat)?
@@ -89,23 +141,28 @@ public final class GridState: ObservableObject {
             guard let frame = cellFrames[id] else { continue }
             let dx = frame.midX - point.x
             let dy = frame.midY - point.y
-            let d = (dx * dx + dy * dy).squareRoot()
-            if (frame.contains(point) || d < frame.width * 0.6), best == nil || d < best!.d {
+            let d = hypot(dx, dy)
+            if (frame.contains(point) || d < frame.width * 0.56), best == nil || d < best!.d {
                 best = (id, d)
             }
         }
-        // The lens always has a focal app: off an icon, selection returns
-        // to the centred app so Return still opens what sits in the middle.
+        if hoveredBundleID != best?.id {
+            hoveredBundleID = best?.id
+        }
         let next = best?.id ?? lens.centredID
-        if selectedBundleID != next { selectedBundleID = next }
+        if selectedBundleID != next {
+            selectedBundleID = next
+        }
     }
 
-    /// Apps after the search filter is applied. Empty query → full
-    /// list; otherwise case-insensitive substring match against name
-    /// then bundleID. Sort order is preserved.
+    // MARK: - Fuzzy / acronym / substring search
+
     private var filteredAppsCache: [GridApp]?
     private var filteredAppsCacheQuery: String?
 
+    /// Apps matching `searchQuery`, ranked by match quality (exact → prefix →
+    /// word/CamelCase acronym → substring → fuzzy subsequence → bundleID) with
+    /// existing usage order breaking ties.
     public var filteredApps: [GridApp] {
         let query = searchQuery.trimmingCharacters(in: .whitespaces)
         if filteredAppsCacheQuery == query, let cached = filteredAppsCache {
@@ -116,14 +173,141 @@ public final class GridState: ObservableObject {
             filteredAppsCache = apps
             return apps
         }
-        let needle = query.lowercased()
-        let filtered = apps.filter { app in
-            app.name.lowercased().contains(needle)
-                || app.bundleID.lowercased().contains(needle)
+        var scored: [(app: GridApp, score: Int, order: Int)] = []
+        scored.reserveCapacity(apps.count)
+        for (order, app) in apps.enumerated() {
+            if let score = Self.fuzzyScore(query: query, name: app.name, bundleID: app.bundleID) {
+                scored.append((app, score, order))
+            }
         }
+        scored.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.order < rhs.order
+        }
+        let filtered = scored.map(\.app)
         filteredAppsCacheQuery = query
         filteredAppsCache = filtered
         return filtered
+    }
+
+    /// Score how well `query` matches an app's `name` or `bundleID`.
+    /// Returns `nil` when there is no match. Higher scores rank closer to the
+    /// honeycomb center.
+    nonisolated public static func fuzzyScore(query: String, name: String, bundleID: String) -> Int? {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return 0 }
+
+        let q = trimmed.lowercased()
+        let lowerName = name.lowercased()
+        let lowerID = bundleID.lowercased()
+
+        // Tier 1: exact name match
+        if lowerName == q { return 1200 }
+
+        // Tier 2: prefix match on name (shorter excess ranks higher)
+        if lowerName.hasPrefix(q) {
+            return 950 - min(lowerName.count - q.count, 100)
+        }
+
+        // Tier 3: acronym / word-start & CamelCase initials match
+        // e.g. "vsc" → "Visual Studio Code", "am" → "Activity Monitor"
+        let initials = extractInitials(from: name)
+        if !initials.isEmpty {
+            if initials == q { return 860 }
+            if initials.hasPrefix(q) {
+                return 800 - min(initials.count - q.count, 50)
+            }
+        }
+
+        // Tier 4: contiguous substring in app name
+        if let range = lowerName.range(of: q) {
+            let offset = lowerName.distance(from: lowerName.startIndex, to: range.lowerBound)
+            let wordStartBonus = isWordBoundary(in: name, atOffset: offset) ? 80 : 0
+            return 640 + wordStartBonus - min(offset * 4, 120)
+        }
+
+        // Tier 5: ordered fuzzy subsequence in app name (compact + boundary-aware)
+        let compactQ = q.filter { !$0.isWhitespace }
+        if !compactQ.isEmpty, let subScore = subsequenceScore(needle: compactQ, haystack: name) {
+            return 340 + subScore
+        }
+
+        // Tier 6: substring match in bundleID (e.g. "com.apple.dt.xcode")
+        if let range = lowerID.range(of: q) {
+            let offset = lowerID.distance(from: lowerID.startIndex, to: range.lowerBound)
+            return 220 - min(offset * 2, 100)
+        }
+
+        return nil
+    }
+
+    /// Extract lowercase word-start and CamelCase initials from an app name.
+    nonisolated private static func extractInitials(from name: String) -> String {
+        let scalars = Array(name)
+        var out = ""
+        for i in scalars.indices {
+            let ch = scalars[i]
+            guard ch.isLetter || ch.isNumber else { continue }
+            if i == 0 {
+                out.append(ch.lowercased())
+            } else {
+                let prev = scalars[i - 1]
+                let afterSeparator = !prev.isLetter && !prev.isNumber
+                let camelBoundary = prev.isLowercase && ch.isUppercase
+                if afterSeparator || camelBoundary {
+                    out.append(ch.lowercased())
+                }
+            }
+        }
+        return out
+    }
+
+    nonisolated private static func isWordBoundary(in text: String, atOffset offset: Int) -> Bool {
+        guard offset > 0 else { return true }
+        let chars = Array(text)
+        guard offset < chars.count else { return false }
+        let prev = chars[offset - 1]
+        let cur = chars[offset]
+        return (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && cur.isUppercase)
+    }
+
+    /// Match `needle` as an ordered subsequence of `haystack`, rewarding
+    /// consecutive runs, word boundaries, and tight spans.
+    nonisolated private static func subsequenceScore(needle: String, haystack: String) -> Int? {
+        let qChars = Array(needle)
+        let hChars = Array(haystack)
+        let hLower = Array(haystack.lowercased())
+        guard !qChars.isEmpty, qChars.count <= hLower.count else { return nil }
+
+        var qi = 0
+        var firstMatch = -1
+        var lastMatch = -1
+        var bonus = 0
+
+        for hi in hLower.indices {
+            guard qi < qChars.count else { break }
+            if hLower[hi] == qChars[qi] {
+                if firstMatch == -1 { firstMatch = hi }
+                if lastMatch == hi - 1 {
+                    bonus += 24 // consecutive letters
+                }
+                if hi == 0 {
+                    bonus += 20
+                } else {
+                    let prev = hChars[hi - 1]
+                    if (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && hChars[hi].isUppercase) {
+                        bonus += 28 // word or CamelCase start
+                    }
+                }
+                lastMatch = hi
+                qi += 1
+            }
+        }
+
+        guard qi == qChars.count, firstMatch >= 0 else { return nil }
+        let span = lastMatch - firstMatch + 1
+        let gaps = max(0, span - qChars.count)
+        return max(1, bonus - gaps * 6 - firstMatch * 2)
     }
 
     private func invalidateFilteredAppsCache() {
@@ -133,20 +317,14 @@ public final class GridState: ObservableObject {
 
     public init() {}
 
-    /// Asynchronously rescan `/Applications`, `/System/Applications`,
-    /// and `~/Applications`, dedupe by bundle ID, and publish a
-    /// name-sorted list. Idempotent: if `apps` is already populated and
-    /// `force` is false, returns immediately so cycling Tab → ALL → Tab
-    /// → ALL doesn't repeatedly hit the disk.
-    ///
-    /// File I/O runs on a `Task.detached` so the main actor stays free
-    /// for the summon animation. The publish happens back on the main
-    /// actor.
+    // MARK: - App loading & ordering
+
     public func loadApps(
         force: Bool = false,
         usageRecords: [UsageRecord] = [],
         runningBundleIDs: Set<String> = []
     ) {
+        self.runningBundleIDs = runningBundleIDs
         guard force || apps.isEmpty else {
             if !usageRecords.isEmpty || !runningBundleIDs.isEmpty {
                 applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
@@ -154,9 +332,8 @@ public final class GridState: ObservableObject {
             return
         }
         isLoading = true
-        // Reset transient view state on every reload so the user sees
-        // the grid from a known origin.
         resetViewport()
+        self.runningBundleIDs = runningBundleIDs
 
         Task.detached(priority: .userInitiated) {
             let scanned = PerfSignpost.measure("GridState.scanInstalledApps") {
@@ -167,33 +344,57 @@ public final class GridState: ObservableObject {
                 usageRecords: usageRecords,
                 runningBundleIDs: runningBundleIDs
             )
-            // Warm the AppIconResolver NSCache for the first viewport so
-            // SwiftUI's IconCell.task hits an in-memory image instead of
-            // calling NSWorkspace.icon(forFile:) ~50× on the main actor
-            // during the first ALL render.
-            //
-            // NSWorkspace.icon is documented main-thread-only on older
-            // macOS — hop back so we don't hit an assert on macOS 12-13.
-            // Top-80 covers ~7-9 cols × ~5-6 visible rows + a row of
-            // scroll headroom on a typical 16" display.
-            let prefetchTargets = ordered.prefix(80).map(\.bundleID)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.apps = ordered
                 self.isLoading = false
-                for bundleID in prefetchTargets {
-                    AppIconResolver.prefetch(bundleID: bundleID)
+                self.iconCacheRevision &+= 1
+                self.scheduleGentleIconPrefetch(ordered)
+            }
+        }
+    }
+
+    /// Background warm-up called shortly after app launch so the very first
+    /// entry into ALL already has its app list and top icons ready without
+    /// ever contending with wheel summons.
+    public func warmUpIfNeeded(usageRecords: [UsageRecord] = [], runningBundleIDs: Set<String> = []) {
+        guard apps.isEmpty && !isLoading else { return }
+        loadApps(force: false, usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
+    }
+
+    /// Pre-decode icons into `AppIconResolver`'s BGRA `CGImage` cache in tiny,
+    /// cooperative slices (2 icons per tick with a brief yield) so IconServices
+    /// and the main actor stay completely responsive for instant hotkey summons.
+    private func scheduleGentleIconPrefetch(_ apps: [GridApp]) {
+        iconPrefetchTask?.cancel()
+        guard !apps.isEmpty else { return }
+        iconPrefetchTask = Task { @MainActor [weak self] in
+            var decodedInBatch = 0
+            for app in apps {
+                guard !Task.isCancelled, let self else { return }
+                if AppIconResolver.cachedCGIcon(for: app.bundleID) == nil {
+                    _ = AppIconResolver.cgIcon(for: app.bundleID, url: app.url)
+                    decodedInBatch += 1
+                    if decodedInBatch >= 2 {
+                        decodedInBatch = 0
+                        self.iconCacheRevision &+= 1
+                        // Yield back to the run loop so summons and 120 Hz frames
+                        // are never starved by IconServices work.
+                        try? await Task.sleep(nanoseconds: 12_000_000)
+                    }
                 }
+            }
+            if decodedInBatch > 0, let self, !Task.isCancelled {
+                self.iconCacheRevision &+= 1
             }
         }
     }
 
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {
+        self.runningBundleIDs = runningBundleIDs
         apps = Self.orderApps(apps, usageRecords: records, runningBundleIDs: runningBundleIDs)
     }
 
-    /// Synchronous variant — used by tests + by `loadApps()` on the
-    /// detached task. Pure file I/O, no actor isolation needed.
     nonisolated public static func scanInstalledApps() -> [GridApp] {
         let homeApps = FileManager.default
             .urls(for: .applicationDirectory, in: .userDomainMask)
@@ -234,11 +435,11 @@ public final class GridState: ObservableObject {
         }
         let now = Date()
         let scored = apps.map { app -> (GridApp, Double) in
-            guard let usage = usageByID[app.bundleID] else { return (app, 0) }
+            let runningBonus = runningBundleIDs.contains(app.bundleID) ? 1.35 : 0
+            guard let usage = usageByID[app.bundleID] else { return (app, runningBonus) }
             let ageHours = max(0, now.timeIntervalSince(usage.lastUsed) / 3600)
             let recency = 1 / (1 + ageHours / 24)
             let frequency = log(Double(usage.activations) + 1)
-            let runningBonus = runningBundleIDs.contains(app.bundleID) ? 1.35 : 0
             return (app, recency * 3 + frequency + runningBonus)
         }
         let sorted = scored.sorted { lhs, rhs in
@@ -256,11 +457,6 @@ public final class GridState: ObservableObject {
         }
     }
 
-    /// Recursive walk: descend up to two levels deep so utility folders
-    /// like `/Applications/Utilities` and `/System/Applications/Utilities`
-    /// surface their contents. Bundles themselves are leaves — once we
-    /// hit a `.app` we record it and stop descending into the bundle's
-    /// internal `Contents/`.
     nonisolated private static func collect(
         in directory: URL,
         depth: Int,
@@ -296,34 +492,26 @@ public final class GridState: ObservableObject {
         }
     }
 
-    /// Reset transient view state without touching the cached `apps`.
-    /// Called when entering grid mode (and before a rescan) so each visit
-    /// starts fresh. Leaving calls `endVisit()` instead, so the panel fades
-    /// out still showing what was on screen.
+    // MARK: - Visit lifecycle
+
     public func resetViewport() {
         lens.reset()
         pointerSelectionSuppressed = false
         cellFrames = [:]
         selectedBundleID = nil
+        hoveredBundleID = nil
         searchQuery = ""
         committingBundleID = nil
     }
 
-    /// Leaving grid mode without launching: stop motion and drop a pending
-    /// launch, but keep the layout, search and selection so the fading panel
-    /// doesn't empty out.
     public func endVisit() {
         lens.stop()
+        hoveredBundleID = nil
         committingBundleID = nil
     }
 
-    // MARK: - Keyboard selection helpers
+    // MARK: - Keyboard selection & search helpers
 
-    /// Find the visual neighbour for keyboard navigation. The grid is
-    /// centre-out, not row-major, so arrows choose the nearest item in
-    /// the requested spatial direction using the same honeycomb layout
-    /// as the renderer. This keeps keyboard motion aligned with what
-    /// the user sees after usage-ranked sorting.
     public func neighbourBundleID(
         of bundleID: String?,
         delta: Int,
@@ -331,15 +519,11 @@ public final class GridState: ObservableObject {
     ) -> String? {
         let list = filteredApps
         guard !list.isEmpty else { return nil }
-        // No active selection → pick the first item the arrow would
-        // logically land on (delta>0 from start, delta<0 from end).
         guard let current = bundleID,
               let idx = list.firstIndex(where: { $0.bundleID == current })
         else {
             return delta >= 0 ? list.first?.bundleID : list.last?.bundleID
         }
-        // Step through the lens's (strip-aware) cells, falling back to an
-        // unstretched spiral if the lens hasn't synced yet.
         let points = lens.cells.count == list.count
             ? lens.cells
             : HoneycombLensGeometry.cells(count: list.count, spacing: 1)
@@ -365,9 +549,10 @@ public final class GridState: ObservableObject {
         return best.map { list[$0.index].bundleID } ?? list[idx].bundleID
     }
 
-    /// Append a printable character to the search query. Caller is
-    /// responsible for filtering control codes.
+    /// Append a printable character to the search query and auto-select the
+    /// highest-ranked match so pressing Return launches it immediately.
     public func appendSearch(_ ch: Character) {
+        hoveredBundleID = nil
         searchQuery.append(ch)
         reconcileSearchSelection()
     }
@@ -375,22 +560,33 @@ public final class GridState: ObservableObject {
     /// Pop the last character from the search query; idempotent on empty.
     public func backspaceSearch() {
         guard !searchQuery.isEmpty else { return }
+        hoveredBundleID = nil
         searchQuery.removeLast()
+        reconcileSearchSelection()
+    }
+
+    /// Clear the entire search query in one step (`⌘⌫` or clicking clear).
+    public func clearSearch() {
+        guard !searchQuery.isEmpty else { return }
+        hoveredBundleID = nil
+        searchQuery = ""
         reconcileSearchSelection()
     }
 
     private func reconcileSearchSelection() {
         let filtered = filteredApps
+        // When a search query is active, always prefer the highest-scoring
+        // match (index 0) unless the current selection is already #0.
+        if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+            selectedBundleID = filtered.first?.bundleID
+            return
+        }
         if let id = selectedBundleID, filtered.contains(where: { $0.bundleID == id }) {
             return
         }
         selectedBundleID = filtered.first?.bundleID
     }
 
-    /// Swap two apps in the in-memory catalogue. The order is not
-    /// persisted yet; this gives the drag interaction a concrete,
-    /// reversible macOS-grid behaviour without pretending folders are
-    /// fully modelled.
     public func moveApp(bundleID: String, near targetBundleID: String, reduceMotion: Bool = false) {
         guard bundleID != targetBundleID,
               let from = apps.firstIndex(where: { $0.bundleID == bundleID }),
