@@ -64,7 +64,9 @@ public enum WheelSlotResolver {
         appRef: (String) -> AppRef,
         extractColor: (String) -> IdentityColor?,
         resolver: IdentityConflictResolver = IdentityConflictResolver(),
-        blocklist: Set<String> = UsageInsights.systemBundleBlocklist
+        blocklist: Set<String> = UsageInsights.systemBundleBlocklist,
+        slotSource: ProfileSlotSource = .usageAndPins,
+        runningBundleIDs: [String] = []
     ) -> WheelSlotSnapshot {
         let userMaxN = max(4, min(12, slotCount))
         let filteredRecords = usageRecords.filter { !blocklist.contains($0.app.bundleID) }
@@ -73,31 +75,67 @@ public enum WheelSlotResolver {
         let hasPins = !pinnedSet.isEmpty
 
         // Compute the full top-N once; reuse it both to fill unpinned slots
-        // and to rank slots during OKLCH hue-conflict resolution.
+        // (in `.usageAndPins` mode) and to rank slots during OKLCH hue-conflict
+        // resolution across both modes.
         let freqEngine = HaloEngine(profile: frequencyProfile, pinned: [])
         let freqTopN = freqEngine.top(n: userMaxN, from: filteredRecords)
-        let freqApps = freqTopN.filter { !pinnedSet.contains($0.bundleID) }
 
         let placed: [(app: AppRef?, isPinned: Bool)]
         let displayN: Int
 
-        if hasPins {
-            // Explicit pins keep their configured indices on the full userMaxN wheel.
-            // Unpinned indices fill with freqApps in order; leftover indices stay empty.
-            displayN = userMaxN
-            var freqIter = freqApps.makeIterator()
-            placed = (0..<userMaxN).map { i in
-                if i < pinSlots.count, let id = pinSlots[i] {
-                    return (appRef(id), true)
+        switch slotSource {
+        case .usageAndPins:
+            let freqApps = freqTopN.filter { !pinnedSet.contains($0.bundleID) }
+            if hasPins {
+                // Explicit pins keep their configured indices on the full userMaxN wheel.
+                // Unpinned indices fill with freqApps in order; leftover indices stay empty.
+                displayN = userMaxN
+                var freqIter = freqApps.makeIterator()
+                placed = (0..<userMaxN).map { i in
+                    if i < pinSlots.count, let id = pinSlots[i] {
+                        return (appRef(id), true)
+                    }
+                    return (freqIter.next(), false)
                 }
-                return (freqIter.next(), false)
+            } else {
+                // No pins → dynamic `apps + 1` (clamped to 1...userMaxN) so the
+                // user sees a single "+" placeholder until the wheel fills up.
+                displayN = max(1, min(freqApps.count + 1, userMaxN))
+                placed = (0..<displayN).map { i in
+                    i < freqApps.count ? (freqApps[i], false) : (nil, false)
+                }
             }
-        } else {
-            // No pins → dynamic `apps + 1` (clamped to 1...userMaxN) so the
-            // user sees a single "+" placeholder until the wheel fills up.
-            displayN = max(1, min(freqApps.count + 1, userMaxN))
-            placed = (0..<displayN).map { i in
-                i < freqApps.count ? (freqApps[i], false) : (nil, false)
+
+        case .runningDockApps:
+            var seenRunning: Set<String> = []
+            let filteredRunning: [AppRef] = runningBundleIDs.compactMap { bundleID in
+                guard !blocklist.contains(bundleID),
+                      !pinnedSet.contains(bundleID),
+                      seenRunning.insert(bundleID).inserted
+                else { return nil }
+                return appRef(bundleID)
+            }
+
+            if hasPins {
+                // Explicit pins keep their configured indices on the full userMaxN wheel.
+                // Remaining indices fill from currently open Dock apps in order.
+                displayN = userMaxN
+                var runningIter = filteredRunning.makeIterator()
+                placed = (0..<userMaxN).map { i in
+                    if i < pinSlots.count, let id = pinSlots[i] {
+                        return (appRef(id), true)
+                    }
+                    return (runningIter.next(), false)
+                }
+            } else if !filteredRunning.isEmpty {
+                // Show the exact open Dock apps cleanly (up to userMaxN), with
+                // no stray empty "+" slot.
+                displayN = min(filteredRunning.count, userMaxN)
+                placed = (0..<displayN).map { (filteredRunning[$0], false) }
+            } else {
+                // Never produce a 0-slot wheel; fall back to 1 empty "+" slot.
+                displayN = 1
+                placed = [(nil, false)]
             }
         }
 

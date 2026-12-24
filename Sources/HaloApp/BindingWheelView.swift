@@ -22,6 +22,7 @@ struct BindingWheelView: View {
     @State private var pickerForSlot: Int? = nil
     @State private var draggedSlot: Int? = nil
     @State private var hoverSlot: Int? = nil
+    @State private var runningAppsRevision = 0
 
     // Geometry tuned for the resizable Settings detail pane. Smaller than the
     // live Halo (which is 380 pt) so it doesn't dominate the panel, but
@@ -45,11 +46,15 @@ struct BindingWheelView: View {
     }
 
     private var resolvedSlots: [Int: WheelResolvedSlot] {
+        _ = runningAppsRevision
         let snapshot: WheelSlotSnapshot
         if let delegate = NSApp.delegate as? AppDelegate {
             snapshot = delegate.wheelSnapshot()
         } else {
             let records = UsageStore().allRecords()
+            let runningBundleIDs = prefs.slotSource == .runningDockApps
+                ? AppDelegate.orderedRunningDockBundleIDs()
+                : []
             snapshot = WheelSlotResolver.resolve(
                 slotCount: prefs.slotCount,
                 frequencyProfile: prefs.frequencyProfile,
@@ -63,7 +68,9 @@ struct BindingWheelView: View {
                 },
                 extractColor: { bundleID in
                     AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
-                }
+                },
+                slotSource: prefs.slotSource,
+                runningBundleIDs: runningBundleIDs
             )
         }
         return Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })
@@ -91,6 +98,9 @@ struct BindingWheelView: View {
             editingSlot = nil
             draggedSlot = nil
             hoverSlot = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            runningAppsRevision &+= 1
         }
         .sheet(item: pickerSheetBinding) { wrap in
             AppPickerSheet { picked in
@@ -268,7 +278,7 @@ struct BindingWheelView: View {
             }
             .overlay(alignment: .bottom) {
                 if !isPinned {
-                    Text("Auto")
+                    Text(prefs.slotSource == .runningDockApps ? "Open" : "Auto")
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary.opacity(0.88))
                         .padding(.horizontal, 4)
@@ -352,7 +362,10 @@ struct BindingWheelView: View {
                           name)
         }
         if let autoApp {
-            return String(format: NSLocalizedString("%@ (Auto-filled) · click to pin to this slot",
+            let key = prefs.slotSource == .runningDockApps
+                ? "%@ (Open in Dock) · click to pin to this slot"
+                : "%@ (Auto-filled) · click to pin to this slot"
+            return String(format: NSLocalizedString(key,
                                                     comment: "Slot tooltip when auto-filled"),
                           autoApp.name)
         }
@@ -484,7 +497,10 @@ private struct SlotEditorPopover: View {
                             .textCase(.uppercase)
                         Text(isPinned
                              ? NSLocalizedString("Pinned", comment: "Slot badge")
-                             : NSLocalizedString("Auto-filled", comment: "Slot badge"))
+                             : NSLocalizedString(
+                                prefs.slotSource == .runningDockApps ? "Open in Dock" : "Auto-filled",
+                                comment: "Slot badge"
+                             ))
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(isPinned ? Color.accentColor : .secondary)
                             .padding(.horizontal, 6)
@@ -501,7 +517,11 @@ private struct SlotEditorPopover: View {
             }
 
             if !isPinned, autoApp != nil {
-                Text("Filled automatically from your recent usage. Pin it to keep it locked in this direction.")
+                Text(
+                    prefs.slotSource == .runningDockApps
+                    ? "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction."
+                    : "Filled automatically from your recent usage. Pin it to keep it locked in this direction."
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

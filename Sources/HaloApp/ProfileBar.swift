@@ -16,9 +16,15 @@ struct ProfileBar: View {
     @State private var renameDraft: String = ""
     @FocusState private var renameFieldFocused: Bool
 
+    private enum NewProfileStart: Hashable {
+        case openApps
+        case blank
+        case cloneActive
+    }
+
     @State private var showingNewSheet = false
     @State private var newName: String = ""
-    @State private var newCloneActive = true
+    @State private var newStart: NewProfileStart = .cloneActive
     @State private var deletingID: UUID?
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
@@ -309,7 +315,7 @@ struct ProfileBar: View {
     private var newChip: some View {
         Button {
             newName = defaultNewProfileName()
-            newCloneActive = true
+            newStart = .cloneActive
             showingNewSheet = true
         } label: {
             HStack(spacing: 5) {
@@ -343,11 +349,12 @@ struct ProfileBar: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(createIfValid)
 
-            Picker("Start from", selection: $newCloneActive) {
-                Text("Blank").tag(false)
+            Picker("Start from", selection: $newStart) {
+                Text("Open apps").tag(NewProfileStart.openApps)
+                Text("Blank").tag(NewProfileStart.blank)
                 Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
                             prefs.activeProfile.name))
-                    .tag(true)
+                    .tag(NewProfileStart.cloneActive)
             }
             .pickerStyle(.segmented)
 
@@ -360,7 +367,7 @@ struct ProfileBar: View {
             }
         }
         .padding(18)
-        .frame(width: 340)
+        .frame(width: 380)
     }
 
     private var trimmedNewName: String {
@@ -371,10 +378,15 @@ struct ProfileBar: View {
     /// instead of silently appearing at the end of the row.
     private func createIfValid() {
         guard !trimmedNewName.isEmpty else { return }
-        let created = prefs.addProfile(
-            name: trimmedNewName,
-            cloning: newCloneActive ? prefs.activeProfileID : nil
-        )
+        let created: BindingProfile
+        switch newStart {
+        case .openApps:
+            created = prefs.addProfile(name: trimmedNewName, slotSource: .runningDockApps)
+        case .blank:
+            created = prefs.addProfile(name: trimmedNewName, cloning: nil, slotSource: .usageAndPins)
+        case .cloneActive:
+            created = prefs.addProfile(name: trimmedNewName, cloning: prefs.activeProfileID)
+        }
         prefs.switchToProfile(created.id)
         showingNewSheet = false
     }

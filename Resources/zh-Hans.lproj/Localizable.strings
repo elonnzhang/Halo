@@ -656,3 +656,16 @@
 "Diagnostic log exported" = "诊断日志已导出";
 "Could not export diagnostic log: %@" = "无法导出诊断日志：%@";
 "Dismiss" = "关闭";
+
+/* Open Dock apps preset */
+"Fill source" = "填充来源";
+"Usage" = "常用排行";
+"Open apps" = "已打开应用";
+"Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump." = "未固定槽位会按固定顺序实时同步 Dock 中已打开的应用，切换应用时位置不会跳动。";
+"%d open · %d slots" = "已打开 %d · 共 %d 槽";
+"%d pinned · %d open · %d slots" = "固定 %d · 已打开 %d · 共 %d 槽";
+"Open in Dock (click to pin)" = "Dock 已打开（点击可固定）";
+"Open" = "已开";
+"Open in Dock" = "Dock 已打开";
+"Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction." = "自动同步自 Dock 中当前打开的应用。点击固定可将它锁定在此方向。";
+"%@ (Open in Dock) · click to pin to this slot" = "%@（Dock 已打开）· 点击可固定到此槽";

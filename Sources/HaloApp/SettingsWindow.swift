@@ -223,6 +223,7 @@ struct AppsTab: View {
     @ObservedObject var prefs: AppPreferences
 
     @State private var confirmingClear = false
+    @State private var runningAppsRevision = 0
 
     var body: some View {
         // The scene switcher scrolls with the page: its chips wrap onto as
@@ -242,6 +243,9 @@ struct AppsTab: View {
             }
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            runningAppsRevision &+= 1
         }
         .alert("Clear all pinned apps?", isPresented: $confirmingClear) {
             Button("Cancel", role: .cancel) {}
@@ -283,9 +287,15 @@ struct AppsTab: View {
                 Label("Pinned (locked)", systemImage: "pin.fill")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Label("Auto-filled (click to pin)", systemImage: "sparkles")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if prefs.slotSource == .runningDockApps {
+                    Label("Open in Dock (click to pin)", systemImage: "dock.rectangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("Auto-filled (click to pin)", systemImage: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 22)
@@ -328,18 +338,38 @@ struct AppsTab: View {
                 tintSwatchRow
             }
 
-            controlGroup("Ranking") {
-                Picker("Ranking", selection: Binding(
-                    get: { prefs.frequencyProfile },
-                    set: { prefs.frequencyProfile = $0 }
+            controlGroup("Fill source") {
+                Picker("Fill source", selection: Binding(
+                    get: { prefs.slotSource },
+                    set: { prefs.slotSource = $0 }
                 )) {
-                    Text("MFU").tag(FrequencyProfile.mfuOnly)
-                    Text("Balanced").tag(FrequencyProfile.balanced)
-                    Text("MRU").tag(FrequencyProfile.mruOnly)
+                    Text("Usage").tag(ProfileSlotSource.usageAndPins)
+                    Text("Open apps").tag(ProfileSlotSource.runningDockApps)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .fixedSize()
+            }
+
+            if prefs.slotSource == .usageAndPins {
+                controlGroup("Ranking") {
+                    Picker("Ranking", selection: Binding(
+                        get: { prefs.frequencyProfile },
+                        set: { prefs.frequencyProfile = $0 }
+                    )) {
+                        Text("MFU").tag(FrequencyProfile.mfuOnly)
+                        Text("Balanced").tag(FrequencyProfile.balanced)
+                        Text("MRU").tag(FrequencyProfile.mruOnly)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            } else {
+                Text("Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text("Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles.")
@@ -507,6 +537,7 @@ struct AppsTab: View {
     ]
 
     private var bindingSummary: String {
+        _ = runningAppsRevision
         let slots = prefs.slotCount
         let pinned = prefs.pinnedBundleIDs.prefix(slots).compactMap { $0 }.count
         let autoCount: Int
@@ -515,6 +546,9 @@ struct AppsTab: View {
             autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
         } else {
             let records = UsageStore().allRecords()
+            let runningBundleIDs = prefs.slotSource == .runningDockApps
+                ? AppDelegate.orderedRunningDockBundleIDs()
+                : []
             let live = WheelSlotResolver.resolve(
                 slotCount: slots,
                 frequencyProfile: prefs.frequencyProfile,
@@ -522,9 +556,26 @@ struct AppsTab: View {
                 usageRecords: records,
                 identityOverride: { prefs.identityOverride(for: $0) },
                 appRef: { AppRef(bundleID: $0, name: $0) },
-                extractColor: { _ in nil }
+                extractColor: { _ in nil },
+                slotSource: prefs.slotSource,
+                runningBundleIDs: runningBundleIDs
             )
             autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
+        }
+        if prefs.slotSource == .runningDockApps {
+            if pinned > 0 {
+                return String(
+                    format: NSLocalizedString("%d pinned · %d open · %d slots", comment: "Apps tab binding summary with open Dock apps and pins"),
+                    pinned,
+                    autoCount,
+                    slots
+                )
+            }
+            return String(
+                format: NSLocalizedString("%d open · %d slots", comment: "Apps tab binding summary with open Dock apps"),
+                autoCount,
+                slots
+            )
         }
         if autoCount > 0 {
             return String(

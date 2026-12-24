@@ -44,7 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The five NSEvent monitors and their per-summon transient state.
     private var input: InputMonitorCoordinator!
 
+    static let runningDockAppsDidChangeNotification = Notification.Name("halo.runningDockAppsDidChange")
+
     private var prefsObserver: AnyCancellable?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var nameCache: [String: String] = [:]
     /// `nil` entries record icons with no chromatic pixels, so the observer
     /// does not re-extract them on every app activation.
@@ -210,6 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers {
+            workspaceCenter.removeObserver(token)
+        }
+        workspaceObservers.removeAll()
         HaloLog.flush()
         usageStore.flush()
     }
@@ -407,7 +415,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Activation observer
 
     private func installActivationObserver() {
-        NSWorkspace.shared.notificationCenter.addObserver(
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+
+        let activateToken = workspaceCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -430,6 +440,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self = self, bid != Bundle.main.bundleIdentifier else { return }
                 PerfSignpost.measure("activation") { self.handleActivation(bundleID: bid, name: name) }
             }
+        }
+        workspaceObservers.append(activateToken)
+
+        let launchToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.activationPolicy == .regular,
+                  let bid = app.bundleIdentifier
+            else { return }
+            let localizedName = app.localizedName
+            Task { @MainActor in
+                guard let self, bid != Bundle.main.bundleIdentifier else { return }
+                if let localizedName {
+                    self.nameCache[bid] = localizedName
+                }
+                self.handleRunningAppsChanged()
+            }
+        }
+        workspaceObservers.append(launchToken)
+
+        let terminateToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bid = app.bundleIdentifier
+            else { return }
+            let isRegular = app.activationPolicy == .regular
+            Task { @MainActor in
+                guard let self, bid != Bundle.main.bundleIdentifier else { return }
+                guard isRegular || self.state.slots.contains(where: { $0.app?.bundleID == bid }) else { return }
+                self.handleRunningAppsChanged()
+            }
+        }
+        workspaceObservers.append(terminateToken)
+    }
+
+    private func handleRunningAppsChanged() {
+        guard prefs.slotSource == .runningDockApps else { return }
+        refreshSlots()
+        NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+    }
+
+    /// AX-free, stably ordered list of currently open regular Dock apps.
+    /// Finder comes first (mirroring macOS Dock), followed by remaining open
+    /// regular apps ordered by `launchDate` ascending (nil dates last),
+    /// tie-broken by `bundleID` ascending, so switching apps never reshuffles
+    /// slot positions.
+    static func orderedRunningDockBundleIDs() -> [String] {
+        let selfBundleID = Bundle.main.bundleIdentifier
+        let candidates: [(bundleID: String, launchDate: Date?)] = NSWorkspace.shared.runningApplications.compactMap { app in
+            guard !app.isTerminated,
+                  app.activationPolicy == .regular,
+                  let bid = app.bundleIdentifier,
+                  bid != selfBundleID,
+                  !Self.systemBundleBlocklist.contains(bid)
+            else { return nil }
+            return (bid, app.launchDate)
+        }
+
+        let sorted = candidates.sorted { lhs, rhs in
+            let lhsIsFinder = lhs.bundleID.lowercased() == "com.apple.finder"
+            let rhsIsFinder = rhs.bundleID.lowercased() == "com.apple.finder"
+            if lhsIsFinder != rhsIsFinder { return lhsIsFinder }
+
+            switch (lhs.launchDate, rhs.launchDate) {
+            case let (l?, r?) where l != r:
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.bundleID < rhs.bundleID
+            }
+        }
+
+        var seen: Set<String> = []
+        return sorted.compactMap { entry in
+            seen.insert(entry.bundleID).inserted ? entry.bundleID : nil
         }
     }
 
@@ -488,6 +582,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `UsageStore` or switch apps.
     func wheelSnapshot(profile: BindingProfile? = nil) -> WheelSlotSnapshot {
         let selected = profile ?? prefs.activeProfile
+        let runningBundleIDs = selected.slotSource == .runningDockApps
+            ? Self.orderedRunningDockBundleIDs()
+            : []
         return WheelSlotResolver.resolve(
             slotCount: selected.slotCount,
             frequencyProfile: selected.frequencyProfile,
@@ -508,7 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return extracted
             },
             resolver: resolver,
-            blocklist: Self.systemBundleBlocklist
+            blocklist: Self.systemBundleBlocklist,
+            slotSource: selected.slotSource,
+            runningBundleIDs: runningBundleIDs
         )
     }
 

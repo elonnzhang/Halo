@@ -110,6 +110,9 @@ public final class AppPreferences: ObservableObject {
         // field; prevents subsequent launches from re-overwriting the
         // user's per-profile choices.
         static let profilesFrequencyMigrated = "halo.prefs.profilesFrequencyMigrated.v1"
+        // One-shot sentinel for seeding/upgrading the live open-Dock-apps
+        // Default preset without clobbering existing user pins.
+        static let dockDefaultPresetSeeded = "halo.prefs.dockDefaultPresetSeeded.v1"
     }
 
     internal let defaults: UserDefaults
@@ -131,6 +134,7 @@ public final class AppPreferences: ObservableObject {
             migrateLegacyKeysIntoDefaultProfile()
         }
         migrateFrequencyIntoProfilesIfNeeded()
+        migrateDockDefaultPresetIfNeeded()
     }
 
     private func registerDefaults() {

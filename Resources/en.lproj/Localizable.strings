@@ -657,3 +657,16 @@
 "Diagnostic log exported" = "Diagnostic log exported";
 "Could not export diagnostic log: %@" = "Could not export diagnostic log: %@";
 "Dismiss" = "Dismiss";
+
+/* Open Dock apps preset */
+"Fill source" = "Fill source";
+"Usage" = "Usage";
+"Open apps" = "Open apps";
+"Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump." = "Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.";
+"%d open · %d slots" = "%d open · %d slots";
+"%d pinned · %d open · %d slots" = "%d pinned · %d open · %d slots";
+"Open in Dock (click to pin)" = "Open in Dock (click to pin)";
+"Open" = "Open";
+"Open in Dock" = "Open in Dock";
+"Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction." = "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction.";
+"%@ (Open in Dock) · click to pin to this slot" = "%@ (Open in Dock) · click to pin to this slot";

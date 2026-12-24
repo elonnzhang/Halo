@@ -1,5 +1,13 @@
 import Foundation
 
+/// How unpinned wheel slots are populated for a profile.
+public enum ProfileSlotSource: String, Codable, CaseIterable, Sendable {
+    /// Explicit pins plus Top-N usage ranking (MFU / Balanced / MRU).
+    case usageAndPins
+    /// Live regular GUI apps currently open in the macOS Dock.
+    case runningDockApps
+}
+
 /// One named profile's worth of bindings. v1.2 scope: pinned slots,
 /// overflow pins, identity-colour overrides. v1.3 deepening:
 /// `slotCount`, `tint`, and `frequencyProfile` moved per-profile so each
@@ -31,6 +39,9 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// to this profile when global auto-switch is enabled. Decoder
     /// defaults to `[]` so existing stored profiles load without migration.
     public var triggerBundleIDs: [String]
+    /// Source used to populate unpinned wheel slots. Decoder defaults to
+    /// `.usageAndPins` so existing v1.2/v1.3 plists decode cleanly.
+    public var slotSource: ProfileSlotSource
 
     public init(
         id: UUID = UUID(),
@@ -41,7 +52,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         slotCount: Int = 8,
         tint: IdentityColor? = nil,
         frequencyProfile: FrequencyProfile = .balanced,
-        triggerBundleIDs: [String] = []
+        triggerBundleIDs: [String] = [],
+        slotSource: ProfileSlotSource = .usageAndPins
     ) {
         self.id = id
         self.name = name
@@ -52,15 +64,17 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         self.tint = tint
         self.frequencyProfile = frequencyProfile
         self.triggerBundleIDs = triggerBundleIDs
+        self.slotSource = slotSource
     }
 
     /// Custom decoder so v1.2/v1.3 plists (which lack `slotCount`, `tint`,
-    /// `frequencyProfile`, or `triggerBundleIDs`) still load. Missing
-    /// `slotCount` inherits the pin-array length so the profile keeps
+    /// `frequencyProfile`, `triggerBundleIDs`, or `slotSource`) still load.
+    /// Missing `slotCount` inherits the pin-array length so the profile keeps
     /// rendering at whatever width it was last sized to; missing `tint`
     /// stays `nil`; missing `frequencyProfile` defaults to `.balanced`
     /// and gets overwritten by `AppPreferences.migrateFrequencyIntoProfilesIfNeeded()`
-    /// on first launch after upgrade; missing `triggerBundleIDs` defaults to `[]`.
+    /// on first launch after upgrade; missing `triggerBundleIDs` defaults to `[]`;
+    /// missing `slotSource` defaults to `.usageAndPins`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(UUID.self, forKey: .id)
@@ -73,6 +87,7 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         let tint = try c.decodeIfPresent(IdentityColor.self, forKey: .tint)
         let frequency = (try c.decodeIfPresent(FrequencyProfile.self, forKey: .frequencyProfile)) ?? .balanced
         let triggers = (try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)) ?? []
+        let slotSource = (try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)) ?? .usageAndPins
         self.init(
             id: id,
             name: name,
@@ -82,18 +97,30 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             slotCount: slotCount,
             tint: tint,
             frequencyProfile: frequency,
-            triggerBundleIDs: triggers
+            triggerBundleIDs: triggers,
+            slotSource: slotSource
         )
     }
 }
 
 extension BindingProfile {
-    /// Canonical empty profile used at first launch and during migration
-    /// when no legacy keys exist. Pin-array length defaults to 8 to match
-    /// `AppPreferences.registerDefaults`; the projection layer adjusts it
-    /// to whatever the user's global `slotCount` is on first read.
+    /// Preset profile whose unpinned slots live-mirror the user's currently
+    /// open Dock apps.
+    public static func dockRunningDefault(slotCount: Int = 8) -> BindingProfile {
+        let clamped = max(4, min(12, slotCount))
+        return BindingProfile(
+            name: "Default",
+            pinnedBundleIDs: Array(repeating: nil, count: clamped),
+            slotCount: clamped,
+            slotSource: .runningDockApps
+        )
+    }
+
+    /// Canonical default profile used at first launch and as last-resort
+    /// self-heal when no profiles exist. Defaults to live open Dock apps
+    /// with 8 slots so new installs work immediately without setup.
     public static func freshDefault() -> BindingProfile {
-        BindingProfile(name: "Default")
+        dockRunningDefault()
     }
 
     /// Return a new profile with its pin array resized to `newN`. Same

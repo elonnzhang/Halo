@@ -12,6 +12,18 @@ extension AppPreferences {
             return max(4, min(12, raw == 0 ? 8 : raw))
         }()
 
+        let hasLegacyBindings =
+            defaults.data(forKey: Keys.pinnedSlots) != nil
+            || defaults.data(forKey: Keys.overflowPins) != nil
+            || defaults.data(forKey: Keys.identityOver) != nil
+
+        if !hasLegacyBindings {
+            let fresh = BindingProfile.dockRunningDefault(slotCount: slot)
+            writeProfiles([fresh], activeID: fresh.id)
+            HaloLog.settings.info("Initialised fresh Default profile backed by open Dock apps (slots: \(slot))")
+            return
+        }
+
         let pins: [String?] = {
             if let data = defaults.data(forKey: Keys.pinnedSlots),
                let decoded = try? JSONDecoder().decode([String?].self, from: data),
@@ -41,9 +53,13 @@ extension AppPreferences {
             pinnedBundleIDs: pins,
             overflowPinnedBundleIDs: overflow,
             identityOverrides: overrides,
-            slotCount: slot
+            slotCount: slot,
+            slotSource: .usageAndPins
         )
         writeProfiles([migrated], activeID: migrated.id)
+        // Legacy v1.0 upgrades with explicit pins migrate into a single
+        // Default profile without inserting an extra profile behind their back.
+        defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
         HaloLog.settings.info("Migrated legacy prefs into Default profile (slots: \(slot), pins: \(pins.compactMap { $0 }.count), overrides: \(overrides.count))")
     }
 
@@ -67,6 +83,56 @@ extension AppPreferences {
             HaloLog.settings.info("Migrated \(changed) profiles to per-profile frequency: \(legacy.rawValue)")
         }
         defaults.set(true, forKey: Keys.profilesFrequencyMigrated)
+    }
+
+    /// One-shot migration introducing the live open-Dock-apps preset for
+    /// existing multi-profile installs:
+    /// - No-op if any profile already uses `.runningDockApps`.
+    /// - Upgrades an unpinned `"Default"` profile in place so existing
+    ///   single-profile users don't get a duplicate pill.
+    /// - Otherwise inserts a fresh `.runningDockApps` preset at index 0
+    ///   named `"Default"` (if unused) or `"Dock Apps"` without touching
+    ///   user pins or changing `activeProfileID`.
+    internal func migrateDockDefaultPresetIfNeeded() {
+        guard !defaults.bool(forKey: Keys.dockDefaultPresetSeeded) else { return }
+        loadProfilesIfNeeded()
+
+        if _profiles.contains(where: { $0.slotSource == .runningDockApps }) {
+            defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+            return
+        }
+
+        if let defaultIdx = _profiles.firstIndex(where: { $0.name == "Default" }),
+           _profiles[defaultIdx].pinnedBundleIDs.allSatisfy({ $0 == nil }),
+           _profiles[defaultIdx].overflowPinnedBundleIDs.isEmpty {
+            _profiles[defaultIdx].slotSource = .runningDockApps
+            writeProfiles(_profiles, activeID: _activeProfileID)
+            HaloLog.settings.info("Upgraded unpinned Default profile to runningDockApps preset")
+        } else {
+            let hasDefaultName = _profiles.contains {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "default"
+            }
+            let presetName: String
+            if !hasDefaultName {
+                presetName = "Default"
+            } else {
+                presetName = ProfileTransfer.uniqueProfileName(
+                    base: "Dock Apps",
+                    existingNames: _profiles.map(\.name)
+                )
+            }
+            let preset = BindingProfile(
+                name: presetName,
+                pinnedBundleIDs: Array(repeating: nil, count: 8),
+                slotCount: 8,
+                slotSource: .runningDockApps
+            )
+            _profiles.insert(preset, at: 0)
+            writeProfiles(_profiles, activeID: _activeProfileID)
+            HaloLog.settings.info("Seeded open-Dock-apps preset profile '\(presetName)' at index 0")
+        }
+
+        defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
     }
 
     // MARK: - Profile accessors & persistence
@@ -151,7 +217,16 @@ extension AppPreferences {
     // MARK: - Profile management
 
     @discardableResult
-    public func addProfile(name: String, cloning sourceID: UUID?) -> BindingProfile {
+    public func addProfile(name: String, slotSource: ProfileSlotSource) -> BindingProfile {
+        addProfile(name: name, cloning: nil, slotSource: slotSource)
+    }
+
+    @discardableResult
+    public func addProfile(
+        name: String,
+        cloning sourceID: UUID?,
+        slotSource: ProfileSlotSource = .usageAndPins
+    ) -> BindingProfile {
         loadProfilesIfNeeded()
         let n = slotCount
         let inheritedFrequency = (_profiles.first(where: { $0.id == _activeProfileID })?.frequencyProfile) ?? .balanced
@@ -159,10 +234,10 @@ extension AppPreferences {
         if let sourceID = sourceID,
            let source = _profiles.first(where: { $0.id == sourceID })
         {
-            // Clone inherits bindings, slotCount, tint, and
-            // frequencyProfile. Auto-switch trigger rules intentionally
-            // start empty so a duplicated profile never conflicts with
-            // its source (1 app -> at most 1 profile).
+            // Clone inherits bindings, slotCount, tint, frequencyProfile,
+            // and slotSource. Auto-switch trigger rules intentionally start
+            // empty so a duplicated profile never conflicts with its source
+            // (1 app -> at most 1 profile).
             new = BindingProfile(
                 id: UUID(),
                 name: name,
@@ -172,7 +247,8 @@ extension AppPreferences {
                 slotCount: source.slotCount,
                 tint: source.tint,
                 frequencyProfile: source.frequencyProfile,
-                triggerBundleIDs: []
+                triggerBundleIDs: [],
+                slotSource: source.slotSource
             )
         } else {
             // Fresh profile inherits the *current* slot count and
@@ -183,13 +259,14 @@ extension AppPreferences {
                 name: name,
                 pinnedBundleIDs: Array(repeating: nil, count: n),
                 slotCount: n,
-                frequencyProfile: inheritedFrequency
+                frequencyProfile: inheritedFrequency,
+                slotSource: slotSource
             )
         }
         objectWillChange.send()
         _profiles.append(new)
         writeProfiles(_profiles, activeID: _activeProfileID)
-        HaloLog.settings.info("Added profile '\(name)' (clone of: \(sourceID?.uuidString ?? "blank"))")
+        HaloLog.settings.info("Added profile '\(name)' (clone of: \(sourceID?.uuidString ?? "blank"), source: \(new.slotSource.rawValue))")
         return new
     }
 
@@ -384,6 +461,29 @@ extension AppPreferences {
         if profileID == _activeProfileID {
             defaults.set(profile.rawValue, forKey: Keys.profile)
         }
+        writeProfiles(_profiles, activeID: _activeProfileID)
+    }
+
+    /// Slot fill source for the active profile (usage ranking vs. live open
+    /// Dock apps).
+    public var slotSource: ProfileSlotSource {
+        get { activeProfile.slotSource }
+        set {
+            guard newValue != slotSource else { return }
+            objectWillChange.send()
+            updateActiveProfile { profile in
+                profile.slotSource = newValue
+            }
+        }
+    }
+
+    /// Set the slot fill source for an arbitrary profile.
+    public func setSlotSource(_ source: ProfileSlotSource, for profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        guard _profiles[idx].slotSource != source else { return }
+        objectWillChange.send()
+        _profiles[idx].slotSource = source
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
 
