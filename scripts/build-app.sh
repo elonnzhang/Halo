@@ -15,7 +15,8 @@ cd "$ROOT"
 
 APP_NAME="Halo"
 BUNDLE_NAME="${APP_NAME}.app"
-DIST_DIR="dist"
+# HALO_DIST_DIR builds elsewhere, e.g. to measure a change while dist/Halo.app runs.
+DIST_DIR="${HALO_DIST_DIR:-dist}"
 APP_PATH="${DIST_DIR}/${BUNDLE_NAME}"
 CONTENTS="${APP_PATH}/Contents"
 MACOS="${CONTENTS}/MacOS"

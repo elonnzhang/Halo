@@ -428,39 +428,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // are not Sendable).
             Task { @MainActor in
                 guard let self = self, bid != Bundle.main.bundleIdentifier else { return }
-                let ref = AppRef(bundleID: bid, name: name)
-                self.usageStore.recordActivation(of: ref)
-                self.nameCache[bid] = name
-                self.lastFrontmostBundleID = bid
-                let canAutoSwitch: Bool
-                if self.state.isGridMode {
-                    canAutoSwitch = false
-                } else {
-                    switch self.state.phase {
-                    case .hidden, .committing:
-                        canAutoSwitch = true
-                    case .idle, .hovering, .previewing:
-                        canAutoSwitch = false
-                    }
-                }
-                if canAutoSwitch {
-                    if let targetID = self.autoSwitcher.targetProfile(
-                        forFrontmostBundleID: bid,
-                        profiles: self.prefs.profiles,
-                        activeProfileID: self.prefs.activeProfileID,
-                        isEnabled: self.prefs.autoSwitchProfileEnabled
-                    ) {
-                        let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
-                        self.prefs.switchToProfile(targetID)
-                        HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
-                    }
-                } else {
-                    self.autoSwitcher.noteFrontmostApp(bid)
-                }
-                self.refreshSlots()
-                self.updateMenuBarFocusState()
+                PerfSignpost.measure("activation") { self.handleActivation(bundleID: bid, name: name) }
             }
         }
+    }
+
+    private func handleActivation(bundleID bid: String, name: String) {
+        let ref = AppRef(bundleID: bid, name: name)
+        self.usageStore.recordActivation(of: ref)
+        self.nameCache[bid] = name
+        self.lastFrontmostBundleID = bid
+        let canAutoSwitch: Bool
+        if self.state.isGridMode {
+            canAutoSwitch = false
+        } else {
+            switch self.state.phase {
+            case .hidden, .committing:
+                canAutoSwitch = true
+            case .idle, .hovering, .previewing:
+                canAutoSwitch = false
+            }
+        }
+        if canAutoSwitch {
+            if let targetID = self.autoSwitcher.targetProfile(
+                forFrontmostBundleID: bid,
+                profiles: self.prefs.profiles,
+                activeProfileID: self.prefs.activeProfileID,
+                isEnabled: self.prefs.autoSwitchProfileEnabled
+            ) {
+                let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
+                self.prefs.switchToProfile(targetID)
+                HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
+            }
+        } else {
+            self.autoSwitcher.noteFrontmostApp(bid)
+        }
+        self.refreshSlots()
+        self.updateMenuBarFocusState()
     }
 
     // MARK: - Slot refresh

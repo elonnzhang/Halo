@@ -102,7 +102,8 @@ defaults write "$SMOKE_ID" halo.welcome.shown -bool true
 
 echo "==> launch — hands off the keyboard and mouse for about 20 s"
 : > "$WORK/ipc/out"
-open -n --env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs" "$COPY"
+open -n --env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs" \
+    --env HALO_PERF_LOG="${HALO_PERF_LOG:-0}" "$COPY"
 for _ in {1..100}; do grep -q "^ready" "$WORK/ipc/out" && break; sleep 0.1; done
 grep -q "^ready" "$WORK/ipc/out" || { echo "error: smoke copy did not load the injector" >&2; exit 1; }
 PID="$(pgrep -f "$BIN" | head -1 || true)"
@@ -117,6 +118,8 @@ sleep 1
 status=0
 HALO_SMOKE_DIR="$WORK/ipc" HALO_SMOKE_PID="$PID" HALO_SMOKE_LOG="$LOG" HALO_SMOKE_PROBE="$WORK/probe" \
     python3 scripts/smoke/golden_path.py "$@" || status=$?
+# HALO_SMOKE_KEEP_LOG=<path> keeps the copy's log, e.g. to read [perf] timings.
+[[ -n "${HALO_SMOKE_KEEP_LOG:-}" ]] && cp "$LOG" "$HALO_SMOKE_KEEP_LOG"
 if (( status != 0 )); then
     mkdir -p .build/smoke
     cp "$LOG" .build/smoke/last.log 2>/dev/null || true
