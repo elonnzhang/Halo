@@ -1,0 +1,1286 @@
+import AppKit
+import CoreGraphics
+import ImageIO
+import SwiftUI
+import XCTest
+@testable import HaloCore
+@testable import HaloUI
+
+/// Automated, headless-safe visual regression contact-sheet harness for Halo.
+///
+/// - Normal `swift test` (when `HALO_VISUAL_SHEET_OUT` is unset):
+///   Runs a fast, single-tile in-memory smoke render and verifies non-zero
+///   dimensions and non-empty pixel variance without writing any files.
+/// - Visual self-check (`HALO_VISUAL_SHEET_OUT=/path/to/sheet.png`):
+///   Renders all 6 critical Halo UI states across Dark and Light appearances
+///   (6×2 = 12 tiles, including Normal and High-Contrast Action Arc) over
+///   deterministic synthetic backdrops, verifies pixel variance on every tile
+///   plus automated Action Arc chip-region contrast deltas against bare-wheel
+///   baselines (Normal Light & High-Contrast Light), and writes a crisp
+///   labeled contact-sheet PNG to `HALO_VISUAL_SHEET_OUT`.
+///
+/// Requires zero Screen Recording permissions, zero Accessibility permissions,
+/// zero network calls, and zero installed `/Applications` apps.
+@MainActor
+final class VisualContactSheetTests: XCTestCase {
+    private static let outputEnvKey = "HALO_VISUAL_SHEET_OUT"
+
+    /// Rendered tile logical size matches `HaloUI.Geometry.totalDiameter` (660pt).
+    private static let tileCanvasPoints: CGFloat = 660
+    /// Target pixel size per tile inside the final contact sheet.
+    private static let sheetTilePixels: Int = 560
+    /// Height of each tile's title bar in the contact sheet.
+    private static let tileHeaderPixels: Int = 44
+    /// Sheet-level header height.
+    private static let sheetHeaderPixels: Int = 64
+    /// Outer margin and inter-tile gutter in pixels.
+    private static let gridGutterPixels: Int = 18
+
+    // MARK: - Preferences snapshot/restore
+
+    private struct PreferencesSnapshot {
+        let haloDiameter: CGFloat
+        let iconSize: CGFloat
+        let iconRadius: CGFloat
+        let panelScale: CGFloat
+        let slotCount: Int
+        let highContrastWheel: Bool
+        let numberKeyCommit: Bool
+        let alwaysShowSlotLabels: Bool
+        let largeSlotNumbers: Bool
+    }
+
+    private func capturePreferences() -> PreferencesSnapshot {
+        let p = AppPreferences.shared
+        return PreferencesSnapshot(
+            haloDiameter: p.haloDiameter,
+            iconSize: p.iconSize,
+            iconRadius: p.iconRadius,
+            panelScale: p.panelScale,
+            slotCount: p.slotCount,
+            highContrastWheel: p.highContrastWheel,
+            numberKeyCommit: p.numberKeyCommit,
+            alwaysShowSlotLabels: p.alwaysShowSlotLabels,
+            largeSlotNumbers: p.largeSlotNumbers
+        )
+    }
+
+    private func restorePreferences(_ s: PreferencesSnapshot) {
+        let p = AppPreferences.shared
+        p.haloDiameter = s.haloDiameter
+        p.iconSize = s.iconSize
+        p.iconRadius = s.iconRadius
+        p.panelScale = s.panelScale
+        p.slotCount = s.slotCount
+        p.highContrastWheel = s.highContrastWheel
+        p.numberKeyCommit = s.numberKeyCommit
+        p.alwaysShowSlotLabels = s.alwaysShowSlotLabels
+        p.largeSlotNumbers = s.largeSlotNumbers
+    }
+
+    private func applyCanonicalLayoutPreferences(highContrast: Bool) {
+        let p = AppPreferences.shared
+        p.haloDiameter = AppPreferences.defaultHaloDiameter
+        p.iconSize = AppPreferences.defaultIconSize
+        p.iconRadius = p.defaultIconRadius
+        p.panelScale = 1.0
+        p.slotCount = 8
+        p.numberKeyCommit = true
+        p.alwaysShowSlotLabels = false
+        p.largeSlotNumbers = false
+        p.highContrastWheel = highContrast
+    }
+
+    // MARK: - Test entry point
+
+    func testRenderVisualContactSheet() throws {
+        // Ensure AppKit is initialized without activating or stealing focus.
+        let app = NSApplication.shared
+        if app.activationPolicy() == .regular {
+            app.setActivationPolicy(.accessory)
+        }
+
+        let snapshot = capturePreferences()
+        defer { restorePreferences(snapshot) }
+
+        let envPath = ProcessInfo.processInfo.environment[Self.outputEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let outputPath = envPath, !outputPath.isEmpty else {
+            // Fast lightweight smoke mode for normal `swift test` runs:
+            // render 1 tile in memory, verify non-blank output, write zero files.
+            applyCanonicalLayoutPreferences(highContrast: false)
+            let smokeSpec = TileSpec(
+                id: "smoke-idle-dark",
+                title: "Wheel Idle",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .idle
+            )
+            let image = try renderTile(smokeSpec, renderScale: 1.0)
+            assertValidImage(image, label: smokeSpec.id)
+            return
+        }
+
+        // Full contact-sheet mode: 6 states × 2 appearances = 12 tiles (6 cols × 2 rows).
+        let specs = Self.contactSheetSpecs()
+        var renderedTiles: [(spec: TileSpec, image: CGImage)] = []
+        renderedTiles.reserveCapacity(specs.count)
+
+        for spec in specs {
+            applyCanonicalLayoutPreferences(highContrast: spec.highContrast)
+            let tileImage = try renderTile(spec, renderScale: 2.0)
+            assertValidImage(tileImage, label: spec.id)
+            renderedTiles.append((spec: spec, image: tileImage))
+        }
+
+        // Guard specifically against blank/unanimated Action Arc chips by
+        // verifying that the Action Arc tile differs meaningfully from the
+        // Idle tile (both share the same backdrop in Dark mode).
+        if let idleDark = renderedTiles.first(where: { $0.spec.id == "idle-dark" })?.image,
+           let arcDark = renderedTiles.first(where: { $0.spec.id == "arc-dark" })?.image {
+            let diff = Self.meanAbsoluteDifference(idleDark, arcDark)
+            XCTAssertGreaterThan(
+                diff,
+                1.5,
+                "Action Arc tile should visibly differ from Idle tile (mean pixel diff=\(diff))"
+            )
+        }
+
+        // Automated Light-mode Action Arc pixel-level regression checks:
+        // render matching bare-wheel baselines (same backdrop, appearance,
+        // highContrastWheel preference, and hovered slot, but activeArc == nil)
+        // and verify that every Action Arc chip region (Normal Light and
+        // High-Contrast Light) has measurable visual contrast/delta against
+        // the bare wheel without an arc.
+        let arcLightImage = try XCTUnwrap(
+            renderedTiles.first(where: { $0.spec.id == "arc-light" })?.image,
+            "Missing rendered arc-light tile"
+        )
+        let arcHighContrastLightImage = try XCTUnwrap(
+            renderedTiles.first(where: { $0.spec.id == "arc-highcontrast-light" })?.image,
+            "Missing rendered arc-highcontrast-light tile"
+        )
+
+        applyCanonicalLayoutPreferences(highContrast: false)
+        let bareLightWheel = try renderTile(
+            TileSpec(
+                id: "bare-arc-light",
+                title: "Bare Wheel Baseline",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .actionArcBaseline
+            ),
+            renderScale: 2.0
+        )
+        assertValidImage(bareLightWheel, label: "bare-arc-light")
+        assertActionArcChipRegionContrast(
+            arcImage: arcLightImage,
+            bareWheelImage: bareLightWheel,
+            minOverallMeanDelta: 6.0,
+            minPerChipMeanDelta: 3.5,
+            minPerChipP95Delta: 20.0,
+            label: "Normal Light Action Arc"
+        )
+
+        applyCanonicalLayoutPreferences(highContrast: true)
+        let bareHighContrastLightWheel = try renderTile(
+            TileSpec(
+                id: "bare-arc-highcontrast-light",
+                title: "Bare Wheel Baseline (HC)",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: true,
+                backdrop: .lightDesktop,
+                scenario: .actionArcBaseline
+            ),
+            renderScale: 2.0
+        )
+        assertValidImage(bareHighContrastLightWheel, label: "bare-arc-highcontrast-light")
+        assertActionArcChipRegionContrast(
+            arcImage: arcHighContrastLightImage,
+            bareWheelImage: bareHighContrastLightWheel,
+            minOverallMeanDelta: 12.0,
+            minPerChipMeanDelta: 8.0,
+            minPerChipP95Delta: 45.0,
+            label: "High-Contrast Light Action Arc"
+        )
+
+        // Ensure High Contrast visibly alters the Light Action Arc chips
+        // themselves (guards against disconnected `isHighContrast` wiring).
+        let hcVsNormalChipMetrics = Self.measureActionArcChipRegionDeltas(
+            arcImage: arcHighContrastLightImage,
+            bareWheelImage: arcLightImage,
+            slotIndex: 2,
+            sectorCount: 8,
+            chipCount: 4
+        )
+        let hcVsNormalTotalPx = hcVsNormalChipMetrics.reduce(0) { $0 + $1.pixelCount }
+        let hcVsNormalMean = hcVsNormalChipMetrics.reduce(0.0) { $0 + $1.meanRGBDelta * Double($1.pixelCount) }
+            / Double(max(hcVsNormalTotalPx, 1))
+        XCTAssertGreaterThan(
+            hcVsNormalMean,
+            5.0,
+            "High-Contrast Light Action Arc chips should visibly differ from Normal Light chips (meanDelta=\(String(format: "%.2f", hcVsNormalMean)))"
+        )
+
+        let sheet = try Self.compositeContactSheet(
+            tiles: renderedTiles,
+            columns: 6,
+            rows: 2
+        )
+        assertValidImage(sheet, label: "composited-contact-sheet")
+
+        let outputURL = URL(fileURLWithPath: outputPath)
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Self.writePNG(sheet, to: outputURL)
+
+        // Round-trip verification: decode the PNG from disk and verify integrity.
+        let reloaded = try Self.loadPNG(from: outputURL)
+        XCTAssertEqual(reloaded.width, sheet.width, "Written PNG width mismatch")
+        XCTAssertEqual(reloaded.height, sheet.height, "Written PNG height mismatch")
+        assertValidImage(reloaded, label: "reloaded-contact-sheet-png")
+    }
+
+    // MARK: - Tile specifications
+
+    private enum BackdropStyle: String, Sendable {
+        case darkDesktop = "Dark Desktop"
+        case lightDesktop = "Light Desktop"
+        case colorfulWallpaper = "Colorful Wallpaper"
+    }
+
+    private enum WheelScenario: Sendable {
+        case idle
+        case hoveredWithLabel
+        case highContrastHovered
+        case actionArc
+        case actionArcBaseline
+        case multiProfile
+    }
+
+    private struct TileSpec: Sendable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let isDark: Bool
+        let highContrast: Bool
+        let backdrop: BackdropStyle
+        let scenario: WheelScenario
+
+        var settleInterval: TimeInterval {
+            switch scenario {
+            case .actionArc:
+                // Allow ActionArcView's ChipEntryAnimation spring + stagger to finish.
+                return 0.65
+            case .idle, .hoveredWithLabel, .highContrastHovered, .actionArcBaseline, .multiProfile:
+                return 0.08
+            }
+        }
+    }
+
+    private static func contactSheetSpecs() -> [TileSpec] {
+        // Row 0: Dark across all 6 states; Row 1: Light across all 6 states.
+        // Backdrops span dark gradient, light desktop gradient, and high-saturation
+        // colorful wallpaper (shared by Hovered and High Contrast for direct A/B).
+        return [
+            // Row 0 — Dark
+            TileSpec(
+                id: "idle-dark",
+                title: "1. Wheel Idle",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .idle
+            ),
+            TileSpec(
+                id: "hovered-dark",
+                title: "2. Hovered + Label Chip",
+                subtitle: "Dark · Colorful Wallpaper",
+                isDark: true,
+                highContrast: false,
+                backdrop: .colorfulWallpaper,
+                scenario: .hoveredWithLabel
+            ),
+            TileSpec(
+                id: "highcontrast-dark",
+                title: "3. High Contrast",
+                subtitle: "Dark · Colorful Wallpaper",
+                isDark: true,
+                highContrast: true,
+                backdrop: .colorfulWallpaper,
+                scenario: .highContrastHovered
+            ),
+            TileSpec(
+                id: "arc-dark",
+                title: "4. Action Arc (Hover + AX Gate)",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .actionArc
+            ),
+            TileSpec(
+                id: "multiprofile-dark",
+                title: "5. Multi-Profile Tab Bar",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .multiProfile
+            ),
+            TileSpec(
+                id: "arc-highcontrast-dark",
+                title: "6. Action Arc High Contrast",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: true,
+                backdrop: .darkDesktop,
+                scenario: .actionArc
+            ),
+
+            // Row 1 — Light
+            TileSpec(
+                id: "idle-light",
+                title: "1. Wheel Idle",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .idle
+            ),
+            TileSpec(
+                id: "hovered-light",
+                title: "2. Hovered + Label Chip",
+                subtitle: "Light · Colorful Wallpaper",
+                isDark: false,
+                highContrast: false,
+                backdrop: .colorfulWallpaper,
+                scenario: .hoveredWithLabel
+            ),
+            TileSpec(
+                id: "highcontrast-light",
+                title: "3. High Contrast",
+                subtitle: "Light · Colorful Wallpaper",
+                isDark: false,
+                highContrast: true,
+                backdrop: .colorfulWallpaper,
+                scenario: .highContrastHovered
+            ),
+            TileSpec(
+                id: "arc-light",
+                title: "4. Action Arc (Hover + AX Gate)",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .actionArc
+            ),
+            TileSpec(
+                id: "multiprofile-light",
+                title: "5. Multi-Profile Tab Bar",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .multiProfile
+            ),
+            TileSpec(
+                id: "arc-highcontrast-light",
+                title: "6. Action Arc High Contrast",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: true,
+                backdrop: .lightDesktop,
+                scenario: .actionArc
+            ),
+        ]
+    }
+
+    // MARK: - Deterministic mock states
+
+    private static let workProfileID = UUID(uuidString: "11111111-1111-1111-1111-111111111101")!
+    private static let codeProfileID = UUID(uuidString: "11111111-1111-1111-1111-111111111102")!
+    private static let focusProfileID = UUID(uuidString: "11111111-1111-1111-1111-111111111103")!
+    private static let customActionID = UUID(uuidString: "22222222-2222-2222-2222-222222222201")!
+
+    /// Deterministic 8-slot wheel using synthetic mock bundle IDs so rendering
+    /// never depends on user-installed apps in `/Applications`.
+    private static func makeMockSlots() -> [HaloSlot] {
+        [
+            HaloSlot(
+                id: 0,
+                app: AppRef(bundleID: "com.halo.visual.mock.safari", name: "Safari"),
+                identityColor: IdentityColor.fromSRGB(r: 0.16, g: 0.56, b: 0.96),
+                runState: .running
+            ),
+            HaloSlot(
+                id: 1,
+                app: AppRef(bundleID: "com.halo.visual.mock.terminal", name: "Terminal"),
+                identityColor: IdentityColor.fromSRGB(r: 0.16, g: 0.78, b: 0.48),
+                runState: .running
+            ),
+            HaloSlot(
+                id: 2,
+                app: AppRef(bundleID: "com.halo.visual.mock.code", name: "Code Studio"),
+                identityColor: IdentityColor.fromSRGB(r: 0.40, g: 0.45, b: 0.96),
+                runState: .running
+            ),
+            HaloSlot(
+                id: 3,
+                app: AppRef(bundleID: "com.halo.visual.mock.notes", name: "Notes"),
+                identityColor: IdentityColor.fromSRGB(r: 0.95, g: 0.72, b: 0.16),
+                runState: .launchable
+            ),
+            HaloSlot(
+                id: 4,
+                app: AppRef(bundleID: "com.halo.visual.mock.mail", name: "Mail"),
+                identityColor: IdentityColor.fromSRGB(r: 0.14, g: 0.74, b: 0.88),
+                runState: .running
+            ),
+            HaloSlot(
+                id: 5,
+                app: AppRef(bundleID: "com.halo.visual.mock.audio", name: "Audio"),
+                identityColor: IdentityColor.fromSRGB(r: 0.94, g: 0.28, b: 0.42),
+                runState: .launchable
+            ),
+            HaloSlot(
+                id: 6,
+                app: AppRef(bundleID: "com.halo.visual.mock.render", name: "Render"),
+                identityColor: IdentityColor.fromSRGB(r: 0.68, g: 0.34, b: 0.94),
+                runState: .failed
+            ),
+            HaloSlot.emptySlot(id: 7, fallback: IdentityConflictResolver.neutral),
+        ]
+    }
+
+    private func makeState(for scenario: WheelScenario) -> HaloState {
+        let state = HaloState()
+        state.slotCount = 8
+        state.slots = Self.makeMockSlots()
+        state.summonProgress = 1.0
+        state.dismissProgress = 0.0
+        state.edgeAnchor = .none
+
+        switch scenario {
+        case .idle:
+            state.phase = .idle
+
+        case .hoveredWithLabel:
+            state.phase = .previewing(1)
+
+        case .highContrastHovered:
+            state.phase = .previewing(1)
+
+        case .actionArc:
+            state.phase = .hovering(2)
+            let customChip = HaloAction(
+                id: Self.customActionID,
+                label: "New Tab",
+                kind: .keyboardShortcut,
+                payload: "⌘T",
+                sfSymbol: "plus.square"
+            )
+            state.activeArc = ActiveArc(
+                slotIndex: 2,
+                bundleID: "com.halo.visual.mock.code",
+                appName: "Code Studio",
+                chips: [
+                    .builtin(.quit),
+                    .builtin(.fullscreenToggle),
+                    .builtin(.hide),
+                    .custom(customChip),
+                ],
+                appIsFullscreen: false,
+                axGranted: false // Forces Fullscreen chip into AX-gated visual state
+            )
+            state.arcHoverChip = 0 // Hover "Quit" chip
+
+        case .actionArcBaseline:
+            // Identical hovered wheel without an open Action Arc, used as a
+            // pixel-exact baseline to measure chip-region visual contrast.
+            state.phase = .hovering(2)
+            state.activeArc = nil
+            state.arcHoverChip = nil
+
+        case .multiProfile:
+            state.phase = .idle
+            let workTint = IdentityColor.fromSRGB(r: 0.16, g: 0.68, b: 0.95)
+            state.profilePills = [
+                ProfilePill(id: GridProfile.id, name: GridProfile.displayName, tint: nil),
+                ProfilePill(id: Self.workProfileID, name: "Work", tint: workTint),
+                ProfilePill(id: Self.codeProfileID, name: "Code", tint: IdentityColor.fromSRGB(r: 0.56, g: 0.38, b: 0.96)),
+                ProfilePill(id: Self.focusProfileID, name: "Focus", tint: IdentityColor.fromSRGB(r: 0.95, g: 0.62, b: 0.18)),
+            ]
+            state.activeProfileID = Self.workProfileID
+            state.profileTint = workTint
+        }
+
+        return state
+    }
+
+    // MARK: - Offscreen AppKit / SwiftUI Tile Renderer
+
+    /// Hosts `RadialView` over a deterministic synthetic backdrop inside an
+    /// offscreen borderless `NSWindow` so AppKit-backed effects
+    /// (`NSVisualEffectView`, `.ultraThinMaterial`, macOS 26 `.glassEffect`)
+    /// and `.onAppear` entry animations (`ActionArcView`) render faithfully
+    /// without requiring Screen Recording or Accessibility permissions.
+    private func renderTile(_ spec: TileSpec, renderScale: CGFloat) throws -> CGImage {
+        let state = makeState(for: spec.scenario)
+        let side = Self.tileCanvasPoints
+        let appearance = NSAppearance(named: spec.isDark ? .darkAqua : .aqua)
+
+        // Pin NSApp.appearance for the duration of this tile render so macOS 26+
+        // Liquid Glass containers (`GlassEffectContainer` / `.glassEffect`) resolve
+        // adaptive `.primary` colors against the tile's target appearance rather
+        // than the host machine's current system appearance.
+        let previousAppAppearance = NSApp.appearance
+        NSApp.appearance = appearance
+        defer { NSApp.appearance = previousAppAppearance }
+
+        let rootView = TileSceneView(
+            state: state,
+            backdrop: spec.backdrop,
+            isDark: spec.isDark,
+            canvasSide: side
+        )
+
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(x: 0, y: 0, width: side, height: side)
+        hostingView.appearance = appearance
+
+        // Position far offscreen so the window never flashes or interferes
+        // with the desktop, and use orderBack(nil) so it never steals focus.
+        let windowRect = NSRect(x: -16000, y: -16000, width: side, height: side)
+        let window = NSWindow(
+            contentRect: windowRect,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = appearance
+        window.isOpaque = true
+        window.backgroundColor = spec.isDark ? .black : .white
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.contentView = hostingView
+
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        window.orderBack(nil)
+        hostingView.layoutSubtreeIfNeeded()
+        hostingView.displayIfNeeded()
+
+        // Pump the main run loop so SwiftUI completes layout, appearance
+        // propagation, and `.onAppear` animations (Action Arc chip fan-in).
+        RunLoop.main.run(until: Date().addingTimeInterval(spec.settleInterval))
+
+        hostingView.layoutSubtreeIfNeeded()
+        hostingView.displayIfNeeded()
+
+        let pixelSide = Int((side * renderScale).rounded())
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSide,
+            pixelsHigh: pixelSide,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: pixelSide * 4,
+            bitsPerPixel: 32
+        ) else {
+            throw VisualHarnessError.bitmapAllocationFailed(spec.id)
+        }
+        rep.size = NSSize(width: side, height: side)
+
+        // Bind appearance during display caching so AppKit draws with the exact
+        // Dark/Light palette regardless of host system appearance.
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
+            }
+        } else {
+            hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
+        }
+
+        guard let cgImage = rep.cgImage else {
+            throw VisualHarnessError.cgImageExtractionFailed(spec.id)
+        }
+        return cgImage
+    }
+
+    // MARK: - Contact Sheet Compositor
+
+    private static func compositeContactSheet(
+        tiles: [(spec: TileSpec, image: CGImage)],
+        columns: Int,
+        rows: Int
+    ) throws -> CGImage {
+        let tileW = sheetTilePixels
+        let tileH = sheetTilePixels
+        let headerH = tileHeaderPixels
+        let cellW = tileW
+        let cellH = tileH + headerH
+        let gutter = gridGutterPixels
+        let topBarH = sheetHeaderPixels
+
+        let totalW = gutter + columns * (cellW + gutter)
+        let totalH = topBarH + gutter + rows * (cellH + gutter)
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: totalW,
+                height: totalH,
+                bitsPerComponent: 8,
+                bytesPerRow: totalW * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            throw VisualHarnessError.contextCreationFailed
+        }
+
+        // Sheet canvas background (neutral dark graphite so both Dark & Light
+        // tiles separate cleanly with crisp borders).
+        ctx.setFillColor(CGColor(red: 0.085, green: 0.090, blue: 0.105, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: totalW, height: totalH))
+
+        // Top sheet header bar (CG coordinates: y=0 at bottom).
+        let headerBarRect = CGRect(x: 0, y: totalH - topBarH, width: totalW, height: topBarH)
+        ctx.setFillColor(CGColor(red: 0.12, green: 0.125, blue: 0.145, alpha: 1.0))
+        ctx.fill(headerBarRect)
+
+        // Subtle separator line below header.
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.10))
+        ctx.fill(CGRect(x: 0, y: totalH - topBarH, width: totalW, height: 1))
+
+        // Draw sheet header text & synthetic Halo badge via NSGraphicsContext.
+        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let prevCtx = NSGraphicsContext.current
+        NSGraphicsContext.current = nsCtx
+        defer { NSGraphicsContext.current = prevCtx }
+
+        // Synthetic emblem badge drawn via NSImage(size:flipped:drawingHandler:)
+        let badgeImage = makeSyntheticHaloEmblem(side: 32)
+        badgeImage.draw(in: NSRect(
+            x: CGFloat(gutter),
+            y: CGFloat(totalH - topBarH) + (CGFloat(topBarH) - 32) / 2,
+            width: 32,
+            height: 32
+        ))
+
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let osLabel = "macOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
+        let headerTitle = "Halo Visual Contact Sheet"
+        let headerMeta = "\(tiles.count) states (\(columns)×\(rows) · Dark / Light)  ·  \(osLabel)  ·  Deterministic Synthetic Fixtures"
+
+        drawText(
+            headerTitle,
+            at: NSPoint(x: CGFloat(gutter + 44), y: CGFloat(totalH - topBarH) + 29),
+            font: NSFont.systemFont(ofSize: 20, weight: .bold),
+            color: NSColor(white: 0.96, alpha: 1.0)
+        )
+        drawText(
+            headerMeta,
+            at: NSPoint(x: CGFloat(gutter + 44), y: CGFloat(totalH - topBarH) + 11),
+            font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            color: NSColor(white: 0.68, alpha: 1.0)
+        )
+
+        // Draw each tile cell.
+        ctx.interpolationQuality = .high
+        for (index, item) in tiles.enumerated() {
+            let col = index % columns
+            let row = index / columns
+
+            let cellX = gutter + col * (cellW + gutter)
+            let cellTopY = totalH - topBarH - gutter - row * (cellH + gutter)
+            let cellBottomY = cellTopY - cellH
+
+            let cardRect = CGRect(x: cellX, y: cellBottomY, width: cellW, height: cellH)
+            let imageRect = CGRect(x: cellX, y: cellBottomY, width: tileW, height: tileH)
+            let titleBarRect = CGRect(x: cellX, y: cellBottomY + tileH, width: cellW, height: headerH)
+
+            // Card container fill.
+            ctx.setFillColor(CGColor(red: 0.135, green: 0.142, blue: 0.165, alpha: 1.0))
+            ctx.fill(cardRect)
+
+            // Draw rendered tile bitmap cleanly scaled to tileW × tileH.
+            ctx.draw(item.image, in: imageRect)
+
+            // Tile header bar.
+            ctx.setFillColor(
+                item.spec.isDark
+                    ? CGColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 1.0)
+                    : CGColor(red: 0.20, green: 0.21, blue: 0.25, alpha: 1.0)
+            )
+            ctx.fill(titleBarRect)
+
+            // Divider between title bar and tile image.
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.12))
+            ctx.fill(CGRect(x: cellX, y: cellBottomY + tileH, width: cellW, height: 1))
+
+            // Mode pill indicator dot (dark moon indigo vs light sun amber).
+            let dotRect = CGRect(
+                x: CGFloat(cellX + 12),
+                y: CGFloat(cellBottomY + tileH) + 16,
+                width: 11,
+                height: 11
+            )
+            ctx.setFillColor(
+                item.spec.isDark
+                    ? CGColor(red: 0.48, green: 0.62, blue: 0.98, alpha: 1.0)
+                    : CGColor(red: 0.98, green: 0.78, blue: 0.26, alpha: 1.0)
+            )
+            ctx.fillEllipse(in: dotRect)
+
+            // Tile title & subtitle.
+            drawText(
+                item.spec.title,
+                at: NSPoint(x: CGFloat(cellX + 30), y: CGFloat(cellBottomY + tileH) + 22),
+                font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
+                color: NSColor(white: 0.96, alpha: 1.0)
+            )
+            drawText(
+                item.spec.subtitle,
+                at: NSPoint(x: CGFloat(cellX + 30), y: CGFloat(cellBottomY + tileH) + 6),
+                font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
+                color: NSColor(white: 0.72, alpha: 1.0)
+            )
+
+            // Crisp outer border around each tile card.
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.18))
+            ctx.setLineWidth(1.0)
+            ctx.stroke(cardRect.insetBy(dx: 0.5, dy: 0.5))
+        }
+
+        guard let output = ctx.makeImage() else {
+            throw VisualHarnessError.cgImageExtractionFailed("contact-sheet")
+        }
+        return output
+    }
+
+    private static func makeSyntheticHaloEmblem(side: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let inset = rect.insetBy(dx: 3, dy: 3)
+            let ring = NSBezierPath(ovalIn: inset)
+            ring.lineWidth = 4.0
+            NSColor(calibratedRed: 0.32, green: 0.68, blue: 0.98, alpha: 1.0).setStroke()
+            ring.stroke()
+
+            let inner = rect.insetBy(dx: side * 0.34, dy: side * 0.34)
+            let hub = NSBezierPath(ovalIn: inner)
+            NSColor(calibratedRed: 0.95, green: 0.76, blue: 0.28, alpha: 0.95).setFill()
+            hub.fill()
+            return true
+        }
+    }
+
+    private static func drawText(_ text: String, at point: NSPoint, font: NSFont, color: NSColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+        ]
+        (text as NSString).draw(at: point, withAttributes: attrs)
+    }
+
+    // MARK: - PNG I/O & Pixel Verification
+
+    private static func writePNG(_ image: CGImage, to url: URL) throws {
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let data = rep.representation(using: .png, properties: [:]) else {
+            throw VisualHarnessError.pngEncodingFailed
+        }
+        try data.write(to: url, options: .atomic)
+    }
+
+    private static func loadPNG(from url: URL) throws -> CGImage {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        else {
+            throw VisualHarnessError.pngReloadFailed(url.path)
+        }
+        return cg
+    }
+
+    private func assertValidImage(_ image: CGImage, label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertGreaterThan(image.width, 0, "\(label): width must be > 0", file: file, line: line)
+        XCTAssertGreaterThan(image.height, 0, "\(label): height must be > 0", file: file, line: line)
+
+        let stats = Self.computePixelStats(image)
+        XCTAssertGreaterThan(
+            stats.nonTransparentFraction,
+            0.50,
+            "\(label): image appears mostly transparent (opaque fraction=\(stats.nonTransparentFraction))",
+            file: file,
+            line: line
+        )
+        XCTAssertGreaterThan(
+            stats.luminanceStdDev,
+            6.0,
+            "\(label): image lacks pixel variance (stdDev=\(stats.luminanceStdDev)) — possible blank/solid render",
+            file: file,
+            line: line
+        )
+    }
+
+    private struct PixelStats {
+        let nonTransparentFraction: Double
+        let luminanceStdDev: Double
+    }
+
+    private static func computePixelStats(_ image: CGImage) -> PixelStats {
+        let bytes = extractRGBA(image)
+        let pixelCount = bytes.count / 4
+        guard pixelCount > 0 else {
+            return PixelStats(nonTransparentFraction: 0, luminanceStdDev: 0)
+        }
+
+        // Sample strided pixels so even large contact sheets verify in < 5ms.
+        let stridePixels = max(1, pixelCount / 16_384)
+        var sampled = 0
+        var opaqueCount = 0
+        var sum = 0.0
+        var sumSq = 0.0
+
+        var idx = 0
+        while idx < pixelCount {
+            let offset = idx * 4
+            let r = Double(bytes[offset])
+            let g = Double(bytes[offset + 1])
+            let b = Double(bytes[offset + 2])
+            let a = bytes[offset + 3]
+            if a > 10 { opaqueCount += 1 }
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            sum += lum
+            sumSq += lum * lum
+            sampled += 1
+            idx += stridePixels
+        }
+
+        let n = Double(max(sampled, 1))
+        let mean = sum / n
+        let variance = max(0, (sumSq / n) - (mean * mean))
+        return PixelStats(
+            nonTransparentFraction: Double(opaqueCount) / n,
+            luminanceStdDev: sqrt(variance)
+        )
+    }
+
+    private struct ChipRegionMetrics {
+        let chipIndex: Int
+        let pixelCount: Int
+        let meanRGBDelta: Double
+        let p95RGBDelta: Double
+    }
+
+    /// Verifies that every Action Arc chip disc (hovered, AX-gated, and idle)
+    /// has measurable visual delta against the matching bare wheel without an
+    /// arc, catching washed-out or invisible Light-mode Action Arc chips
+    /// automatically.
+    private func assertActionArcChipRegionContrast(
+        arcImage: CGImage,
+        bareWheelImage: CGImage,
+        minOverallMeanDelta: Double,
+        minPerChipMeanDelta: Double,
+        minPerChipP95Delta: Double,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(
+            arcImage.width,
+            bareWheelImage.width,
+            "\(label): arc and baseline widths must match",
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            arcImage.height,
+            bareWheelImage.height,
+            "\(label): arc and baseline heights must match",
+            file: file,
+            line: line
+        )
+
+        let metrics = Self.measureActionArcChipRegionDeltas(
+            arcImage: arcImage,
+            bareWheelImage: bareWheelImage,
+            slotIndex: 2,
+            sectorCount: 8,
+            chipCount: 4
+        )
+        XCTAssertEqual(metrics.count, 4, "\(label): expected 4 chip regions", file: file, line: line)
+
+        let totalPixels = metrics.reduce(0) { $0 + $1.pixelCount }
+        XCTAssertGreaterThan(totalPixels, 0, "\(label): chip regions must cover > 0 pixels", file: file, line: line)
+
+        let overallMean = metrics.reduce(0.0) { $0 + $1.meanRGBDelta * Double($1.pixelCount) }
+            / Double(max(totalPixels, 1))
+
+        let summary = metrics.map {
+            String(format: "chip%d(mean=%.2f,p95=%.2f)", $0.chipIndex, $0.meanRGBDelta, $0.p95RGBDelta)
+        }.joined(separator: ", ")
+
+        XCTAssertGreaterThan(
+            overallMean,
+            minOverallMeanDelta,
+            "\(label): overall Action Arc chip-region delta too low (mean=\(String(format: "%.2f", overallMean)) <= \(minOverallMeanDelta); \(summary))",
+            file: file,
+            line: line
+        )
+
+        for chip in metrics {
+            XCTAssertGreaterThan(
+                chip.pixelCount,
+                200,
+                "\(label): chip \(chip.chipIndex) region unexpectedly tiny (\(chip.pixelCount) px)",
+                file: file,
+                line: line
+            )
+            XCTAssertGreaterThan(
+                chip.meanRGBDelta,
+                minPerChipMeanDelta,
+                "\(label): chip \(chip.chipIndex) appears washed-out or invisible (meanDelta=\(String(format: "%.2f", chip.meanRGBDelta)) <= \(minPerChipMeanDelta); \(summary))",
+                file: file,
+                line: line
+            )
+            XCTAssertGreaterThan(
+                chip.p95RGBDelta,
+                minPerChipP95Delta,
+                "\(label): chip \(chip.chipIndex) lacks crisp rim/glyph contrast (p95Delta=\(String(format: "%.2f", chip.p95RGBDelta)) <= \(minPerChipP95Delta); \(summary))",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private static func measureActionArcChipRegionDeltas(
+        arcImage: CGImage,
+        bareWheelImage: CGImage,
+        slotIndex: Int,
+        sectorCount: Int,
+        chipCount: Int
+    ) -> [ChipRegionMetrics] {
+        let w = arcImage.width
+        let h = arcImage.height
+        guard w == bareWheelImage.width, h == bareWheelImage.height, w > 0, h > 0 else {
+            return []
+        }
+
+        let arcBytes = extractRGBA(arcImage)
+        let bareBytes = extractRGBA(bareWheelImage)
+        guard arcBytes.count == bareBytes.count, !arcBytes.isEmpty else {
+            return []
+        }
+
+        let scaleX = CGFloat(w) / tileCanvasPoints
+        let scaleY = CGFloat(h) / tileCanvasPoints
+        // Sample the full chip disc plus a 2pt rim margin to capture both
+        // glyph interior and rim stroke contrast without bleeding into neighbors.
+        let radiusPt = ActionArcGeometry.chipDiameter / 2 + 2
+        let radiusPx = radiusPt * ((scaleX + scaleY) / 2)
+        let radiusPxSq = radiusPx * radiusPx
+
+        var results: [ChipRegionMetrics] = []
+        results.reserveCapacity(chipCount)
+
+        for chipIdx in 0..<chipCount {
+            let centerMath = ActionArcGeometry.chipCenter(
+                chipIndex: chipIdx,
+                slotIndex: slotIndex,
+                sectorCount: sectorCount,
+                chipCount: chipCount
+            )
+            // Convert math-convention y-up wheel-centered points to top-left-origin
+            // RGBA buffer pixel coordinates.
+            let cx = (tileCanvasPoints / 2 + centerMath.x) * scaleX
+            let cy = (tileCanvasPoints / 2 - centerMath.y) * scaleY
+
+            let minX = max(0, Int(floor(cx - radiusPx)))
+            let maxX = min(w - 1, Int(ceil(cx + radiusPx)))
+            let minY = max(0, Int(floor(cy - radiusPx)))
+            let maxY = min(h - 1, Int(ceil(cy + radiusPx)))
+
+            var deltas: [Double] = []
+            deltas.reserveCapacity((maxX - minX + 1) * (maxY - minY + 1))
+            var sumDelta = 0.0
+
+            for py in minY...maxY {
+                let dy = CGFloat(py) + 0.5 - cy
+                let dySq = dy * dy
+                let rowOffset = py * w * 4
+                for px in minX...maxX {
+                    let dx = CGFloat(px) + 0.5 - cx
+                    if dx * dx + dySq > radiusPxSq { continue }
+
+                    let off = rowOffset + px * 4
+                    let dr = abs(Int(arcBytes[off]) - Int(bareBytes[off]))
+                    let dg = abs(Int(arcBytes[off + 1]) - Int(bareBytes[off + 1]))
+                    let db = abs(Int(arcBytes[off + 2]) - Int(bareBytes[off + 2]))
+                    let delta = Double(dr + dg + db) / 3.0
+                    deltas.append(delta)
+                    sumDelta += delta
+                }
+            }
+
+            let count = deltas.count
+            guard count > 0 else {
+                results.append(ChipRegionMetrics(
+                    chipIndex: chipIdx,
+                    pixelCount: 0,
+                    meanRGBDelta: 0,
+                    p95RGBDelta: 0
+                ))
+                continue
+            }
+
+            deltas.sort()
+            let p95Index = min(count - 1, Int(Double(count) * 0.95))
+            results.append(ChipRegionMetrics(
+                chipIndex: chipIdx,
+                pixelCount: count,
+                meanRGBDelta: sumDelta / Double(count),
+                p95RGBDelta: deltas[p95Index]
+            ))
+        }
+
+        return results
+    }
+
+    private static func meanAbsoluteDifference(_ a: CGImage, _ b: CGImage) -> Double {
+        guard a.width == b.width, a.height == b.height else { return 255.0 }
+        let bytesA = extractRGBA(a)
+        let bytesB = extractRGBA(b)
+        guard bytesA.count == bytesB.count, !bytesA.isEmpty else { return 0 }
+
+        let pixelCount = bytesA.count / 4
+        let stridePixels = max(1, pixelCount / 16_384)
+        var totalDiff = 0.0
+        var sampled = 0
+        var idx = 0
+        while idx < pixelCount {
+            let off = idx * 4
+            let dr = abs(Int(bytesA[off]) - Int(bytesB[off]))
+            let dg = abs(Int(bytesA[off + 1]) - Int(bytesB[off + 1]))
+            let db = abs(Int(bytesA[off + 2]) - Int(bytesB[off + 2]))
+            totalDiff += Double(dr + dg + db) / 3.0
+            sampled += 1
+            idx += stridePixels
+        }
+        return totalDiff / Double(max(sampled, 1))
+    }
+
+    private static func extractRGBA(_ image: CGImage) -> [UInt8] {
+        let w = image.width
+        let h = image.height
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: &buffer,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            return []
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return buffer
+    }
+
+    private enum VisualHarnessError: Error, CustomStringConvertible {
+        case bitmapAllocationFailed(String)
+        case cgImageExtractionFailed(String)
+        case contextCreationFailed
+        case pngEncodingFailed
+        case pngReloadFailed(String)
+
+        var description: String {
+            switch self {
+            case .bitmapAllocationFailed(let id): return "Failed to allocate bitmap for \(id)"
+            case .cgImageExtractionFailed(let id): return "Failed to extract CGImage for \(id)"
+            case .contextCreationFailed: return "Failed to create contact sheet CGContext"
+            case .pngEncodingFailed: return "Failed to encode contact sheet PNG"
+            case .pngReloadFailed(let path): return "Failed to reload PNG from \(path)"
+            }
+        }
+    }
+
+    // MARK: - SwiftUI Tile Scene & Synthetic Backdrops
+
+    private struct TileSceneView: View {
+        let state: HaloState
+        let backdrop: BackdropStyle
+        let isDark: Bool
+        let canvasSide: CGFloat
+
+        var body: some View {
+            ZStack {
+                SyntheticBackdropView(style: backdrop)
+                RadialView(state: state)
+            }
+            .frame(width: canvasSide, height: canvasSide)
+            .clipped()
+            .preferredColorScheme(isDark ? .dark : .light)
+            .environment(\.colorScheme, isDark ? .dark : .light)
+        }
+    }
+
+    /// Realistic, deterministic synthetic desktop wallpapers for testing glass
+    /// refraction, rim contrast, and label legibility without capturing any
+    /// real desktop or requiring Screen Recording permission.
+    private struct SyntheticBackdropView: View {
+        let style: BackdropStyle
+
+        var body: some View {
+            switch style {
+            case .darkDesktop:
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.05, green: 0.07, blue: 0.14),
+                            Color(red: 0.09, green: 0.11, blue: 0.22),
+                            Color(red: 0.04, green: 0.05, blue: 0.10),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.18, green: 0.34, blue: 0.68).opacity(0.45),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.22, y: 0.25),
+                        startRadius: 20,
+                        endRadius: 340
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.45, green: 0.18, blue: 0.56).opacity(0.35),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.80, y: 0.78),
+                        startRadius: 10,
+                        endRadius: 300
+                    )
+                    subtleGridLines(color: .white.opacity(0.04))
+                }
+
+            case .lightDesktop:
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.84, green: 0.91, blue: 0.99),
+                            Color(red: 0.95, green: 0.93, blue: 0.97),
+                            Color(red: 0.99, green: 0.92, blue: 0.86),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.56, green: 0.78, blue: 0.99).opacity(0.45),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.25, y: 0.20),
+                        startRadius: 20,
+                        endRadius: 340
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.99, green: 0.76, blue: 0.62).opacity(0.40),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.78, y: 0.80),
+                        startRadius: 10,
+                        endRadius: 310
+                    )
+                    subtleGridLines(color: .black.opacity(0.035))
+                }
+
+            case .colorfulWallpaper:
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.96, green: 0.24, blue: 0.48),
+                            Color(red: 0.48, green: 0.20, blue: 0.92),
+                            Color(red: 0.06, green: 0.68, blue: 0.92),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 1.0, green: 0.76, blue: 0.14).opacity(0.88),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.82, y: 0.22),
+                        startRadius: 10,
+                        endRadius: 310
+                    )
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.08, green: 0.92, blue: 0.62).opacity(0.75),
+                            .clear,
+                        ],
+                        center: UnitPoint(x: 0.18, y: 0.84),
+                        startRadius: 10,
+                        endRadius: 300
+                    )
+                    // Diagonal specular ribbons to stress-test translucent glass edges.
+                    Ellipse()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(width: 520, height: 130)
+                        .rotationEffect(.degrees(-28))
+                        .offset(x: -40, y: -120)
+                        .blur(radius: 18)
+                    Ellipse()
+                        .fill(Color(red: 0.08, green: 0.04, blue: 0.24).opacity(0.30))
+                        .frame(width: 560, height: 150)
+                        .rotationEffect(.degrees(-28))
+                        .offset(x: 60, y: 150)
+                        .blur(radius: 22)
+                }
+            }
+        }
+
+        private func subtleGridLines(color: Color) -> some View {
+            Canvas { context, size in
+                var path = Path()
+                let step: CGFloat = 44
+                var x: CGFloat = step
+                while x < size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = step
+                while y < size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                context.stroke(path, with: .color(color), lineWidth: 0.75)
+            }
+        }
+    }
+}

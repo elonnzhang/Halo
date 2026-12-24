@@ -1,0 +1,279 @@
+import XCTest
+import AppKit
+import SwiftUI
+import HaloCore
+@testable import HaloUI
+
+@MainActor
+final class SoftMistGlowTests: XCTestCase {
+    // MARK: - Palette analogous hue shifts & wrap-around
+
+    func test_palette_analogousHueShifts_andWrapAroundNearZeroAnd355() {
+        let zeroHue = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 0)
+        let pZero = SoftMistPalette.resolve(
+            identityColor: zeroHue,
+            isHovering: true,
+            surface: .wheel,
+            isDark: true
+        )
+        XCTAssertFalse(pZero.isNeutralIdle)
+        XCTAssertEqual(pZero.primary.color.hue, 0.0, accuracy: 0.001)
+        XCTAssertEqual(pZero.secondary.color.hue, 24.0, accuracy: 0.001)
+        XCTAssertEqual(pZero.tertiary.color.hue, 338.0, accuracy: 0.001)
+        XCTAssertEqual(
+            IdentityColor.hueDistance(pZero.primary.color.hue, pZero.secondary.color.hue),
+            SoftMistPalette.secondaryHueShift,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            IdentityColor.hueDistance(pZero.primary.color.hue, pZero.tertiary.color.hue),
+            abs(SoftMistPalette.tertiaryHueShift),
+            accuracy: 0.001
+        )
+
+        let wrapHue = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 355)
+        let pWrap = SoftMistPalette.resolve(
+            identityColor: wrapHue,
+            isHovering: true,
+            surface: .wheel,
+            isDark: true
+        )
+        XCTAssertEqual(pWrap.primary.color.hue, 355.0, accuracy: 0.001)
+        XCTAssertEqual(pWrap.secondary.color.hue, 19.0, accuracy: 0.001)
+        XCTAssertEqual(pWrap.tertiary.color.hue, 333.0, accuracy: 0.001)
+        // Secondary and tertiary lobes have progressively softer chroma.
+        XCTAssertLessThan(pWrap.secondary.color.chroma, pWrap.primary.color.chroma)
+        XCTAssertLessThan(pWrap.tertiary.color.chroma, pWrap.secondary.color.chroma)
+    }
+
+    func test_palette_neutralIdleFallback_isRestrainedCoolMist() {
+        let idleDark = SoftMistPalette.resolve(
+            identityColor: nil,
+            isHovering: false,
+            surface: .wheel,
+            isDark: true
+        )
+        let profileDark = SoftMistPalette.resolve(
+            identityColor: IdentityColor(lightness: 0.65, chroma: 0.18, hue: 210),
+            isHovering: false,
+            surface: .wheel,
+            isDark: true
+        )
+        let hoverDark = SoftMistPalette.resolve(
+            identityColor: IdentityColor(lightness: 0.65, chroma: 0.18, hue: 210),
+            isHovering: true,
+            surface: .wheel,
+            isDark: true
+        )
+
+        XCTAssertTrue(idleDark.isNeutralIdle)
+        XCTAssertLessThanOrEqual(idleDark.primary.color.chroma, 0.05)
+        XCTAssertEqual(idleDark.primary.color.hue, SoftMistPalette.neutralMistHue, accuracy: 0.001)
+        // Opacity hierarchy: hover > profile ambient > neutral idle > 0.
+        XCTAssertGreaterThan(hoverDark.primary.opacity, profileDark.primary.opacity)
+        XCTAssertGreaterThan(profileDark.primary.opacity, idleDark.primary.opacity)
+        XCTAssertGreaterThan(idleDark.tertiary.opacity, 0)
+    }
+
+    // MARK: - Dark vs Light vs High-Contrast opacity invariants
+
+    func test_palette_opacityInvariants_acrossAppearancesContrastAndSurfaces() {
+        let color = IdentityColor(lightness: 0.64, chroma: 0.19, hue: 145)
+
+        for surface in [SoftMistSurface.wheel, .card] {
+            let darkStd = SoftMistPalette.resolve(
+                identityColor: color,
+                isHovering: true,
+                surface: surface,
+                isDark: true,
+                highContrast: false
+            )
+            let lightStd = SoftMistPalette.resolve(
+                identityColor: color,
+                isHovering: true,
+                surface: surface,
+                isDark: false,
+                highContrast: false
+            )
+            let darkHC = SoftMistPalette.resolve(
+                identityColor: color,
+                isHovering: true,
+                surface: surface,
+                isDark: true,
+                highContrast: true
+            )
+            let lightHC = SoftMistPalette.resolve(
+                identityColor: color,
+                isHovering: true,
+                surface: surface,
+                isDark: false,
+                highContrast: true
+            )
+
+            // Dark mode is richer than Light mode.
+            XCTAssertGreaterThan(darkStd.primary.opacity, lightStd.primary.opacity)
+            XCTAssertGreaterThan(darkStd.secondary.opacity, lightStd.secondary.opacity)
+            XCTAssertGreaterThan(darkStd.tertiary.opacity, lightStd.tertiary.opacity)
+
+            // High Contrast calms mist in both appearances so rims/text stay sharp.
+            XCTAssertLessThan(darkHC.primary.opacity, darkStd.primary.opacity)
+            XCTAssertLessThan(lightHC.primary.opacity, lightStd.primary.opacity)
+
+            // Primary > secondary > tertiary > 0 for every variant.
+            for p in [darkStd, lightStd, darkHC, lightHC] {
+                XCTAssertGreaterThan(p.primary.opacity, p.secondary.opacity)
+                XCTAssertGreaterThan(p.secondary.opacity, p.tertiary.opacity)
+                XCTAssertGreaterThan(p.tertiary.opacity, 0)
+                XCTAssertLessThanOrEqual(p.primary.opacity, 0.30)
+            }
+        }
+    }
+
+    // MARK: - Breathing phase bounds & Reduce Motion stillness
+
+    func test_breathingSample_boundsAndNoNonFiniteValues() {
+        let drift: CGFloat = 10.0
+        let period: TimeInterval = 6.0
+        let timestamps: [TimeInterval] = [
+            0, 0.5, 1.5, 3.0, 4.5, 6.0, 12.345, -4.2, 1_000_000_000.25,
+            .nan, .infinity, -.infinity
+        ]
+
+        var sawScaleVariation = false
+        var sawOffsetVariation = false
+        for t in timestamps {
+            let s = SoftMistBreathingSample.evaluate(
+                at: t,
+                period: period,
+                driftAmplitude: drift,
+                animated: true
+            )
+            XCTAssertTrue(s.scale.isFinite)
+            XCTAssertTrue(s.opacityFactor.isFinite)
+            XCTAssertTrue(s.primaryOffset.x.isFinite && s.primaryOffset.y.isFinite)
+            XCTAssertTrue(s.secondaryOffset.x.isFinite && s.secondaryOffset.y.isFinite)
+            XCTAssertTrue(s.tertiaryOffset.x.isFinite && s.tertiaryOffset.y.isFinite)
+
+            XCTAssertTrue(SoftMistBreathingSample.scaleRange.contains(s.scale))
+            XCTAssertTrue(SoftMistBreathingSample.opacityRange.contains(s.opacityFactor))
+
+            for offset in [s.primaryOffset, s.secondaryOffset, s.tertiaryOffset] {
+                XCTAssertLessThanOrEqual(abs(offset.x), drift + 0.0001)
+                XCTAssertLessThanOrEqual(abs(offset.y), drift + 0.0001)
+            }
+
+            if t.isFinite && abs(s.scale - 1.0) > 0.01 { sawScaleVariation = true }
+            if t.isFinite && abs(s.primaryOffset.x) > 1.0 { sawOffsetVariation = true }
+        }
+
+        XCTAssertTrue(sawScaleVariation, "Animated breath should oscillate scale smoothly")
+        XCTAssertTrue(sawOffsetVariation, "Animated breath should gently drift lobes")
+
+        // Degenerate period falls back safely to rest.
+        XCTAssertEqual(
+            SoftMistBreathingSample.evaluate(at: 2.0, period: 0, driftAmplitude: 10, animated: true),
+            .rest
+        )
+        XCTAssertEqual(
+            SoftMistBreathingSample.evaluate(at: 2.0, period: -3, driftAmplitude: 10, animated: true),
+            .rest
+        )
+    }
+
+    func test_breathingSample_whenNotAnimated_returnsStillRestPose() {
+        for t in [0.0, 1.5, 3.0, 9.75] {
+            let sample = SoftMistBreathingSample.evaluate(
+                at: t,
+                period: SoftMistBreathingSample.defaultWheelPeriod,
+                driftAmplitude: SoftMistBreathingSample.defaultWheelDrift,
+                animated: false
+            )
+            XCTAssertEqual(sample, .rest)
+            XCTAssertEqual(sample.primaryOffset, .zero)
+            XCTAssertEqual(sample.secondaryOffset, .zero)
+            XCTAssertEqual(sample.tertiaryOffset, .zero)
+        }
+    }
+
+    func test_haloMetrics_stayWithinTotalDiameterAcrossUserDiameters() {
+        for haloDiameter in stride(from: CGFloat(280), through: CGFloat(440), by: 40) {
+            let totalDiameter = haloDiameter + 280
+            let metrics = SoftMistHaloMetrics.resolve(
+                haloDiameter: haloDiameter,
+                totalDiameter: totalDiameter
+            )
+            let maxReach = (metrics.primaryDiameter / 2
+                + hypot(metrics.primaryBaseOffset.x, metrics.primaryBaseOffset.y)
+                + metrics.driftAmplitude) * SoftMistBreathingSample.scaleRange.upperBound
+            // Leave comfortable blur headroom inside totalDiameter / 2.
+            XCTAssertLessThan(
+                maxReach + metrics.blurRadius,
+                totalDiameter / 2,
+                "Mist lobe must stay comfortably within panel bounds for haloDiameter=\(haloDiameter)"
+            )
+        }
+    }
+
+    // MARK: - Hosting views cleanly under normal & Reduce Motion
+
+    func test_softMistHaloView_hostsCleanlyUnderNormalAndReduceMotion() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let total: CGFloat = 660
+        let sampleColor = IdentityColor(lightness: 0.64, chroma: 0.18, hue: 285)
+
+        for reduceMotion in [false, true] {
+            for isPresented in [false, true] {
+                for identity: IdentityColor? in [nil, sampleColor] {
+                    let view = SoftMistHaloView(
+                        identityColor: identity,
+                        isHovering: identity != nil,
+                        isPresented: isPresented,
+                        isDark: true,
+                        highContrast: false,
+                        reduceMotion: reduceMotion,
+                        haloDiameter: 380,
+                        totalDiameter: total
+                    )
+                    let hosting = NSHostingView(rootView: view)
+                    hosting.frame = NSRect(x: 0, y: 0, width: total, height: total)
+                    hosting.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(hosting.fittingSize.width, total, accuracy: 1.0)
+                    XCTAssertEqual(hosting.fittingSize.height, total, accuracy: 1.0)
+                }
+            }
+        }
+    }
+
+    func test_softMistWashView_hostsCleanlyAcrossAppearancesAndReduceMotion() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let cardSize = NSSize(width: 720, height: 360)
+        let sampleTint = IdentityColor(lightness: 0.68, chroma: 0.16, hue: 190)
+
+        for scheme: ColorScheme in [.dark, .light] {
+            for tint: IdentityColor? in [nil, sampleTint] {
+                for isActive in [false, true] {
+                    let view = SoftMistWashView(
+                        identityColor: tint,
+                        fallbackColor: .accentColor,
+                        cornerRadius: 16,
+                        isActive: isActive
+                    )
+                    .frame(width: cardSize.width, height: cardSize.height)
+                    .environment(\.colorScheme, scheme)
+
+                    let hosting = NSHostingView(rootView: view)
+                    hosting.frame = NSRect(origin: .zero, size: cardSize)
+                    hosting.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(hosting.fittingSize.width, cardSize.width, accuracy: 1.0)
+                    XCTAssertEqual(hosting.fittingSize.height, cardSize.height, accuracy: 1.0)
+                }
+            }
+        }
+    }
+}

@@ -54,6 +54,7 @@ private struct StudioEditor: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var prefs: AppPreferences
     let togglePreview: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 14) {
@@ -114,8 +115,7 @@ private struct StudioEditor: View {
 
         if #available(macOS 26.0, *) {
             button
-                .background(.black.opacity(0.42), in: Circle())
-                .glassEffect(.regular.interactive(), in: Circle())
+                .glassEffect(.regular.tint(.black.opacity(0.26)).interactive(), in: Circle())
                 .overlay(Circle().strokeBorder(.white.opacity(0.32), lineWidth: 0.9))
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
         } else {
@@ -134,7 +134,20 @@ private struct StudioEditor: View {
                 ForEach(prefs.profiles) { profile in Text(profile.name).tag(profile.id) }
             }
             .frame(maxWidth: 230).labelsHidden().disabled(model.saving)
-            if model.draft.modified { Text("Edited").foregroundStyle(.secondary).font(.caption) }
+            // Keep reserved capsule space in the toolbar so toggling modified
+            // state never shifts adjacent controls.
+            Text("Edited")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.07)))
+                .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6))
+                .fixedSize()
+                .opacity(model.draft.modified ? 1 : 0)
+                .scaleEffect(model.draft.modified || reduceMotion ? 1 : 0.94)
+                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.16), value: model.draft.modified)
+                .accessibilityHidden(!model.draft.modified)
             Spacer(minLength: 0)
             Group {
                 Menu {
@@ -209,8 +222,8 @@ private struct StudioComposer: View {
             }
         }
         .padding(14)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.primary.opacity(0.09)))
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous).strokeBorder(.primary.opacity(0.09)))
         .onAppear { if tools.detected[tools.provider] == nil { tools.detect(tools.provider) } }
     }
 }

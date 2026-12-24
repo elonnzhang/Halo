@@ -664,9 +664,24 @@ private struct GlassChipBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
+            let isDark = colorScheme == .dark
+            let rimTop: Color = isDark ? .white.opacity(0.26) : .black.opacity(0.16)
+            let rimBot: Color = isDark ? .white.opacity(0.06) : .black.opacity(0.04)
             content
                 .glassEffect(.regular, in: Capsule(style: .continuous))
                 .glassEffectID("halo.label.\(slotID)", in: namespace)
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [rimTop, rimBot],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.6
+                        )
+                        .allowsHitTesting(false)
+                }
         } else {
             legacyChip(content)
         }

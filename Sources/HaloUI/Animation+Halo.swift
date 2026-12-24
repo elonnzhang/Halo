@@ -53,8 +53,21 @@ extension Animation {
         /// response 0.30 / dampingFraction 0.72 — a hair more bouncy than
         /// the previous 0.36 / 0.78, so four chips read as "pop pop pop"
         /// rather than "fade fade fade fade".
-        static func chipPop(delay: Double = 0) -> Animation {
-            .spring(response: 0.30, dampingFraction: 0.72).delay(delay)
+        /// Under Reduce Motion, collapses to a crisp 50ms opacity fade
+        /// without stagger or spring overshoot.
+        static func chipPop(delay: Double = 0, reduceMotion: Bool = false) -> Animation {
+            reduceMotion
+                ? .easeOut(duration: 0.05)
+                : .spring(response: 0.30, dampingFraction: 0.72).delay(delay)
+        }
+
+        /// Critically-damped quick spring for the `ProfileTabBar` active
+        /// capsule sliding between profile pills. Collapses to a 50ms fade
+        /// under Reduce Motion.
+        static func pillSlide(reduceMotion: Bool = false) -> Animation {
+            reduceMotion
+                ? .easeOut(duration: 0.05)
+                : .spring(response: 0.22, dampingFraction: 0.86)
         }
 
         /// Welcome-window confirm bounce when the user successfully

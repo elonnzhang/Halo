@@ -46,6 +46,12 @@ struct ActionsTab: View {
                         Text("Choose an app to set up its custom action.")
                             .font(.headline)
                         chipExplainer
+                        Button {
+                            sheet = .picker
+                        } label: {
+                            Label("Add app…", systemImage: "plus")
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -165,8 +171,28 @@ struct ActionsTab: View {
             Spacer()
             if !prefs.actions(forBundleID: id).isEmpty {
                 Button(role: .destructive) {
+                    let removed = prefs.actions(forBundleID: id)
+                    let appName = ProfileTransferUI.displayName(for: id)
                     prefs.setActions([], forBundleID: id)
                     selectedBundleID = sortedBundleIDs.first { $0 != id }
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Removed custom action for %@",
+                            comment: "Toast message shown after removing an app's custom action"
+                        ),
+                        appName
+                    )
+                    SettingsToastCenter.shared.show(
+                        message,
+                        systemImage: "trash",
+                        tone: .neutral,
+                        duration: 5.0,
+                        actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
+                    ) {
+                        prefs.setActions(removed, forBundleID: id)
+                        selectedBundleID = id
+                        SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
+                    }
                 } label: {
                     Label("Remove this app's custom action", systemImage: "trash")
                         .labelStyle(.iconOnly)
@@ -250,7 +276,10 @@ struct ActionsTab: View {
                     Button("Edit") { editAction(for: id) }
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+                .background(
+                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                        .fill(Color.secondary.opacity(0.08))
+                )
             } else {
                 Button {
                     editAction(for: id)
@@ -260,7 +289,10 @@ struct ActionsTab: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderless)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+                .background(
+                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                        .fill(Color.secondary.opacity(0.06))
+                )
             }
         }
     }
@@ -432,7 +464,7 @@ struct ActionEditorSheet: View {
                     .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
                             .fill(Color.secondary.opacity(0.10))
                     )
                 Text("Halo executes the script as-is. Each app it touches will prompt for Apple Events permission on first run.")

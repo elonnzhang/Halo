@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import HaloCore
 import HaloUI
@@ -20,6 +21,7 @@ final class WelcomeWindowController {
     static let defaultsKey = "halo.welcome.shown"
 
     private var window: NSPanel?
+    private var isDismissing = false
 
     static var hasBeenShown: Bool {
         UserDefaults.standard.bool(forKey: defaultsKey)
@@ -40,8 +42,15 @@ final class WelcomeWindowController {
     }
 
     private func present() {
-        guard window == nil else {
-            window?.makeKeyAndOrderFront(nil)
+        if let existing = window {
+            if isDismissing {
+                isDismissing = false
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.08
+                    existing.animator().alphaValue = 1
+                }
+            }
+            existing.makeKeyAndOrderFront(nil)
             return
         }
 
@@ -88,9 +97,27 @@ final class WelcomeWindowController {
     }
 
     private func dismiss() {
+        guard !isDismissing, let closing = window else { return }
+        isDismissing = true
+        let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.14
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            closing.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.finishDismiss()
+            }
+        })
+    }
+
+    private func finishDismiss() {
+        guard isDismissing else { return }
         let closing = window
         closing?.orderOut(nil)
+        closing?.alphaValue = 1
         window = nil
+        isDismissing = false
         let otherWindowVisible = NSApp.windows.contains {
             $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
         }
@@ -114,10 +141,13 @@ private struct WelcomeOverlay: View {
     let onDismiss: () -> Void
     let onTryPractice: () -> Void
 
+    private static let cardCornerRadius: CGFloat = 24
+
     @State private var summonDetected = false
     @State private var monitor: Any?
     @State private var appear = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// True when the welcome card is rendering against a dark NSAppearance.
     /// All hand-coded text + glass tints flip on this so the same comp
@@ -165,10 +195,10 @@ private struct WelcomeOverlay: View {
         .overlay(cardMeniscus)
         .overlay(cardRim)
         .overlay(alignment: .topTrailing) { escHint }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
         .shadow(color: .black.opacity(0.50), radius: 42, x: 0, y: 20)
         .shadow(color: .black.opacity(0.20), radius: 8, x: 0, y: 4)
-        .scaleEffect(appear ? 1 : 0.96)
+        .scaleEffect(appear || reduceMotion ? 1 : 0.96)
         .opacity(appear ? 1 : 0)
     }
 
@@ -179,7 +209,7 @@ private struct WelcomeOverlay: View {
         // soft dark stroke instead so the card edge stays readable.
         let topColor: Color = isDark ? .white.opacity(0.18) : .black.opacity(0.12)
         let bottomColor: Color = isDark ? .white.opacity(0.04) : .black.opacity(0.03)
-        return RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
             .strokeBorder(
                 LinearGradient(
                     colors: [topColor, bottomColor],
@@ -195,7 +225,7 @@ private struct WelcomeOverlay: View {
     /// light from above. Subtle — barely visible but adds depth.
     private var cardMeniscus: some View {
         let highlight: Color = isDark ? .white.opacity(0.06) : .white.opacity(0.30)
-        return RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
             .fill(
                 LinearGradient(
                     colors: [highlight, Color.clear],
@@ -289,7 +319,11 @@ private struct WelcomeOverlay: View {
                         Text("Hotkey detected ✓")
                             .font(.system(size: 12, weight: .medium, design: .rounded))
                             .foregroundStyle(successColor)
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .opacity.combined(with: .scale(scale: 0.9))
+                            )
                     }
                 }
                 Text(prefs.doubleTapTrigger.gestureFlowHint)
@@ -325,8 +359,8 @@ private struct WelcomeOverlay: View {
             Spacer(minLength: 0)
         }
         .opacity(appear ? 1 : 0)
-        .offset(y: appear ? 0 : 10)
-        .animation(.easeOut(duration: 0.4).delay(0.10), value: appear)
+        .offset(y: (appear || reduceMotion) ? 0 : 10)
+        .animation(staggerAnimation(delay: 0.10), value: appear)
     }
 
     private func tipRow(
@@ -349,8 +383,8 @@ private struct WelcomeOverlay: View {
             Spacer(minLength: 0)
         }
         .opacity(appear ? 1 : 0)
-        .offset(y: appear ? 0 : 10)
-        .animation(.easeOut(duration: 0.4).delay(0.10 + 0.05 * Double(index)), value: appear)
+        .offset(y: (appear || reduceMotion) ? 0 : 10)
+        .animation(staggerAnimation(delay: 0.10 + 0.05 * Double(index)), value: appear)
     }
 
     /// Small tinted disc behind each tip icon. Mirrors macOS Mail / Notes
@@ -369,42 +403,21 @@ private struct WelcomeOverlay: View {
     }
 
     private var getStartedButton: some View {
-        // Dark mode keeps the original "bright white pill on dark glass"
-        // look. Light mode flips to an accent-tinted pill because a white
-        // pill on a light card vanishes into the background.
-        let fillTop:   Color = isDark ? Color.white : Color.accentColor
-        let fillBot:   Color = isDark ? Color.white.opacity(0.92) : Color.accentColor.opacity(0.92)
-        let textColor: Color = isDark ? .black : .white
-        let rimColor:  Color = isDark ? Color.black.opacity(0.06) : Color.black.opacity(0.10)
-        return Button(action: onDismiss) {
+        Button(action: onDismiss) {
             HStack(spacing: 6) {
                 Text("Get Started")
                     .font(.system(size: 14, weight: .semibold))
                 Image(systemName: "arrow.right")
                     .font(.system(size: 11, weight: .bold))
             }
-            .foregroundStyle(textColor)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
-            .background(
-                LinearGradient(
-                    colors: [fillTop, fillBot],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(rimColor, lineWidth: 0.5)
-            )
-            .clipShape(Capsule(style: .continuous))
-            .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WelcomeCTAButtonStyle(emphasis: .primary, isDark: isDark))
         .keyboardShortcut(.defaultAction)
         .opacity(appear ? 1 : 0)
-        .offset(y: appear ? 0 : 10)
-        .animation(.easeOut(duration: 0.4).delay(0.30), value: appear)
+        .offset(y: (appear || reduceMotion) ? 0 : 10)
+        .animation(staggerAnimation(delay: 0.30), value: appear)
     }
 
     /// Secondary action under the primary pill inviting new users to rehearse
@@ -417,23 +430,13 @@ private struct WelcomeOverlay: View {
                 Text("Practice the gesture…")
                     .font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(.primary.opacity(0.85))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 9)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.10 : 0.06))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
-                    )
-            )
-            .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WelcomeCTAButtonStyle(emphasis: .secondary, isDark: isDark))
         .padding(.top, 10)
         .opacity(appear ? 1 : 0)
-        .animation(.easeOut(duration: 0.4).delay(0.36), value: appear)
+        .animation(staggerAnimation(delay: 0.36), value: appear)
     }
 
     @ViewBuilder
@@ -441,7 +444,7 @@ private struct WelcomeOverlay: View {
         if #available(macOS 26.0, *) {
             Rectangle()
                 .fill(.clear)
-                .glassEffect(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .glassEffect(in: RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
         } else {
             legacyCardBackground
         }
@@ -480,10 +483,24 @@ private struct WelcomeOverlay: View {
                currentHotkeyDisplay)
     }
 
+    // MARK: Motion helpers
+
+    private func staggerAnimation(delay: Double) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.12)
+            : .easeOut(duration: 0.40).delay(delay)
+    }
+
+    private func confirmAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.10)
+            : .spring(response: 0.40, dampingFraction: 0.70)
+    }
+
     // MARK: Lifecycle
 
     private func handleAppear() {
-        withAnimation(.easeOut(duration: 0.30)) {
+        withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.30)) {
             appear = true
         }
         (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
@@ -497,7 +514,8 @@ private struct WelcomeOverlay: View {
             if UInt32(event.keyCode) == prefs.hotkeyKeyCode,
                evMods == prefs.hotkeyModifiers {
                 if !summonDetected {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                    let shouldReduce = reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                    withAnimation(confirmAnimation(reduceMotion: shouldReduce)) {
                         summonDetected = true
                     }
                 }
@@ -510,5 +528,100 @@ private struct WelcomeOverlay: View {
     private func handleDisappear() {
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
         (NSApp.delegate as? AppDelegate)?.resumeHotkey()
+    }
+}
+
+/// Lightweight tactile button style for Welcome CTAs: crisp hover brighten
+/// and 0.985 pressed scale (suppressed under Reduce Motion).
+private struct WelcomeCTAButtonStyle: ButtonStyle {
+    enum Emphasis {
+        case primary
+        case secondary
+    }
+
+    let emphasis: Emphasis
+    let isDark: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        CTABody(configuration: configuration, emphasis: emphasis, isDark: isDark)
+    }
+
+    private struct CTABody: View {
+        let configuration: Configuration
+        let emphasis: Emphasis
+        let isDark: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var isHovering = false
+
+        var body: some View {
+            let isPressed = configuration.isPressed
+            let capsule = Capsule(style: .continuous)
+
+            Group {
+                switch emphasis {
+                case .primary:
+                    // Dark mode keeps the "bright white pill on dark glass" look;
+                    // light mode flips to an accent-tinted pill for contrast.
+                    let fillTop: Color = isDark
+                        ? Color.white.opacity(isHovering ? 1.0 : 0.95)
+                        : Color.accentColor
+                    let fillBot: Color = isDark
+                        ? Color.white.opacity(isHovering ? 0.96 : 0.88)
+                        : Color.accentColor.opacity(0.92)
+                    let textColor: Color = isDark ? .black : .white
+                    let rimColor: Color = isDark
+                        ? Color.white.opacity(isHovering ? 0.35 : 0.08)
+                        : Color.black.opacity(0.10)
+
+                    configuration.label
+                        .foregroundStyle(textColor)
+                        .background(
+                            LinearGradient(
+                                colors: [fillTop, fillBot],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            capsule.fill(
+                                isPressed
+                                    ? Color.black.opacity(isDark ? 0.08 : 0.12)
+                                    : (isHovering && !isDark ? Color.white.opacity(0.12) : Color.clear)
+                            )
+                        )
+                        .overlay(capsule.strokeBorder(rimColor, lineWidth: 0.5))
+                        .clipShape(capsule)
+                        .shadow(
+                            color: isDark && isHovering ? Color.white.opacity(0.16) : Color.black.opacity(isHovering ? 0.24 : 0.18),
+                            radius: isHovering ? 8 : 6,
+                            x: 0,
+                            y: 2
+                        )
+
+                case .secondary:
+                    let fillOpacity: Double = isPressed
+                        ? (isDark ? 0.19 : 0.13)
+                        : (isHovering ? (isDark ? 0.16 : 0.10) : (isDark ? 0.10 : 0.06))
+                    let borderOpacity: Double = isPressed
+                        ? (isDark ? 0.28 : 0.22)
+                        : (isHovering ? (isDark ? 0.24 : 0.20) : 0.14)
+
+                    configuration.label
+                        .foregroundStyle(.primary.opacity(isHovering ? 0.96 : 0.85))
+                        .background(
+                            capsule
+                                .fill(Color.primary.opacity(fillOpacity))
+                                .overlay(capsule.strokeBorder(Color.primary.opacity(borderOpacity), lineWidth: 0.6))
+                        )
+                }
+            }
+            .contentShape(capsule)
+            .scaleEffect(isPressed && !reduceMotion ? 0.985 : 1.0)
+            .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isHovering)
+            .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.10), value: isPressed)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+        }
     }
 }

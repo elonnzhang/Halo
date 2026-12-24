@@ -42,7 +42,7 @@ struct AboutTab: View {
 
                     HStack(spacing: 10) {
                         Button("Inspect Logs & Insights…") { showingDiagnostics = true }
-                        Button("Export diagnostic log…") { exportDiagnostics() }
+                        Button("Export diagnostic log…") { SettingsDiagnostics.export() }
                     }
                 }
                 .frame(maxWidth: 480)
@@ -60,23 +60,6 @@ struct AboutTab: View {
             Text(title)
             Spacer()
             Text(value).foregroundStyle(.secondary)
-        }
-    }
-
-    private func exportDiagnostics() {
-        do {
-            let url = try DiagnosticLog.export()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = NSLocalizedString(
-                "Could not export diagnostic log",
-                comment: "Alert title shown when log export fails"
-            )
-            alert.informativeText = error.localizedDescription
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-            alert.runModal()
         }
     }
 }

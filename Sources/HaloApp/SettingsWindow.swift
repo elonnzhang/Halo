@@ -130,6 +130,7 @@ private final class WindowCloseObserver {
 struct SettingsRootView: View {
     @ObservedObject var prefs: AppPreferences
     @StateObject private var focus = SettingsFocusCoordinator.shared
+    @ObservedObject private var toastCenter = SettingsToastCenter.shared
     @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
     /// BundleID forwarded from `AppDelegate.openActionEditor` when the
@@ -173,6 +174,11 @@ struct SettingsRootView: View {
             content
                 .frame(maxWidth: 820, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomTrailing) {
+                    SettingsToastOverlay(center: toastCenter)
+                        .padding(.trailing, 24)
+                        .padding(.bottom, 20)
+                }
         }
     }
 
@@ -285,26 +291,18 @@ struct AppsTab: View {
             .padding(.horizontal, 22)
             .padding(.bottom, 16)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        gradient: Gradient(colors: [
-                            profileColor.opacity(0.12),
-                            Color(NSColor.windowBackgroundColor).opacity(0.0),
-                        ]),
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color(NSColor.windowBackgroundColor).opacity(0.5))
-                )
-        )
+        .background {
+            SoftMistWashView(
+                identityColor: prefs.activeProfile.tint,
+                fallbackColor: Color.accentColor,
+                cornerRadius: SettingsRadius.outerCard
+            )
+        }
+        .settingsCardSurface(cornerRadius: SettingsRadius.outerCard)
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous)
                 .strokeBorder(profileColor.opacity(0.22), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -413,14 +411,7 @@ struct AppsTab: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(NSColor.windowBackgroundColor).opacity(0.5))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .settingsCardSurface()
     }
 
     /// The active profile's ambient tint, or the accent colour when none is

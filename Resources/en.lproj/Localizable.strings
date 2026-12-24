@@ -651,3 +651,9 @@
 "Switch to %@" = "Switch to %@";
 "Empty slot — tap to pin an app" = "Empty slot — tap to pin an app";
 "Profile: %@" = "Profile: %@";
+
+/* Settings UI polish: toasts & undo */
+"Removed custom action for %@" = "Removed custom action for %@";
+"Diagnostic log exported" = "Diagnostic log exported";
+"Could not export diagnostic log: %@" = "Could not export diagnostic log: %@";
+"Dismiss" = "Dismiss";

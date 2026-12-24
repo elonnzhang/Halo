@@ -112,10 +112,18 @@ struct ControlsSettings: View {
                 }
             }
             .font(.system(.body, design: .monospaced, weight: .medium))
+            .lineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+            .frame(minWidth: 140, alignment: .center)
             .modifier(KeyCapChip(active: capturing))
-            Button(capturing ? "Cancel" : "Rebind") { capturing.toggle() }
+            Button {
+                capturing.toggle()
+            } label: {
+                Text(capturing ? "Cancel" : "Rebind")
+                    .lineLimit(1)
+                    .frame(minWidth: 60)
+            }
             Button("Reset") {
                 capturing = false
                 prefs.hotkeyKeyCode = 49
@@ -287,31 +295,12 @@ struct SystemSettings: View {
                     Button("Config Doctor…") { showingConfigDoctor = true }
                 }
                 LabeledContent("Diagnostic log") {
-                    Button("Export…") { exportDiagnostics() }
+                    Button("Export…") { SettingsDiagnostics.export() }
                 }
             }
         }
         .sheet(isPresented: $showingConfigDoctor) {
             ConfigDoctorSheet(prefs: prefs)
-        }
-    }
-
-    /// Pulls the last hour of unified-log entries under the Halo subsystem
-    /// into `~/Downloads/Halo-diagnostic-<ts>.log` and reveals it in Finder.
-    private func exportDiagnostics() {
-        do {
-            let url = try DiagnosticLog.export()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = NSLocalizedString(
-                "Could not export diagnostic log",
-                comment: "Alert title shown when log export fails"
-            )
-            alert.informativeText = error.localizedDescription
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-            alert.runModal()
         }
     }
 }
@@ -384,25 +373,25 @@ struct KeyCapChip: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
         if #available(macOS 26.0, *) {
             content
                 .foregroundStyle(.primary)
                 .background {
                     Color.clear.glassEffect(
                         active ? .regular.tint(.accentColor.opacity(0.35)) : .regular,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        in: shape
                     )
                 }
         } else {
-            legacyCap(content)
+            legacyCap(content, shape: shape)
         }
     }
 
     @ViewBuilder
-    private func legacyCap(_ content: Content) -> some View {
+    private func legacyCap(_ content: Content, shape: RoundedRectangle) -> some View {
         content.background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.gray.opacity(active ? 0.4 : 0.15))
+            shape.fill(Color.gray.opacity(active ? 0.4 : 0.15))
         )
     }
 }

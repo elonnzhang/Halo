@@ -7,41 +7,19 @@ extension RadialView {
 
     @ViewBuilder
     var haloGlow: some View {
-        // Hovered slot's accent wins; otherwise the active profile's
-        // ambient tint takes over the same gradient at half strength so
-        // identity continuity holds when no slot is under the cursor.
-        if let accent = currentHoverAccent {
-            haloGlowGradient(color: accent, peakOpacity: 0.32)
-                .animation(
-                    Animation.Halo.snap(reduceMotion: reduceMotion),
-                    value: state.currentHoverSlot
-                )
-        } else if let tint = profileTint {
-            haloGlowGradient(color: tint, peakOpacity: 0.18)
-                .animation(
-                    Animation.Halo.surface(reduceMotion: reduceMotion),
-                    value: state.profileTint
-                )
-        }
-    }
-
-    private func haloGlowGradient(color: Color, peakOpacity: Double) -> some View {
-        Circle()
-            .fill(
-                RadialGradient(
-                    colors: [color.opacity(peakOpacity), color.opacity(0)],
-                    center: .center,
-                    startRadius: HaloUI.Geometry.haloDiameter / 2 - 24,
-                    endRadius: HaloUI.Geometry.haloDiameter / 2 + 20
-                )
-            )
-            .blur(radius: 18)
-            .frame(
-                width: HaloUI.Geometry.haloDiameter + 40,
-                height: HaloUI.Geometry.haloDiameter + 40
-            )
-            .allowsHitTesting(false)
-            .transition(.opacity)
+        // Hovered slot's identity color wins; otherwise the active profile's
+        // ambient tint takes over; when neither is set, SoftMistHaloView
+        // breathes a whisper-quiet cool-mist neutral while the wheel is up.
+        SoftMistHaloView(
+            identityColor: hoveredSlot?.identityColor ?? state.profileTint,
+            isHovering: currentHoverAccent != nil,
+            isPresented: state.phase != .hidden,
+            isDark: colorScheme == .dark,
+            highContrast: isHighContrast,
+            reduceMotion: reduceMotion,
+            haloDiameter: HaloUI.Geometry.haloDiameter,
+            totalDiameter: HaloUI.Geometry.totalDiameter
+        )
     }
 
     // MARK: - Wheel background (liquid glass)

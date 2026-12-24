@@ -30,7 +30,10 @@ struct StudioInspector: View {
             .id(model.tab)
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous)
+        )
         .toggleStyle(.switch)
         .controlSize(.small)
     }
@@ -42,6 +45,8 @@ struct StudioInspector: View {
             Spacer()
             Button { model.toggleLock(layer) } label: {
                 Label(locked ? "Locked" : "Lock", systemImage: locked ? "lock.fill" : "lock.open")
+                    .lineLimit(1)
+                    .frame(minWidth: 74, alignment: .leading)
             }
             .buttonStyle(.borderless)
             .accessibilityValue(locked ? Text("Locked") : Text("Unlocked"))
@@ -66,9 +71,15 @@ struct StudioInspector: View {
                         thumbnail(shape)
                             .frame(height: 40)
                             .frame(maxWidth: .infinity)
-                            .background(.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(theme.shape == shape ? Color.accentColor : Color.clear, lineWidth: 2))
+                            // Concentric inner control radius inside the 16pt inspector container.
+                            .background(
+                                .black.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                                    .strokeBorder(theme.shape == shape ? Color.accentColor : Color.clear, lineWidth: 2)
+                            )
                         Text(shape.name)
                             .font(.caption)
                             .lineLimit(1)
@@ -178,11 +189,18 @@ struct StudioInspector: View {
                     slider("Rim length", \.[petal: id].length, 0.84...1.02)
                 }
                 slider("Icon size", \.[petal: id].iconScale, 0.74...1.10)
-                Picker("Icon mount", selection: model.binding(\.[petal: id].mount)) {
-                    Text("None").tag(StudioTheme.Mount.none)
-                    Text("Dewdrop").tag(StudioTheme.Mount.drop)
-                    Text("Frosted tile").tag(StudioTheme.Mount.tile)
-                }.pickerStyle(.menu)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Icon mount")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Icon mount", selection: model.binding(\.[petal: id].mount)) {
+                        Text("None").tag(StudioTheme.Mount.none)
+                        Text("Dewdrop").tag(StudioTheme.Mount.drop)
+                        Text("Frosted tile").tag(StudioTheme.Mount.tile)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
                 Button("Reset this petal") { model.edit { $0.petals[id] = nil } }
                 Text("Choose an app on the wheel. This style follows the app in this profile.")
                     .font(.caption)

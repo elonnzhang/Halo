@@ -128,7 +128,11 @@ public struct RadialView: View {
             // on top of every slot so chips can extend past the visible
             // disc rim. The wheel itself stays visible underneath.
             if practice == nil, let arc = state.activeArc {
-                ActionArcView(arc: arc, hoverChip: state.arcHoverChip)
+                ActionArcView(
+                    arc: arc,
+                    hoverChip: state.arcHoverChip,
+                    isHighContrast: isHighContrast
+                )
             }
             // Profile tab strip — sits above the wheel inside the
             // panel's breathing-room margin. Anchored to .top so it

@@ -18,6 +18,7 @@ struct ProfileTabBar: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var pillNamespace
 
     var body: some View {
         // Single profile: no switcher to show. The Tab shortcut is
@@ -25,9 +26,27 @@ struct ProfileTabBar: View {
         if pills.count <= 1 {
             EmptyView()
         } else {
+            let activePill = pills.first { $0.id == activeID }
+
             HStack(spacing: 4) {
                 ForEach(pills) { pill in
                     pillView(pill)
+                }
+            }
+            .background {
+                // Single shared sliding indicator behind all pill labels so
+                // the active capsule glides smoothly across pills without
+                // ever sliding over neighboring text or dipping in opacity.
+                // Under Reduce Motion, per-pill opacity fade handles the
+                // highlight instead (no horizontal translation).
+                if !reduceMotion, let activePill {
+                    Capsule(style: .continuous)
+                        .fill(activePill.tint?.swiftUIColor ?? defaultTint)
+                        .matchedGeometryEffect(
+                            id: "activeProfilePill",
+                            in: pillNamespace,
+                            isSource: false
+                        )
                 }
             }
             .padding(4)
@@ -36,7 +55,10 @@ struct ProfileTabBar: View {
                 Capsule(style: .continuous)
                     .strokeBorder(strokeColor, lineWidth: 0.6)
             )
-            .animation(Animation.Halo.echo(reduceMotion: reduceMotion), value: activeID)
+            .animation(
+                Animation.Halo.pillSlide(reduceMotion: reduceMotion),
+                value: activeID
+            )
         }
     }
 
@@ -62,18 +84,38 @@ struct ProfileTabBar: View {
                     Image(systemName: "circle.hexagongrid.fill")
                         .font(.system(size: 12, weight: .medium))
                 } else {
+                    // Reserve width with a hidden `.semibold` ghost so
+                    // toggling active weight (`.medium` ↔ `.semibold`)
+                    // never shifts neighboring pills sideways.
                     Text(pill.name)
-                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                        .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .overlay {
+                            Text(pill.name)
+                                .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .foregroundStyle(foreground)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? tintColor : Color.clear)
-            )
+            .background {
+                if reduceMotion {
+                    Capsule(style: .continuous)
+                        .fill(isActive ? tintColor : Color.clear)
+                } else if isActive {
+                    Color.clear
+                        .matchedGeometryEffect(
+                            id: "activeProfilePill",
+                            in: pillNamespace,
+                            isSource: true
+                        )
+                }
+            }
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)

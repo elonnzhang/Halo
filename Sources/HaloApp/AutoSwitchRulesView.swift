@@ -9,7 +9,6 @@ struct AutoSwitchRulesCard: View {
     @ObservedObject var prefs: AppPreferences
 
     @State private var showingPicker = false
-    @State private var reassignedNotice: String?
 
     private var triggerBundleIDs: [String] {
         prefs.triggerBundleIDs(for: prefs.activeProfileID)
@@ -23,15 +22,7 @@ struct AutoSwitchRulesCard: View {
         VStack(alignment: .leading, spacing: 12) {
             headerRow
             contentArea
-            if let notice = reassignedNotice {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 11))
-                    Text(notice)
-                        .font(.caption)
-                }
-                .foregroundStyle(.secondary)
-            } else if !prefs.autoSwitchProfileEnabled && !triggerBundleIDs.isEmpty {
+            if !prefs.autoSwitchProfileEnabled && !triggerBundleIDs.isEmpty {
                 Text("Auto-switch is currently turned off for all profiles.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -39,14 +30,7 @@ struct AutoSwitchRulesCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(NSColor.windowBackgroundColor).opacity(0.5))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .settingsCardSurface()
         .sheet(isPresented: $showingPicker) {
             AppPickerSheet { picked in
                 showingPicker = false
@@ -57,7 +41,7 @@ struct AutoSwitchRulesCard: View {
                 prefs.addTriggerApp(bundleID, to: prefs.activeProfileID)
                 if let previousOwner {
                     let appName = ProfileTransferUI.displayName(for: bundleID)
-                    reassignedNotice = String(
+                    let notice = String(
                         format: NSLocalizedString(
                             "Reassigned %@ from \"%@\" to this profile.",
                             comment: "Auto-switch trigger reassignment notice"
@@ -65,13 +49,14 @@ struct AutoSwitchRulesCard: View {
                         appName,
                         previousOwner
                     )
-                } else {
-                    reassignedNotice = nil
+                    SettingsToastCenter.shared.show(
+                        notice,
+                        systemImage: "arrow.triangle.2.circlepath",
+                        tone: .neutral,
+                        duration: 4.5
+                    )
                 }
             }
-        }
-        .compatOnChange(of: prefs.activeProfileID) { _ in
-            reassignedNotice = nil
         }
     }
 
@@ -120,7 +105,6 @@ struct AutoSwitchRulesCard: View {
                         bundleID: bundleID,
                         isDimmed: !prefs.autoSwitchProfileEnabled,
                         onRemove: {
-                            reassignedNotice = nil
                             prefs.removeTriggerApp(bundleID, from: prefs.activeProfileID)
                         }
                     )
@@ -168,7 +152,7 @@ private struct TriggerAppChip: View {
                 }
             }
             .frame(width: 16, height: 16)
-            .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous))
 
             Text(displayName)
                 .font(.system(size: 12, weight: .medium))

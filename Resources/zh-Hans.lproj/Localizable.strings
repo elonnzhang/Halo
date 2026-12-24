@@ -650,3 +650,9 @@
 "Switch to %@" = "切换到 %@";
 "Empty slot — tap to pin an app" = "空槽位 — 点击固定应用";
 "Profile: %@" = "当前场景：%@";
+
+/* Settings UI polish: toasts & undo */
+"Removed custom action for %@" = "已移除「%@」的自定义操作";
+"Diagnostic log exported" = "诊断日志已导出";
+"Could not export diagnostic log: %@" = "无法导出诊断日志：%@";
+"Dismiss" = "关闭";

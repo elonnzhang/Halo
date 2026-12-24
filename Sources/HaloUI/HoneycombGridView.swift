@@ -259,7 +259,7 @@ public struct HoneycombGridView: View {
             )
             .shadow(color: .black.opacity(0.36), radius: 10, y: 3)
             .fixedSize()
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: selectedID)
+            .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: selectedID)
         }
     }
 
@@ -285,6 +285,7 @@ public struct HoneycombGridView: View {
 /// zoom updates never invalidate `HoneycombGridView`'s backdrop or top chrome.
 private struct ZoomBadgeOverlay: View {
     @ObservedObject var lens: HoneycombLensModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let pct = lens.zoomBadgePercent {
@@ -302,7 +303,7 @@ private struct ZoomBadgeOverlay: View {
                 Capsule(style: .continuous)
                     .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
             )
-            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
         }
     }
 }

@@ -49,7 +49,9 @@ struct AppListPicker: View {
 
     @StateObject private var loader = AppCatalogLoader()
     @State private var search = ""
+    @State private var showSkeleton = false
     @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,14 +63,30 @@ struct AppListPicker: View {
             loader.load()
             searchFocused = true
         }
+        .task(id: loader.isLoading) {
+            guard loader.isLoading else {
+                showSkeleton = false
+                return
+            }
+            // Tip 017: delay loading visuals by 250ms so fast scans never flash.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, loader.isLoading else { return }
+            withAnimation(.easeOut(duration: reduceMotion ? 0.08 : 0.18)) {
+                showSkeleton = true
+            }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         if loader.isLoading {
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showSkeleton {
+                skeletonContent
+                    .transition(.opacity)
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else {
             let running = filtered.filter { loader.runningBundleIDs.contains($0.bundleID) }
             let installed = filtered.filter { !loader.runningBundleIDs.contains($0.bundleID) }
@@ -82,6 +100,15 @@ struct AppListPicker: View {
                     Text(NSLocalizedString("Try a different name or bundle ID.", comment: "App picker empty state"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !search.isEmpty {
+                        Button(NSLocalizedString("Clear search", comment: "App picker empty state action")) {
+                            search = ""
+                            searchFocused = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -109,6 +136,36 @@ struct AppListPicker: View {
         }
     }
 
+    private var skeletonContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .firstTextBaseline) {
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 88, height: 11)
+                    Spacer()
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 22, height: 10)
+                }
+                .padding(.vertical, 1)
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 82, maximum: 112), spacing: 10)],
+                    spacing: 10
+                ) {
+                    ForEach(0..<12, id: \.self) { _ in
+                        AppGridSkeletonTile(reduceMotion: reduceMotion)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(NSLocalizedString("Indexing applications...", comment: "App picker loading state")))
+    }
+
     private func appSection(title: String, apps: [GridState.GridApp], isRunning: Bool) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
@@ -128,7 +185,7 @@ struct AppListPicker: View {
                     Button { onPick(app.bundleID) } label: {
                         AppGridTile(bundleID: app.bundleID, name: app.name, isRunning: isRunning)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AppGridTileButtonStyle())
                 }
             }
         }
@@ -145,10 +202,12 @@ struct AppListPicker: View {
             if !search.isEmpty {
                 Button {
                     search = ""
+                    searchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(NSLocalizedString("Clear search", comment: "App picker clear search")))
             }
             Button("Cancel") { onPick(nil) }
         }
@@ -172,6 +231,93 @@ struct AppListPicker: View {
     }
 }
 
+private enum AppGridMetrics {
+    /// Outer tile corner radius; inner icon clip steps down concentrically
+    /// across the 5pt horizontal padding (14 - 4..5 ≈ 10pt continuous).
+    static let tileCornerRadius: CGFloat = 14
+    static let iconCornerRadius: CGFloat = 10
+    static let iconSize: CGFloat = 48
+    static let tileMinHeight: CGFloat = 101
+    static let verticalPadding: CGFloat = 9
+    static let horizontalPadding: CGFloat = 5
+}
+
+/// Tactile hover lift + pressed scale feedback for `AppGridTile`.
+private struct AppGridTileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TileSurface(configuration: configuration)
+    }
+
+    private struct TileSurface: View {
+        let configuration: Configuration
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var isHovering = false
+
+        var body: some View {
+            let isPressed = configuration.isPressed
+            let shape = RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
+            let fillOpacity: Double = isPressed ? 0.11 : (isHovering ? 0.085 : 0.045)
+            let borderOpacity: Double = isPressed ? 0.18 : (isHovering ? 0.15 : 0.07)
+
+            configuration.label
+                .background(shape.fill(Color.primary.opacity(fillOpacity)))
+                .overlay(shape.strokeBorder(Color.primary.opacity(borderOpacity), lineWidth: 0.6))
+                .contentShape(shape)
+                .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
+                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isHovering)
+                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.10), value: isPressed)
+                .onHover { hovering in
+                    isHovering = hovering
+                }
+        }
+    }
+}
+
+/// Calm placeholder tile matching `AppGridTile`'s exact 101pt geometry so
+/// real tiles replace it with zero layout jump.
+private struct AppGridSkeletonTile: View {
+    let reduceMotion: Bool
+    @State private var pulsing = false
+
+    private var fillOpacity: Double {
+        if reduceMotion { return 0.09 }
+        return pulsing ? 0.14 : 0.07
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: AppGridMetrics.iconCornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(fillOpacity))
+                .frame(width: AppGridMetrics.iconSize, height: AppGridMetrics.iconSize)
+
+            VStack(spacing: 4) {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(fillOpacity))
+                    .frame(width: 56, height: 10)
+            }
+            .padding(.top, 2)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
+        }
+        .padding(.vertical, AppGridMetrics.verticalPadding)
+        .padding(.horizontal, AppGridMetrics.horizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
+        .background(
+            RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.055), lineWidth: 0.6)
+        )
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
+    }
+}
+
 /// One Finder-minimal tile: app icon + name. The icon loads through the shared
 /// `AppIconResolver` cache via `.task(id:)` — the same pattern the ALL grid's
 /// `IconCell` uses, so a recycled tile re-fetches when its bundleID changes.
@@ -190,12 +336,12 @@ private struct AppGridTile: View {
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
                 } else {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppGridMetrics.iconCornerRadius, style: .continuous)
                         .fill(Color.secondary.opacity(0.12))
                 }
             }
-            .frame(width: 48, height: 48)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(width: AppGridMetrics.iconSize, height: AppGridMetrics.iconSize)
+            .clipShape(RoundedRectangle(cornerRadius: AppGridMetrics.iconCornerRadius, style: .continuous))
             .overlay(alignment: .bottomTrailing) {
                 if isRunning {
                     Circle()
@@ -212,18 +358,9 @@ private struct AppGridTile: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 5)
-        .frame(maxWidth: .infinity, minHeight: 101)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.vertical, AppGridMetrics.verticalPadding)
+        .padding(.horizontal, AppGridMetrics.horizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
         .accessibilityLabel(Text(isRunning ? "\(name), \(NSLocalizedString("Running", comment: "App picker status"))" : name))
         .task(id: bundleID) {
             icon = AppIconResolver.icon(for: bundleID)

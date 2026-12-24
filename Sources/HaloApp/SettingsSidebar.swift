@@ -110,7 +110,10 @@ struct SettingsSidebar: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(section.iconColor.gradient, in: RoundedRectangle(cornerRadius: 6))
+                .background(
+                    section.iconColor.gradient,
+                    in: RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+                )
                 .accessibilityHidden(true)
             Text(section.localizedTitle)
                 .lineLimit(1)

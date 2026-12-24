@@ -414,18 +414,57 @@ struct HoneycombLensView: View {
 
     @ViewBuilder
     private var emptySearchView: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(Color.white.opacity(0.38))
-            Text("No matching apps")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.82))
-            Text("Try a different name or initials")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.white.opacity(0.45))
+            VStack(spacing: 4) {
+                Text("No matching apps")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                Text(verbatim: "“\(gridState.searchQuery)”")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 280)
+                Text("Try a different name or initials")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.48))
+            }
+
+            Button {
+                gridState.clearSearch()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Clear search")
+                        .font(.system(size: 12, weight: .medium))
+                    Text(verbatim: "⌘⌫")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.62))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.white.opacity(0.12))
+                        )
+                }
+                .foregroundStyle(Color.white.opacity(0.92))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.12))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                )
+                .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
+            .padding(.top, 4)
         }
-        .allowsHitTesting(false)
     }
 
     private func syncModel(_ metrics: HoneycombLensGeometry.Metrics, animated: Bool) {
@@ -456,5 +495,16 @@ struct HoneycombLensView: View {
         lens.stop()
         gridState.selectedBundleID = bundleID
         onCommit()
+    }
+}
+
+private struct EmptySearchClearButtonStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
