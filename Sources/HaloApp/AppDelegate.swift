@@ -49,6 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `nil` entries record icons with no chromatic pixels, so the observer
     /// does not re-extract them on every app activation.
     private var identityColorCache: [String: IdentityColor?] = [:]
+    private var summonRunningIDs: Set<String>?
+    private var summonGeneration = 0
     private var doubleTapMonitor: DoubleTapMonitor?
 
     /// Snapshots of prefs the hot-path needs without going through
@@ -200,13 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let records = self.usageStore.allRecords().filter {
                     !Self.systemBundleBlocklist.contains($0.app.bundleID)
                 }
-                let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
-                    guard app.activationPolicy == .regular,
-                          let bundleID = app.bundleIdentifier,
-                          !Self.systemBundleBlocklist.contains(bundleID)
-                    else { return nil }
-                    return bundleID
-                })
+                let runningIDs = await Self.regularRunningBundleIDsOffMain()
+                guard self.state.phase == .hidden else { return }
                 self.state.gridState.warmUpIfNeeded(usageRecords: records, runningBundleIDs: runningIDs)
             }
         }
@@ -582,6 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.summon(at: CGPoint(x: frame.midX, y: frame.midY))
         }
         applyFrontmostHighlight()
+        if prefs.showAllProfile { prefetchRunningIDs() }
         input.resetScrollAccumulator()
         onboarding.showIfNeeded(over: window.panel, trigger: prefs.doubleTapTrigger)
         SoundEffectPlayer.shared.play(.summon)
@@ -908,14 +906,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let records = usageStore.allRecords().filter {
             !Self.systemBundleBlocklist.contains($0.app.bundleID)
         }
-        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+        let runningIDs = PerfSignpost.measure("grid.running") {
+            summonRunningIDs ?? Self.regularRunningBundleIDs()
+        }
+        grid.enter(usageRecords: records, runningBundleIDs: runningIDs)
+    }
+
+    /// Regular apps that are not system processes. Reading every running
+    /// app's properties costs ~13 ms after a run-loop turn, so callers
+    /// that can wait read it off main.
+    nonisolated private static func regularRunningBundleIDs() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
             guard app.activationPolicy == .regular,
                   let bundleID = app.bundleIdentifier,
-                  !Self.systemBundleBlocklist.contains(bundleID)
+                  !UsageInsights.systemBundleBlocklist.contains(bundleID)
             else { return nil }
             return bundleID
         })
-        grid.enter(usageRecords: records, runningBundleIDs: runningIDs)
+    }
+
+    private static func regularRunningBundleIDsOffMain() async -> Set<String> {
+        await Task.detached(priority: .userInitiated) { regularRunningBundleIDs() }.value
+    }
+
+    /// Read at each summon so a Tab into ALL finds the set ready; the
+    /// generation drops a read that lands after a newer summon.
+    private func prefetchRunningIDs() {
+        summonRunningIDs = nil
+        summonGeneration &+= 1
+        let generation = summonGeneration
+        Task { @MainActor [weak self] in
+            let ids = await Self.regularRunningBundleIDsOffMain()
+            guard let self, self.summonGeneration == generation else { return }
+            self.summonRunningIDs = ids
+        }
     }
 
     /// Restore the wheel and dismiss the grid. Idempotent.
