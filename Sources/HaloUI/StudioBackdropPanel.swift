@@ -2,67 +2,310 @@ import AppKit
 import SwiftUI
 import HaloCore
 
-/// A non-key panel behind the launcher, never a hit target. Replacing its
-/// hosting tree on each presentation cancels the previous dwell task.
+/// Timing and motion policy for `StudioBackdropPanel` enter/exit transitions.
+/// Entrance is ease-out (0.22s) with a whisper-subtle bloom settle; exit is
+/// shorter ease-in (0.16s) synced with `HaloWindow.dismiss`'s 0.18s collapse.
+/// Under Reduce Motion, both collapse to 50ms pure opacity fades with no scale.
+internal enum StudioBackdropTransitionPolicy {
+    static let normalEnterDuration: TimeInterval = 0.22
+    static let normalExitDuration: TimeInterval = 0.16
+    static let reduceMotionDuration: TimeInterval = 0.05
+    static let normalEnterInitialScale: CGFloat = 1.018
+
+    static func enterDuration(reduceMotion: Bool) -> TimeInterval {
+        reduceMotion ? reduceMotionDuration : normalEnterDuration
+    }
+
+    static func exitDuration(reduceMotion: Bool) -> TimeInterval {
+        reduceMotion ? reduceMotionDuration : normalExitDuration
+    }
+
+    static func enterInitialScale(reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 1.0 : normalEnterInitialScale
+    }
+
+    static var enterTimingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(name: .easeOut)
+    }
+
+    static var exitTimingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(name: .easeIn)
+    }
+}
+
+/// Persistent view model hosted by `StudioBackdropPanel`'s single `NSHostingView`,
+/// allowing smooth backdrop cross-fades and dwell-timer resets without rebuilding
+/// the SwiftUI tree on each presentation.
+@MainActor
+internal final class StudioBackdropModel: ObservableObject {
+    @Published var artwork: StudioArtwork = StudioArtwork()
+    @Published var state: HaloState?
+    @Published var center: UnitPoint = .center
+    @Published var reserved: CGRect = .zero
+    @Published var frameSize: CGSize = .zero
+    @Published var visibleSize: CGSize = .zero
+    @Published var visibleOffset: CGPoint = .zero
+    @Published var dwellToken: UInt = 0
+    @Published var enterScale: CGFloat = 1.0
+}
+
+/// A non-key panel behind the launcher, never a hit target. Hosts a persistent
+/// `NSHostingView` driven by `StudioBackdropModel` so transitions between plain
+/// and themed states, and between two themes, animate smoothly without races.
 @MainActor
 final class StudioBackdropPanel {
     private var panel: NSPanel?
+    private var host: NSHostingView<StudioBackdropRootView>?
+    internal let model = StudioBackdropModel()
+    internal private(set) var transitionGeneration: UInt = 0
+    internal private(set) var isHiding = false
+    /// Test hook to exercise Reduce Motion branches deterministically without
+    /// mutating system accessibility settings.
+    internal var reduceMotionOverride: Bool?
+
+    private var reduceMotion: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    internal var isWindowVisible: Bool {
+        panel?.isVisible ?? false
+    }
+
+    internal var currentAlphaValue: CGFloat {
+        panel?.alphaValue ?? 0
+    }
+
+    internal var panelObjectID: ObjectIdentifier? {
+        panel.map(ObjectIdentifier.init)
+    }
+
+    internal var hostingViewObjectID: ObjectIdentifier? {
+        host.map(ObjectIdentifier.init)
+    }
 
     func present(behind wheel: NSPanel, on screen: NSScreen, state: HaloState) {
-        guard state.artwork.theme.needsBackdrop else { hide(); return }
-        let window = panel ?? NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                     backing: .buffered, defer: false)
-        if panel == nil {
-            window.level = NSWindow.Level(rawValue: wheel.level.rawValue - 1)
-            window.backgroundColor = .clear
-            window.isOpaque = false
-            window.ignoresMouseEvents = true
-            window.hasShadow = false
-            window.hidesOnDeactivate = false
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            panel = window
+        guard state.artwork.theme.needsBackdrop else {
+            hide(animated: true)
+            return
         }
+
+        let window = ensurePanel(behind: wheel, on: screen)
+        let wasVisible = window.isVisible
+        let wasHiding = isHiding
+
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
+        isHiding = false
+
         let frame = screen.frame
         let visible = screen.visibleFrame
-        let reserved = CGRect(x: wheel.frame.minX - visible.minX, y: visible.maxY - wheel.frame.maxY,
-                              width: wheel.frame.width, height: wheel.frame.height)
-        let center = UnitPoint(x: (wheel.frame.midX - frame.minX) / frame.width,
-                               y: (frame.maxY - wheel.frame.midY) / frame.height)
-        let host = NSHostingView(rootView: ZStack(alignment: .topLeading) {
-            StudioBackground(artwork: state.artwork, center: center, live: true)
-            if state.artwork.theme.clock.visible || state.artwork.theme.agents.visible {
-                DwellWidgets(state: state, reserved: reserved)
-                    .frame(width: visible.width, height: visible.height)
-                    .offset(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY)
-            }
-        }.frame(width: frame.width, height: frame.height))
-        host.sizingOptions = []
-        let wasVisible = window.isVisible
-        window.setFrame(frame, display: false)
-        window.contentView = host
-        if !wasVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        let reserved = CGRect(
+            x: wheel.frame.minX - visible.minX,
+            y: visible.maxY - wheel.frame.maxY,
+            width: wheel.frame.width,
+            height: wheel.frame.height
+        )
+        let center = UnitPoint(
+            x: frame.width > 0 ? (wheel.frame.midX - frame.minX) / frame.width : 0.5,
+            y: frame.height > 0 ? (frame.maxY - wheel.frame.midY) / frame.height : 0.5
+        )
+
+        model.artwork = state.artwork
+        model.state = state
+        model.center = center
+        model.reserved = reserved
+        model.frameSize = frame.size
+        model.visibleSize = visible.size
+        model.visibleOffset = CGPoint(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY)
+        model.dwellToken &+= 1
+
+        if window.frame != frame {
+            window.setFrame(frame, display: false)
+        }
+        window.level = NSWindow.Level(rawValue: wheel.level.rawValue - 1)
+
+        let rm = reduceMotion
+        let enterDuration = StudioBackdropTransitionPolicy.enterDuration(reduceMotion: rm)
+        let initialScale = StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: rm)
+
+        if !wasVisible {
+            model.enterScale = initialScale
+            host?.layoutSubtreeIfNeeded()
+
             window.alphaValue = 0
             window.order(.below, relativeTo: wheel.windowNumber)
+
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = enterDuration
+                ctx.timingFunction = StudioBackdropTransitionPolicy.enterTimingFunction
                 window.animator().alphaValue = 1
             }
-        } else {
-            window.alphaValue = 1
+
+            if initialScale != 1.0 {
+                Task { @MainActor [weak self] in
+                    guard let self, self.transitionGeneration == generation else { return }
+                    withAnimation(.easeOut(duration: enterDuration)) {
+                        self.model.enterScale = 1.0
+                    }
+                }
+            }
+        } else if wasHiding {
+            // Interrupting an in-flight hide: preserve current mid-fade alpha
+            // rather than snapping to 0, and glide smoothly back to full opacity.
             window.order(.below, relativeTo: wheel.windowNumber)
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = enterDuration
+                ctx.timingFunction = StudioBackdropTransitionPolicy.enterTimingFunction
+                window.animator().alphaValue = 1
+            }
+
+            if initialScale != 1.0 && model.enterScale == 1.0 {
+                model.enterScale = initialScale
+                host?.layoutSubtreeIfNeeded()
+                Task { @MainActor [weak self] in
+                    guard let self, self.transitionGeneration == generation else { return }
+                    withAnimation(.easeOut(duration: enterDuration)) {
+                        self.model.enterScale = 1.0
+                    }
+                }
+            } else if model.enterScale != 1.0 {
+                withAnimation(.easeOut(duration: enterDuration)) {
+                    model.enterScale = 1.0
+                }
+            }
+        } else {
+            // Already visible (Backdrop A -> Backdrop B): keep the window steady
+            // so StudioBackground cross-fades cleanly between themes.
+            window.order(.below, relativeTo: wheel.windowNumber)
+            if window.alphaValue < 1 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = enterDuration
+                    ctx.timingFunction = StudioBackdropTransitionPolicy.enterTimingFunction
+                    window.animator().alphaValue = 1
+                }
+            } else {
+                window.alphaValue = 1
+            }
+            if model.enterScale != 1.0 {
+                withAnimation(.easeOut(duration: enterDuration)) {
+                    model.enterScale = 1.0
+                }
+            }
         }
     }
 
-    func hide() {
-        panel?.orderOut(nil)
-        panel?.contentView = nil
+    func hide(animated: Bool = true) {
+        guard let window = panel else {
+            clearModelContent()
+            return
+        }
+
+        if !animated {
+            transitionGeneration &+= 1
+            isHiding = false
+            window.orderOut(nil)
+            window.alphaValue = 1
+            clearModelContent()
+            return
+        }
+
+        // If already hidden and not animating in, no-op cleanly.
+        guard window.isVisible else {
+            isHiding = false
+            if model.state != nil {
+                clearModelContent()
+            }
+            return
+        }
+
+        // Already fading out — let the in-flight exit animation complete.
+        guard !isHiding else { return }
+
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
+        isHiding = true
+
+        let exitDuration = StudioBackdropTransitionPolicy.exitDuration(reduceMotion: reduceMotion)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = exitDuration
+            ctx.timingFunction = StudioBackdropTransitionPolicy.exitTimingFunction
+            window.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.transitionGeneration == generation else { return }
+                self.isHiding = false
+                self.panel?.orderOut(nil)
+                self.panel?.alphaValue = 1
+                self.clearModelContent()
+            }
+        })
     }
+
+    private func ensurePanel(behind wheel: NSPanel, on screen: NSScreen) -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
+        let window = NSPanel(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.level = NSWindow.Level(rawValue: wheel.level.rawValue - 1)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.ignoresMouseEvents = true
+        window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+
+        let hostingView = NSHostingView(rootView: StudioBackdropRootView(model: model))
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
+        window.contentView = hostingView
+
+        panel = window
+        host = hostingView
+        return window
+    }
+
+    private func clearModelContent() {
+        model.state = nil
+        model.artwork = StudioArtwork()
+        model.enterScale = 1.0
+    }
+}
+
+private struct StudioBackdropRootView: View {
+    @ObservedObject var model: StudioBackdropModel
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let state = model.state {
+                StudioBackground(artwork: model.artwork, center: model.center, live: true)
+                    .scaleEffect(model.enterScale)
+                if model.artwork.theme.clock.visible || model.artwork.theme.agents.visible {
+                    DwellWidgets(state: state, reserved: model.reserved, dwellToken: model.dwellToken)
+                        .frame(width: model.visibleSize.width, height: model.visibleSize.height)
+                        .offset(x: model.visibleOffset.x, y: model.visibleOffset.y)
+                }
+            }
+        }
+        .frame(width: model.frameSize.width, height: model.frameSize.height)
+        .clipped()
+    }
+}
+
+private struct DwellTaskKey: Equatable {
+    let idle: Bool
+    let token: UInt
 }
 
 private struct DwellWidgets: View {
     @ObservedObject var state: HaloState
     let reserved: CGRect
+    let dwellToken: UInt
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ready = false
 
@@ -80,7 +323,7 @@ private struct DwellWidgets: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: ready && idle)
-        .task(id: idle) {
+        .task(id: DwellTaskKey(idle: idle, token: dwellToken)) {
             ready = false
             guard idle else { return }
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }

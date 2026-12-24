@@ -37,7 +37,7 @@ public final class HaloWindow {
     /// summoned again must neither hide the new wheel nor collapse its
     /// summon animation back to the hub.
     private var presentation: UInt = 0
-    private let backdrop = StudioBackdropPanel()
+    internal let backdrop = StudioBackdropPanel()
     /// Original un-clamped anchor and edge-anchor captured at summon time so
     /// switching between profiles with different wheel scales or slot counts
     /// always re-clamps from the same origin and never flips the profile tab
@@ -50,11 +50,11 @@ public final class HaloWindow {
     public func setArtwork(_ artwork: StudioArtwork) {
         state.artwork = artwork
         guard isWheelActivelyPresented else {
-            hideBackdrop()
+            hideBackdrop(animated: false)
             return
         }
         guard let screen = activeScreen(for: currentAnchorPoint()) else {
-            hideBackdrop()
+            hideBackdrop(animated: false)
             return
         }
         syncVisiblePresentation(on: screen)
@@ -187,7 +187,7 @@ public final class HaloWindow {
     }
 
     public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) {
-        hideBackdrop()
+        hideBackdrop(animated: animated)
         summonAnchor = nil
         summonEdgeAnchor = nil
         cursorGeneration &+= 1
@@ -313,7 +313,7 @@ public final class HaloWindow {
     /// The wheel panel is kept alive for the cross-fade, so merely ordering it
     /// out is not enough to prevent stale hit-tests against its old frame.
     public func pauseCursorTracking() {
-        hideBackdrop()
+        hideBackdrop(animated: true)
         cursorGeneration &+= 1
         uninstallCursorTimer()
     }
@@ -323,13 +323,13 @@ public final class HaloWindow {
     /// hidden behind ALL, without re-summoning or warping the cursor.
     public func resumeCursorTracking() {
         guard isWheelActivelyPresented else {
-            hideBackdrop()
+            hideBackdrop(animated: false)
             return
         }
         if let screen = activeScreen(for: currentAnchorPoint()) {
             syncVisiblePresentation(on: screen)
         } else {
-            hideBackdrop()
+            hideBackdrop(animated: false)
         }
         cursorGeneration &+= 1
         installCursorTimer()
@@ -491,7 +491,7 @@ public final class HaloWindow {
 
     private func presentBackdrop(on screen: NSScreen, measureSignpost: Bool = false) {
         guard state.artwork.theme.needsBackdrop else {
-            hideBackdrop()
+            hideBackdrop(animated: true)
             return
         }
         if measureSignpost {
@@ -504,8 +504,8 @@ public final class HaloWindow {
         isBackdropPresented = true
     }
 
-    private func hideBackdrop() {
-        backdrop.hide()
+    private func hideBackdrop(animated: Bool = true) {
+        backdrop.hide(animated: animated)
         isBackdropPresented = false
     }
 

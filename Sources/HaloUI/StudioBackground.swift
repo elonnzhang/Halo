@@ -2,63 +2,122 @@ import SwiftUI
 import HaloCore
 
 public struct StudioBackground: View {
+    /// Identity for discrete backdrop transitions. Intentionally excludes
+    /// continuous Studio controls (`dim`, `cropX`, `cropY`, gradient color
+    /// pickers) so live slider/picker drags stay 60fps without cross-fading.
+    internal struct BackdropTransitionKey: Equatable, Hashable {
+        let backdrop: StudioTheme.Backdrop
+        let pictureID: UUID?
+        let imageID: ObjectIdentifier?
+
+        init(artwork: StudioArtwork) {
+            let theme = artwork.theme
+            self.backdrop = theme.backdrop
+            if theme.backdrop == .image {
+                self.pictureID = theme.picture
+                self.imageID = artwork.image.map(ObjectIdentifier.init)
+            } else {
+                self.pictureID = nil
+                self.imageID = nil
+            }
+        }
+    }
+
     let artwork: StudioArtwork
     let center: UnitPoint
     let live: Bool
+    let animateTransitions: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(artwork: StudioArtwork, center: UnitPoint = .center, live: Bool = false) {
+    public init(
+        artwork: StudioArtwork,
+        center: UnitPoint = .center,
+        live: Bool = false,
+        animateTransitions: Bool = true
+    ) {
         self.artwork = artwork
         self.center = center
         self.live = live
+        self.animateTransitions = animateTransitions
+    }
+
+    internal var backdropTransitionKey: BackdropTransitionKey {
+        BackdropTransitionKey(artwork: artwork)
+    }
+
+    internal static func transitionAnimation(
+        animateTransitions: Bool,
+        reduceMotion: Bool
+    ) -> Animation? {
+        animateTransitions ? Animation.Halo.surface(reduceMotion: reduceMotion) : nil
     }
 
     public var body: some View {
         let theme = artwork.theme
+        let backdropKey = backdropTransitionKey
+        let transitionAnimation = Self.transitionAnimation(
+            animateTransitions: animateTransitions,
+            reduceMotion: reduceMotion
+        )
+
         ZStack {
-            switch theme.backdrop {
-            case .transparent, .dim:
-                Color.clear
-            case .blur:
-                VisualEffectBackground(material: .hudWindow, blendingMode: live ? .behindWindow : .withinWindow)
-            case .image:
-                if let image = artwork.image {
-                    GeometryReader { proxy in
-                        let rect = StudioGeometry.crop(image: CGSize(width: image.width, height: image.height),
-                                                       in: proxy.size, x: theme.cropX, y: theme.cropY)
-                        Image(decorative: image, scale: 1).resizable().interpolation(.high)
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: rect.midY)
-                    }.clipped()
-                }
-            case .gradient:
-                LinearGradient(colors: [Color(studioHex: theme.backgroundColor), Color(studioHex: theme.color)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            case .pond, .night, .dawn:
-                let pond = theme.backdrop == .pond
-                let night = theme.backdrop == .night
-                let palette = pond ? ["#4A8479", "#174A4C", "#071E2A"] :
-                    (night ? ["#5B4684", "#24325B", "#0B1226"] : ["#FBD0A0", "#D38792", "#594472"])
-                GeometryReader { proxy in
-                    RadialGradient(colors: palette.map { Color(studioHex: $0) },
-                                   center: pond ? center : .bottomLeading, startRadius: 0,
-                                   endRadius: max(proxy.size.width, proxy.size.height) * (pond ? 0.74 : 1.08))
-                        .overlay {
-                            Canvas { context, size in
-                                if pond {
-                                    drawPond(context, size: size)
-                                } else {
-                                    drawSpecks(context, size: size, stars: night)
-                                }
-                            }
-                        }
-                }
+            ZStack {
+                backdropLayer(for: theme)
+                    .id(backdropKey)
+                    .transition(.opacity)
             }
-            if theme.backdrop != .transparent {
-                Color.black.opacity(theme.dim)
-            }
+            .animation(transitionAnimation, value: backdropKey)
+
+            Color.black
+                .opacity(theme.backdrop == .transparent ? 0 : theme.dim)
+                .animation(transitionAnimation, value: theme.backdrop)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func backdropLayer(for theme: StudioTheme) -> some View {
+        switch theme.backdrop {
+        case .transparent, .dim:
+            Color.clear
+        case .blur:
+            VisualEffectBackground(material: .hudWindow, blendingMode: live ? .behindWindow : .withinWindow)
+        case .image:
+            if let image = artwork.image {
+                GeometryReader { proxy in
+                    let rect = StudioGeometry.crop(image: CGSize(width: image.width, height: image.height),
+                                                   in: proxy.size, x: theme.cropX, y: theme.cropY)
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                }.clipped()
+            } else {
+                Color.clear
+            }
+        case .gradient:
+            LinearGradient(colors: [Color(studioHex: theme.backgroundColor), Color(studioHex: theme.color)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .pond, .night, .dawn:
+            let pond = theme.backdrop == .pond
+            let night = theme.backdrop == .night
+            let palette = pond ? ["#4A8479", "#174A4C", "#071E2A"] :
+                (night ? ["#5B4684", "#24325B", "#0B1226"] : ["#FBD0A0", "#D38792", "#594472"])
+            GeometryReader { proxy in
+                RadialGradient(colors: palette.map { Color(studioHex: $0) },
+                               center: pond ? center : .bottomLeading, startRadius: 0,
+                               endRadius: max(proxy.size.width, proxy.size.height) * (pond ? 0.74 : 1.08))
+                    .overlay {
+                        Canvas { context, size in
+                            if pond {
+                                drawPond(context, size: size)
+                            } else {
+                                drawSpecks(context, size: size, stars: night)
+                            }
+                        }
+                    }
+            }
+        }
     }
 
     private func drawSpecks(_ context: GraphicsContext, size: CGSize, stars: Bool) {

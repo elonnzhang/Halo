@@ -1,0 +1,353 @@
+import XCTest
+import AppKit
+import CoreGraphics
+import SwiftUI
+import HaloCore
+@testable import HaloUI
+
+final class BackdropTransitionTests: XCTestCase {
+
+    // MARK: - Policy invariants
+
+    func test_transitionPolicy_enterLongerThanExit_andReduceMotionCollapses() {
+        let enter = StudioBackdropTransitionPolicy.enterDuration(reduceMotion: false)
+        let exit = StudioBackdropTransitionPolicy.exitDuration(reduceMotion: false)
+        XCTAssertEqual(enter, 0.22, accuracy: 0.0001)
+        XCTAssertEqual(exit, 0.16, accuracy: 0.0001)
+        XCTAssertGreaterThan(enter, exit)
+
+        let rmEnter = StudioBackdropTransitionPolicy.enterDuration(reduceMotion: true)
+        let rmExit = StudioBackdropTransitionPolicy.exitDuration(reduceMotion: true)
+        XCTAssertLessThanOrEqual(rmEnter, 0.05)
+        XCTAssertLessThanOrEqual(rmExit, 0.05)
+        XCTAssertGreaterThan(rmEnter, 0)
+        XCTAssertGreaterThan(rmExit, 0)
+
+        XCTAssertEqual(StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: false), 1.018, accuracy: 0.0001)
+        XCTAssertEqual(StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: true), 1.0, accuracy: 0.0001)
+    }
+
+    // MARK: - StudioBackdropPanel rapid transitions & generation guard
+
+    @MainActor
+    private func makeWheelPanel(on screen: NSScreen) -> NSPanel {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let rect = NSRect(x: screen.visibleFrame.midX - 240, y: screen.visibleFrame.midY - 240, width: 480, height: 480)
+        let panel = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .popUpMenu
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.orderFrontRegardless()
+        addTeardownBlock { panel.orderOut(nil) }
+        return panel
+    }
+
+    @MainActor
+    func test_backdropPanel_reusesPersistentHostingView_andResetsDwellTokenOnSwitch() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+
+        let initialPanelID = try XCTUnwrap(backdrop.panelObjectID)
+        let initialHostID = try XCTUnwrap(backdrop.hostingViewObjectID)
+        let initialDwell = backdrop.model.dwellToken
+        let initialGen = backdrop.transitionGeneration
+
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .pond)
+        XCTAssertEqual(backdrop.model.enterScale, 1.018, accuracy: 0.0001)
+
+        // Backdrop A -> Backdrop B reuses the same NSPanel + NSHostingView and bumps dwellToken.
+        var night = StudioTheme()
+        night.backdrop = .night
+        state.artwork = StudioArtwork(theme: night)
+        backdrop.present(behind: wheel, on: screen, state: state)
+
+        XCTAssertEqual(backdrop.panelObjectID, initialPanelID)
+        XCTAssertEqual(backdrop.hostingViewObjectID, initialHostID)
+        XCTAssertEqual(backdrop.model.dwellToken, initialDwell + 1)
+        XCTAssertEqual(backdrop.transitionGeneration, initialGen + 1)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+    }
+
+    @MainActor
+    func test_backdropPanel_rapidTransitions_generationPreventsStaleHideOrderOut() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        // 1. No-backdrop (hide on never-presented panel is a clean no-op).
+        backdrop.hide(animated: true)
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertNil(backdrop.panelObjectID)
+
+        // 2. No-backdrop -> Backdrop A (.pond)
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        let genAfterA = backdrop.transitionGeneration
+
+        // 3. Backdrop A -> No-backdrop (starts animated 0.16s hide)
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        let genAfterHide = backdrop.transitionGeneration
+        XCTAssertGreaterThan(genAfterHide, genAfterA)
+
+        // 4. Immediately interrupt animated hide with Backdrop B (.night)
+        var night = StudioTheme()
+        night.backdrop = .night
+        state.artwork = StudioArtwork(theme: night)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        let genAfterB = backdrop.transitionGeneration
+        XCTAssertGreaterThan(genAfterB, genAfterHide)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
+
+        // Wait past the 0.16s hide duration (and 0.22s enter duration) so the
+        // stale hide completion handler has definitely fired.
+        try await Task.sleep(for: .milliseconds(260))
+
+        XCTAssertTrue(backdrop.isWindowVisible, "stale hide completion must not orderOut newly presented backdrop")
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertEqual(backdrop.transitionGeneration, genAfterB)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
+        XCTAssertNotNil(backdrop.model.state)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func test_backdropPanel_hideNonAnimatedOrdersOutImmediately_andAnimatedHideCompletes() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = true
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var blur = StudioTheme()
+        blur.backdrop = .blur
+        state.artwork = StudioArtwork(theme: blur)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        // Under Reduce Motion, enterScale stays 1.0 (pure opacity fade only).
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+
+        // Non-animated hide cuts immediately.
+        backdrop.hide(animated: false)
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertNil(backdrop.model.state)
+
+        // Present again, then verify animated hide finishes and orders out cleanly.
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+
+        // Under Reduce Motion exitDuration is 0.05s; waiting 180ms lets it finish.
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertNil(backdrop.model.state)
+
+        // Redundant animated hide when already hidden is a clean no-op.
+        let genAfterHidden = backdrop.transitionGeneration
+        backdrop.hide(animated: true)
+        XCTAssertEqual(backdrop.transitionGeneration, genAfterHidden)
+        XCTAssertFalse(backdrop.isHiding)
+    }
+
+    // MARK: - HaloWindow profile switching & dismiss sync
+
+    @MainActor
+    func test_haloWindow_profileSwitchBackdropToPlainToBackdrop_updatesIsBackdropPresentedSynchronously() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .idle
+        state.summonProgress = 1
+        state.dismissProgress = 0
+
+        let window = HaloWindow(state: state)
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let placement = RadialPanelFrame.placement(
+            forAnchor: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY),
+            in: screen.visibleFrame,
+            panelSize: HaloUI.Geometry.totalDiameter * state.wheelScale,
+            discSize: HaloUI.Geometry.haloDiameter * state.wheelScale
+        )
+        window.panel.setFrame(placement.frame, display: false)
+        state.center = placement.center
+        state.edgeAnchor = placement.edgeAnchor
+        window.panel.orderFrontRegardless()
+
+        // Plain -> Backdrop A (.pond)
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        // Backdrop A -> Plain (.transparent): isBackdropPresented flips synchronously while animated fade runs.
+        window.setArtwork(StudioArtwork())
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+
+        // Plain -> Backdrop B (.night) immediately interrupts the fade-out.
+        var night = StudioTheme()
+        night.backdrop = .night
+        window.setArtwork(StudioArtwork(theme: night))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertFalse(window.backdrop.isHiding)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertEqual(window.backdrop.model.artwork.theme.backdrop, .night)
+
+        // Entering ALL grid dissolves backdrop softly while syncing flag synchronously.
+        state.isGridMode = true
+        window.pauseCursorTracking()
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+
+        // Returning from ALL restores backdrop cleanly.
+        state.isGridMode = false
+        window.resumeCursorTracking()
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        // Animated dismiss fades wheel and backdrop together.
+        window.dismiss(animated: true)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+
+        // Non-animated dismiss cuts backdrop immediately.
+        window.dismiss(animated: false)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertFalse(window.backdrop.isWindowVisible)
+        XCTAssertFalse(window.backdrop.isHiding)
+    }
+
+    // MARK: - StudioBackground transitions & hosting
+
+    @MainActor
+    func test_studioBackground_transitionKeyAndAnimationPolicy() {
+        let transparent = StudioArtwork(theme: StudioTheme())
+        var pondTheme = StudioTheme()
+        pondTheme.backdrop = .pond
+        let pond = StudioArtwork(theme: pondTheme)
+
+        var pondDimmedTheme = pondTheme
+        pondDimmedTheme.dim = 0.72
+        let pondDimmed = StudioArtwork(theme: pondDimmedTheme)
+
+        var nightTheme = StudioTheme()
+        nightTheme.backdrop = .night
+        let night = StudioArtwork(theme: nightTheme)
+
+        var imageATheme = StudioTheme()
+        imageATheme.backdrop = .image
+        imageATheme.picture = UUID()
+        let imageA = StudioArtwork(theme: imageATheme)
+
+        var imageACroppedTheme = imageATheme
+        imageACroppedTheme.cropX = 0.2
+        imageACroppedTheme.cropY = 0.8
+        let imageACropped = StudioArtwork(theme: imageACroppedTheme)
+
+        var imageBTheme = StudioTheme()
+        imageBTheme.backdrop = .image
+        imageBTheme.picture = UUID()
+        let imageB = StudioArtwork(theme: imageBTheme)
+
+        let transparentKey = StudioBackground(artwork: transparent).backdropTransitionKey
+        let pondKey = StudioBackground(artwork: pond).backdropTransitionKey
+        let pondDimmedKey = StudioBackground(artwork: pondDimmed).backdropTransitionKey
+        let nightKey = StudioBackground(artwork: night).backdropTransitionKey
+        let imageAKey = StudioBackground(artwork: imageA).backdropTransitionKey
+        let imageACroppedKey = StudioBackground(artwork: imageACropped).backdropTransitionKey
+        let imageBKey = StudioBackground(artwork: imageB).backdropTransitionKey
+
+        // Distinct backdrops produce distinct transition keys.
+        XCTAssertNotEqual(transparentKey, pondKey)
+        XCTAssertNotEqual(pondKey, nightKey)
+        XCTAssertNotEqual(imageAKey, imageBKey)
+
+        // Continuous slider edits (dim, cropX, cropY) preserve transition key for 60fps smoothness.
+        XCTAssertEqual(pondKey, pondDimmedKey)
+        XCTAssertEqual(imageAKey, imageACroppedKey)
+
+        // Animation policy respects animateTransitions and reduceMotion.
+        let normalAnim = StudioBackground.transitionAnimation(animateTransitions: true, reduceMotion: false)
+        let rmAnim = StudioBackground.transitionAnimation(animateTransitions: true, reduceMotion: true)
+        let disabledNormal = StudioBackground.transitionAnimation(animateTransitions: false, reduceMotion: false)
+        let disabledRM = StudioBackground.transitionAnimation(animateTransitions: false, reduceMotion: true)
+        XCTAssertEqual(normalAnim, Animation.Halo.surface(reduceMotion: false))
+        XCTAssertEqual(rmAnim, Animation.Halo.surface(reduceMotion: true))
+        XCTAssertNotEqual(normalAnim, rmAnim)
+        XCTAssertNil(disabledNormal)
+        XCTAssertNil(disabledRM)
+    }
+
+    @MainActor
+    func test_studioBackground_hostingAcrossBackdrops_normalAndNonAnimated() {
+        _ = NSApplication.shared
+        let sequence: [StudioTheme.Backdrop] = [.transparent, .pond, .night, .blur, .dim, .transparent]
+
+        for animate in [true, false] {
+            let host = NSHostingView(
+                rootView: StudioBackground(artwork: StudioArtwork(), center: .center, live: false, animateTransitions: animate)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+
+            for style in sequence {
+                var theme = StudioTheme()
+                theme.backdrop = style
+                theme.dim = 0.35
+                host.rootView = StudioBackground(
+                    artwork: StudioArtwork(theme: theme),
+                    center: .center,
+                    live: false,
+                    animateTransitions: animate
+                )
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.rootView.backdropTransitionKey.backdrop, style)
+            }
+        }
+    }
+}
