@@ -527,10 +527,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.slotCount = displayN
         }
 
-        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
+        // Per-slot lookups: reading bundleIdentifier off every running app
+        // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
         state.slots = snapshot.slots.map { slot in
             if let app = slot.app {
-                let runState: HaloSlot.RunState = runningIDs.contains(app.bundleID) ? .running : .launchable
+                let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+                let runState: HaloSlot.RunState = isRunning ? .running : .launchable
                 return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)

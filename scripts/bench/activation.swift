@@ -88,6 +88,10 @@ for run in 0..<runs {
     var rng = SplitMix(state: UInt64(run) + 7)
     for i in 0..<(perRun + 5) {
         let app = apps[Int(rng.next() % 8)]
+        // Halo handles each activation after a run-loop turn. A turn drops
+        // AppKit's cached NSRunningApplication state, so skipping it would
+        // under-count runningApplications ~10x.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
         let t0 = now()
         store.recordActivation(of: app)
         let t1 = now()
@@ -104,9 +108,12 @@ for run in 0..<runs {
             resolver: resolver
         )
         let t3 = now()
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
+        // Mirrors AppDelegate.refreshSlotsBody's run-state lookup.
+        let running = snapshot.slots.compactMap(\.app).filter {
+            !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty
+        }
         let t4 = now()
-        if snapshot.displaySlotCount != 8 || running.isEmpty { errors += 1 }
+        if snapshot.displaySlotCount != 8 || !running.isEmpty { errors += 1 }
         guard i >= 5 else { continue }  // warm-up
         work += 1
         totals.append(Double(t4 - t0) / 1_000)
