@@ -7,6 +7,7 @@ extension RadialView {
 
     @ViewBuilder
     var haloGlow: some View {
+        let layout = ringLayout
         // Hovered slot's identity color wins; otherwise the active profile's
         // ambient tint takes over; when neither is set, SoftMistHaloView
         // breathes a whisper-quiet cool-mist neutral while the wheel is up.
@@ -17,15 +18,16 @@ extension RadialView {
             isDark: colorScheme == .dark,
             highContrast: isHighContrast,
             reduceMotion: reduceMotion,
-            haloDiameter: HaloUI.Geometry.haloDiameter,
-            totalDiameter: HaloUI.Geometry.totalDiameter
+            haloDiameter: layout.discDiameter,
+            totalDiameter: layout.totalDiameter
         )
     }
 
     // MARK: - Wheel background (liquid glass)
 
     var wheelBackground: some View {
-        let d = HaloUI.Geometry.haloDiameter
+        let layout = ringLayout
+        let d = layout.discDiameter
         let tint = currentHoverAccent ?? .clear
         let isHovering = currentHoverAccent != nil
         // Liquid Glass already produces content-aware refraction; keep the
@@ -131,6 +133,19 @@ extension RadialView {
                     .strokeBorder(chrome.highContrastRim, lineWidth: 1.5)
                     .padding(1)
                     .allowsHitTesting(false)
+            }
+
+            if layout.isMultiRing {
+                ForEach(0..<(layout.rings.count - 1), id: \.self) { i in
+                    let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
+                    Circle()
+                        .strokeBorder(
+                            Color.primary.opacity(chrome.highContrast ? 0.24 : 0.09),
+                            lineWidth: chrome.highContrast ? 1.0 : 0.7
+                        )
+                        .frame(width: dividerRadius * 2, height: dividerRadius * 2)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .frame(width: d, height: d)

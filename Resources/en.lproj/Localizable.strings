@@ -670,3 +670,11 @@
 "Open in Dock" = "Open in Dock";
 "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction." = "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction.";
 "%@ (Open in Dock) · click to pin to this slot" = "%@ (Open in Dock) · click to pin to this slot";
+"Auto · %d app" = "Auto · %d app";
+"Auto · %d apps" = "Auto · %d apps";
+"Auto · %d apps (%d rings)" = "Auto · %d apps (%d rings)";
+"%d open apps · dynamic" = "%d open apps · dynamic";
+"%d open apps · %d rings" = "%d open apps · %d rings";
+"%d pinned · %d open · dynamic" = "%d pinned · %d open · dynamic";
+"%d pinned · %d open · %d rings" = "%d pinned · %d open · %d rings";
+"Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here." = "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here.";

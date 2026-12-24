@@ -323,15 +323,19 @@ struct AppsTab: View {
     private var heroControls: some View {
         VStack(alignment: .leading, spacing: 16) {
             controlGroup("Slot count") {
-                Picker("Slot count", selection: Binding(
-                    get: { prefs.slotCount },
-                    set: { prefs.slotCount = $0 }
-                )) {
-                    ForEach([4, 6, 8, 10, 12], id: \.self) { Text("\($0)").tag($0) }
+                if prefs.slotSource == .runningDockApps {
+                    dynamicSlotCountBadge
+                } else {
+                    Picker("Slot count", selection: Binding(
+                        get: { prefs.slotCount },
+                        set: { prefs.slotCount = $0 }
+                    )) {
+                        ForEach([4, 6, 8, 10, 12], id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
             }
 
             controlGroup("Tint") {
@@ -536,45 +540,102 @@ struct AppsTab: View {
         ("Magenta tint", IdentityColor(lightness: 0.65, chroma: 0.18, hue: 325)),
     ]
 
-    private var bindingSummary: String {
+    private var liveWheelSnapshot: WheelSlotSnapshot {
         _ = runningAppsRevision
-        let slots = prefs.slotCount
-        let pinned = prefs.pinnedBundleIDs.prefix(slots).compactMap { $0 }.count
-        let autoCount: Int
         if let delegate = NSApp.delegate as? AppDelegate {
-            let live = delegate.wheelSnapshot()
-            autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
-        } else {
-            let records = UsageStore().allRecords()
-            let runningBundleIDs = prefs.slotSource == .runningDockApps
-                ? AppDelegate.orderedRunningDockBundleIDs()
-                : []
-            let live = WheelSlotResolver.resolve(
-                slotCount: slots,
-                frequencyProfile: prefs.frequencyProfile,
-                pinnedBundleIDs: prefs.pinnedBundleIDs,
-                usageRecords: records,
-                identityOverride: { prefs.identityOverride(for: $0) },
-                appRef: { AppRef(bundleID: $0, name: $0) },
-                extractColor: { _ in nil },
-                slotSource: prefs.slotSource,
-                runningBundleIDs: runningBundleIDs
-            )
-            autoCount = live.slots.filter { !$0.isPinned && $0.app != nil }.count
+            return delegate.wheelSnapshot()
         }
+        let records = UsageStore().allRecords()
+        let runningBundleIDs = prefs.slotSource == .runningDockApps
+            ? AppDelegate.orderedRunningDockBundleIDs()
+            : []
+        return WheelSlotResolver.resolve(
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            usageRecords: records,
+            identityOverride: { prefs.identityOverride(for: $0) },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil },
+            slotSource: prefs.slotSource,
+            runningBundleIDs: runningBundleIDs
+        )
+    }
+
+    private var dynamicSlotCountBadge: some View {
+        let snapshot = liveWheelSnapshot
+        let appCount = snapshot.appCount
+        let ringCount = RadialGeometry.ringCounts(for: snapshot.displaySlotCount).count
+        let label: String
+        if ringCount > 1 {
+            label = String(
+                format: NSLocalizedString("Auto · %d apps (%d rings)", comment: "Dynamic multi-ring slot count badge"),
+                appCount,
+                ringCount
+            )
+        } else if appCount == 1 {
+            label = String(
+                format: NSLocalizedString("Auto · %d app", comment: "Dynamic single-app slot count badge"),
+                appCount
+            )
+        } else {
+            label = String(
+                format: NSLocalizedString("Auto · %d apps", comment: "Dynamic single-ring slot count badge"),
+                appCount
+            )
+        }
+        return HStack(spacing: 6) {
+            Image(systemName: ringCount > 1 ? "circle.hexagongrid" : "circle.dashed")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(profileColor)
+            Text(label)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(profileColor.opacity(0.28), lineWidth: 0.8)
+                )
+        )
+    }
+
+    private var bindingSummary: String {
+        let snapshot = liveWheelSnapshot
+        let slots = prefs.slotCount
+        let pinned = snapshot.slots.filter(\.isPinned).count
+        let autoCount = snapshot.slots.filter { !$0.isPinned && $0.app != nil }.count
         if prefs.slotSource == .runningDockApps {
+            let ringCount = RadialGeometry.ringCounts(for: snapshot.displaySlotCount).count
             if pinned > 0 {
+                if ringCount > 1 {
+                    return String(
+                        format: NSLocalizedString("%d pinned · %d open · %d rings", comment: "Apps tab binding summary with pins and multi-ring open Dock apps"),
+                        pinned,
+                        autoCount,
+                        ringCount
+                    )
+                }
                 return String(
-                    format: NSLocalizedString("%d pinned · %d open · %d slots", comment: "Apps tab binding summary with open Dock apps and pins"),
+                    format: NSLocalizedString("%d pinned · %d open · dynamic", comment: "Apps tab binding summary with pins and dynamic open Dock apps"),
                     pinned,
+                    autoCount
+                )
+            }
+            if ringCount > 1 {
+                return String(
+                    format: NSLocalizedString("%d open apps · %d rings", comment: "Apps tab binding summary with multi-ring open Dock apps"),
                     autoCount,
-                    slots
+                    ringCount
                 )
             }
             return String(
-                format: NSLocalizedString("%d open · %d slots", comment: "Apps tab binding summary with open Dock apps"),
-                autoCount,
-                slots
+                format: NSLocalizedString("%d open apps · dynamic", comment: "Apps tab binding summary with dynamic open Dock apps"),
+                autoCount
             )
         }
         if autoCount > 0 {

@@ -47,7 +47,8 @@ public struct StudioSector: Shape {
             return CGPoint(x: center.x + sin(a) * radius * distance, y: center.y - cos(a) * radius * distance)
         }
         guard shape != .classic else {
-            return SectorShape(index: index, sectorCount: count, gapDegrees: count == 1 ? 0 : 1).path(in: rect)
+            let gap = count == 1 ? 0 : max(0.45, min(1.0, 12.0 / Double(count)))
+            return SectorShape(index: index, sectorCount: count, gapDegrees: gap).path(in: rect)
         }
         if shape == .bubble {
             let p = point(0, iconRadius)
@@ -56,7 +57,7 @@ public struct StudioSector: Shape {
             return Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
         }
         if count == 1 { return Path(ellipseIn: rect) }
-        let width = halfAngle - 0.008
+        let width = max(0.004, halfAngle - min(0.008, halfAngle * 0.15))
         var path = Path()
         path.move(to: center)
         for sample in -32...32 {

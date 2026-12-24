@@ -37,12 +37,12 @@ public final class HaloState: ObservableObject {
     @Published public var arcHoverChip: Int?
     /// Effective slot count for the current draw. Pulled from
     /// `AppPreferences.slotCount` (the user-configured max, 4...12) by
-    /// default, but `AppDelegate.refreshSlots` may shrink it dynamically
-    /// down to `apps + 1` (and as low as 1) when the user has no pinned
-    /// apps and fewer history apps than the configured max — so the wheel
-    /// shows only one "+" rather than a ring of empty placeholders.
+    /// default, shrinking dynamically down to `apps + 1` (and as low as 1)
+    /// in `.usageAndPins` mode when unpinned, or expanding dynamically up to
+    /// `WheelSlotResolver.maxDynamicSlotCount` (36 across concentric rings)
+    /// when mirroring open Dock apps in `.runningDockApps` mode.
     @Published public var slotCount: Int = 8 {
-        didSet { precondition((1...12).contains(slotCount)) }
+        didSet { precondition((1...WheelSlotResolver.maxDynamicSlotCount).contains(slotCount)) }
     }
     /// Halo origin on screen, in window coordinates.
     @Published public var center: CGPoint = .zero

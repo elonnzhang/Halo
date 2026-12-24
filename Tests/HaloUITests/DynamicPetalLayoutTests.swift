@@ -1,0 +1,284 @@
+import XCTest
+import AppKit
+import SwiftUI
+import HaloCore
+@testable import HaloUI
+
+final class DynamicPetalLayoutTests: XCTestCase {
+
+    // MARK: - 1. Ring partitioning
+
+    func test_ringCounts_partitionsSingleDualAndTripleRings() {
+        for n in 1...12 {
+            XCTAssertEqual(RadialGeometry.ringCounts(for: n), [n], "n=\(n)")
+        }
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 13), [8, 5])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 18), [8, 10])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 20), [8, 12])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 21), [8, 12, 1])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 25), [8, 12, 5])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 28), [8, 12, 8])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 36), [8, 12, 16])
+    }
+
+    // MARK: - 2. Single-ring zero-regression invariant (N <= 12)
+
+    func test_singleRing_preservesExactDefaultGeometry() {
+        let baseDisc: CGFloat = 380
+        let baseTotal: CGFloat = 660
+        let deadzone: CGFloat = 56
+        let baseIconSize: CGFloat = 48
+        let baseIconRadius: CGFloat = 107.8
+
+        for n in [1, 4, 6, 8, 10, 12] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: n,
+                baseDiscDiameter: baseDisc,
+                baseTotalDiameter: baseTotal,
+                deadzoneRadius: deadzone,
+                baseIconSize: baseIconSize,
+                baseIconRadius: baseIconRadius
+            )
+            XCTAssertEqual(layout.ringCount, 1, "n=\(n)")
+            XCTAssertFalse(layout.isMultiRing, "n=\(n)")
+            XCTAssertEqual(layout.discDiameter, baseDisc, accuracy: 0.001, "n=\(n)")
+            XCTAssertEqual(layout.totalDiameter, baseTotal, accuracy: 0.001, "n=\(n)")
+            XCTAssertEqual(layout.visibleOuterRadius, baseDisc / 2 * 0.84, accuracy: 0.001, "n=\(n)")
+            XCTAssertEqual(layout.ringGap, 0, "n=\(n)")
+
+            let ring = try! XCTUnwrap(layout.rings.first)
+            XCTAssertEqual(ring.count, n, "n=\(n)")
+            XCTAssertEqual(ring.iconRadius, baseIconRadius, accuracy: 0.001, "n=\(n)")
+            XCTAssertEqual(ring.iconSize, baseIconSize, accuracy: 0.001, "n=\(n)")
+            XCTAssertEqual(ring.gapDegrees, n > 1 ? 1.0 : 0.0, accuracy: 0.001, "n=\(n)")
+        }
+    }
+
+    // MARK: - 3. Multi-ring non-overlap, bounds & seamless hit-testing
+
+    func test_multiRing_nonOverlappingIconsAndSeamlessHitTesting() {
+        let sampleCounts = [13, 18, 20, 21, 25, 28, 36]
+        let configs: [(name: String, disc: CGFloat, total: CGFloat, deadzone: CGFloat, icon: CGFloat, maxDisc: CGFloat?)] = [
+            ("live-default-380", 380, 660, 56, 48, nil),
+            ("live-min-280", 280, 560, 56, 48, nil),
+            ("settings-preview-280", 280, 340, 39, 38, 280),
+        ]
+
+        for config in configs {
+            for n in sampleCounts {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: n,
+                    baseDiscDiameter: config.disc,
+                    baseTotalDiameter: config.total,
+                    deadzoneRadius: config.deadzone,
+                    baseIconSize: config.icon,
+                    baseIconRadius: (config.disc / 2 * 0.84 + config.deadzone) / 2,
+                    maxDiscDiameter: config.maxDisc
+                )
+
+                XCTAssertEqual(layout.slotCount, n, "\(config.name) n=\(n)")
+                XCTAssertEqual(layout.ringCount, n <= 20 ? 2 : 3, "\(config.name) n=\(n)")
+                XCTAssertTrue(layout.isMultiRing, "\(config.name) n=\(n)")
+                XCTAssertEqual(layout.rings.map(\.count).reduce(0, +), n)
+
+                // Check every ring's icon non-overlap and radial clearance.
+                var expectedStart = 0
+                for (rIdx, ring) in layout.rings.enumerated() {
+                    XCTAssertEqual(ring.ringIndex, rIdx)
+                    XCTAssertEqual(ring.startIndex, expectedStart)
+                    expectedStart += ring.count
+
+                    XCTAssertGreaterThan(ring.outerRadius, ring.innerRadius, "\(config.name) n=\(n) ring=\(rIdx)")
+                    XCTAssertGreaterThanOrEqual(ring.iconRadius - ring.iconSize / 2, ring.innerRadius, "\(config.name) n=\(n) ring=\(rIdx)")
+                    XCTAssertLessThanOrEqual(ring.iconRadius + ring.iconSize / 2, ring.outerRadius, "\(config.name) n=\(n) ring=\(rIdx)")
+
+                    if ring.count > 1 {
+                        XCTAssertGreaterThan(ring.iconChord, ring.iconSize, "\(config.name) n=\(n) ring=\(rIdx) chord=\(ring.iconChord) icon=\(ring.iconSize)")
+                        XCTAssertGreaterThan(ring.gapDegrees, 0)
+                    } else {
+                        XCTAssertEqual(ring.gapDegrees, 0)
+                    }
+
+                    // Adjacent rings must be separated by positive ringGap.
+                    if rIdx + 1 < layout.rings.count {
+                        let nextRing = layout.rings[rIdx + 1]
+                        XCTAssertEqual(nextRing.innerRadius - ring.outerRadius, layout.ringGap, accuracy: 0.001)
+                    }
+                }
+
+                // Every single slot 0..<n must hit-test accurately at its icon center.
+                let reach = layout.reachRadius
+                for slot in 0..<n {
+                    let center = layout.iconCenter(forSlot: slot)
+                    let hit = layout.sectorIndex(for: center, outerReachRadius: reach)
+                    XCTAssertEqual(hit, slot, "\(config.name) n=\(n) slot=\(slot)")
+
+                    // Scaled gesture variant (1.0x and 1.3x) must also match.
+                    for scale in [CGFloat(1.0), CGFloat(1.3)] {
+                        let gesturePt = CGPoint(
+                            x: (center.x + layout.totalDiameter / 2) * scale,
+                            y: (layout.totalDiameter / 2 - center.y) * scale
+                        )
+                        let gestureHit = layout.sectorIndex(
+                            forGestureLocation: gesturePt,
+                            panelScale: scale,
+                            outerReachRadius: reach
+                        )
+                        XCTAssertEqual(gestureHit, slot, "\(config.name) n=\(n) slot=\(slot) scale=\(scale)")
+                    }
+                }
+
+                // Hub deadzone returns nil; beyond reach returns nil.
+                XCTAssertNil(layout.sectorIndex(for: .zero, outerReachRadius: reach))
+                XCTAssertNil(layout.sectorIndex(for: CGPoint(x: 0, y: config.deadzone - 1), outerReachRadius: reach))
+                XCTAssertNil(layout.sectorIndex(for: CGPoint(x: 0, y: reach + 1), outerReachRadius: reach))
+
+                // Zero dead hairline between rings: sweep radial distance across all ring boundaries.
+                for i in 0..<(layout.rings.count - 1) {
+                    let rOuter = layout.rings[i].outerRadius
+                    let rInner = layout.rings[i + 1].innerRadius
+                    let mid = (rOuter + rInner) / 2
+                    for probeR in [rOuter, mid - 0.01, mid, mid + 0.01, rInner] {
+                        let hit = layout.sectorIndex(for: CGPoint(x: 0, y: probeR), outerReachRadius: reach)
+                        XCTAssertNotNil(hit, "Dead band detected at r=\(probeR) for \(config.name) n=\(n)")
+                    }
+                    // Just inside midpoint hits inner ring (slot 0 at 12 o'clock); at/outside hits outer ring's 12 o'clock slot.
+                    XCTAssertEqual(
+                        layout.sectorIndex(for: CGPoint(x: 0, y: mid - 0.01), outerReachRadius: reach),
+                        layout.rings[i].startIndex
+                    )
+                    XCTAssertEqual(
+                        layout.sectorIndex(for: CGPoint(x: 0, y: mid + 0.01), outerReachRadius: reach),
+                        layout.rings[i + 1].startIndex
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - 4. AnnularSectorShape paths
+
+    func test_annularSectorShape_producesNonEmptyPathsIncludingSingleSlotOuterRing() {
+        for n in [18, 21, 36] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: n,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 660,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 107.8
+            )
+            let rect = CGRect(x: 0, y: 0, width: layout.discDiameter, height: layout.discDiameter)
+            for ring in layout.rings {
+                for local in 0..<ring.count {
+                    let shape = AnnularSectorShape(
+                        index: local,
+                        sectorCount: ring.count,
+                        innerRadius: ring.innerRadius,
+                        outerRadius: ring.outerRadius,
+                        gapDegrees: ring.gapDegrees
+                    )
+                    let path = shape.path(in: rect)
+                    XCTAssertFalse(path.isEmpty, "Empty annular path for n=\(n) ring=\(ring.ringIndex) local=\(local)")
+                }
+            }
+        }
+    }
+
+    // MARK: - 5. ActionArcGeometry & ActionArcView alignment on multi-ring wheels
+
+    @MainActor
+    func test_actionArcGeometry_alignsWithMultiRingBearingsAndClearsDiscRim() {
+        for n in [18, 36] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: n)
+            let arcR = ActionArcGeometry.arcRadius(for: layout)
+            XCTAssertGreaterThanOrEqual(arcR, layout.discDiameter / 2 + 34, "n=\(n)")
+
+            // Probe representative slots across every ring (inner, middle, outer).
+            let probeSlots = layout.rings.flatMap { ring -> [Int] in
+                ring.count > 1 ? [ring.startIndex, ring.startIndex + 1, ring.endIndex - 1] : [ring.startIndex]
+            }
+
+            for slot in probeSlots {
+                let expectedBearing = layout.bearingRadians(forSlot: slot)
+                XCTAssertEqual(
+                    ActionArcGeometry.slotAngle(slotIndex: slot, in: layout),
+                    expectedBearing,
+                    accuracy: 0.0001
+                )
+
+                for chipIdx in 0..<4 {
+                    let center = ActionArcGeometry.chipCenter(
+                        chipIndex: chipIdx,
+                        slotIndex: slot,
+                        layout: layout,
+                        chipCount: 4
+                    )
+                    let hitViaLayout = ActionArcGeometry.chipIndex(
+                        forCenteredPoint: center,
+                        slotIndex: slot,
+                        layout: layout,
+                        chipCount: 4
+                    )
+                    let hitViaSectorCount = ActionArcGeometry.chipIndex(
+                        forCenteredPoint: center,
+                        slotIndex: slot,
+                        sectorCount: n,
+                        chipCount: 4
+                    )
+                    XCTAssertEqual(hitViaLayout, chipIdx, "n=\(n) slot=\(slot) chip=\(chipIdx)")
+                    XCTAssertEqual(hitViaSectorCount, chipIdx, "n=\(n) slot=\(slot) chip=\(chipIdx)")
+                }
+            }
+        }
+    }
+
+    // MARK: - 6. HaloState precondition & SwiftUI hosting smoke test
+
+    @MainActor
+    func test_haloStateAndViews_hostCleanlyAt18And36Slots() {
+        for n in [18, 25, 36] {
+            let state = HaloState()
+            state.slotCount = n
+            state.phase = .hovering(n - 1)
+            state.summonProgress = 1
+            state.slots = (0..<n).map { i in
+                HaloSlot(
+                    id: i,
+                    app: AppRef(bundleID: "com.example.App\(i)", name: "App \(i)"),
+                    identityColor: IdentityColor(lightness: 0.65, chroma: 0.16, hue: Double(i * 23 % 360)),
+                    runState: .running
+                )
+            }
+            let arc = ActiveArc(
+                slotIndex: n - 1,
+                bundleID: "com.example.App\(n - 1)",
+                appName: "App \(n - 1)",
+                chips: [
+                    .builtin(.quit),
+                    .builtin(.fullscreenToggle),
+                    .builtin(.hide),
+                    .emptyCustom,
+                ],
+                appIsFullscreen: false,
+                axGranted: false
+            )
+            state.activeArc = arc
+
+            let layout = RadialGeometry.liveRingLayout(slotCount: n)
+            let radialHost = NSHostingView(rootView: RadialView(state: state))
+            radialHost.frame = NSRect(x: 0, y: 0, width: layout.totalDiameter, height: layout.totalDiameter)
+            radialHost.layoutSubtreeIfNeeded()
+            XCTAssertEqual(state.slotCount, n)
+
+            let arcHost = NSHostingView(rootView: ActionArcView(
+                arc: arc,
+                hoverChip: 1,
+                sectorCount: n,
+                ringLayout: layout
+            ))
+            arcHost.frame = NSRect(x: 0, y: 0, width: layout.totalDiameter, height: layout.totalDiameter)
+            arcHost.layoutSubtreeIfNeeded()
+        }
+    }
+}

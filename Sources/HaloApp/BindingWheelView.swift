@@ -23,6 +23,7 @@ struct BindingWheelView: View {
     @State private var draggedSlot: Int? = nil
     @State private var hoverSlot: Int? = nil
     @State private var runningAppsRevision = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Geometry tuned for the resizable Settings detail pane. Smaller than the
     // live Halo (which is 380 pt) so it doesn't dominate the panel, but
@@ -76,15 +77,40 @@ struct BindingWheelView: View {
         return Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })
     }
 
+    private func ringLayout(for slotCount: Int) -> RadialRingLayout {
+        RadialGeometry.ringLayout(
+            slotCount: slotCount,
+            baseDiscDiameter: diameter,
+            baseTotalDiameter: diameter + 60,
+            deadzoneRadius: hubDiameter / 2,
+            baseIconSize: iconVisualSize,
+            baseIconRadius: iconRadius,
+            visibleOuterFactor: 0.84,
+            softEdgeStart: 0.84,
+            baseGapDegrees: 1.0,
+            maxDiscDiameter: diameter
+        )
+    }
+
     var body: some View {
         let liveSlots = resolvedSlots
+        let displaySlotCount = prefs.slotSource == .runningDockApps
+            ? max(1, liveSlots.count)
+            : prefs.slotCount
+        let layout = ringLayout(for: displaySlotCount)
         ZStack {
-            wheelBackground
-            sectors(liveSlots: liveSlots)
-            slotButtons(liveSlots: liveSlots)
+            wheelBackground(layout: layout)
+            sectors(liveSlots: liveSlots, layout: layout)
+            slotButtons(liveSlots: liveSlots, layout: layout)
             centerHub
         }
         .frame(width: diameter + 60, height: diameter + 60)
+        .animation(
+            reduceMotion
+                ? .easeOut(duration: 0.05)
+                : .spring(response: 0.28, dampingFraction: 0.88),
+            value: displaySlotCount
+        )
         // Reset edit state if the user changes slot count under us.
         .compatOnChange(of: prefs.slotCount) { _ in
             editingSlot = nil
@@ -115,23 +141,34 @@ struct BindingWheelView: View {
     // MARK: Layers
 
     @ViewBuilder
-    private var wheelBackground: some View {
+    private func wheelBackground(layout: RadialRingLayout) -> some View {
+        let maskStart: CGFloat = layout.isMultiRing
+            ? (layout.ringCount >= 3 ? 0.90 : 0.87)
+            : 0.84
         ZStack {
             Circle()
                 .fill(.ultraThinMaterial)
             Circle()
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            if layout.isMultiRing {
+                ForEach(0..<(layout.rings.count - 1), id: \.self) { i in
+                    let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
+                        .frame(width: dividerRadius * 2, height: dividerRadius * 2)
+                }
+            }
         }
         .frame(width: diameter, height: diameter)
-        // Same soft-edge fade as the live Halo: opaque to 84 %, then a
-        // linear alpha falloff to fully transparent at the geometric rim.
+        // Same soft-edge fade as the live Halo: opaque through the active rings,
+        // then a linear alpha falloff to fully transparent at the geometric rim.
         .mask(
             Circle()
                 .fill(
                     RadialGradient(
                         stops: [
                             .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.84),
+                            .init(color: .black, location: maskStart),
                             .init(color: .clear, location: 1.0),
                         ],
                         center: .center,
@@ -143,27 +180,55 @@ struct BindingWheelView: View {
         .shadow(color: .black.opacity(0.20), radius: 16, x: 0, y: 6)
     }
 
-    private func sectors(liveSlots: [Int: WheelResolvedSlot]) -> some View {
-        ForEach(0..<prefs.slotCount, id: \.self) { slot in
-            SectorShape(
-                index: slot,
-                sectorCount: prefs.slotCount,
-                gapDegrees: 1.0
-            )
-            .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
-            .overlay(
-                SectorShape(index: slot, sectorCount: prefs.slotCount, gapDegrees: 1.0)
-                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
-            )
-            .frame(width: diameter, height: diameter)
-            .allowsHitTesting(false)
+    private func sectors(liveSlots: [Int: WheelResolvedSlot], layout: RadialRingLayout) -> some View {
+        ForEach(0..<layout.slotCount, id: \.self) { slot in
+            if layout.isMultiRing, let ring = layout.ring(forSlot: slot) {
+                let localIndex = slot - ring.startIndex
+                let shape = AnnularSectorShape(
+                    index: localIndex,
+                    sectorCount: ring.count,
+                    innerRadius: ring.innerRadius,
+                    outerRadius: ring.outerRadius,
+                    gapDegrees: ring.gapDegrees
+                )
+                shape
+                    .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
+                    .overlay(
+                        shape.stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                    )
+                    .frame(width: diameter, height: diameter)
+                    .allowsHitTesting(false)
+            } else {
+                let gap = layout.slotCount > 1 ? 1.0 : 0.0
+                SectorShape(
+                    index: slot,
+                    sectorCount: layout.slotCount,
+                    gapDegrees: gap
+                )
+                .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
+                .overlay(
+                    SectorShape(index: slot, sectorCount: layout.slotCount, gapDegrees: gap)
+                        .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                )
+                .frame(width: diameter, height: diameter)
+                .allowsHitTesting(false)
+            }
         }
     }
 
-    private func slotButtons(liveSlots: [Int: WheelResolvedSlot]) -> some View {
-        ForEach(0..<prefs.slotCount, id: \.self) { slot in
-            slotButton(slot: slot, resolved: liveSlots[slot])
-                .offset(slotOffset(slot: slot))
+    private func slotButtons(liveSlots: [Int: WheelResolvedSlot], layout: RadialRingLayout) -> some View {
+        ForEach(0..<layout.slotCount, id: \.self) { slot in
+            let ring = layout.ring(forSlot: slot)
+            let visualSize = ring?.iconSize ?? iconVisualSize
+            let boxSize = layout.isMultiRing ? min(iconBoxSize, visualSize + 8) : iconBoxSize
+            slotButton(
+                slot: slot,
+                resolved: liveSlots[slot],
+                visualSize: visualSize,
+                boxSize: boxSize,
+                showAutoBadge: !layout.isMultiRing
+            )
+            .offset(slotOffset(slot: slot, layout: layout))
         }
     }
 
@@ -186,24 +251,36 @@ struct BindingWheelView: View {
     // MARK: Slot button
 
     @ViewBuilder
-    private func slotButton(slot: Int, resolved: WheelResolvedSlot?) -> some View {
-        let pinnedID = prefs.pinnedBundleIDs[safe: slot] ?? nil
+    private func slotButton(
+        slot: Int,
+        resolved: WheelResolvedSlot?,
+        visualSize: CGFloat,
+        boxSize: CGFloat,
+        showAutoBadge: Bool
+    ) -> some View {
+        let canPin = slot < prefs.slotCount
+        let pinnedID = canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
         let isPinned = pinnedID != nil
         let autoApp = isPinned ? nil : resolved?.app
         let effectiveBundleID = pinnedID ?? autoApp?.bundleID
         let isDragSource = draggedSlot == slot
-        let isDropTarget = hoverSlot == slot && draggedSlot != nil && draggedSlot != slot
+        let isDropTarget = canPin && hoverSlot == slot && draggedSlot != nil && draggedSlot != slot
 
         Button {
             if isPinned || autoApp != nil {
                 editingSlot = slot
-            } else {
+            } else if canPin {
                 pickerForSlot = slot
             }
         } label: {
-            slotIcon(bundleID: effectiveBundleID, isPinned: isPinned)
-                .frame(width: iconBoxSize, height: iconBoxSize)
-                .contentShape(Rectangle())
+            slotIcon(
+                bundleID: effectiveBundleID,
+                isPinned: isPinned,
+                visualSize: visualSize,
+                showAutoBadge: showAutoBadge
+            )
+            .frame(width: boxSize, height: boxSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(isDragSource ? 0.40 : 1.0)
@@ -212,6 +289,7 @@ struct BindingWheelView: View {
             SlotEditorPopover(
                 slot: slot,
                 autoApp: autoApp,
+                canPin: canPin,
                 prefs: prefs,
                 onChangeApp: {
                     editingSlot = nil
@@ -220,13 +298,14 @@ struct BindingWheelView: View {
                 onClose: { editingSlot = nil }
             )
         }
-        .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp))
+        .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, canPin: canPin))
         // Only pinned slots can be drag sources — dragging an empty
         // slot would surprise users by clearing an unrelated pin via
         // the swap semantic.
-        .modifier(SlotDragSource(slot: slot, enabled: isPinned, draggedSlot: $draggedSlot))
+        .modifier(SlotDragSource(slot: slot, enabled: isPinned && canPin, draggedSlot: $draggedSlot))
         .onDrop(of: [UTType.plainText], delegate: SlotDropDelegate(
             targetSlot: slot,
+            enabled: canPin,
             prefs: prefs,
             draggedSlot: $draggedSlot,
             hoverSlot: $hoverSlot
@@ -245,39 +324,45 @@ struct BindingWheelView: View {
     }
 
     @ViewBuilder
-    private func slotIcon(bundleID: String?, isPinned: Bool) -> some View {
+    private func slotIcon(
+        bundleID: String?,
+        isPinned: Bool,
+        visualSize: CGFloat,
+        showAutoBadge: Bool
+    ) -> some View {
+        let corner = max(5, round(visualSize * 0.24))
         if let id = bundleID, let icon = AppIconResolver.icon(for: id) {
             ZStack {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: iconVisualSize, height: iconVisualSize)
-                    .opacity(isPinned ? 1.0 : 0.78)
+                    .frame(width: visualSize, height: visualSize)
+                    .opacity(isPinned ? 1.0 : 0.82)
                     .overlay {
                         if !isPinned {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            RoundedRectangle(cornerRadius: corner, style: .continuous)
                                 .strokeBorder(
-                                    Color.primary.opacity(0.32),
-                                    style: StrokeStyle(lineWidth: 1, dash: [3, 2.5])
+                                    Color.primary.opacity(0.30),
+                                    style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
                                 )
-                                .padding(-2)
+                                .padding(-1.5)
                         }
                     }
             }
             .overlay(alignment: .topTrailing) {
                 if isPinned {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: visualSize < 26 ? 6.5 : 8, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(3)
+                        .padding(visualSize < 26 ? 2 : 3)
                         .background(Circle().fill(Color.accentColor))
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                        .offset(x: 4, y: -4)
+                        .offset(x: 3, y: -3)
                 }
             }
             .overlay(alignment: .bottom) {
-                if !isPinned {
+                if !isPinned && showAutoBadge {
                     Text(prefs.slotSource == .runningDockApps ? "Open" : "Auto")
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary.opacity(0.88))
@@ -296,16 +381,16 @@ struct BindingWheelView: View {
             }
         } else {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(
                         Color.primary.opacity(0.30),
                         style: StrokeStyle(lineWidth: 1, dash: [3, 3])
                     )
                 Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: max(10, round(visualSize * 0.36)), weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            .frame(width: iconVisualSize, height: iconVisualSize)
+            .frame(width: visualSize, height: visualSize)
         }
     }
 
@@ -328,12 +413,8 @@ struct BindingWheelView: View {
         return Color.primary.opacity(0.04)
     }
 
-    private func slotOffset(slot: Int) -> CGSize {
-        let p = RadialGeometry.center(
-            of: slot,
-            sectorCount: prefs.slotCount,
-            radius: iconRadius
-        )
+    private func slotOffset(slot: Int, layout: RadialRingLayout) -> CGSize {
+        let p = layout.iconCenter(forSlot: slot)
         return CGSize(width: p.x, height: -p.y)
     }
 
@@ -353,7 +434,7 @@ struct BindingWheelView: View {
         )
     }
 
-    private func helpText(slot: Int, pinnedID: String?, autoApp: AppRef?) -> String {
+    private func helpText(slot: Int, pinnedID: String?, autoApp: AppRef?, canPin: Bool) -> String {
         if let id = pinnedID,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             let name = (url.lastPathComponent as NSString).deletingPathExtension
@@ -362,6 +443,9 @@ struct BindingWheelView: View {
                           name)
         }
         if let autoApp {
+            if !canPin {
+                return "\(autoApp.name) · \(NSLocalizedString("Open in Dock", comment: "Slot badge"))"
+            }
             let key = prefs.slotSource == .runningDockApps
                 ? "%@ (Open in Dock) · click to pin to this slot"
                 : "%@ (Auto-filled) · click to pin to this slot"
@@ -406,12 +490,13 @@ private struct SlotDragSource: ViewModifier {
 /// mutated atomically.
 private struct SlotDropDelegate: DropDelegate {
     let targetSlot: Int
+    let enabled: Bool
     let prefs: AppPreferences
     @Binding var draggedSlot: Int?
     @Binding var hoverSlot: Int?
 
     func dropEntered(info: DropInfo) {
-        guard let source = draggedSlot, source != targetSlot else { return }
+        guard enabled, let source = draggedSlot, source != targetSlot else { return }
         hoverSlot = targetSlot
     }
 
@@ -420,7 +505,7 @@ private struct SlotDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard let source = draggedSlot, source != targetSlot else {
+        guard enabled, let source = draggedSlot, source != targetSlot else {
             return DropProposal(operation: .forbidden)
         }
         return DropProposal(operation: .move)
@@ -431,7 +516,7 @@ private struct SlotDropDelegate: DropDelegate {
             draggedSlot = nil
             hoverSlot = nil
         }
-        guard let source = draggedSlot, source != targetSlot else { return false }
+        guard enabled, let source = draggedSlot, source != targetSlot else { return false }
         prefs.swapPins(at: source, and: targetSlot)
         return true
     }
@@ -448,6 +533,7 @@ private struct WheelSlotID: Identifiable {
 private struct SlotEditorPopover: View {
     let slot: Int
     let autoApp: AppRef?
+    let canPin: Bool
     @ObservedObject var prefs: AppPreferences
     let onChangeApp: () -> Void
     let onClose: () -> Void
@@ -455,7 +541,7 @@ private struct SlotEditorPopover: View {
     @State private var swatch: Color = .gray
 
     private var pinnedBundleID: String? {
-        prefs.pinnedBundleIDs[safe: slot] ?? nil
+        canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
     }
 
     private var isPinned: Bool { pinnedBundleID != nil }
@@ -518,9 +604,11 @@ private struct SlotEditorPopover: View {
 
             if !isPinned, autoApp != nil {
                 Text(
-                    prefs.slotSource == .runningDockApps
-                    ? "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction."
-                    : "Filled automatically from your recent usage. Pin it to keep it locked in this direction."
+                    !canPin
+                    ? "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here."
+                    : (prefs.slotSource == .runningDockApps
+                        ? "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction."
+                        : "Filled automatically from your recent usage. Pin it to keep it locked in this direction.")
                 )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -551,26 +639,28 @@ private struct SlotEditorPopover: View {
                 .buttonStyle(.borderless)
             }
 
-            Divider()
+            if canPin {
+                Divider()
 
-            // Action row
-            HStack {
-                if !isPinned, let autoID = autoApp?.bundleID {
-                    Button {
-                        prefs.setPinnedBundleID(autoID, at: slot)
-                        onClose()
-                    } label: {
-                        Label("Pin to this slot", systemImage: "pin.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Spacer()
-                    Button("Change…") { onChangeApp() }
-                } else {
-                    Button("Change…") { onChangeApp() }
-                    Spacer()
-                    Button("Clear pin", role: .destructive) {
-                        prefs.setPinnedBundleID(nil, at: slot)
-                        onClose()
+                // Action row
+                HStack {
+                    if !isPinned, let autoID = autoApp?.bundleID {
+                        Button {
+                            prefs.setPinnedBundleID(autoID, at: slot)
+                            onClose()
+                        } label: {
+                            Label("Pin to this slot", systemImage: "pin.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Spacer()
+                        Button("Change…") { onChangeApp() }
+                    } else {
+                        Button("Change…") { onChangeApp() }
+                        Spacer()
+                        Button("Clear pin", role: .destructive) {
+                            prefs.setPinnedBundleID(nil, at: slot)
+                            onClose()
+                        }
                     }
                 }
             }

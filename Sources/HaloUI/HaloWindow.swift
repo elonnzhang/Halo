@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import HaloCore
 
@@ -44,6 +45,7 @@ public final class HaloWindow {
     /// bar between top and bottom mid-summon.
     private var summonAnchor: CGPoint?
     private var summonEdgeAnchor: SummonEdgeAnchor?
+    private var slotCountObserver: AnyCancellable?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
 
@@ -62,7 +64,8 @@ public final class HaloWindow {
 
     public init(state: HaloState) {
         self.state = state
-        let size = HaloUI.Geometry.totalDiameter * state.wheelScale
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+        let size = layout.totalDiameter * state.wheelScale
         let rect = NSRect(x: 0, y: 0, width: size, height: size)
         // HaloOverlayPanel forces `canBecomeKey` — a borderless
         // `.nonactivatingPanel` otherwise refuses key focus, so keyDown for
@@ -98,6 +101,21 @@ public final class HaloWindow {
         panel.contentView = host
 
         self.panel = panel
+
+        // Keep panel bounds in lockstep when dynamic petal count crosses ring
+        // boundaries (e.g. Tab switching profiles or a Dock app opening/quitting
+        // while the wheel is visible).
+        self.slotCountObserver = state.$slotCount
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isWheelActivelyPresented else { return }
+                    if let screen = self.activeScreen(for: self.currentAnchorPoint()) {
+                        self.applyPanelPlacement(forAnchor: self.currentAnchorPoint(), on: screen, forceFrameUpdate: false)
+                    }
+                }
+            }
     }
 
     // MARK: - Summon / dismiss
@@ -348,13 +366,15 @@ public final class HaloWindow {
             wheelScale: state.wheelScale
         )
 
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+
         // Arc active: hit-test chips first. Chips sit outside the wheel's
         // reach radius and would never register on the slot path.
         if let arc = state.activeArc {
             let chipIdx = ActionArcGeometry.chipIndex(
                 forCenteredPoint: centered,
                 slotIndex: arc.slotIndex,
-                sectorCount: state.slotCount,
+                layout: layout,
                 chipCount: arc.chips.count
             )
             if state.arcHoverChip != chipIdx {
@@ -367,15 +387,15 @@ public final class HaloWindow {
             // are set.
         }
 
-        // outerRadius uses `reachDiameter` (1.5× wheel) by default so the
+        // outerRadius uses `reachRadius` (0.75× disc) by default so the
         // cursor counts as hovering a sector anywhere within that wider
-        // invisible cushion. While the arc is up we shrink to 1× (just the
-        // visible disc) so the cursor moving outward to a chip doesn't
-        // also drag the underlying slot hover around — the arc stays
-        // anchored to its slot, and chip hover takes priority.
+        // invisible cushion. While the arc is up we shrink to the visible
+        // outer rim so the cursor moving outward to a chip doesn't also
+        // drag the underlying slot hover around — the arc stays anchored
+        // to its slot, and chip hover takes priority.
         let outerRadius: CGFloat = state.activeArc == nil
-            ? HaloUI.Geometry.reachDiameter / 2
-            : HaloUI.Geometry.visibleOuterRadius
+            ? layout.reachRadius
+            : layout.visibleOuterRadius
 
         // Profile tab strip dead-zone. The strip lives just outside
         // the wheel — above the wheel when the panel is centred or
@@ -391,7 +411,7 @@ public final class HaloWindow {
         let inStripCorridor = RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
-            visibleOuterRadius: HaloUI.Geometry.visibleOuterRadius,
+            visibleOuterRadius: layout.visibleOuterRadius,
             profileCount: state.profilePills.count
         )
 
@@ -399,11 +419,9 @@ public final class HaloWindow {
         if inStripCorridor {
             index = nil
         } else {
-            index = RadialGeometry.sectorIndex(
+            index = layout.sectorIndex(
                 for: centered,
-                sectorCount: state.slotCount,
-                innerRadius: HaloUI.Geometry.deadzoneDiameter / 2,
-                outerRadius: outerRadius
+                outerReachRadius: outerRadius
             )
         }
         // A parked cursor must not undo a slot chosen with the wheel or arrow
@@ -447,11 +465,12 @@ public final class HaloWindow {
         forceFrameUpdate: Bool = false
     ) -> RadialPanelPlacement {
         let scale = state.wheelScale
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
         let placement = RadialPanelFrame.placement(
             forAnchor: anchor,
             in: screen.visibleFrame,
-            panelSize: HaloUI.Geometry.totalDiameter * scale,
-            discSize: HaloUI.Geometry.haloDiameter * scale
+            panelSize: layout.totalDiameter * scale,
+            discSize: layout.discDiameter * scale
         )
         var frame = placement.frame
         let resolvedEdgeAnchor: SummonEdgeAnchor

@@ -138,7 +138,7 @@ final class DockDefaultPresetTests: XCTestCase {
         XCTAssertTrue(snapshot.slots.allSatisfy { !$0.isPinned })
     }
 
-    func test_runningDockApps_tenOpenApps_capsAtSlotCount() {
+    func test_runningDockApps_tenOpenApps_expandsDynamicallyPastConfiguredSlotCount() {
         let running = (0..<10).map { "com.example.App\($0)" }
 
         let snapshot = WheelSlotResolver.resolve(
@@ -153,11 +153,104 @@ final class DockDefaultPresetTests: XCTestCase {
             runningBundleIDs: running
         )
 
-        XCTAssertEqual(snapshot.displaySlotCount, 8)
+        XCTAssertEqual(snapshot.displaySlotCount, 10)
         XCTAssertEqual(
             snapshot.slots.map { $0.app?.bundleID },
-            (0..<8).map { "com.example.App\($0)" }
+            (0..<10).map { "com.example.App\($0)" }
         )
+    }
+
+    func test_runningDockApps_multiRingCounts_18_25_36_andCapAt36() {
+        for (inputCount, expectedCount) in [(18, 18), (25, 25), (36, 36), (45, 36)] {
+            let running = (0..<inputCount).map { "com.example.App\($0)" }
+            let snapshot = WheelSlotResolver.resolve(
+                slotCount: 8,
+                frequencyProfile: .balanced,
+                pinnedBundleIDs: Array(repeating: nil, count: 8),
+                usageRecords: [],
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in color(hue: 150) },
+                slotSource: .runningDockApps,
+                runningBundleIDs: running
+            )
+
+            XCTAssertEqual(WheelSlotResolver.maxDynamicSlotCount, 36)
+            XCTAssertEqual(snapshot.displaySlotCount, expectedCount, "inputCount=\(inputCount)")
+            XCTAssertEqual(
+                snapshot.slots.map { $0.app?.bundleID },
+                (0..<expectedCount).map { "com.example.App\($0)" },
+                "inputCount=\(inputCount)"
+            )
+            XCTAssertEqual(snapshot.slots.map(\.index), Array(0..<expectedCount))
+        }
+    }
+
+    func test_runningDockApps_mixedPinsAndManyOpenApps_appendsOverflowUpToMax() {
+        let pins: [String?] = [nil, "com.apple.Safari", nil, "com.apple.Notes", nil, nil]
+        let running = (0..<15).map { "com.example.Open\($0)" } + ["com.apple.Safari"]
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 6,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pins,
+            usageRecords: [],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in color(hue: 220) },
+            slotSource: .runningDockApps,
+            runningBundleIDs: running
+        )
+
+        // 2 explicit pins + 15 distinct non-pinned open apps = 17 slots
+        XCTAssertEqual(snapshot.displaySlotCount, 17)
+        XCTAssertEqual(snapshot.slots[1].app?.bundleID, "com.apple.Safari")
+        XCTAssertTrue(snapshot.slots[1].isPinned)
+        XCTAssertEqual(snapshot.slots[3].app?.bundleID, "com.apple.Notes")
+        XCTAssertTrue(snapshot.slots[3].isPinned)
+        XCTAssertEqual(snapshot.slots[0].app?.bundleID, "com.example.Open0")
+        XCTAssertEqual(snapshot.slots[2].app?.bundleID, "com.example.Open1")
+        XCTAssertEqual(snapshot.slots[4].app?.bundleID, "com.example.Open2")
+        XCTAssertEqual(snapshot.slots[5].app?.bundleID, "com.example.Open3")
+        XCTAssertEqual(snapshot.slots[6].app?.bundleID, "com.example.Open4")
+        XCTAssertEqual(snapshot.slots[16].app?.bundleID, "com.example.Open14")
+        XCTAssertFalse(snapshot.slots[16].isPinned)
+
+        // With 40 open apps + 2 pins, safely caps at maxDynamicSlotCount (36).
+        let manyRunning = (0..<40).map { "com.example.Many\($0)" }
+        let capped = WheelSlotResolver.resolve(
+            slotCount: 6,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pins,
+            usageRecords: [],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in color(hue: 220) },
+            slotSource: .runningDockApps,
+            runningBundleIDs: manyRunning
+        )
+        XCTAssertEqual(capped.displaySlotCount, WheelSlotResolver.maxDynamicSlotCount)
+        XCTAssertTrue(capped.slots[1].isPinned)
+        XCTAssertTrue(capped.slots[3].isPinned)
+    }
+
+    func test_usageAndPins_remainsCappedAtConfiguredSlotCount() {
+        let records = (0..<20).map { i in
+            record("com.example.Usage\(i)", name: "Usage\(i)", activations: 100 - i)
+        }
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in color(hue: 200) },
+            slotSource: .usageAndPins,
+            runningBundleIDs: (0..<20).map { "com.example.Open\($0)" }
+        )
+
+        XCTAssertEqual(snapshot.displaySlotCount, 8)
     }
 
     func test_runningDockApps_mixedPinsAndOpenApps_keepsPinIndicesAndFillsRemaining() {

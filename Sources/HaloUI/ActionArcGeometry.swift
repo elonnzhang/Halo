@@ -21,10 +21,45 @@ public enum ActionArcGeometry {
     /// still counts as hover.
     public static let hitPadding: CGFloat = 10
 
+    /// Distance from wheel centre to a chip centre for the given ring layout.
+    /// Single-ring wheels keep the exact `arcRadius` constant; concentric
+    /// multi-ring wheels push chips cleanly outside the expanded disc rim.
+    @MainActor
+    public static func arcRadius(for layout: RadialRingLayout) -> CGFloat {
+        if !layout.isMultiRing {
+            return arcRadius
+        }
+        return max(arcRadius, layout.discDiameter / 2 + 34)
+    }
+
     /// Slot bearing in math convention (12 o'clock = π/2, clockwise).
     public static func slotAngle(slotIndex: Int, sectorCount: Int) -> Double {
         let slice = 2 * .pi / Double(max(sectorCount, 1))
         return .pi / 2 - Double(slotIndex) * slice
+    }
+
+    /// Slot bearing in math convention (12 o'clock = π/2, clockwise) using the
+    /// slot's concentric ring on multi-ring wheels.
+    public static func slotAngle(slotIndex: Int, in layout: RadialRingLayout) -> Double {
+        layout.bearingRadians(forSlot: slotIndex)
+    }
+
+    /// Centre of chip `idx` (math-convention coords, y-up) for a specific ring
+    /// layout. Mirrors `ActionArcView.chipPosition(at:)`.
+    @MainActor
+    public static func chipCenter(
+        chipIndex: Int,
+        slotIndex: Int,
+        layout: RadialRingLayout,
+        chipCount: Int
+    ) -> CGPoint {
+        let slot = slotAngle(slotIndex: slotIndex, in: layout)
+        let spanRad = arcSpanDegrees * .pi / 180
+        let step = spanRad / Double(max(chipCount - 1, 1))
+        let start = slot + spanRad / 2
+        let a = start - step * Double(chipIndex)
+        let r = arcRadius(for: layout)
+        return CGPoint(x: cos(a) * r, y: sin(a) * r)
     }
 
     /// Centre of chip `idx` (math-convention coords, y-up). Mirrors
@@ -36,6 +71,15 @@ public enum ActionArcGeometry {
         sectorCount: Int,
         chipCount: Int
     ) -> CGPoint {
+        if sectorCount > 12 {
+            let layout = RadialGeometry.liveRingLayout(slotCount: sectorCount)
+            return chipCenter(
+                chipIndex: chipIndex,
+                slotIndex: slotIndex,
+                layout: layout,
+                chipCount: chipCount
+            )
+        }
         let slot = slotAngle(slotIndex: slotIndex, sectorCount: sectorCount)
         let spanRad = arcSpanDegrees * .pi / 180
         let step = spanRad / Double(max(chipCount - 1, 1))
@@ -45,6 +89,34 @@ public enum ActionArcGeometry {
         let start = slot + spanRad / 2
         let a = start - step * Double(chipIndex)
         return CGPoint(x: cos(a) * arcRadius, y: sin(a) * arcRadius)
+    }
+
+    /// Closest chip to `point` for a specific ring layout, or nil if no chip
+    /// is within hit radius.
+    @MainActor
+    public static func chipIndex(
+        forCenteredPoint point: CGPoint,
+        slotIndex: Int,
+        layout: RadialRingLayout,
+        chipCount: Int
+    ) -> Int? {
+        let hitR = chipDiameter / 2 + hitPadding
+        let hitR2 = hitR * hitR
+        var best: (idx: Int, d2: CGFloat)?
+        for i in 0..<chipCount {
+            let c = chipCenter(
+                chipIndex: i,
+                slotIndex: slotIndex,
+                layout: layout,
+                chipCount: chipCount
+            )
+            let dx = c.x - point.x
+            let dy = c.y - point.y
+            let d2 = dx * dx + dy * dy
+            guard d2 <= hitR2 else { continue }
+            if best == nil || d2 < best!.d2 { best = (i, d2) }
+        }
+        return best?.idx
     }
 
     /// Closest chip to `point`, or nil if no chip is within hit radius.
@@ -63,6 +135,15 @@ public enum ActionArcGeometry {
         sectorCount: Int,
         chipCount: Int
     ) -> Int? {
+        if sectorCount > 12 {
+            let layout = RadialGeometry.liveRingLayout(slotCount: sectorCount)
+            return chipIndex(
+                forCenteredPoint: point,
+                slotIndex: slotIndex,
+                layout: layout,
+                chipCount: chipCount
+            )
+        }
         let hitR = chipDiameter / 2 + hitPadding
         let hitR2 = hitR * hitR
         var best: (idx: Int, d2: CGFloat)?

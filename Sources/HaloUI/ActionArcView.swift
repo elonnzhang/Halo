@@ -10,16 +10,26 @@ import HaloCore
 public struct ActionArcView: View {
     public let arc: ActiveArc
     public let hoverChip: Int?
+    private let sectorCountOverride: Int?
+    private let ringLayoutOverride: RadialRingLayout?
     private let isHighContrastOverride: Bool?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    private var resolvedSectorCount: Int {
+        sectorCountOverride ?? AppPreferences.shared.slotCount
+    }
+
+    private var ringLayout: RadialRingLayout {
+        ringLayoutOverride ?? RadialGeometry.liveRingLayout(slotCount: resolvedSectorCount)
+    }
+
     /// Geometry mirrors `ActionArcGeometry` so render and hit-test stay
     /// in lockstep — touching one constant in `ActionArcGeometry`
     /// updates both.
-    private var arcRadius: CGFloat { ActionArcGeometry.arcRadius }
+    private var arcRadius: CGFloat { ActionArcGeometry.arcRadius(for: ringLayout) }
     private var arcSpanDegrees: Double { ActionArcGeometry.arcSpanDegrees }
     private var chipDiameter: CGFloat { ActionArcGeometry.chipDiameter }
 
@@ -28,9 +38,17 @@ public struct ActionArcView: View {
             ?? (AppPreferences.shared.highContrastWheel || colorSchemeContrast == .increased)
     }
 
-    public init(arc: ActiveArc, hoverChip: Int?, isHighContrast: Bool? = nil) {
+    public init(
+        arc: ActiveArc,
+        hoverChip: Int?,
+        sectorCount: Int? = nil,
+        ringLayout: RadialRingLayout? = nil,
+        isHighContrast: Bool? = nil
+    ) {
         self.arc = arc
         self.hoverChip = hoverChip
+        self.sectorCountOverride = sectorCount
+        self.ringLayoutOverride = ringLayout
         self.isHighContrastOverride = isHighContrast
     }
 
@@ -41,8 +59,8 @@ public struct ActionArcView: View {
             // "now we're on a different app's arc" cue rather than a
             // silent swap that looks like nothing happened.
             .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
-            .frame(width: HaloUI.Geometry.totalDiameter,
-                   height: HaloUI.Geometry.totalDiameter)
+            .frame(width: ringLayout.totalDiameter,
+                   height: ringLayout.totalDiameter)
             .allowsHitTesting(false)
     }
 
@@ -209,20 +227,15 @@ public struct ActionArcView: View {
     // MARK: - Geometry
 
     /// Slot bearing in math convention (12 o'clock = π/2, advancing clockwise).
-    /// Mirrors `RadialGeometry.center(of:sectorCount:radius:)` so chip
-    /// placement is geometrically identical to the slot it fans out from.
+    /// Mirrors `RadialRingLayout.bearingRadians(forSlot:)` so chip placement
+    /// is geometrically identical to the slot's concentric ring bearing.
     private var slotAngleRadians: Double {
-        let n = AppPreferences.shared.slotCount
-        let slice = 2 * .pi / Double(max(n, 1))
-        return .pi / 2 - Double(arc.slotIndex) * slice
+        ringLayout.bearingRadians(forSlot: arc.slotIndex)
     }
 
     private var slotOrigin: CGPoint {
-        let r = HaloUI.Geometry.iconRadius
-        return CGPoint(
-            x: cos(slotAngleRadians) * r,
-            y: -sin(slotAngleRadians) * r
-        )
+        let p = ringLayout.iconCenter(forSlot: arc.slotIndex)
+        return CGPoint(x: p.x, y: -p.y)
     }
 
     private func chipPosition(at idx: Int) -> CGPoint {

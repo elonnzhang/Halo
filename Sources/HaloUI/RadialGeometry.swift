@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import HaloCore
 
 /// Pie-slice shape for a single sector. Drawn into the wheel's outer circle —
 /// the donut hole is provided by the centerHub overlay rendered on top.
@@ -51,6 +52,271 @@ public struct SectorShape: Shape {
         )
         path.closeSubpath()
         return path
+    }
+}
+
+/// Annular pie-slice shape bounded by `[innerRadius, outerRadius]` for
+/// concentric multi-ring wheels. Sector `index` is centered on
+/// `index * (360 / sectorCount)` clockwise from 12 o'clock.
+public struct AnnularSectorShape: Shape {
+    public let index: Int
+    public let sectorCount: Int
+    public let innerRadius: CGFloat
+    public let outerRadius: CGFloat
+    public let gapDegrees: Double
+
+    public init(
+        index: Int,
+        sectorCount: Int,
+        innerRadius: CGFloat,
+        outerRadius: CGFloat,
+        gapDegrees: Double = 1.0
+    ) {
+        self.index = index
+        self.sectorCount = sectorCount
+        self.innerRadius = innerRadius
+        self.outerRadius = outerRadius
+        self.gapDegrees = gapDegrees
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        guard sectorCount > 0, outerRadius > innerRadius else { return Path() }
+
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let maxR = min(rect.width, rect.height) / 2
+        let rOut = min(outerRadius, maxR)
+        let rIn = max(0, min(innerRadius, rOut - 0.5))
+
+        if sectorCount == 1 {
+            var path = Path()
+            path.addArc(
+                center: center,
+                radius: rOut,
+                startAngle: .degrees(0),
+                endAngle: .degrees(360),
+                clockwise: false
+            )
+            path.closeSubpath()
+            if rIn > 0 {
+                var hole = Path()
+                hole.addArc(
+                    center: center,
+                    radius: rIn,
+                    startAngle: .degrees(360),
+                    endAngle: .degrees(0),
+                    clockwise: true
+                )
+                hole.closeSubpath()
+                path.addPath(hole)
+            }
+            return path
+        }
+
+        let slice = 360.0 / Double(sectorCount)
+        let effectiveGap = min(max(0, gapDegrees), slice * 0.4)
+        let halfGap = effectiveGap / 2
+
+        let startDeg = -90 + Double(index) * slice - slice / 2 + halfGap
+        let endDeg   = -90 + Double(index) * slice + slice / 2 - halfGap
+
+        let arcStart = Angle(degrees: startDeg)
+        let arcEnd   = Angle(degrees: endDeg)
+
+        var path = Path()
+        let innerStart = CGPoint(
+            x: center.x + cos(arcStart.radians) * rIn,
+            y: center.y + sin(arcStart.radians) * rIn
+        )
+        let outerStart = CGPoint(
+            x: center.x + cos(arcStart.radians) * rOut,
+            y: center.y + sin(arcStart.radians) * rOut
+        )
+        path.move(to: innerStart)
+        path.addLine(to: outerStart)
+        path.addArc(
+            center: center,
+            radius: rOut,
+            startAngle: arcStart,
+            endAngle: arcEnd,
+            clockwise: false
+        )
+        path.addArc(
+            center: center,
+            radius: rIn,
+            startAngle: arcEnd,
+            endAngle: arcStart,
+            clockwise: true
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// One concentric ring of sectors on the radial wheel.
+/// Single-ring wheels (`slotCount <= 12`) carry 1 ring; larger dynamic wheels
+/// (`13...20` -> 2 rings, `21...36` -> 3 rings) stack concentric rings outward
+/// from `deadzoneRadius` so every petal keeps generous hover targets and zero
+/// icon overlap.
+public struct RadialRing: Equatable, Sendable {
+    public let ringIndex: Int
+    public let startIndex: Int
+    public let count: Int
+    public let innerRadius: CGFloat
+    public let outerRadius: CGFloat
+    public let iconRadius: CGFloat
+    public let iconSize: CGFloat
+    public let gapDegrees: Double
+
+    public init(
+        ringIndex: Int,
+        startIndex: Int,
+        count: Int,
+        innerRadius: CGFloat,
+        outerRadius: CGFloat,
+        iconRadius: CGFloat,
+        iconSize: CGFloat,
+        gapDegrees: Double
+    ) {
+        self.ringIndex = ringIndex
+        self.startIndex = startIndex
+        self.count = count
+        self.innerRadius = innerRadius
+        self.outerRadius = outerRadius
+        self.iconRadius = iconRadius
+        self.iconSize = iconSize
+        self.gapDegrees = gapDegrees
+    }
+
+    public var endIndex: Int { startIndex + count }
+
+    /// Chord distance between adjacent icon centers on this ring.
+    public var iconChord: CGFloat {
+        guard count > 1 else { return .infinity }
+        return 2 * iconRadius * CGFloat(sin(.pi / Double(count)))
+    }
+}
+
+/// Complete concentric ring layout for a radial wheel. Single-ring layouts
+/// (`slotCount <= 12`) preserve the exact legacy disc/panel/icon dimensions;
+/// multi-ring layouts (`13...36`) expand into 2 or 3 concentric rings with
+/// seamless hit-test boundaries and non-overlapping icons.
+public struct RadialRingLayout: Equatable, Sendable {
+    public let slotCount: Int
+    public let rings: [RadialRing]
+    public let deadzoneRadius: CGFloat
+    public let visibleOuterRadius: CGFloat
+    public let discDiameter: CGFloat
+    public let totalDiameter: CGFloat
+    public let ringGap: CGFloat
+
+    public init(
+        slotCount: Int,
+        rings: [RadialRing],
+        deadzoneRadius: CGFloat,
+        visibleOuterRadius: CGFloat,
+        discDiameter: CGFloat,
+        totalDiameter: CGFloat,
+        ringGap: CGFloat
+    ) {
+        self.slotCount = slotCount
+        self.rings = rings
+        self.deadzoneRadius = deadzoneRadius
+        self.visibleOuterRadius = visibleOuterRadius
+        self.discDiameter = discDiameter
+        self.totalDiameter = totalDiameter
+        self.ringGap = ringGap
+    }
+
+    public var ringCount: Int { rings.count }
+    public var isMultiRing: Bool { rings.count > 1 }
+
+    /// Forgiving outer hit-test reach radius matching `reachDiameter / 2`
+    /// (`0.75 * discDiameter`).
+    public var reachRadius: CGFloat { discDiameter * 0.75 }
+
+    /// Returns the ring containing `slotIndex`, or nil if out of bounds.
+    public func ring(forSlot slotIndex: Int) -> RadialRing? {
+        rings.first { slotIndex >= $0.startIndex && slotIndex < $0.endIndex }
+    }
+
+    /// Returns the slot's 0-based index within its own concentric ring.
+    public func localIndex(forSlot slotIndex: Int) -> Int? {
+        guard let ring = ring(forSlot: slotIndex) else { return nil }
+        return slotIndex - ring.startIndex
+    }
+
+    /// Bearing angle in math convention (12 o'clock = π/2, clockwise) for the
+    /// given global slot index within its ring.
+    public func bearingRadians(forSlot slotIndex: Int) -> Double {
+        guard let ring = ring(forSlot: slotIndex) else { return .pi / 2 }
+        let local = slotIndex - ring.startIndex
+        let slice = 2 * .pi / Double(max(ring.count, 1))
+        return .pi / 2 - Double(local) * slice
+    }
+
+    /// Icon center in math coordinates (origin at wheel center, y-up).
+    public func iconCenter(forSlot slotIndex: Int) -> CGPoint {
+        guard let ring = ring(forSlot: slotIndex) else { return .zero }
+        let local = slotIndex - ring.startIndex
+        return RadialGeometry.center(of: local, sectorCount: ring.count, radius: ring.iconRadius)
+    }
+
+    /// Hit-tests `centeredPoint` (origin at wheel center, y-up) across all
+    /// concentric rings. Splits adjacent rings at the midpoint of their
+    /// concentric gap so there is zero dead hairline between rings; outermost
+    /// ring extends out to `outerReachRadius`.
+    public func sectorIndex(
+        for centeredPoint: CGPoint,
+        outerReachRadius: CGFloat
+    ) -> Int? {
+        guard !rings.isEmpty else { return nil }
+        let distance = hypot(centeredPoint.x, centeredPoint.y)
+        guard distance >= deadzoneRadius, distance <= outerReachRadius else { return nil }
+
+        if rings.count == 1, let only = rings.first {
+            return RadialGeometry.sectorIndex(
+                for: centeredPoint,
+                sectorCount: only.count,
+                innerRadius: deadzoneRadius,
+                outerRadius: outerReachRadius
+            )
+        }
+
+        var matchedRing = rings[rings.count - 1]
+        for i in 0..<(rings.count - 1) {
+            let boundary = (rings[i].outerRadius + rings[i + 1].innerRadius) / 2
+            if distance < boundary {
+                matchedRing = rings[i]
+                break
+            }
+        }
+
+        guard let local = RadialGeometry.sectorIndex(
+            for: centeredPoint,
+            sectorCount: matchedRing.count,
+            innerRadius: 0,
+            outerRadius: .infinity
+        ) else {
+            return nil
+        }
+        return matchedRing.startIndex + local
+    }
+
+    /// Scaled SwiftUI gesture variant (y-down, origin top-left of view) for
+    /// hit-testing against this concentric ring layout.
+    public func sectorIndex(
+        forGestureLocation location: CGPoint,
+        panelScale: CGFloat,
+        outerReachRadius: CGFloat
+    ) -> Int? {
+        let scale = max(panelScale, 0.001)
+        let x = location.x / scale
+        let y = location.y / scale
+        let centered = CGPoint(
+            x: x - totalDiameter / 2,
+            y: totalDiameter / 2 - y
+        )
+        return sectorIndex(for: centered, outerReachRadius: outerReachRadius)
     }
 }
 
@@ -167,6 +433,170 @@ public enum RadialGeometry {
         return CGPoint(
             x: (cursor.x - panelFrame.midX) / scale,
             y: (cursor.y - panelFrame.midY) / scale
+        )
+    }
+
+    /// Partitions `slotCount` slots into concentric ring capacities:
+    /// - `1...12` -> `[N]` (1 ring, exact legacy layout)
+    /// - `13...20` -> `[8, N - 8]` (2 concentric rings)
+    /// - `21...36` -> `[8, 12, N - 20]` (3 concentric rings)
+    public static func ringCounts(for slotCount: Int) -> [Int] {
+        let n = max(1, slotCount)
+        if n <= 12 {
+            return [n]
+        } else if n <= 20 {
+            return [8, n - 8]
+        } else {
+            return [8, 12, n - 20]
+        }
+    }
+
+    /// Computes a pure concentric ring layout for `slotCount` petals.
+    ///
+    /// - `slotCount <= 12` returns the exact single-ring geometry unchanged
+    ///   (`discDiameter == baseDiscDiameter`, `totalDiameter == baseTotalDiameter`,
+    ///   `iconRadius == baseIconRadius`, `iconSize == baseIconSize`).
+    /// - `13...20` expands into 2 concentric rings (`[8, N - 8]`).
+    /// - `21...36` expands into 3 concentric rings (`[8, 12, N - 20]`).
+    /// - Pass `maxDiscDiameter` when rendering inside a fixed-size container
+    ///   (such as Settings' 280pt preview wheel) so multi-ring bands fit cleanly
+    ///   inside the container without overflowing.
+    public static func ringLayout(
+        slotCount: Int,
+        baseDiscDiameter: CGFloat,
+        baseTotalDiameter: CGFloat,
+        deadzoneRadius: CGFloat,
+        baseIconSize: CGFloat,
+        baseIconRadius: CGFloat,
+        visibleOuterFactor: CGFloat = 0.84,
+        softEdgeStart: CGFloat = 0.80,
+        baseGapDegrees: Double = 1.0,
+        maxDiscDiameter: CGFloat? = nil
+    ) -> RadialRingLayout {
+        let counts = ringCounts(for: slotCount)
+        let totalSlots = counts.reduce(0, +)
+        let baseVisibleOuter = baseDiscDiameter / 2 * visibleOuterFactor
+
+        if counts.count == 1 {
+            let count = counts[0]
+            let ring = RadialRing(
+                ringIndex: 0,
+                startIndex: 0,
+                count: count,
+                innerRadius: deadzoneRadius,
+                outerRadius: baseVisibleOuter,
+                iconRadius: baseIconRadius,
+                iconSize: baseIconSize,
+                gapDegrees: count > 1 ? baseGapDegrees : 0
+            )
+            return RadialRingLayout(
+                slotCount: count,
+                rings: [ring],
+                deadzoneRadius: deadzoneRadius,
+                visibleOuterRadius: baseVisibleOuter,
+                discDiameter: baseDiscDiameter,
+                totalDiameter: baseTotalDiameter,
+                ringGap: 0
+            )
+        }
+
+        let ringGap: CGFloat = 2.0
+        let scale = baseDiscDiameter / 380.0
+        let isThreeRing = counts.count >= 3
+        let bandWidths: [CGFloat]
+        let discDiameter: CGFloat
+        let totalDiameter: CGFloat
+
+        if let maxDisc = maxDiscDiameter {
+            let outerFactor = isThreeRing ? max(visibleOuterFactor, 0.92) : max(visibleOuterFactor, 0.88)
+            let outerCap = maxDisc / 2 * outerFactor
+            let gapTotal = ringGap * CGFloat(counts.count - 1)
+            let available = max(CGFloat(counts.count) * 18, outerCap - deadzoneRadius - gapTotal)
+            if isThreeRing {
+                let w0 = available * (60.0 / 182.0)
+                let w1 = available * (60.0 / 182.0)
+                bandWidths = [w0, w1, available - w0 - w1]
+            } else {
+                let w0 = available * (72.0 / 146.0)
+                bandWidths = [w0, available - w0]
+            }
+            discDiameter = maxDisc
+            totalDiameter = maxDisc + max(0, baseTotalDiameter - baseDiscDiameter)
+        } else {
+            if isThreeRing {
+                bandWidths = [60.0 * scale, 60.0 * scale, 62.0 * scale]
+            } else {
+                bandWidths = [72.0 * scale, 74.0 * scale]
+            }
+            let gapTotal = ringGap * CGFloat(counts.count - 1)
+            let visibleOuter = deadzoneRadius + bandWidths.reduce(0, +) + gapTotal
+            let rawDiameter = ceil((visibleOuter / max(softEdgeStart, 0.1)) * 2)
+            discDiameter = rawDiameter.truncatingRemainder(dividingBy: 2) == 0 ? rawDiameter : rawDiameter + 1
+            totalDiameter = discDiameter + 200
+        }
+
+        let iconScaleFactor: CGFloat = isThreeRing ? 0.74 : 0.86
+        let bandIconRatio: CGFloat = isThreeRing ? 0.64 : 0.62
+        let radialPadding: CGFloat = maxDiscDiameter != nil ? 4.0 : 8.0
+        let minIconFloor: CGFloat = maxDiscDiameter != nil ? 14.0 : 18.0
+
+        var rings: [RadialRing] = []
+        var cursorRadius = deadzoneRadius
+        var startIndex = 0
+        for (ringIdx, count) in counts.enumerated() {
+            let band = bandWidths[ringIdx]
+            let inner = cursorRadius
+            let outer = inner + band
+            let iconR = (inner + outer) / 2
+            let chord: CGFloat = count > 1
+                ? 2 * iconR * CGFloat(sin(.pi / Double(count)))
+                : .infinity
+            let preferred = min(floor(baseIconSize * iconScaleFactor), floor(band * bandIconRatio))
+            let radialMax = max(minIconFloor, floor(band - radialPadding))
+            let chordMax: CGFloat = count > 1 ? max(minIconFloor, floor(chord * 0.78)) : .infinity
+            let safeIcon = max(minIconFloor, min(preferred, radialMax, chordMax))
+            let gap: Double = count > 1 ? max(0.55, min(baseGapDegrees, 12.0 / Double(count))) : 0
+
+            rings.append(RadialRing(
+                ringIndex: ringIdx,
+                startIndex: startIndex,
+                count: count,
+                innerRadius: inner,
+                outerRadius: outer,
+                iconRadius: iconR,
+                iconSize: safeIcon,
+                gapDegrees: gap
+            ))
+            startIndex += count
+            cursorRadius = outer + ringGap
+        }
+
+        let visibleOuterRadius = rings.last?.outerRadius ?? baseVisibleOuter
+        return RadialRingLayout(
+            slotCount: totalSlots,
+            rings: rings,
+            deadzoneRadius: deadzoneRadius,
+            visibleOuterRadius: visibleOuterRadius,
+            discDiameter: discDiameter,
+            totalDiameter: totalDiameter,
+            ringGap: ringGap
+        )
+    }
+
+    /// Convenience factory computing the live radial wheel's `RadialRingLayout`
+    /// from current `HaloUI.Geometry` user preferences.
+    @MainActor
+    public static func liveRingLayout(slotCount: Int) -> RadialRingLayout {
+        ringLayout(
+            slotCount: slotCount,
+            baseDiscDiameter: HaloUI.Geometry.haloDiameter,
+            baseTotalDiameter: HaloUI.Geometry.totalDiameter,
+            deadzoneRadius: HaloUI.Geometry.deadzoneDiameter / 2,
+            baseIconSize: HaloUI.Geometry.iconSize,
+            baseIconRadius: HaloUI.Geometry.iconRadius,
+            visibleOuterFactor: AppPreferences.visibleOuterFactor,
+            softEdgeStart: HaloUI.Geometry.softEdgeStart,
+            baseGapDegrees: HaloUI.Geometry.slotGapDegrees
         )
     }
 

@@ -50,76 +50,140 @@ extension RadialView {
             outerFill = idleFill
         }
 
+        let layout = ringLayout
         let theme = state.artwork.theme
         let style = slot.app.flatMap { theme.petals[$0.bundleID] }
-        let sector = StudioSector(index: slot.id, count: state.slotCount, theme: theme,
-                                  length: style?.length ?? 1,
-                                  iconRadius: HaloUI.Geometry.iconRadius * 2 / HaloUI.Geometry.haloDiameter)
 
         return ZStack {
-            if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
-                StudioSectorFill(sector: sector, artwork: state.artwork,
-                                 color: Color(studioHex: style?.color ?? theme.color))
-                    .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
-                    .opacity(theme.shape == .glass ? 0.45 : 1)
-                    .allowsHitTesting(false)
-            }
-            sector
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: innerFill, location: 0.0),
-                            .init(color: innerFill, location: 0.15),
-                            .init(color: outerFill, location: 0.55),
-                            .init(color: outerFill, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadius: HaloUI.Geometry.deadzoneDiameter / 2,
-                        endRadius: HaloUI.Geometry.haloDiameter / 2
-                    )
+            if layout.isMultiRing, let ring = layout.ring(forSlot: slot.id) {
+                let localIndex = slot.id - ring.startIndex
+                let annular = AnnularSectorShape(
+                    index: localIndex,
+                    sectorCount: ring.count,
+                    innerRadius: ring.innerRadius,
+                    outerRadius: ring.outerRadius,
+                    gapDegrees: ring.gapDegrees
                 )
-                // Inner glow on active sectors (and practice feedback sectors).
-                .overlay {
-                    sector
-                        .stroke(accent.opacity(0.55), lineWidth: 6)
-                        .blur(radius: 8)
-                        .mask(sector)
-                        .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    if isHighContrast {
-                        sector
-                            .stroke(chrome.highContrastSectorStroke, lineWidth: 0.9)
+                annular
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: innerFill, location: 0.0),
+                                .init(color: innerFill, location: 0.18),
+                                .init(color: outerFill, location: 0.65),
+                                .init(color: outerFill, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: ring.innerRadius,
+                            endRadius: ring.outerRadius
+                        )
+                    )
+                    .overlay {
+                        annular
+                            .stroke(accent.opacity(0.55), lineWidth: 5)
+                            .blur(radius: 6)
+                            .mask(annular)
+                            .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
                             .allowsHitTesting(false)
                     }
-                }
-                .frame(
-                    width: HaloUI.Geometry.haloDiameter,
-                    height: HaloUI.Geometry.haloDiameter
-                )
-                // Same soft-edge mask the disc uses, so sector fill / stroke /
-                // inner glow fade out in lockstep with the visible disc rim
-                // instead of punching a hard wedge into the panel's halo area.
-                // Stays in lockstep with `wheelBackground`'s mask via the
-                // shared `softEdgeStart` constant.
-                .mask(
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                stops: [
-                                    .init(color: .black, location: 0.0),
-                                    .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
-                                    .init(color: .clear, location: 1.0),
-                                ],
-                                center: .center,
-                                startRadius: 0,
-                                endRadius: HaloUI.Geometry.haloDiameter / 2
+                    .overlay {
+                        if isHighContrast {
+                            annular
+                                .stroke(chrome.highContrastSectorStroke, lineWidth: 0.9)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(
+                        width: layout.discDiameter,
+                        height: layout.discDiameter
+                    )
+                    .mask(
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    stops: [
+                                        .init(color: .black, location: 0.0),
+                                        .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                        .init(color: .clear, location: 1.0),
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: layout.discDiameter / 2
+                                )
                             )
-                        )
+                    )
+            } else {
+                let sector = StudioSector(
+                    index: slot.id,
+                    count: state.slotCount,
+                    theme: theme,
+                    length: style?.length ?? 1,
+                    iconRadius: HaloUI.Geometry.iconRadius * 2 / HaloUI.Geometry.haloDiameter
                 )
+                if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
+                    StudioSectorFill(sector: sector, artwork: state.artwork,
+                                     color: Color(studioHex: style?.color ?? theme.color))
+                        .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
+                        .opacity(theme.shape == .glass ? 0.45 : 1)
+                        .allowsHitTesting(false)
+                }
+                sector
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: innerFill, location: 0.0),
+                                .init(color: innerFill, location: 0.15),
+                                .init(color: outerFill, location: 0.55),
+                                .init(color: outerFill, location: 1.0),
+                            ],
+                            center: .center,
+                            startRadius: HaloUI.Geometry.deadzoneDiameter / 2,
+                            endRadius: HaloUI.Geometry.haloDiameter / 2
+                        )
+                    )
+                    // Inner glow on active sectors (and practice feedback sectors).
+                    .overlay {
+                        sector
+                            .stroke(accent.opacity(0.55), lineWidth: 6)
+                            .blur(radius: 8)
+                            .mask(sector)
+                            .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
+                    .overlay {
+                        if isHighContrast {
+                            sector
+                                .stroke(chrome.highContrastSectorStroke, lineWidth: 0.9)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(
+                        width: HaloUI.Geometry.haloDiameter,
+                        height: HaloUI.Geometry.haloDiameter
+                    )
+                    // Same soft-edge mask the disc uses, so sector fill / stroke /
+                    // inner glow fade out in lockstep with the visible disc rim
+                    // instead of punching a hard wedge into the panel's halo area.
+                    // Stays in lockstep with `wheelBackground`'s mask via the
+                    // shared `softEdgeStart` constant.
+                    .mask(
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    stops: [
+                                        .init(color: .black, location: 0.0),
+                                        .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                        .init(color: .clear, location: 1.0),
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: HaloUI.Geometry.haloDiameter / 2
+                                )
+                            )
+                    )
+            }
 
-            sectorContent(slot: slot, isActive: isActive, accent: accent, style: style)
+            sectorContent(slot: slot, isActive: isActive, accent: accent, style: style, layout: layout)
                 .allowsHitTesting(false)
         }
         // Motion ⑤ companion: the committed slot punches forward as the
@@ -138,44 +202,72 @@ extension RadialView {
         // the deadzone (post-summon) or from outside the wheel.
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isCommitting)
+        .animation(Animation.Halo.gridReflow(reduceMotion: reduceMotion), value: state.slotCount)
     }
 
-    private func sectorContent(slot: HaloSlot, isActive: Bool, accent: Color, style: StudioTheme.Petal?) -> some View {
+    private func sectorContent(
+        slot: HaloSlot,
+        isActive: Bool,
+        accent: Color,
+        style: StudioTheme.Petal?,
+        layout: RadialRingLayout
+    ) -> some View {
+        let ring = layout.ring(forSlot: slot.id)
+        let localIndex = layout.localIndex(forSlot: slot.id) ?? slot.id
+        let ringSectorCount = ring?.count ?? state.slotCount
+        let effectiveIconRadius = ring?.iconRadius ?? HaloUI.Geometry.iconRadius
+        let effectiveIconSize = ring?.iconSize ?? HaloUI.Geometry.iconSize
+
         let iconCenter = RadialGeometry.center(
-            of: slot.id,
-            sectorCount: state.slotCount,
-            radius: HaloUI.Geometry.iconRadius
+            of: localIndex,
+            sectorCount: ringSectorCount,
+            radius: effectiveIconRadius
         )
-        // Digit-key hint (1–9 0 − =) sits on the wheel's OUTER rim — a single
-        // uniform ring of labels well past the icons. Anchored to
-        // `visibleOuterRadius` (where the disc's soft-edge alpha starts
-        // feathering) so the labels track the rim if the user resizes the
-        // wheel. Floor at iconRadius + half icon + 10 protects against
-        // pathological tuning (huge icons + small wheel) collapsing the label
-        // ring into the icons.
-        let rimRadius = HaloUI.Geometry.visibleOuterRadius - 10
-        let hintFloor = HaloUI.Geometry.iconRadius
-            + HaloUI.Geometry.iconSize / 2
-            + 10
-        let hintRadius = max(rimRadius, hintFloor)
+
+        let hintRadius: CGFloat
+        if layout.isMultiRing, let ring {
+            let outerBandHint = ring.outerRadius - 6
+            let iconOuterHint = effectiveIconRadius + effectiveIconSize / 2 + 6
+            hintRadius = min(outerBandHint, max(iconOuterHint, outerBandHint - 2))
+        } else {
+            // Digit-key hint (1–9 0 − =) sits on the wheel's OUTER rim — a single
+            // uniform ring of labels well past the icons. Anchored to
+            // `visibleOuterRadius` (where the disc's soft-edge alpha starts
+            // feathering) so the labels track the rim if the user resizes the
+            // wheel. Floor at iconRadius + half icon + 10 protects against
+            // pathological tuning (huge icons + small wheel) collapsing the label
+            // ring into the icons.
+            let rimRadius = HaloUI.Geometry.visibleOuterRadius - 10
+            let hintFloor = HaloUI.Geometry.iconRadius
+                + HaloUI.Geometry.iconSize / 2
+                + 10
+            hintRadius = max(rimRadius, hintFloor)
+        }
         let hintCenter = RadialGeometry.center(
-            of: slot.id,
-            sectorCount: state.slotCount,
+            of: localIndex,
+            sectorCount: ringSectorCount,
             radius: hintRadius
         )
-        // Status dot sits on an INNER ring, hub-facing side of each icon.
-        // Free of the icon's top-trailing corner so the digit hint, the
-        // running-status indicator, and the icon itself never share a
-        // visual quadrant. Floor at hub edge + 8 keeps the dot off the
-        // central hub even with aggressive tuning.
-        let innerRadius = HaloUI.Geometry.iconRadius
-            - HaloUI.Geometry.iconSize / 2
-            - 7
-        let dotFloor = HaloUI.Geometry.deadzoneDiameter / 2 + 8
-        let dotRadius = max(innerRadius, dotFloor)
+
+        let dotRadius: CGFloat
+        if layout.isMultiRing, let ring {
+            let preferredDot = effectiveIconRadius - effectiveIconSize / 2 - 5
+            dotRadius = max(ring.innerRadius + 5, preferredDot)
+        } else {
+            // Status dot sits on an INNER ring, hub-facing side of each icon.
+            // Free of the icon's top-trailing corner so the digit hint, the
+            // running-status indicator, and the icon itself never share a
+            // visual quadrant. Floor at hub edge + 8 keeps the dot off the
+            // central hub even with aggressive tuning.
+            let innerRadius = HaloUI.Geometry.iconRadius
+                - HaloUI.Geometry.iconSize / 2
+                - 7
+            let dotFloor = HaloUI.Geometry.deadzoneDiameter / 2 + 8
+            dotRadius = max(innerRadius, dotFloor)
+        }
         let dotCenter = RadialGeometry.center(
-            of: slot.id,
-            sectorCount: state.slotCount,
+            of: localIndex,
+            sectorCount: ringSectorCount,
             radius: dotRadius
         )
         // Layer-1 digit hints disappear when the Action Arc is up. The
@@ -186,6 +278,7 @@ extension RadialView {
         let glyph = Self.keyGlyph(forSlot: slot.id)
         let hiddenIdentity = isIdentityHidden(for: slot.id)
         let directionLabel = practice?.directionLabels[slot.id] ?? "\(slot.id + 1)"
+        let compactDot = effectiveIconSize < 38
         return ZStack {
             if hiddenIdentity {
                 Text(verbatim: directionLabel)
@@ -193,25 +286,30 @@ extension RadialView {
                     .foregroundStyle(isActive ? chrome.keyHintActive : chrome.emptyMarkTextActive)
                     .scaleEffect(isActive ? 1.12 : 1.0)
                     .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
-                    .frame(width: HaloUI.Geometry.iconSize,
-                           height: HaloUI.Geometry.iconSize)
+                    .frame(width: effectiveIconSize,
+                           height: effectiveIconSize)
                     .offset(x: iconCenter.x, y: -iconCenter.y)
             } else {
                 SlotContent(
                     slot: slot,
                     isActive: isActive,
                     accent: accent,
-                    wheelHovered: state.currentHoverSlot != nil
+                    wheelHovered: state.currentHoverSlot != nil,
+                    iconSize: effectiveIconSize
                 )
-                    .frame(width: HaloUI.Geometry.iconSize,
-                           height: HaloUI.Geometry.iconSize)
+                    .frame(width: effectiveIconSize,
+                           height: effectiveIconSize)
                     .background(StudioMount(mount: style?.mount ?? .none))
                     .scaleEffect(style?.iconScale ?? 1)
                     .offset(x: iconCenter.x, y: -iconCenter.y)
 
                 if slot.runState != .empty && slot.runState != .launching {
-                    StatusDot(runState: slot.runState, highContrast: isHighContrast)
-                        .offset(x: dotCenter.x, y: -dotCenter.y)
+                    StatusDot(
+                        runState: slot.runState,
+                        highContrast: isHighContrast,
+                        compact: compactDot
+                    )
+                    .offset(x: dotCenter.x, y: -dotCenter.y)
                 }
             }
 
@@ -220,7 +318,7 @@ extension RadialView {
                     glyph: glyph,
                     isActive: isActive,
                     accent: accent,
-                    large: prefs.largeSlotNumbers,
+                    large: prefs.largeSlotNumbers && !layout.isMultiRing,
                     highContrast: isHighContrast
                 )
                 .offset(x: hintCenter.x, y: -hintCenter.y)
@@ -230,12 +328,15 @@ extension RadialView {
 
     @ViewBuilder
     func practicePulsingOverlay(slotIndex: Int) -> some View {
+        let layout = ringLayout
         PracticeGuidedPulse(
-            index: slotIndex,
-            sectorCount: state.slotCount,
-            gapDegrees: state.slotCount > 1 ? HaloUI.Geometry.slotGapDegrees : 0
+            index: layout.localIndex(forSlot: slotIndex) ?? slotIndex,
+            sectorCount: layout.ring(forSlot: slotIndex)?.count ?? state.slotCount,
+            gapDegrees: layout.ring(forSlot: slotIndex)?.gapDegrees
+                ?? (state.slotCount > 1 ? HaloUI.Geometry.slotGapDegrees : 0),
+            ring: layout.isMultiRing ? layout.ring(forSlot: slotIndex) : nil
         )
-        .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
+        .frame(width: layout.discDiameter, height: layout.discDiameter)
         .mask(
             Circle()
                 .fill(
@@ -247,7 +348,7 @@ extension RadialView {
                         ],
                         center: .center,
                         startRadius: 0,
-                        endRadius: HaloUI.Geometry.haloDiameter / 2
+                        endRadius: layout.discDiameter / 2
                     )
                 )
         )
@@ -296,15 +397,19 @@ extension RadialView {
     }
 
     private func labelPosition(for slot: HaloSlot, chipHalfW: CGFloat, chipHalfH: CGFloat, rimGap: CGFloat) -> CGPoint {
-        let bearingRad = Double(slot.id) * 2 * .pi / Double(max(state.slotCount, 1))
+        let layout = ringLayout
+        let angle = layout.bearingRadians(forSlot: slot.id)
+        let bearingRad = .pi / 2 - angle
         let proj = chipHalfW * CGFloat(abs(sin(bearingRad)))
             + chipHalfH * CGFloat(abs(cos(bearingRad)))
-        let innerEdgeRadius = HaloUI.Geometry.haloDiameter / 2 + rimGap + proj
-        let centerRadius = max(HaloUI.Geometry.labelRadius, innerEdgeRadius)
-        return RadialGeometry.center(
-            of: slot.id,
-            sectorCount: state.slotCount,
-            radius: centerRadius
+        let innerEdgeRadius = layout.discDiameter / 2 + rimGap + proj
+        let minLabelRadius = layout.isMultiRing
+            ? layout.discDiameter / 2 + 24
+            : HaloUI.Geometry.labelRadius
+        let centerRadius = max(minLabelRadius, innerEdgeRadius)
+        return CGPoint(
+            x: CGFloat(cos(angle)) * centerRadius,
+            y: CGFloat(sin(angle)) * centerRadius
         )
     }
 
@@ -393,8 +498,17 @@ private struct SlotContent: View {
     /// slot dashed-border breathing animation, which would otherwise burn
     /// CPU for no reason while Halo sits idle on screen.
     let wheelHovered: Bool
+    let iconSize: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var drawnIconSize: CGFloat {
+        max(14, iconSize - 6)
+    }
+
+    private var cornerRadius: CGFloat {
+        iconSize >= 46 ? 11 : max(6, round(drawnIconSize * 0.24))
+    }
 
     var body: some View {
         iconCanvas
@@ -407,7 +521,7 @@ private struct SlotContent: View {
                 // structural change SwiftUI couldn't smooth out, which
                 // contributed to the "jolt" the user reported when the
                 // cursor crossed into a slot.
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(accent, lineWidth: 1.4)
                     .opacity(isActive ? 1 : 0)
             }
@@ -429,8 +543,8 @@ private struct SlotContent: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(
-                        width: HaloUI.Geometry.iconSize - 6,
-                        height: HaloUI.Geometry.iconSize - 6
+                        width: drawnIconSize,
+                        height: drawnIconSize
                     )
                     .opacity(iconOpacity)
                     .overlay {
@@ -442,16 +556,16 @@ private struct SlotContent: View {
                         }
                     }
             } else {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(accent)
                     .overlay {
                         Text(app.name.prefix(1).uppercased())
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            .font(.system(size: max(13, round(drawnIconSize * 0.48)), weight: .semibold, design: .rounded))
                             .foregroundStyle(Color.black.opacity(0.78))
                     }
                     .frame(
-                        width: HaloUI.Geometry.iconSize - 6,
-                        height: HaloUI.Geometry.iconSize - 6
+                        width: drawnIconSize,
+                        height: drawnIconSize
                     )
             }
         } else {
@@ -459,8 +573,8 @@ private struct SlotContent: View {
             // draws into `iconSize - 6`) so the dashed placeholder shares
             // the wheel's visual rhythm.
             EmptySlotMark(active: wheelHovered)
-                .frame(width: HaloUI.Geometry.iconSize - 6,
-                       height: HaloUI.Geometry.iconSize - 6)
+                .frame(width: drawnIconSize,
+                       height: drawnIconSize)
         }
     }
 
@@ -541,9 +655,12 @@ private struct KeyHint: View {
 private struct StatusDot: View {
     let runState: HaloSlot.RunState
     let highContrast: Bool
+    var compact: Bool = false
 
     var body: some View {
-        let size: CGFloat = highContrast ? 9 : 8
+        let size: CGFloat = compact
+            ? (highContrast ? 7 : 6)
+            : (highContrast ? 9 : 8)
         switch runState {
         case .running:
             Circle()
@@ -631,22 +748,35 @@ private struct PracticeGuidedPulse: View {
     let index: Int
     let sectorCount: Int
     let gapDegrees: Double
+    let ring: RadialRing?
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let sector = SectorShape(index: index, sectorCount: sectorCount, gapDegrees: gapDegrees)
-        sector
-            .stroke(Color.accentColor, lineWidth: 3)
-            .shadow(color: Color.accentColor.opacity(0.8), radius: pulse ? 14 : 4)
-            .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
+        Group {
+            if let ring {
+                AnnularSectorShape(
+                    index: index,
+                    sectorCount: sectorCount,
+                    innerRadius: ring.innerRadius,
+                    outerRadius: ring.outerRadius,
+                    gapDegrees: gapDegrees
+                )
+                .stroke(Color.accentColor, lineWidth: 3)
+            } else {
+                SectorShape(index: index, sectorCount: sectorCount, gapDegrees: gapDegrees)
+                    .stroke(Color.accentColor, lineWidth: 3)
             }
-            .id(index)
+        }
+        .shadow(color: Color.accentColor.opacity(0.8), radius: pulse ? 14 : 4)
+        .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+        .id(index)
     }
 }
 

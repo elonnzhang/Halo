@@ -84,16 +84,20 @@ public struct RadialView: View {
         WheelChrome(isDark: colorScheme == .dark, highContrast: isHighContrast)
     }
 
+    var ringLayout: RadialRingLayout {
+        RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+    }
+
     private var effectiveScale: CGFloat {
         if let practice {
-            let total = max(HaloUI.Geometry.totalDiameter, 1)
+            let total = max(ringLayout.totalDiameter, 1)
             return min(1.0, practice.fitDiameter / total)
         }
         return state.wheelScale
     }
 
     private var effectiveOuterDiameter: CGFloat {
-        HaloUI.Geometry.totalDiameter * effectiveScale
+        ringLayout.totalDiameter * effectiveScale
     }
 
     var isPracticeMode: Bool { practice != nil }
@@ -131,6 +135,8 @@ public struct RadialView: View {
                 ActionArcView(
                     arc: arc,
                     hoverChip: state.arcHoverChip,
+                    sectorCount: state.slotCount,
+                    ringLayout: ringLayout,
                     isHighContrast: isHighContrast
                 )
             }
@@ -152,8 +158,8 @@ public struct RadialView: View {
         // not user-visible.
         .scaleEffect(transformScale)
         .opacity(transformOpacity)
-        .frame(width: HaloUI.Geometry.totalDiameter,
-               height: HaloUI.Geometry.totalDiameter)
+        .frame(width: ringLayout.totalDiameter,
+               height: ringLayout.totalDiameter)
         .scaleEffect(effectiveScale)
         .frame(width: effectiveOuterDiameter,
                height: effectiveOuterDiameter)
@@ -229,8 +235,8 @@ public struct RadialView: View {
         )
         .padding(.top, placeBelow ? 0 : 18)
         .padding(.bottom, placeBelow ? 18 : 0)
-        .frame(width: HaloUI.Geometry.totalDiameter,
-               height: HaloUI.Geometry.totalDiameter,
+        .frame(width: ringLayout.totalDiameter,
+               height: ringLayout.totalDiameter,
                alignment: placeBelow ? .bottom : .top)
         .allowsHitTesting(state.profilePills.count > 1)
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion),
@@ -283,19 +289,17 @@ public struct RadialView: View {
     }
 
     private func sectorIndex(at location: CGPoint) -> Int? {
-        // Same `reachDiameter` outer-radius as the global cursor timer in
-        // HaloWindow. Within the panel's 100pt halo/shadow buffer the
-        // cursor still counts as hovering the nearest sector, matching the
+        let layout = ringLayout
+        // Same `reachRadius` outer-radius as the global cursor timer in
+        // HaloWindow. Within the panel's halo/shadow buffer the cursor
+        // still counts as hovering the nearest sector, matching the
         // out-of-panel global path.
-        let idx = RadialGeometry.sectorIndex(
+        let idx = layout.sectorIndex(
             forGestureLocation: location,
             panelScale: effectiveScale,
-            totalDiameter: HaloUI.Geometry.totalDiameter,
-            sectorCount: state.slotCount,
-            innerRadius: HaloUI.Geometry.deadzoneDiameter / 2,
-            outerRadius: practice != nil
-                ? HaloUI.Geometry.haloDiameter / 2 + 24
-                : HaloUI.Geometry.reachDiameter / 2
+            outerReachRadius: practice != nil
+                ? layout.discDiameter / 2 + 24
+                : layout.reachRadius
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a
         // click landing in the corridor between the visible disc rim
@@ -305,14 +309,14 @@ public struct RadialView: View {
         // wheel's gesture.
         if practice == nil, idx != nil, state.profilePills.count > 1 {
             let scale = effectiveScale
-            let size = HaloUI.Geometry.totalDiameter
+            let size = layout.totalDiameter
             let centeredY = (location.y / scale) - size / 2
             // SwiftUI gesture coords are y-down (origin top-left of
             // the view), opposite to the cursor-poll's y-up math
             // space. Flip the sign before comparing with the y-up
             // edgeAnchor logic.
             let centeredYUp = -centeredY
-            let visibleR = HaloUI.Geometry.visibleOuterRadius
+            let visibleR = layout.visibleOuterRadius
             let inCorridor: Bool
             switch state.edgeAnchor {
             case .top:

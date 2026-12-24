@@ -669,3 +669,11 @@
 "Open in Dock" = "Dock 已打开";
 "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction." = "自动同步自 Dock 中当前打开的应用。点击固定可将它锁定在此方向。";
 "%@ (Open in Dock) · click to pin to this slot" = "%@（Dock 已打开）· 点击可固定到此槽";
+"Auto · %d app" = "自动 · %d 个应用";
+"Auto · %d apps" = "自动 · %d 个应用";
+"Auto · %d apps (%d rings)" = "自动 · %d 个应用（%d 环）";
+"%d open apps · dynamic" = "已打开 %d 个应用 · 动态";
+"%d open apps · %d rings" = "已打开 %d 个应用 · %d 环";
+"%d pinned · %d open · dynamic" = "固定 %d · 已打开 %d · 动态";
+"%d pinned · %d open · %d rings" = "固定 %d · 已打开 %d · %d 环";
+"Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here." = "由当前 Dock 中打开的应用动态生成的槽位，可在此自定义它的识别色。";

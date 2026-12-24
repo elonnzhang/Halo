@@ -55,6 +55,12 @@ public struct WheelSlotSnapshot: Equatable, Sendable {
 /// identity palette. Extracted from `AppDelegate.refreshSlotsBody()` so the
 /// live wheel and Practice Arena share one exact algorithm.
 public enum WheelSlotResolver {
+    /// Upper bound on dynamic petal count when mirroring open Dock apps
+    /// (`.runningDockApps`). Expands cleanly across up to 3 concentric rings
+    /// (1–12: 1 ring, 13–20: 2 rings, 21–36: 3 rings); beyond 36 apps, Tab
+    /// into the ALL honeycomb handles unlimited apps.
+    public static let maxDynamicSlotCount = 36
+
     public static func resolve(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,
@@ -117,20 +123,26 @@ public enum WheelSlotResolver {
             }
 
             if hasPins {
-                // Explicit pins keep their configured indices on the full userMaxN wheel.
-                // Remaining indices fill from currently open Dock apps in order.
-                displayN = userMaxN
+                // Explicit pins keep their configured indices on `0..<userMaxN`.
+                // Unpinned indices fill from currently open Dock apps in order,
+                // and any remaining open Dock apps append beyond `userMaxN` up
+                // to `maxDynamicSlotCount` so no open app is dropped.
                 var runningIter = filteredRunning.makeIterator()
-                placed = (0..<userMaxN).map { i in
+                var dynamicPlaced: [(app: AppRef?, isPinned: Bool)] = (0..<userMaxN).map { i in
                     if i < pinSlots.count, let id = pinSlots[i] {
                         return (appRef(id), true)
                     }
                     return (runningIter.next(), false)
                 }
+                while dynamicPlaced.count < Self.maxDynamicSlotCount, let extra = runningIter.next() {
+                    dynamicPlaced.append((extra, false))
+                }
+                displayN = dynamicPlaced.count
+                placed = dynamicPlaced
             } else if !filteredRunning.isEmpty {
-                // Show the exact open Dock apps cleanly (up to userMaxN), with
-                // no stray empty "+" slot.
-                displayN = min(filteredRunning.count, userMaxN)
+                // Show all open Dock apps dynamically (up to `maxDynamicSlotCount`),
+                // with no stray empty "+" slot.
+                displayN = min(filteredRunning.count, Self.maxDynamicSlotCount)
                 placed = (0..<displayN).map { (filteredRunning[$0], false) }
             } else {
                 // Never produce a 0-slot wheel; fall back to 1 empty "+" slot.
