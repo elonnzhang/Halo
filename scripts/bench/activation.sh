@@ -10,4 +10,6 @@ mkdir -p "$OUT"
 cp "$ROOT/scripts/bench/activation.swift" "$OUT/main.swift"
 swiftc -O -wmo -swift-version 6 -module-name ActivationBench \
     "$ROOT"/Sources/HaloCore/*.swift "$OUT/main.swift" -o "$OUT/activation"
+# Each run writes a throwaway suite; remove the files cfprefsd leaves behind.
+trap 'rm -f "$HOME"/Library/Preferences/halo.bench.activation.*.plist' EXIT
 "$OUT/activation" "$@"
