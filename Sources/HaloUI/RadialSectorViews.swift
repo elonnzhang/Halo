@@ -57,14 +57,33 @@ extension RadialView {
         return ZStack {
             if layout.isMultiRing, let ring = layout.ring(forSlot: slot.id) {
                 let localIndex = slot.id - ring.startIndex
-                let annular = AnnularSectorShape(
+                let discRadius = layout.discDiameter / 2
+                let sector = StudioSector(
                     index: localIndex,
-                    sectorCount: ring.count,
-                    innerRadius: ring.innerRadius,
-                    outerRadius: ring.outerRadius,
+                    count: ring.count,
+                    theme: theme,
+                    length: style?.length ?? 1,
+                    iconRadius: Double(ring.iconRadius / discRadius),
+                    innerRadiusFraction: Double(ring.innerRadius / discRadius),
+                    outerRadiusFraction: Double(ring.outerRadius / discRadius),
                     gapDegrees: ring.gapDegrees
                 )
-                annular
+                if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
+                    StudioSectorFill(
+                        sector: sector,
+                        artwork: state.artwork,
+                        color: Color(studioHex: style?.color ?? theme.color),
+                        discDiameter: layout.discDiameter,
+                        innerRadius: ring.innerRadius,
+                        outerRadius: ring.outerRadius,
+                        iconRadius: ring.iconRadius,
+                        iconSize: ring.iconSize
+                    )
+                    .frame(width: layout.discDiameter, height: layout.discDiameter)
+                    .opacity(theme.shape == .glass ? 0.45 : 1)
+                    .allowsHitTesting(false)
+                }
+                sector
                     .fill(
                         RadialGradient(
                             stops: [
@@ -79,16 +98,16 @@ extension RadialView {
                         )
                     )
                     .overlay {
-                        annular
+                        sector
                             .stroke(accent.opacity(0.55), lineWidth: 5)
                             .blur(radius: 6)
-                            .mask(annular)
+                            .mask(sector)
                             .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
                             .allowsHitTesting(false)
                     }
                     .overlay {
                         if isHighContrast {
-                            annular
+                            sector
                                 .stroke(chrome.highContrastSectorStroke, lineWidth: 0.9)
                                 .allowsHitTesting(false)
                         }
@@ -97,21 +116,25 @@ extension RadialView {
                         width: layout.discDiameter,
                         height: layout.discDiameter
                     )
-                    .mask(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    stops: [
-                                        .init(color: .black, location: 0.0),
-                                        .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
-                                        .init(color: .clear, location: 1.0),
-                                    ],
-                                    center: .center,
-                                    startRadius: 0,
-                                    endRadius: layout.discDiameter / 2
+                    .mask {
+                        if theme.shape == .classic || theme.shape == .glass {
+                            Circle()
+                                .fill(
+                                    RadialGradient(
+                                        stops: [
+                                            .init(color: .black, location: 0.0),
+                                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                            .init(color: .clear, location: 1.0),
+                                        ],
+                                        center: .center,
+                                        startRadius: 0,
+                                        endRadius: discRadius
+                                    )
                                 )
-                            )
-                    )
+                        } else {
+                            Rectangle()
+                        }
+                    }
             } else {
                 let sector = StudioSector(
                     index: slot.id,
@@ -299,7 +322,7 @@ extension RadialView {
                 )
                     .frame(width: effectiveIconSize,
                            height: effectiveIconSize)
-                    .background(StudioMount(mount: style?.mount ?? .none))
+                    .background(StudioMount(mount: style?.mount ?? .none, iconSize: effectiveIconSize))
                     .scaleEffect(style?.iconScale ?? 1)
                     .offset(x: iconCenter.x, y: -iconCenter.y)
 

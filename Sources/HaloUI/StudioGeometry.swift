@@ -11,8 +11,20 @@ public struct StudioSector: Shape {
     public var shoulder: Double
     public var length: Double
     public var iconRadius: Double
+    public var innerRadiusFraction: Double
+    public var outerRadiusFraction: Double
+    public var gapDegrees: Double?
 
-    public init(index: Int, count: Int, theme: StudioTheme, length: Double = 1, iconRadius: Double = 0.60) {
+    public init(
+        index: Int,
+        count: Int,
+        theme: StudioTheme,
+        length: Double = 1,
+        iconRadius: Double = 0.60,
+        innerRadiusFraction: Double = 0,
+        outerRadiusFraction: Double = 1,
+        gapDegrees: Double? = nil
+    ) {
         self.index = index
         self.count = max(1, count)
         self.shape = theme.shape
@@ -20,25 +32,76 @@ public struct StudioSector: Shape {
         self.shoulder = theme.shoulder
         self.length = length
         self.iconRadius = iconRadius
+        self.innerRadiusFraction = innerRadiusFraction
+        self.outerRadiusFraction = outerRadiusFraction
+        self.gapDegrees = gapDegrees
     }
 
+    public var isAnnular: Bool { innerRadiusFraction > 0 }
+
     private var halfAngle: Double { .pi / Double(count) }
+
+    func sculptedFraction(at fraction: Double) -> Double {
+        switch shape {
+        case .leaf:
+            return 1 - (0.04 + curve * 0.22) * pow(abs(fraction), 2 + shoulder * 4)
+        case .petal:
+            return 1 - (0.25 + curve * 0.5) * (1 - sqrt(max(0, 1 - pow(abs(fraction), 1.4 + shoulder * 2))))
+        default:
+            return 1
+        }
+    }
 
     func outerFraction(at fraction: Double) -> Double {
         // Native `.classic` is opaque to `0.80R` and feathers smoothly to `1.0R`
         // (perceived rim around `0.88R`). Matching `.leaf` and `.petal` crisp rims
         // to `0.88R` keeps themed wheels visually identical in diameter to `.classic`.
         switch shape {
-        case .leaf:
-            return 0.88 * (1 - (0.04 + curve * 0.22) * pow(abs(fraction), 2 + shoulder * 4))
-        case .petal:
-            return 0.88 * (1 - (0.25 + curve * 0.5) * (1 - sqrt(max(0, 1 - pow(abs(fraction), 1.4 + shoulder * 2)))))
+        case .leaf, .petal:
+            return 0.88 * sculptedFraction(at: fraction)
         default:
             return 1
         }
     }
 
+    /// Exact center and radius of a `.bubble` sector in `rect`, shared by
+    /// `path(in:)` and `StudioSectorFill.bubbleSpecularOverlay`.
+    func bubbleGeometry(in rect: CGRect) -> (center: CGPoint, radius: CGFloat) {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        let angle = 2 * halfAngle * Double(index)
+        let p = CGPoint(
+            x: center.x + sin(angle) * radius * iconRadius,
+            y: center.y - cos(angle) * radius * iconRadius
+        )
+
+        if innerRadiusFraction > 0 {
+            let rOut = max(0, min(1, outerRadiusFraction)) * radius
+            let rIn = max(0, min(innerRadiusFraction * radius, rOut))
+            let band = max(0, rOut - rIn)
+            let iconR = iconRadius * radius
+            let radialMargin = max(0, min(iconR - rIn, rOut - iconR))
+            let radialCap = min(band * 0.46, radialMargin * 0.92)
+            let chordCap = iconR * sin(min(.pi / 2, halfAngle)) * 0.88
+            let baseR = min(radialCap, chordCap)
+            let maxSafeR = min(
+                band * 0.48,
+                radialMargin * 0.96,
+                iconR * sin(min(.pi / 2, halfAngle)) * 0.92
+            )
+            let r = max(0, min(maxSafeR, baseR * length))
+            return (p, r)
+        }
+
+        let spacing = iconRadius * sin(min(.pi / 2, halfAngle))
+        let r = radius * min(0.29, spacing * 0.94) * length
+        return (p, r)
+    }
+
     public func path(in rect: CGRect) -> Path {
+        if innerRadiusFraction > 0 {
+            return annularPath(in: rect)
+        }
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = min(rect.width, rect.height) / 2
         let angle = 2 * halfAngle * Double(index)
@@ -51,9 +114,9 @@ public struct StudioSector: Shape {
             return SectorShape(index: index, sectorCount: count, gapDegrees: gap).path(in: rect)
         }
         if shape == .bubble {
-            let p = point(0, iconRadius)
-            let spacing = iconRadius * sin(min(.pi / 2, halfAngle))
-            let r = radius * min(0.29, spacing * 0.94) * length
+            let bubble = bubbleGeometry(in: rect)
+            let p = bubble.center
+            let r = bubble.radius
             return Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
         }
         if count == 1 { return Path(ellipseIn: rect) }
@@ -65,6 +128,85 @@ public struct StudioSector: Shape {
             let distance = outerFraction(at: fraction)
             path.addLine(to: point(width * fraction, length * distance))
         }
+        path.closeSubpath()
+        return path
+    }
+
+    private func annularPath(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        guard radius > 0 else { return Path() }
+
+        let rOut = max(0, min(1, outerRadiusFraction)) * radius
+        let rIn = max(0, min(innerRadiusFraction * radius, rOut - 0.5))
+        let band = rOut - rIn
+        guard band > 0 else { return Path() }
+
+        if shape == .classic || shape == .glass {
+            let resolvedGap = gapDegrees ?? (count == 1 ? 0 : max(0.55, min(1.0, 12.0 / Double(count))))
+            return AnnularSectorShape(
+                index: index,
+                sectorCount: count,
+                innerRadius: rIn,
+                outerRadius: rOut,
+                gapDegrees: resolvedGap
+            ).path(in: rect)
+        }
+
+        if shape == .bubble {
+            let bubble = bubbleGeometry(in: rect)
+            guard bubble.radius > 0 else { return Path() }
+            return Path(ellipseIn: CGRect(
+                x: bubble.center.x - bubble.radius,
+                y: bubble.center.y - bubble.radius,
+                width: 2 * bubble.radius,
+                height: 2 * bubble.radius
+            ))
+        }
+
+        if count == 1 {
+            return AnnularSectorShape(
+                index: 0,
+                sectorCount: 1,
+                innerRadius: rIn,
+                outerRadius: rOut,
+                gapDegrees: 0
+            ).path(in: rect)
+        }
+
+        let angle = 2 * halfAngle * Double(index)
+        let halfGapRad: Double
+        if let gapDegrees {
+            halfGapRad = min(max(0, gapDegrees) * .pi / 360.0, halfAngle * 0.25)
+        } else {
+            halfGapRad = min(0.008, halfAngle * 0.15)
+        }
+        let width = max(0.004, halfAngle - halfGapRad)
+        let minOuterR = min(rOut, rIn + min(6.0, band * 0.5))
+
+        func point(_ offset: Double, _ r: Double) -> CGPoint {
+            let a = angle + offset
+            return CGPoint(x: center.x + sin(a) * r, y: center.y - cos(a) * r)
+        }
+
+        var path = Path()
+        path.move(to: point(-width, rIn))
+        for sample in -32...32 {
+            let fraction = Double(sample) / 32.0
+            let rawR = rIn + band * sculptedFraction(at: fraction) * length
+            let clampedR = min(rOut, max(minOuterR, rawR))
+            path.addLine(to: point(width * fraction, clampedR))
+        }
+        path.addLine(to: point(width, rIn))
+        let innerArcStart = Angle(radians: angle + width - .pi / 2)
+        let innerArcEnd = Angle(radians: angle - width - .pi / 2)
+        path.addArc(
+            center: center,
+            radius: rIn,
+            startAngle: innerArcStart,
+            endAngle: innerArcEnd,
+            clockwise: true
+        )
         path.closeSubpath()
         return path
     }
@@ -122,7 +264,8 @@ public enum StudioGeometry {
     /// Computes leaf dewdrop placements in sector-local coordinates (centered at
     /// origin, sector pointing toward `-y`) strictly on the angular flanks so
     /// dewdrops never overlap the center app icon or the outer-rim number-key
-    /// hint glyph across any slot count (`1...12`).
+    /// hint glyph across both single-ring (`1...12`) and concentric multi-ring
+    /// (`innerRadius > 0`) lotus leaves.
     public static func leafDewdrops(
         sectorIndex: Int,
         sectorCount: Int,
@@ -130,14 +273,55 @@ public enum StudioGeometry {
         iconRadius: CGFloat,
         iconSize: CGFloat,
         hintRadius: CGFloat,
-        length: Double = 1.0
+        length: Double = 1.0,
+        innerRadius: CGFloat = 0,
+        outerRadius: CGFloat? = nil
     ) -> [StudioDewdrop] {
         let count = max(1, sectorCount)
+        let halfAngle = Double.pi / Double(count)
+        let sideSign: Double = sectorIndex.isMultiple(of: 2) ? 1 : -1
+
+        if innerRadius > 0 {
+            let rOut = outerRadius ?? wheelRadius
+            let band = rOut - innerRadius
+            guard band >= 28, count <= 16 else { return [] }
+            let effOuter = min(rOut, innerRadius + band * CGFloat(max(0, length)))
+            let effBand = effOuter - innerRadius
+            guard effBand >= 24 else { return [] }
+
+            let drop1R = max(1.8, min(3.2, effBand * 0.052))
+            let drop2R = max(1.4, min(2.3, effBand * 0.038))
+            let candidates: [(angleFrac: Double, bandFrac: CGFloat, radius: CGFloat)] = [
+                (sideSign * 0.62, 0.72, drop1R),
+                (-sideSign * 0.56, 0.34, drop2R),
+            ]
+
+            let iconY = -iconRadius
+            let iconClearance = iconSize / 2 + 6
+            let hintY = -hintRadius
+            let hintClearance: CGFloat = 11
+
+            return candidates.compactMap { item in
+                let theta = halfAngle * item.angleFrac
+                let dist = innerRadius + effBand * item.bandFrac
+                guard dist - item.radius >= innerRadius + 3.5,
+                      dist + item.radius <= effOuter - 3.5 else { return nil }
+                let edgeClearance = CGFloat(sin(halfAngle * (1.0 - abs(item.angleFrac)))) * dist
+                guard edgeClearance >= item.radius + 3.0 else { return nil }
+
+                let p = CGPoint(x: CGFloat(sin(theta)) * dist, y: -CGFloat(cos(theta)) * dist)
+                let dIcon = hypot(p.x, p.y - iconY)
+                let dHint = hypot(p.x, p.y - hintY)
+                guard dIcon >= iconClearance + item.radius,
+                      dHint >= hintClearance + item.radius
+                else { return nil }
+                return StudioDewdrop(center: p, radius: item.radius)
+            }
+        }
+
         // Narrow sectors (> 10 slots) have little flank room; keep them clean.
         guard count <= 10 else { return [] }
-        let halfAngle = Double.pi / Double(count)
         let effectiveRadius = wheelRadius * CGFloat(length)
-        let sideSign: Double = sectorIndex.isMultiple(of: 2) ? 1 : -1
 
         // Place two subtle drops on opposite flanks well off the center ray (where
         // the icon and the outer-rim digit hint sit) and inside the safe outer band.

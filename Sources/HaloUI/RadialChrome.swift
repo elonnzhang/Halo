@@ -5,14 +5,31 @@ import HaloCore
 extension RadialView {
     // MARK: - Halo glow
 
+    /// Resolves the soft-mist aura color: hovered slot's identity color wins;
+    /// otherwise the active profile's explicit tint; otherwise, on non-`.classic`
+    /// Studio themes, a subtle OKLCH tone derived from `theme.color` so Pond /
+    /// Spring / Starry Sky / Glass wheels breathe in a matching atmospheric mist.
+    static func resolvedHaloGlowColor(
+        hoveredSlotColor: IdentityColor?,
+        profileTint: IdentityColor?,
+        theme: StudioTheme
+    ) -> IdentityColor? {
+        if let hoveredSlotColor { return hoveredSlotColor }
+        if let profileTint { return profileTint }
+        guard theme.shape != .classic else { return nil }
+        return IdentityColor.fromStudioHex(theme.color)
+    }
+
     @ViewBuilder
     var haloGlow: some View {
         let layout = ringLayout
-        // Hovered slot's identity color wins; otherwise the active profile's
-        // ambient tint takes over; when neither is set, SoftMistHaloView
-        // breathes a whisper-quiet cool-mist neutral while the wheel is up.
+        let glowColor = Self.resolvedHaloGlowColor(
+            hoveredSlotColor: hoveredSlot?.identityColor,
+            profileTint: state.profileTint,
+            theme: state.artwork.theme
+        )
         SoftMistHaloView(
-            identityColor: hoveredSlot?.identityColor ?? state.profileTint,
+            identityColor: glowColor,
             isHovering: currentHoverAccent != nil,
             isPresented: state.phase != .hidden,
             isDark: colorScheme == .dark,
@@ -389,4 +406,17 @@ struct WheelChrome {
 
     // Centre-hub idle fallback glyph (`circle.dotted`).
     var hubFallback: Color { .primary.opacity(highContrast ? 0.75 : (isDark ? 0.40 : 0.50)) }
+}
+
+extension IdentityColor {
+    /// Converts a `#RRGGBB` Studio theme hex color into an OKLCH `IdentityColor`.
+    static func fromStudioHex(_ hex: String) -> IdentityColor? {
+        guard hex.utf8.count == 7, hex.first == "#",
+              let rgb = UInt32(hex.dropFirst(), radix: 16)
+        else { return nil }
+        let r = Double((rgb >> 16) & 0xFF) / 255.0
+        let g = Double((rgb >> 8) & 0xFF) / 255.0
+        let b = Double(rgb & 0xFF) / 255.0
+        return IdentityColor.fromSRGB(r: r, g: g, b: b)
+    }
 }
