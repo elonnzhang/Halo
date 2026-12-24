@@ -214,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         HaloLog.flush()
+        usageStore.flush()
     }
 
     /// Public so Settings → General can replay the welcome card on demand.

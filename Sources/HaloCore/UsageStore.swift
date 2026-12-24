@@ -15,6 +15,12 @@ public final class UsageStore: @unchecked Sendable {
     /// blob avoids repeating UserDefaults reads and JSON decoding when slot
     /// refreshes arrive in quick succession.
     private var cachedBlob: Blob?
+    /// Encoding the blob costs about 1 ms, too much for the activation path,
+    /// so writes run on `saveQueue`. `pendingBlob` is confined to it and
+    /// holds the newest snapshot not yet written, so a burst of saves
+    /// coalesces into one write and an older snapshot never lands last.
+    private let saveQueue = DispatchQueue(label: "halo.usage-store.save", qos: .utility)
+    private var pendingBlob: Blob?
 
     public init(defaults: UserDefaults = .standard, clock: @escaping () -> Date = Date.init) {
         self.defaults = defaults
@@ -81,9 +87,19 @@ public final class UsageStore: @unchecked Sendable {
 
     public func reset() {
         queue.sync {
-            defaults.removeObject(forKey: Self.storageKey)
-            cachedBlob = nil
+            // An empty cache, not nil: nil would reload from defaults before
+            // the queued removal lands.
+            cachedBlob = Blob()
+            saveQueue.async { [self] in
+                pendingBlob = nil
+                defaults.removeObject(forKey: Self.storageKey)
+            }
         }
+    }
+
+    /// Blocks until every earlier change is written to defaults.
+    public func flush() {
+        saveQueue.sync { writePending() }
     }
 
     // MARK: - Storage
@@ -131,8 +147,17 @@ public final class UsageStore: @unchecked Sendable {
     }
 
     private func saveBlob(_ blob: Blob) {
+        cachedBlob = blob
+        saveQueue.async { [self] in
+            pendingBlob = blob
+            saveQueue.async { [self] in writePending() }
+        }
+    }
+
+    private func writePending() {
+        guard let blob = pendingBlob else { return }
+        pendingBlob = nil
         guard let data = try? JSONEncoder().encode(blob) else { return }
         defaults.set(data, forKey: Self.storageKey)
-        cachedBlob = blob
     }
 }
