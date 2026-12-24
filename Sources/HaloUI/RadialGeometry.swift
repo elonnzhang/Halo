@@ -189,6 +189,15 @@ public struct RadialRing: Equatable, Sendable {
 
     public var endIndex: Int { startIndex + count }
 
+    /// Radial thickness (`outerRadius - innerRadius`) of this concentric band.
+    public var bandWidth: CGFloat { outerRadius - innerRadius }
+
+    /// Annular surface area allocated to each slot in this ring:
+    /// `π * (outerRadius² - innerRadius²) / count`.
+    public var areaPerSlot: CGFloat {
+        .pi * (outerRadius * outerRadius - innerRadius * innerRadius) / CGFloat(max(count, 1))
+    }
+
     /// Chord distance between adjacent icon centers on this ring.
     public var iconChord: CGFloat {
         guard count > 1 else { return .infinity }
@@ -436,18 +445,26 @@ public enum RadialGeometry {
         )
     }
 
-    /// Partitions `slotCount` slots into concentric ring capacities:
+    /// Partitions `slotCount` slots into balanced concentric ring capacities:
     /// - `1...12` -> `[N]` (1 ring, exact legacy layout)
-    /// - `13...20` -> `[8, N - 8]` (2 concentric rings)
-    /// - `21...36` -> `[8, 12, N - 20]` (3 concentric rings)
+    /// - `13...20` -> 2 balanced rings with `inner <= outer` (e.g. `13->[6,7]`, `18->[8,10]`, `20->[8,12]`)
+    /// - `21...36` -> 3 balanced rings with `inner <= mid <= outer` (e.g. `21->[6,7,8]`, `24->[6,8,10]`, `30->[7,10,13]`, `36->[8,12,16]`)
     public static func ringCounts(for slotCount: Int) -> [Int] {
         let n = max(1, slotCount)
         if n <= 12 {
             return [n]
         } else if n <= 20 {
-            return [8, n - 8]
+            let inner = max(6, min(8, (n * 4) / 9))
+            return [inner, n - inner]
         } else {
-            return [8, 12, n - 20]
+            let inner = max(6, min(8, Int((Double(n) * 0.24).rounded())))
+            var mid = max(inner, min(12, Int((Double(n) * 0.34).rounded())))
+            var outer = n - inner - mid
+            while outer < mid && mid > inner {
+                mid -= 1
+                outer += 1
+            }
+            return [inner, mid, outer]
         }
     }
 
@@ -456,8 +473,8 @@ public enum RadialGeometry {
     /// - `slotCount <= 12` returns the exact single-ring geometry unchanged
     ///   (`discDiameter == baseDiscDiameter`, `totalDiameter == baseTotalDiameter`,
     ///   `iconRadius == baseIconRadius`, `iconSize == baseIconSize`).
-    /// - `13...20` expands into 2 concentric rings (`[8, N - 8]`).
-    /// - `21...36` expands into 3 concentric rings (`[8, 12, N - 20]`).
+    /// - `13...20` expands into 2 equal-area-per-slot concentric rings.
+    /// - `21...36` expands into 3 equal-area-per-slot concentric rings.
     /// - Pass `maxDiscDiameter` when rendering inside a fixed-size container
     ///   (such as Settings' 280pt preview wheel) so multi-ring bands fit cleanly
     ///   inside the container without overflowing.
@@ -503,7 +520,7 @@ public enum RadialGeometry {
         let ringGap: CGFloat = 2.0
         let scale = baseDiscDiameter / 380.0
         let isThreeRing = counts.count >= 3
-        let bandWidths: [CGFloat]
+        let ringRadii: [(inner: CGFloat, outer: CGFloat)]
         let discDiameter: CGFloat
         let totalDiameter: CGFloat
 
@@ -511,25 +528,82 @@ public enum RadialGeometry {
             let outerFactor = isThreeRing ? max(visibleOuterFactor, 0.92) : max(visibleOuterFactor, 0.88)
             let outerCap = maxDisc / 2 * outerFactor
             let gapTotal = ringGap * CGFloat(counts.count - 1)
-            let available = max(CGFloat(counts.count) * 18, outerCap - deadzoneRadius - gapTotal)
-            if isThreeRing {
-                let w0 = available * (60.0 / 182.0)
-                let w1 = available * (60.0 / 182.0)
-                bandWidths = [w0, w1, available - w0 - w1]
+            let minSafetyBand: CGFloat = 18.0
+            let minRequiredOuter = deadzoneRadius + gapTotal + CGFloat(counts.count) * minSafetyBand
+
+            if outerCap <= minRequiredOuter {
+                var fallback: [(inner: CGFloat, outer: CGFloat)] = []
+                fallback.reserveCapacity(counts.count)
+                var cursor = deadzoneRadius
+                for _ in counts {
+                    let next = cursor + minSafetyBand
+                    fallback.append((cursor, next))
+                    cursor = next + ringGap
+                }
+                ringRadii = fallback
             } else {
-                let w0 = available * (72.0 / 146.0)
-                bandWidths = [w0, available - w0]
+                func stepRadii(areaConstant c: CGFloat) -> [(inner: CGFloat, outer: CGFloat)] {
+                    var result: [(inner: CGFloat, outer: CGFloat)] = []
+                    result.reserveCapacity(counts.count)
+                    var cursor = deadzoneRadius
+                    for count in counts {
+                        let outer = sqrt(cursor * cursor + CGFloat(count) * c)
+                        result.append((cursor, outer))
+                        cursor = outer + ringGap
+                    }
+                    return result
+                }
+
+                var lo: CGFloat = 0
+                var hi: CGFloat = max(
+                    1.0,
+                    (outerCap * outerCap - deadzoneRadius * deadzoneRadius) / CGFloat(max(counts[0], 1))
+                )
+                for _ in 0..<28 {
+                    let mid = (lo + hi) * 0.5
+                    let candidate = stepRadii(areaConstant: mid)
+                    if (candidate.last?.outer ?? 0) < outerCap {
+                        lo = mid
+                    } else {
+                        hi = mid
+                    }
+                }
+                let solved = stepRadii(areaConstant: (lo + hi) * 0.5)
+                if solved.allSatisfy({ $0.outer - $0.inner >= minSafetyBand }) {
+                    ringRadii = solved
+                } else {
+                    var clamped: [(inner: CGFloat, outer: CGFloat)] = []
+                    clamped.reserveCapacity(counts.count)
+                    var cursor = deadzoneRadius
+                    for entry in solved {
+                        let band = max(entry.outer - entry.inner, minSafetyBand)
+                        clamped.append((cursor, cursor + band))
+                        cursor += band + ringGap
+                    }
+                    ringRadii = clamped
+                }
             }
             discDiameter = maxDisc
             totalDiameter = maxDisc + max(0, baseTotalDiameter - baseDiscDiameter)
         } else {
-            if isThreeRing {
-                bandWidths = [60.0 * scale, 60.0 * scale, 62.0 * scale]
-            } else {
-                bandWidths = [72.0 * scale, 74.0 * scale]
+            let innerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
+            let minBand: CGFloat = (isThreeRing ? 40.0 : 48.0) * scale
+            let firstOuter = deadzoneRadius + innerBand
+            let areaConstant = (firstOuter * firstOuter - deadzoneRadius * deadzoneRadius) / CGFloat(counts[0])
+
+            var computed: [(inner: CGFloat, outer: CGFloat)] = [(deadzoneRadius, firstOuter)]
+            computed.reserveCapacity(counts.count)
+            var previousOuter = firstOuter
+            for count in counts.dropFirst() {
+                let inner = previousOuter + ringGap
+                let rawOuter = sqrt(inner * inner + CGFloat(count) * areaConstant)
+                let outer = max(rawOuter, inner + minBand)
+                computed.append((inner, outer))
+                previousOuter = outer
             }
-            let gapTotal = ringGap * CGFloat(counts.count - 1)
-            let visibleOuter = deadzoneRadius + bandWidths.reduce(0, +) + gapTotal
+            ringRadii = computed
+
+            let visibleOuter = computed.last?.outer ?? baseVisibleOuter
             let rawDiameter = ceil((visibleOuter / max(softEdgeStart, 0.1)) * 2)
             discDiameter = rawDiameter.truncatingRemainder(dividingBy: 2) == 0 ? rawDiameter : rawDiameter + 1
             totalDiameter = discDiameter + 200
@@ -540,35 +614,38 @@ public enum RadialGeometry {
         let radialPadding: CGFloat = maxDiscDiameter != nil ? 4.0 : 8.0
         let minIconFloor: CGFloat = maxDiscDiameter != nil ? 14.0 : 18.0
 
-        var rings: [RadialRing] = []
-        var cursorRadius = deadzoneRadius
-        var startIndex = 0
-        for (ringIdx, count) in counts.enumerated() {
-            let band = bandWidths[ringIdx]
-            let inner = cursorRadius
-            let outer = inner + band
-            let iconR = (inner + outer) / 2
+        let perRingSafeIcons: [CGFloat] = zip(counts, ringRadii).map { count, bounds in
+            let band = bounds.outer - bounds.inner
+            let iconR = (bounds.inner + bounds.outer) / 2
             let chord: CGFloat = count > 1
                 ? 2 * iconR * CGFloat(sin(.pi / Double(count)))
                 : .infinity
             let preferred = min(floor(baseIconSize * iconScaleFactor), floor(band * bandIconRatio))
             let radialMax = max(minIconFloor, floor(band - radialPadding))
             let chordMax: CGFloat = count > 1 ? max(minIconFloor, floor(chord * 0.78)) : .infinity
-            let safeIcon = max(minIconFloor, min(preferred, radialMax, chordMax))
+            return max(minIconFloor, min(preferred, radialMax, chordMax))
+        }
+        let unifiedIconSize = perRingSafeIcons.min() ?? minIconFloor
+
+        var rings: [RadialRing] = []
+        rings.reserveCapacity(counts.count)
+        var startIndex = 0
+        for (ringIdx, count) in counts.enumerated() {
+            let bounds = ringRadii[ringIdx]
+            let iconR = (bounds.inner + bounds.outer) / 2
             let gap: Double = count > 1 ? max(0.55, min(baseGapDegrees, 12.0 / Double(count))) : 0
 
             rings.append(RadialRing(
                 ringIndex: ringIdx,
                 startIndex: startIndex,
                 count: count,
-                innerRadius: inner,
-                outerRadius: outer,
+                innerRadius: bounds.inner,
+                outerRadius: bounds.outer,
                 iconRadius: iconR,
-                iconSize: safeIcon,
+                iconSize: unifiedIconSize,
                 gapDegrees: gap
             ))
             startIndex += count
-            cursorRadius = outer + ringGap
         }
 
         let visibleOuterRadius = rings.last?.outerRadius ?? baseVisibleOuter

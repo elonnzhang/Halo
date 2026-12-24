@@ -12,13 +12,31 @@ final class DynamicPetalLayoutTests: XCTestCase {
         for n in 1...12 {
             XCTAssertEqual(RadialGeometry.ringCounts(for: n), [n], "n=\(n)")
         }
-        XCTAssertEqual(RadialGeometry.ringCounts(for: 13), [8, 5])
+        // Balanced 2-ring partitions (13...20)
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 13), [6, 7])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 14), [6, 8])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 15), [6, 9])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 16), [7, 9])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 17), [7, 10])
         XCTAssertEqual(RadialGeometry.ringCounts(for: 18), [8, 10])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 19), [8, 11])
         XCTAssertEqual(RadialGeometry.ringCounts(for: 20), [8, 12])
-        XCTAssertEqual(RadialGeometry.ringCounts(for: 21), [8, 12, 1])
-        XCTAssertEqual(RadialGeometry.ringCounts(for: 25), [8, 12, 5])
-        XCTAssertEqual(RadialGeometry.ringCounts(for: 28), [8, 12, 8])
+
+        // Balanced 3-ring partitions (21...36)
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 21), [6, 7, 8])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 24), [6, 8, 10])
+        XCTAssertEqual(RadialGeometry.ringCounts(for: 30), [7, 10, 13])
         XCTAssertEqual(RadialGeometry.ringCounts(for: 36), [8, 12, 16])
+
+        // Invariants across every multi-ring count 13...36
+        for n in 13...36 {
+            let counts = RadialGeometry.ringCounts(for: n)
+            XCTAssertEqual(counts.count, n <= 20 ? 2 : 3, "n=\(n)")
+            XCTAssertEqual(counts.reduce(0, +), n, "n=\(n)")
+            for i in 0..<(counts.count - 1) {
+                XCTAssertLessThanOrEqual(counts[i], counts[i + 1], "n=\(n) counts=\(counts)")
+            }
+        }
     }
 
     // MARK: - 2. Single-ring zero-regression invariant (N <= 12)
@@ -156,6 +174,78 @@ final class DynamicPetalLayoutTests: XCTestCase {
         }
     }
 
+    // MARK: - 3b. Equal-area-per-app radii, tapering bands & unified icons (N = 13...36)
+
+    func test_multiRing_equalAreaTaperingBandsAndUnifiedIconsAcrossAllCounts() {
+        let configs: [(name: String, disc: CGFloat, total: CGFloat, deadzone: CGFloat, icon: CGFloat, maxDisc: CGFloat?)] = [
+            ("live-default-380", 380, 660, 56, 48, nil),
+            ("live-min-280", 280, 560, 56, 48, nil),
+            ("settings-preview-280", 280, 340, 39, 38, 280),
+        ]
+
+        for config in configs {
+            for n in 13...36 {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: n,
+                    baseDiscDiameter: config.disc,
+                    baseTotalDiameter: config.total,
+                    deadzoneRadius: config.deadzone,
+                    baseIconSize: config.icon,
+                    baseIconRadius: (config.disc / 2 * 0.84 + config.deadzone) / 2,
+                    maxDiscDiameter: config.maxDisc
+                )
+
+                let rings = layout.rings
+                XCTAssertEqual(rings.count, n <= 20 ? 2 : 3, "\(config.name) n=\(n)")
+
+                // Band widths strictly decrease outward (Δr_0 > Δr_1 [> Δr_2]).
+                for i in 0..<(rings.count - 1) {
+                    XCTAssertEqual(rings[i].bandWidth, rings[i].outerRadius - rings[i].innerRadius, accuracy: 0.0001)
+                    XCTAssertGreaterThan(
+                        rings[i].bandWidth,
+                        rings[i + 1].bandWidth,
+                        "\(config.name) n=\(n) ring \(i) band=\(rings[i].bandWidth) not > ring \(i + 1) band=\(rings[i + 1].bandWidth)"
+                    )
+                }
+
+                // Near-identical surface area per slot across rings (ratio in 1.00...1.15).
+                let areas = rings.map(\.areaPerSlot)
+                let minArea = try! XCTUnwrap(areas.min())
+                let maxArea = try! XCTUnwrap(areas.max())
+                XCTAssertGreaterThan(minArea, 0, "\(config.name) n=\(n)")
+                let areaRatio = maxArea / minArea
+                XCTAssertGreaterThanOrEqual(areaRatio, 1.0 - 0.0001, "\(config.name) n=\(n)")
+                XCTAssertLessThanOrEqual(areaRatio, 1.15, "\(config.name) n=\(n) areas=\(areas)")
+
+                // Unified icon size across all rings, with chord and radial clearance.
+                let unifiedIcon = rings[0].iconSize
+                for ring in rings {
+                    XCTAssertEqual(ring.iconSize, unifiedIcon, accuracy: 0.001, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
+                    XCTAssertGreaterThan(ring.iconChord, ring.iconSize, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
+                    XCTAssertGreaterThanOrEqual(ring.iconRadius - ring.iconSize / 2, ring.innerRadius, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
+                    XCTAssertLessThanOrEqual(ring.iconRadius + ring.iconSize / 2, ring.outerRadius, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
+                }
+
+                // Fixed preview container stays cleanly inside its outer cap.
+                if let maxDisc = config.maxDisc {
+                    let expectedCap = maxDisc / 2 * (rings.count >= 3 ? 0.92 : 0.88)
+                    XCTAssertEqual(layout.visibleOuterRadius, expectedCap, accuracy: 0.01, "\(config.name) n=\(n)")
+                }
+
+                // Every single slot 0..<n hit-tests accurately at its icon center.
+                let reach = layout.reachRadius
+                for slot in 0..<n {
+                    let center = layout.iconCenter(forSlot: slot)
+                    XCTAssertEqual(
+                        layout.sectorIndex(for: center, outerReachRadius: reach),
+                        slot,
+                        "\(config.name) n=\(n) slot=\(slot)"
+                    )
+                }
+            }
+        }
+    }
+
     // MARK: - 4. AnnularSectorShape paths
 
     func test_annularSectorShape_producesNonEmptyPathsIncludingSingleSlotOuterRing() {
@@ -183,6 +273,15 @@ final class DynamicPetalLayoutTests: XCTestCase {
                 }
             }
         }
+        // Also verify single-slot annular ring shape (sectorCount == 1) explicitly.
+        let fullAnnulus = AnnularSectorShape(
+            index: 0,
+            sectorCount: 1,
+            innerRadius: 60,
+            outerRadius: 110,
+            gapDegrees: 0
+        ).path(in: CGRect(x: 0, y: 0, width: 300, height: 300))
+        XCTAssertFalse(fullAnnulus.isEmpty)
     }
 
     // MARK: - 5. ActionArcGeometry & ActionArcView alignment on multi-ring wheels
