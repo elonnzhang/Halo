@@ -17,10 +17,6 @@ public final class HaloState: ObservableObject {
     @Published public var phase: Phase = .hidden {
         didSet {
             if phase == .hidden || phase == .idle { inputOwnsSelection = false }
-            if phase == .hidden {
-                profileToastGeneration &+= 1
-                profileSwitchToast = nil
-            }
         }
     }
     @Published public var slots: [HaloSlot] = []
@@ -77,20 +73,13 @@ public final class HaloState: ObservableObject {
     /// through `onSwitchProfile` below.
     @Published public var activeProfileID: UUID?
 
-    /// Brief confirmation banner shown on the wheel when the user switches
-    /// profiles mid-summon (Tab / ⇧Tab / pill tap). Auto-clears after 1.4 s.
-    @Published public var profileSwitchToast: String?
-    private var profileToastGeneration: UInt = 0
-
-    /// Announce a profile switch both visually (brief toast) and to VoiceOver.
+    /// Announce a profile switch to VoiceOver. Visually, the highlighted pill
+    /// in `ProfileTabBar` already shows the active profile.
     public func announceProfileSwitch(_ profileName: String) {
-        profileToastGeneration &+= 1
-        let gen = profileToastGeneration
         let text = String(
-            format: NSLocalizedString("Profile: %@", comment: "Wheel profile-switch toast"),
+            format: NSLocalizedString("Profile: %@", comment: "VoiceOver profile-switch announcement"),
             profileName
         )
-        profileSwitchToast = text
         if let app = NSApp {
             NSAccessibility.post(
                 element: app,
@@ -100,10 +89,6 @@ public final class HaloState: ObservableObject {
                     .priority: NSAccessibilityPriorityLevel.high.rawValue,
                 ]
             )
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let self, self.profileToastGeneration == gen else { return }
-            self.profileSwitchToast = nil
         }
     }
 
