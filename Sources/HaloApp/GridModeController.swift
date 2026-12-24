@@ -56,13 +56,15 @@ final class GridModeController {
         // here rather than on the way out, so the panel fades out showing
         // what was on screen.
         state.gridState.resetViewport()
-        state.gridState.loadApps(usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
+        PerfSignpost.measure("grid.order") {
+            state.gridState.loadApps(usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
+        }
         state.isGridMode = true
         state.activeProfileID = GridProfile.id
         wheel.pauseCursorTracking()
         // Bring up the grid panel first so its alpha animation can run
         // alongside the wheel's fade-out.
-        gridWindow.summon()
+        PerfSignpost.measure("grid.panel") { gridWindow.summon() }
         // Fade the wheel panel out in parallel. After the fade we
         // orderOut so it doesn't intercept clicks under the grid.
         let wheelPanel = wheel.panel

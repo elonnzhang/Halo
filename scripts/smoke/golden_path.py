@@ -20,7 +20,7 @@ CTRL, CMD, SHIFT = 1 << 18, 1 << 20, 1 << 17
 RIPPLE = "1200x1200"
 
 failures = []
-latency = {"summon → wheel on screen": [], "commit → app frontmost": []}
+latency = {"summon → wheel on screen": [], "Tab → ALL on screen": [], "commit → app frontmost": []}
 
 
 def send(command, timeout=2.0):
@@ -168,12 +168,22 @@ def step_arc():
     check(wait_panels(False), "the wheel and the arc leave the screen")
 
 
+def tab_into_all(known):
+    """Press Tab and record how long ALL's panel takes to reach the screen."""
+    watcher = watch(0.6)
+    send("key 48 -")
+    t0 = time.time()
+    shown = [float(e.split()[0]) for e in watcher.communicate()[0].splitlines()
+             if " + " in e and int(e.split()[2][1:]) not in known]
+    if shown:
+        latency["Tab → ALL on screen"].append((shown[0] - t0) * 1000)
+
+
 def step_grid():
     if not summon():
         return
     wheel = set(panels())
-    send("key 48 -")
-    time.sleep(0.6)
+    tab_into_all(wheel)
     now = set(panels())
     grid = now - wheel
     check(bool(grid), "Tab opens ALL")
@@ -184,8 +194,7 @@ def step_grid():
     time.sleep(0.7)
     after = set(panels())
     check(bool(after & wheel) and not after & grid, "three quick Tabs end on the wheel, never an empty screen")
-    send("key 48 -")
-    time.sleep(0.6)
+    tab_into_all(wheel)
     mark_log()
     for code, ch in [(8, "c"), (0, "a"), (37, "l"), (8, "c")]:
         send(f"key {code} {ch}")
@@ -261,6 +270,8 @@ def main():
             ordered = sorted(values)
             print(f"{label}: median {ordered[len(ordered) // 2]:.0f} ms, max {ordered[-1]:.0f} ms "
                   f"({len(values)} samples)")
+            if os.environ.get("HALO_SMOKE_RAW"):
+                print(f"  raw {label}: " + " ".join(f"{v:.1f}" for v in values))
     print("PASS" if not failures else f"FAIL: {len(failures)} check(s)")
     sys.exit(1 if failures else 0)
 
