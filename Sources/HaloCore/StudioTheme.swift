@@ -1,0 +1,145 @@
+import Foundation
+
+/// Only drawing parameters live here. Bindings, app identity colours and the
+/// Agent's process configuration are deliberately outside the theme format.
+public struct StudioTheme: Codable, Equatable, Sendable {
+    public enum Shape: String, Codable, CaseIterable, Sendable {
+        case classic, leaf, petal, glass, bubble
+    }
+    public enum Backdrop: String, Codable, CaseIterable, Sendable {
+        case transparent, dim, blur, gradient, pond, dawn, night, image
+    }
+    public enum Mount: String, Codable, CaseIterable, Sendable {
+        case none, drop, tile
+    }
+    public enum Layer: String, CaseIterable, Sendable {
+        case wheel, background, widgets
+    }
+
+    public struct Petal: Codable, Equatable, Sendable {
+        public var color: String?
+        public var length = 1.0
+        public var iconScale = 1.0
+        public var mount = Mount.none
+
+        public init() {}
+
+        var valid: Bool {
+            (color.map(StudioTheme.validColor) ?? true) && (0.84...1.02).contains(length)
+                && (0.74...1.10).contains(iconScale)
+        }
+    }
+
+    public struct Widget: Codable, Equatable, Sendable {
+        public var visible = false
+        public var x: Double
+        public var y: Double
+        public var scale = 1.0
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+
+        var valid: Bool {
+            (0...1).contains(x) && (0...1).contains(y) && (0.6...1.6).contains(scale)
+        }
+    }
+
+    public var shape = Shape.classic
+    public var color = "#50964D"
+    public var scale = 1.0
+    public var opacity = 0.95
+    public var curve = 0.54
+    public var shoulder = 0.75
+    public var texture: UUID?
+    public var petals: [String: Petal] = [:]
+    public var backdrop = Backdrop.transparent
+    public var backgroundColor = "#254766"
+    public var dim = 0.25
+    public var picture: UUID?
+    public var cropX = 0.5
+    public var cropY = 0.5
+    public var clock = Widget(x: 0.04, y: 0.06)
+    public var agents = Widget(x: 0.96, y: 0.06)
+    public var waitingOnly = false
+    public var ripple = true
+
+    public init() {}
+
+    public var needsBackdrop: Bool {
+        backdrop != .transparent || clock.visible || agents.visible
+    }
+
+    public var assets: Set<UUID> { Set([picture, texture].compactMap { $0 }) }
+
+    public func validated() throws -> Self {
+        guard Self.validColor(color), Self.validColor(backgroundColor),
+              (0.75...1.25).contains(scale), (0.15...1).contains(opacity),
+              (0...1).contains(curve), (0...1).contains(shoulder),
+              (0...0.85).contains(dim), (0...1).contains(cropX), (0...1).contains(cropY),
+              clock.valid, agents.valid, backdrop != .image || picture != nil,
+              petals.count <= 512, petals.allSatisfy({ !$0.key.isEmpty && $0.key.utf8.count <= 255 && $0.value.valid })
+        else { throw StudioError.invalidTheme }
+        return self
+    }
+
+    static func validColor(_ value: String) -> Bool {
+        value.utf8.count == 7 && value.first == "#" && value.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+}
+
+public enum StudioError: Error, Equatable {
+    case invalidTheme, invalidImage, invalidResponse, unknownSlot, missingAsset
+}
+
+/// One editor session per profile. Locks apply to generation only. History
+/// contains asset IDs rather than image data, even for continuous drags.
+public struct StudioDraft: Sendable {
+    public private(set) var theme: StudioTheme
+    public private(set) var applied: StudioTheme
+    public var locks: Set<StudioTheme.Layer> = []
+    private var past: [StudioTheme] = []
+    private var future: [StudioTheme] = []
+    private var continuousKey: String?
+    public var canUndo: Bool { !past.isEmpty }
+    public var canRedo: Bool { !future.isEmpty }
+    public var modified: Bool { theme != applied }
+
+    public init(theme: StudioTheme) {
+        self.theme = theme
+        self.applied = theme
+    }
+
+    public mutating func edit(_ next: StudioTheme, coalescing key: String? = nil) {
+        guard theme != next else { return }
+        if key == nil || key != continuousKey {
+            past.append(theme)
+            if past.count > 60 { past.removeFirst() }
+        }
+        continuousKey = key
+        future.removeAll()
+        theme = next
+    }
+
+    public mutating func endGesture() { continuousKey = nil }
+
+    public mutating func undo() {
+        guard let previous = past.popLast() else { return }
+        endGesture()
+        future.append(theme)
+        theme = previous
+    }
+
+    public mutating func redo() {
+        guard let next = future.popLast() else { return }
+        endGesture()
+        past.append(theme)
+        theme = next
+    }
+
+    public mutating func markApplied() {
+        endGesture()
+        applied = theme
+    }
+}

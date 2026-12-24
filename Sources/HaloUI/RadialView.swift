@@ -1,6 +1,53 @@
 import SwiftUI
 import HaloCore
 
+/// Optional presentation overrides used when `RadialView` is embedded inside
+/// Practice Arena so the training wheel renders the exact same Liquid Glass
+/// disc, sectors, hub, label chip, and animations as live Halo while
+/// supporting Guided pulses, Color Memory blind mode, and hit/miss feedback.
+public struct RadialPracticeOverlay: Equatable, Sendable {
+    /// Target frame size inside the Practice Arena window; the wheel scales
+    /// proportionally from `HaloUI.Geometry.totalDiameter` to fit without
+    /// clipping floating label chips or outer halo glow.
+    public var fitDiameter: CGFloat
+    /// False while an unavailable-mode banner is shown (renders a calm preview).
+    public var interactive: Bool
+    /// True in Color Memory mode: hides app icons, labels, running dots, and
+    /// center-hub previews for unrevealed slots while softly showing each
+    /// slot's resolved identity colour.
+    public var hideIdentities: Bool
+    /// Slots whose icon & identity are currently revealed (during hit/miss feedback).
+    public var revealedSlots: Set<Int>
+    /// Compass/number labels shown in hidden Color Memory slots.
+    public var directionLabels: [Int: String]
+    /// Guided-mode target slot that shows a soft pulsing accent ring.
+    public var pulsingTargetSlot: Int?
+    /// Feedback highlight for the target slot after an attempt (hit or miss).
+    public var feedbackTargetSlot: Int?
+    /// Feedback highlight for a wrongly chosen slot after a miss.
+    public var feedbackWrongSlot: Int?
+
+    public init(
+        fitDiameter: CGFloat,
+        interactive: Bool = true,
+        hideIdentities: Bool = false,
+        revealedSlots: Set<Int> = [],
+        directionLabels: [Int: String] = [:],
+        pulsingTargetSlot: Int? = nil,
+        feedbackTargetSlot: Int? = nil,
+        feedbackWrongSlot: Int? = nil
+    ) {
+        self.fitDiameter = fitDiameter
+        self.interactive = interactive
+        self.hideIdentities = hideIdentities
+        self.revealedSlots = revealedSlots
+        self.directionLabels = directionLabels
+        self.pulsingTargetSlot = pulsingTargetSlot
+        self.feedbackTargetSlot = feedbackTargetSlot
+        self.feedbackWrongSlot = feedbackWrongSlot
+    }
+}
+
 /// The radial Halo. Hue-inspired layout:
 ///
 ///   halo glow → wheel background (real NSVisualEffectView) → sectors (pie
@@ -12,6 +59,7 @@ import HaloCore
 /// windows, and Halo lives in a non-activating panel.
 public struct RadialView: View {
     @ObservedObject var state: HaloState
+    let practice: RadialPracticeOverlay?
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
@@ -21,20 +69,47 @@ public struct RadialView: View {
     /// is cheap and keeps the codepaths symmetric.
     @Namespace var glassNamespace
 
-    public init(state: HaloState) {
+    public init(state: HaloState, practice: RadialPracticeOverlay? = nil) {
         self.state = state
+        self.practice = practice
     }
 
     var chrome: WheelChrome {
         WheelChrome(isDark: colorScheme == .dark)
     }
 
+    private var effectiveScale: CGFloat {
+        if let practice {
+            let total = max(HaloUI.Geometry.totalDiameter, 1)
+            return min(1.0, practice.fitDiameter / total)
+        }
+        return state.wheelScale
+    }
+
+    private var effectiveOuterDiameter: CGFloat {
+        HaloUI.Geometry.totalDiameter * effectiveScale
+    }
+
+    var isPracticeMode: Bool { practice != nil }
+
+    func isIdentityHidden(for slotID: Int) -> Bool {
+        guard let practice, practice.interactive, practice.hideIdentities else { return false }
+        return !practice.revealedSlots.contains(slotID)
+    }
+
     public var body: some View {
         ZStack {
             haloGlow
-            wheelBackground
+            if state.artwork.theme.shape == .classic || state.artwork.theme.shape == .glass {
+                wheelBackground
+            }
             ForEach(state.slots) { slot in
                 sectorView(slot: slot)
+            }
+            if let practice, practice.interactive,
+               let target = practice.pulsingTargetSlot,
+               practice.feedbackTargetSlot == nil {
+                practicePulsingOverlay(slotIndex: target)
             }
             centerHub
             // Only the label sits inside a GlassEffectContainer so the chip
@@ -46,13 +121,15 @@ public struct RadialView: View {
             // Action Arc (layer 2) overlays the wheel when summoned. Lives
             // on top of every slot so chips can extend past the visible
             // disc rim. The wheel itself stays visible underneath.
-            if let arc = state.activeArc {
+            if practice == nil, let arc = state.activeArc {
                 ActionArcView(arc: arc, hoverChip: state.arcHoverChip)
             }
             // Profile tab strip — sits above the wheel inside the
             // panel's breathing-room margin. Anchored to .top so it
             // floats independently of the wheel's centred geometry.
-            profileTabStrip
+            if practice == nil {
+                profileTabStrip
+            }
         }
         // Motion ① + ⑤: scale + opacity driven by state.summonProgress
         // (0 collapsed → 1 settled) and state.dismissProgress (0 rest
@@ -67,13 +144,22 @@ public struct RadialView: View {
         .opacity(transformOpacity)
         .frame(width: HaloUI.Geometry.totalDiameter,
                height: HaloUI.Geometry.totalDiameter)
-        .scaleEffect(HaloUI.Geometry.panelScale)
-        .frame(width: HaloUI.Geometry.scaledTotalDiameter,
-               height: HaloUI.Geometry.scaledTotalDiameter)
+        .scaleEffect(effectiveScale)
+        .frame(width: effectiveOuterDiameter,
+               height: effectiveOuterDiameter)
         // Not a Circle: that would clip the profile strip's outer pills out of hit-testing.
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(accessibilityRootLabel))
+        .onContinuousHover { phase in
+            guard let practice, practice.interactive else { return }
+            switch phase {
+            case .active(let location):
+                state.updateHover(slot: sectorIndex(at: location))
+            case .ended:
+                state.updateHover(slot: nil)
+            }
+        }
         .gesture(hoverGesture)
     }
 
@@ -174,9 +260,11 @@ public struct RadialView: View {
         // recogniser never won.
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if let practice, !practice.interactive { return }
                 state.updateHover(slot: sectorIndex(at: value.location))
             }
             .onEnded { value in
+                if let practice, !practice.interactive { return }
                 if let i = sectorIndex(at: value.location) {
                     state.phase = .previewing(i)
                     state.onCommit?()
@@ -191,11 +279,13 @@ public struct RadialView: View {
         // out-of-panel global path.
         let idx = RadialGeometry.sectorIndex(
             forGestureLocation: location,
-            panelScale: HaloUI.Geometry.panelScale,
+            panelScale: effectiveScale,
             totalDiameter: HaloUI.Geometry.totalDiameter,
             sectorCount: state.slotCount,
             innerRadius: HaloUI.Geometry.deadzoneDiameter / 2,
-            outerRadius: HaloUI.Geometry.reachDiameter / 2
+            outerRadius: practice != nil
+                ? HaloUI.Geometry.haloDiameter / 2 + 24
+                : HaloUI.Geometry.reachDiameter / 2
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a
         // click landing in the corridor between the visible disc rim
@@ -203,8 +293,8 @@ public struct RadialView: View {
         // this check a user clicking just-below-pill would slip past
         // the strip's empty-space hit-test and hand the event to the
         // wheel's gesture.
-        if idx != nil, state.profilePills.count > 1 {
-            let scale = HaloUI.Geometry.panelScale
+        if practice == nil, idx != nil, state.profilePills.count > 1 {
+            let scale = effectiveScale
             let size = HaloUI.Geometry.totalDiameter
             let centeredY = (location.y / scale) - size / 2
             // SwiftUI gesture coords are y-down (origin top-left of

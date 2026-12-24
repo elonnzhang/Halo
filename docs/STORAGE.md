@@ -46,6 +46,12 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
 | `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
 
+## Halo Studio
+
+Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory. PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
+
+The `halo.studio.` defaults keys hold the chosen tool, executable paths and local model selections. Prompts, raw model output and undo history stay out of Halo preferences and logs. Codex uses local Ollama over loopback. Tool detection and image generation run without network access. Older sd-cli builds may receive the image prompt in their process arguments.
+
 ## Diagnostic log
 
 `~/Library/Logs/Halo/`:
@@ -69,7 +75,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 - Keystrokes outside Halo's own hotkey monitor
 - Window titles or document names
 - Screen contents, screenshots, accessibility-tree data
-- Network activity (Halo makes none)
+- Network traffic or CLI session history
 - Timing or duration in an app — only the moment of activation
 
 ## Reset to first-launch state

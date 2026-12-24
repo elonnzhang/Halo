@@ -3,11 +3,11 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-/// Practice Arena: a regular titled window where the user drills the
-/// active profile's wheel (direction + identity colour) without switching
-/// apps. Everything stays in-process: no Accessibility, no global hotkey,
-/// no networking. Input is mouse hover/click plus local key events that only
-/// fire while this window is key.
+/// Practice Arena: a regular titled window hosting the REAL `RadialView`
+/// (same Liquid Glass disc, specular arc, feathered edge, identity glow,
+/// recessed center hub, floating glass label chip, and gestures as live Halo)
+/// isolated on its own `HaloState`. Everything stays in-process: no
+/// Accessibility, no global hotkey, no app switching, no UsageStore writes.
 @MainActor
 final class PracticeWindowController: NSObject, NSWindowDelegate {
     static let shared = PracticeWindowController()
@@ -15,9 +15,13 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: PracticeArenaModel?
     private var keyMonitor: Any?
+    private var scrollMonitor: Any?
+    private var scrollAccumDelta: Double = 0
 
     func show(prefs: AppPreferences) {
         if let window {
+            // Reopening picks up latest wheel state unless a run is mid-way.
+            model?.refreshIfNotMidRound()
             NSApp.setActivationPolicy(.regular)
             window.makeKeyAndOrderFront(nil)
             activateApp()
@@ -27,7 +31,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         let model = PracticeArenaModel(prefs: prefs)
         let host = NSHostingController(rootView: PracticeArenaView(model: model))
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 780),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -50,7 +54,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
         self.window = w
         self.model = model
-        installKeyMonitor()
+        installMonitors(prefs: prefs)
 
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -60,21 +64,24 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil
+        scrollMonitor = nil
+        scrollAccumDelta = 0
         model?.stop()
         model = nil
         window = nil
         // Settings may still be open (Practice is launched from there);
         // only drop back to a menu-bar-only app when nothing else is up.
         let otherWindowVisible = NSApp.windows.contains {
-            $0 !== closing && $0.isVisible && $0.styleMask.contains(.titled)
+            $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
         }
         if !otherWindowVisible {
             NSApp.setActivationPolicy(.accessory)
         }
     }
 
-    private func installKeyMonitor() {
+    private func installMonitors(prefs: AppPreferences) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Only this window's key events; Settings and other windows
             // keep their arrow / digit keys.
@@ -86,6 +93,33 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             // Leave ⌘-shortcuts (⌘W, ⌘Q, ⌘M) to the menu system.
             if event.modifierFlags.contains(.command) { return event }
             return self.model?.handleKey(keyCode: Int(event.keyCode)) == true ? nil : event
+        }
+
+        // Scroll wheel slot cycling — mirrors `InputMonitorCoordinator`'s exact
+        // ±32 threshold and honors `prefs.scrollToSwitch`.
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let window = self.window, event.window === window,
+                  let model = self.model,
+                  prefs.scrollToSwitch,
+                  !model.showsSummary,
+                  !model.session.isUnavailable
+            else { return event }
+
+            let stepDelta = event.hasPreciseScrollingDeltas
+                ? event.scrollingDeltaY
+                : event.scrollingDeltaY * 12
+            self.scrollAccumDelta += stepDelta
+            let threshold: Double = 32
+            if self.scrollAccumDelta <= -threshold {
+                self.scrollAccumDelta = 0
+                model.advanceSelection(by: 1)
+                return nil
+            } else if self.scrollAccumDelta >= threshold {
+                self.scrollAccumDelta = 0
+                model.advanceSelection(by: -1)
+                return nil
+            }
+            return nil
         }
     }
 
@@ -113,29 +147,57 @@ struct PracticeSlotVisual {
     let directionLabel: String
 }
 
+/// One-shot identity-color ripple played inside the Practice stage on a hit.
+struct PracticeRippleBurst: Equatable {
+    let id: Int
+    let color: IdentityColor
+}
+
 @MainActor
 final class PracticeArenaModel: ObservableObject {
     @Published private(set) var mode: PracticeMode = .guided
+    @Published private(set) var profileName: String = ""
     @Published private(set) var session: PracticeSession
     @Published private(set) var visuals: [PracticeSlotVisual] = []
-    @Published var hoverSlot: Int?
+    @Published private(set) var directionLabels: [Int: String] = [:]
     @Published private(set) var feedback: PracticeFeedback?
     @Published private(set) var lastReactionMs: Int?
     /// Bumped on every miss; drives the wheel's shake animation.
     @Published private(set) var missCount = 0
+    /// Brief identity-color ripple ring on hit, echoing Halo's commit ripple.
+    @Published private(set) var rippleBurst: PracticeRippleBurst?
+
+    /// Dedicated isolated `HaloState` driving the real `RadialView` inside
+    /// Practice Arena — never shares state with live `AppDelegate`.
+    let wheelState = HaloState()
 
     private let prefs: AppPreferences
     private let extractor = DominantColorExtractor()
+    private let snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))?
     private var roundStartedAt = ProcessInfo.processInfo.systemUptime
     private var feedbackTask: Task<Void, Never>?
+    private var rippleCounter = 0
 
-    init(prefs: AppPreferences) {
+    init(
+        prefs: AppPreferences,
+        snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))? = nil
+    ) {
         self.prefs = prefs
+        self.snapshotProvider = snapshotProvider
         self.session = PracticeSession(mode: .guided, slots: [], seed: 0)
+        self.wheelState.onCommit = { [weak self] in
+            self?.commitHoveredWheelSlot()
+        }
         start(mode: .guided)
     }
 
     var slotCount: Int { session.slotCount }
+
+    /// True once the user has answered at least one round and hasn't finished
+    /// yet. Within a run the wheel snapshot stays frozen.
+    var isMidRound: Bool {
+        !session.attempts.isEmpty && !session.isCompleted && !session.isUnavailable
+    }
 
     /// Slot the UI should point at: the just-answered target while feedback
     /// is on screen, otherwise the live round's target.
@@ -147,6 +209,8 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     var showsSummary: Bool { session.isCompleted && feedback == nil }
+
+    var unavailableReason: PracticeUnavailableReason? { session.unavailableReason }
 
     var summary: PracticeSummary? {
         if case .completed(let summary) = session.state { return summary }
@@ -161,38 +225,104 @@ final class PracticeArenaModel: ObservableObject {
         return max(1, min(round, total))
     }
 
-    var hasPinnedApps: Bool { session.slots.contains { $0.bundleID != nil } }
-    var hasColoredApps: Bool { session.slots.filter { $0.color != nil }.count >= 2 }
+    var hasAnyApps: Bool { session.appCount > 0 }
+    var hasEmptySlots: Bool { session.slots.contains { !$0.isApp } }
+    var canPlaySpeedDrill: Bool { session.appCount >= 2 }
+    var hasColoredApps: Bool { session.coloredAppCount >= 2 }
 
+    /// Build the `RadialPracticeOverlay` passed into the real `RadialView`.
+    func practiceOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
+        var revealed: Set<Int> = []
+        if let feedback {
+            revealed.insert(feedback.attempt.targetSlot)
+            revealed.insert(feedback.attempt.chosenSlot)
+        }
+        let wrongSlot: Int? = {
+            guard let feedback, !feedback.attempt.isCorrect else { return nil }
+            return feedback.attempt.chosenSlot
+        }()
+        return RadialPracticeOverlay(
+            fitDiameter: fitDiameter,
+            interactive: interactive && feedback == nil,
+            hideIdentities: mode == .colorMemory,
+            revealedSlots: revealed,
+            directionLabels: directionLabels,
+            pulsingTargetSlot: (mode == .guided && feedback == nil) ? displayedTarget?.slotIndex : nil,
+            feedbackTargetSlot: feedback?.attempt.targetSlot,
+            feedbackWrongSlot: wrongSlot
+        )
+    }
+
+    /// Start a run in `mode`, taking a fresh snapshot of the active profile's
+    /// real wheel. Within the run the snapshot stays stable.
     func start(mode: PracticeMode) {
         cancelFeedback()
         self.mode = mode
-        let snapshot = Self.snapshot(prefs: prefs, extractor: extractor)
-        visuals = snapshot
-        session = PracticeSession(mode: mode, slots: snapshot.map(\.target), seed: Self.randomSeed())
+        let (name, tint, wheel) = resolveCurrentWheelSnapshot()
+        profileName = name
+        let (targets, slotVisuals, haloSlots) = Self.buildVisuals(from: wheel)
+        visuals = slotVisuals
+        directionLabels = Dictionary(
+            uniqueKeysWithValues: slotVisuals.map { ($0.target.slotIndex, $0.directionLabel) }
+        )
+        session = PracticeSession(mode: mode, slots: targets, seed: Self.randomSeed())
+
+        // Populate the isolated real `HaloState` to mirror live Halo.
+        wheelState.slotCount = wheel.displaySlotCount
+        wheelState.artwork = (NSApp.delegate as? AppDelegate)?.activeArtwork ?? .init()
+        wheelState.profileTint = tint
+        wheelState.slots = haloSlots
+        wheelState.scrollAnchor = nil
+        wheelState.phase = .idle
+        wheelState.dismissProgress = 0
+        animateWheelSummon()
+
         resetRoundState()
     }
 
-    /// Same mode, fresh shuffle (guided keeps its fixed order).
+    /// Same mode, fresh snapshot of the latest wheel config + fresh shuffle.
     func playAgain() {
-        cancelFeedback()
-        session.restart(seed: Self.randomSeed())
-        resetRoundState()
+        start(mode: mode)
+    }
+
+    /// Refresh snapshot when reopening the Practice window unless a run is
+    /// already mid-progress.
+    func refreshIfNotMidRound() {
+        guard !isMidRound else { return }
+        start(mode: mode)
+    }
+
+    func openAppsSettings() {
+        SettingsFocusCoordinator.shared.requestFocus(.apps)
+        (NSApp.delegate as? AppDelegate)?.openSettings()
     }
 
     func stop() {
         cancelFeedback()
     }
 
+    /// Triggered by `RadialView`'s click or drag-and-release gesture.
+    func commitHoveredWheelSlot() {
+        guard let slot = wheelState.currentHoverSlot else { return }
+        choose(slot: slot)
+    }
+
     func choose(slot: Int) {
-        guard feedback == nil, !session.isCompleted, (0..<slotCount).contains(slot) else { return }
+        guard feedback == nil, !session.isCompleted, !session.isUnavailable, (0..<slotCount).contains(slot) else { return }
         let elapsed = Int(((ProcessInfo.processInfo.systemUptime - roundStartedAt) * 1000).rounded())
         let attempt = session.submit(slotIndex: slot, elapsedMs: elapsed)
         guard attempt.targetSlot >= 0 else { return }
         lastReactionMs = attempt.reactionTimeMs
+
         if attempt.isCorrect {
             SoundEffectPlayer.shared.play(.commit)
+            wheelState.phase = .committing(slot)
+            if let color = wheelState.slots.first(where: { $0.id == slot })?.identityColor {
+                rippleCounter &+= 1
+                rippleBurst = PracticeRippleBurst(id: rippleCounter, color: color)
+            }
         } else {
+            wheelState.phase = .idle
             withAnimation(.linear(duration: 0.42)) { missCount += 1 }
         }
         withAnimation(.easeOut(duration: 0.18)) { feedback = PracticeFeedback(attempt: attempt) }
@@ -201,9 +331,18 @@ final class PracticeArenaModel: ObservableObject {
         feedbackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard let self, !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { self.feedback = nil }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                self.feedback = nil
+                self.wheelState.phase = .idle
+            }
             self.roundStartedAt = ProcessInfo.processInfo.systemUptime
         }
+    }
+
+    func advanceSelection(by delta: Int) {
+        guard slotCount > 0, feedback == nil, !session.isCompleted, !session.isUnavailable else { return }
+        wheelState.advanceSelection(by: delta)
+        SoundEffectPlayer.shared.play(.slide)
     }
 
     /// Returns true when the key was consumed.
@@ -212,18 +351,21 @@ final class PracticeArenaModel: ObservableObject {
             if keyCode == 36 || keyCode == 76 { playAgain(); return true }
             return false
         }
+        if session.isUnavailable {
+            return false
+        }
         switch keyCode {
         case 123, 126: // ← ↑, same direction mapping as the live wheel
-            moveSelection(by: -1); return true
+            advanceSelection(by: -1); return true
         case 124, 125: // → ↓
-            moveSelection(by: 1); return true
+            advanceSelection(by: 1); return true
         case 36, 76, 49: // Return, keypad Enter, Space
-            if let hoverSlot { choose(slot: hoverSlot) }
+            if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
             return true
         default:
-            if let slot = Self.digitSlot(forKeyCode: keyCode) {
+            if prefs.numberKeyCommit, let slot = Self.digitSlot(forKeyCode: keyCode) {
                 if slot < slotCount {
-                    hoverSlot = slot
+                    wheelState.updateHover(slot: slot)
                     choose(slot: slot)
                 }
                 return true
@@ -232,21 +374,22 @@ final class PracticeArenaModel: ObservableObject {
         }
     }
 
-    private func moveSelection(by delta: Int) {
-        guard slotCount > 0, feedback == nil else { return }
-        hoverSlot = SlotCycle.nextIndex(
-            delta: delta,
-            slotCount: slotCount,
-            currentHover: hoverSlot,
-            scrollAnchor: nil
-        )
-        SoundEffectPlayer.shared.play(.slide)
+    private func animateWheelSummon() {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            wheelState.summonProgress = 1
+            return
+        }
+        wheelState.summonProgress = 0.55
+        withAnimation(.easeOut(duration: 0.22)) {
+            wheelState.summonProgress = 1
+        }
     }
 
     private func resetRoundState() {
-        hoverSlot = nil
         lastReactionMs = nil
         missCount = 0
+        rippleBurst = nil
         roundStartedAt = ProcessInfo.processInfo.systemUptime
     }
 
@@ -278,56 +421,70 @@ final class PracticeArenaModel: ObservableObject {
         }
     }
 
-    static func keyGlyph(forSlot index: Int) -> String? {
-        let table = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "−", "="]
-        return table.indices.contains(index) ? table[index] : nil
-    }
-
     private static func randomSeed() -> UInt64 {
         UInt64.random(in: .min ... .max)
     }
 
-    /// Reads the active profile's slot count, pins and conflict-resolved
-    /// identity colours (override first, then the icon-derived colour,
-    /// resolved via `IdentityConflictResolver` just like the live wheel).
-    private static func snapshot(prefs: AppPreferences, extractor: DominantColorExtractor) -> [PracticeSlotVisual] {
-        let n = prefs.slotCount
-        let pins = prefs.pinnedBundleIDs
-        let icons: [NSImage?] = (0..<n).map { i in
-            guard pins.indices.contains(i), let bundleID = pins[i] else { return nil }
-            return AppIconResolver.icon(for: bundleID)
+    private func resolveCurrentWheelSnapshot() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot) {
+        if let snapshotProvider {
+            return snapshotProvider()
         }
-        let candidates: [IdentityColor?] = (0..<n).map { i in
-            guard pins.indices.contains(i), let bundleID = pins[i] else { return nil }
-            return prefs.identityOverride(for: bundleID) ?? icons[i].flatMap { extractor.extract(from: $0) }
+        let activeProfile = prefs.activeProfile
+        if let delegate = NSApp.delegate as? AppDelegate {
+            return (activeProfile.name, activeProfile.tint, delegate.wheelSnapshot())
         }
-        let resolved = IdentityConflictResolver().resolve(
-            candidates: candidates,
-            usageOrder: Array(0..<n),
-            n: n
-        )
-        return (0..<n).map { i in
-            let direction = PracticeSession.compassLabel(slot: i, slotCount: n) ?? "\(i + 1)"
-            guard pins.indices.contains(i), let bundleID = pins[i] else {
-                let name = String(format: NSLocalizedString("Slot %d", comment: ""), i + 1)
-                return PracticeSlotVisual(
-                    target: PracticeTarget(slotIndex: i, appName: name),
-                    icon: nil,
-                    directionLabel: direction
-                )
+        // Fallback for previews/standalone hosts: uses the exact same
+        // `WheelSlotResolver` and read-only `UsageStore` records.
+        let records = UsageStore().allRecords()
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            usageRecords: records,
+            identityOverride: { [prefs] bundleID in
+                prefs.identityOverride(for: bundleID)
+            },
+            appRef: { bundleID in
+                AppRef(bundleID: bundleID, name: Self.appName(for: bundleID))
+            },
+            extractColor: { [extractor] bundleID in
+                AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
             }
-            let resolvedColor: IdentityColor? = candidates[i] != nil ? resolved[i] : nil
+        )
+        return (activeProfile.name, activeProfile.tint, snapshot)
+    }
+
+    /// Converts a resolved live-wheel snapshot into `PracticeTarget`s,
+    /// `PracticeSlotVisual`s, and live `HaloSlot`s (including real running dots)
+    /// without mutating preferences or usage records.
+    private static func buildVisuals(
+        from snapshot: WheelSlotSnapshot
+    ) -> (targets: [PracticeTarget], visuals: [PracticeSlotVisual], haloSlots: [HaloSlot]) {
+        let n = snapshot.displaySlotCount
+        let emptySlotTitle = NSLocalizedString("Empty slot", comment: "Practice hub label for an empty wheel slot")
+        let targets = snapshot.practiceTargets { _ in emptySlotTitle }
+        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+
+        let visuals = targets.map { target in
+            let direction = PracticeSession.compassLabel(slot: target.slotIndex, slotCount: n)
+                ?? "\(target.slotIndex + 1)"
+            let icon = target.bundleID.flatMap { AppIconResolver.icon(for: $0) }
             return PracticeSlotVisual(
-                target: PracticeTarget(
-                    slotIndex: i,
-                    appName: appName(for: bundleID),
-                    bundleID: bundleID,
-                    color: resolvedColor
-                ),
-                icon: icons[i],
+                target: target,
+                icon: icon,
                 directionLabel: direction
             )
         }
+
+        let haloSlots = snapshot.slots.map { slot -> HaloSlot in
+            if let app = slot.app {
+                let runState: HaloSlot.RunState = runningIDs.contains(app.bundleID) ? .running : .launchable
+                return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
+            }
+            return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
+        }
+
+        return (targets, visuals, haloSlots)
     }
 
     private static func appName(for bundleID: String) -> String {
@@ -344,22 +501,28 @@ private struct PracticeArenaView: View {
     @ObservedObject var model: PracticeArenaModel
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             modePicker
             if model.showsSummary, let summary = model.summary {
                 Spacer(minLength: 0)
                 PracticeSummaryView(summary: summary, model: model)
                 Spacer(minLength: 0)
+            } else if let reason = model.unavailableReason {
+                PracticeUnavailableBanner(reason: reason, model: model)
+                PracticeWheelStage(model: model, interactive: false)
+                    .opacity(0.68)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                footer
             } else {
                 hud
                 PracticeTargetCard(model: model)
-                PracticeWheel(model: model)
-                    .frame(maxHeight: .infinity)
+                PracticeWheelStage(model: model, interactive: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 footer
             }
         }
-        .padding(24)
-        .frame(width: 600, height: 720)
+        .padding(22)
+        .frame(width: 640, height: 780)
     }
 
     private var modePicker: some View {
@@ -378,6 +541,15 @@ private struct PracticeArenaView: View {
             Text(model.mode.blurb)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            if !model.profileName.isEmpty {
+                Text(String(
+                    format: NSLocalizedString("%@ · %d slots", comment: "Practice header wheel snapshot summary"),
+                    model.profileName,
+                    model.slotCount
+                ))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            }
         }
     }
 
@@ -419,16 +591,178 @@ private struct PracticeArenaView: View {
 
     private var footer: some View {
         VStack(spacing: 4) {
-            Text("Hover and click, or use ← → and Return. Number keys 1–9 0 - = pick a slot directly. Esc closes.")
-            if !model.hasPinnedApps {
-                Text("Pin apps under Settings → Apps to practise with your own wheel.")
-            } else if model.mode == .colorMemory && !model.hasColoredApps {
-                Text("Color Memory works best with two or more apps that have an identity colour.")
+            Text("Hover and click, drag from center, scroll, or use ← → / 1–9 0 - =. Esc closes.")
+            if model.unavailableReason == nil {
+                if !model.hasAnyApps {
+                    Text("Empty slots fill automatically as you switch apps, or pin apps in Apps & Profiles.")
+                } else if model.mode == .guided && model.hasEmptySlots {
+                    Text("Guided mode practises directions across your live wheel; empty slots fill as you use more apps.")
+                }
             }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
+    }
+}
+
+/// Hosts the real `RadialView` inside an atmospheric desktop-like stage so
+/// Halo's Liquid Glass refraction, feathered rim, specular arc, outer halo
+/// glow, and commit ripple read identically to summoning Halo on the desktop.
+private struct PracticeWheelStage: View {
+    @ObservedObject var model: PracticeArenaModel
+    let interactive: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        GeometryReader { proxy in
+            let fit = min(proxy.size.width, proxy.size.height)
+            let stageFill: Color = colorScheme == .dark
+                ? Color.black.opacity(0.24)
+                : Color.black.opacity(0.035)
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(stageFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
+                    )
+
+                if let burst = model.rippleBurst {
+                    PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fit * 0.92)
+                        .id(burst.id)
+                        .allowsHitTesting(false)
+                }
+
+                RadialView(
+                    state: model.wheelState,
+                    practice: model.practiceOverlay(fitDiameter: fit - 8, interactive: interactive)
+                )
+                .modifier(ShakeEffect(shakes: CGFloat(model.missCount)))
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+    }
+}
+
+/// Lightweight identity-color commit ripple played inside the Practice stage
+/// on a hit, echoing Halo's real fullscreen vignette ripple without leaving
+/// the Practice window.
+private struct PracticeCommitRipple: View {
+    let color: Color
+    let maxDiameter: CGFloat
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle()
+            .stroke(color.opacity(expanded ? 0 : 0.65), lineWidth: expanded ? 2 : 16)
+            .blur(radius: expanded ? 12 : 4)
+            .frame(width: expanded ? maxDiameter : maxDiameter * 0.36,
+                   height: expanded ? maxDiameter : maxDiameter * 0.36)
+            .onAppear {
+                let duration = reduceMotion ? 0.12 : 0.36
+                withAnimation(.easeOut(duration: duration)) {
+                    expanded = true
+                }
+            }
+    }
+}
+
+private struct PracticeUnavailableBanner: View {
+    let reason: PracticeUnavailableReason
+    @ObservedObject var model: PracticeArenaModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(verbatim: message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Button("Try Guided Mode") {
+                    model.start(mode: .guided)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                if model.mode == .colorMemory && model.canPlaySpeedDrill {
+                    Button("Try Speed Drill") {
+                        model.start(mode: .speedDrill)
+                    }
+                    .controlSize(.small)
+                }
+
+                Button("Open Apps & Profiles…") {
+                    model.openAppsSettings()
+                }
+                .controlSize(.small)
+
+                Spacer(minLength: 0)
+
+                Button("Refresh") {
+                    model.playAgain()
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private var title: LocalizedStringKey {
+        switch reason {
+        case .noSlots:
+            return "No wheel slots available"
+        case .insufficientApps:
+            return "Not enough apps on this wheel"
+        case .insufficientColoredApps:
+            return "Not enough coloured apps on this wheel"
+        }
+    }
+
+    private var message: String {
+        switch reason {
+        case .noSlots:
+            return NSLocalizedString(
+                "Configure your wheel in Apps & Profiles, then refresh to start practising.",
+                comment: "Practice unavailable message when wheel has no slots"
+            )
+        case .insufficientApps(let required, let available):
+            return String(
+                format: NSLocalizedString(
+                    "Speed Drill needs at least %d apps on your current wheel (currently %d). Empty slots are never used as app targets — pin apps, switch between a few apps, or practise directions in Guided mode.",
+                    comment: "Practice unavailable message for Speed Drill"
+                ),
+                required, available
+            )
+        case .insufficientColoredApps(let required, let available):
+            return String(
+                format: NSLocalizedString(
+                    "Color Memory needs at least %d apps with identity colours on your current wheel (currently %d). Pin more apps, set custom identity colours, or try another mode.",
+                    comment: "Practice unavailable message for Color Memory"
+                ),
+                required, available
+            )
+        }
     }
 }
 
@@ -444,7 +778,7 @@ private extension PracticeMode {
     var blurb: LocalizedStringKey {
         switch self {
         case .guided: return "Point at the four main directions, one at a time."
-        case .speedDrill: return "Random pinned apps. Hit each one as fast as you can."
+        case .speedDrill: return "Random apps from your current wheel. Hit each one as fast as you can."
         case .colorMemory: return "Icons and names hidden. Find the app by colour and direction."
         }
     }
@@ -562,225 +896,6 @@ private enum PracticePalette {
     static let miss = Color(red: 0.95, green: 0.38, blue: 0.32)
 }
 
-// MARK: - Wheel
-
-private struct PracticeWheel: View {
-    @ObservedObject var model: PracticeArenaModel
-
-    private let diameter: CGFloat = 340
-    private let hubDiameter: CGFloat = 92
-    private let iconSize: CGFloat = 40
-
-    private var iconRadius: CGFloat {
-        let visibleOuter = diameter / 2 * 0.84
-        return (visibleOuter + hubDiameter / 2) / 2
-    }
-
-    private var n: Int { model.slotCount }
-
-    var body: some View {
-        ZStack {
-            background
-            ForEach(0..<n, id: \.self) { slot in
-                sector(slot)
-            }
-            if model.mode == .guided, model.feedback == nil, let target = model.displayedTarget {
-                PulsingSector(index: target.slotIndex, sectorCount: n)
-                    .frame(width: diameter, height: diameter)
-                    .allowsHitTesting(false)
-            }
-            ForEach(0..<n, id: \.self) { slot in
-                slotContent(slot)
-                    .offset(offset(slot: slot, radius: iconRadius))
-            }
-            ForEach(0..<n, id: \.self) { slot in
-                if let glyph = PracticeArenaModel.keyGlyph(forSlot: slot) {
-                    Text(verbatim: glyph)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.tertiary)
-                        .offset(offset(slot: slot, radius: diameter / 2 + 12))
-                }
-            }
-            hub
-            hitArea
-        }
-        .frame(width: diameter + 40, height: diameter + 40)
-        .modifier(ShakeEffect(shakes: CGFloat(model.missCount)))
-    }
-
-    private var background: some View {
-        ZStack {
-            Circle().fill(.ultraThinMaterial)
-            Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-        }
-        .frame(width: diameter, height: diameter)
-        .shadow(color: .black.opacity(0.18), radius: 14, x: 0, y: 6)
-    }
-
-    private func sector(_ slot: Int) -> some View {
-        let shape = SectorShape(index: slot, sectorCount: n, gapDegrees: 1.0)
-        return shape
-            .fill(fill(for: slot))
-            .overlay(shape.stroke(stroke(for: slot), lineWidth: strokeWidth(for: slot)))
-            .frame(width: diameter, height: diameter)
-            .shadow(color: glow(for: slot), radius: 12)
-            .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.14), value: model.hoverSlot)
-    }
-
-    private func color(of slot: Int) -> IdentityColor? {
-        model.session.slots.indices.contains(slot) ? model.session.slots[slot].color : nil
-    }
-
-    private func fill(for slot: Int) -> Color {
-        let hovered = model.hoverSlot == slot
-        if let feedback = model.feedback {
-            if slot == feedback.attempt.targetSlot {
-                // Hit or miss, the target lights up so a miss shows the
-                // correct direction.
-                return PracticePalette.hit.opacity(0.38)
-            }
-            if slot == feedback.attempt.chosenSlot, !feedback.attempt.isCorrect {
-                return PracticePalette.miss.opacity(0.30)
-            }
-        }
-        let base: Double = model.mode == .colorMemory ? 0.42 : 0.12
-        if let c = color(of: slot) {
-            return c.swiftUIColor(opacity: hovered ? min(base + 0.25, 0.8) : base)
-        }
-        return Color.primary.opacity(hovered ? 0.14 : 0.04)
-    }
-
-    private func stroke(for slot: Int) -> Color {
-        if model.hoverSlot == slot { return Color.accentColor.opacity(0.8) }
-        return Color.primary.opacity(0.06)
-    }
-
-    private func strokeWidth(for slot: Int) -> CGFloat {
-        model.hoverSlot == slot ? 2 : 0.5
-    }
-
-    private func glow(for slot: Int) -> Color {
-        guard let feedback = model.feedback, slot == feedback.attempt.targetSlot else { return .clear }
-        return PracticePalette.hit.opacity(0.7)
-    }
-
-    @ViewBuilder
-    private func slotContent(_ slot: Int) -> some View {
-        let visual = model.visuals.indices.contains(slot) ? model.visuals[slot] : nil
-        // Color Memory hides icons until the round is answered, so hovering
-        // cannot peek before committing.
-        let revealed = model.mode != .colorMemory
-            || model.feedback?.attempt.targetSlot == slot
-            || model.feedback?.attempt.chosenSlot == slot
-        Group {
-            if revealed, let icon = visual?.icon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: iconSize, height: iconSize)
-            } else {
-                Text(verbatim: visual?.directionLabel ?? "\(slot + 1)")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .frame(width: iconSize, height: iconSize)
-            }
-        }
-        .scaleEffect(model.hoverSlot == slot ? 1.12 : 1)
-        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: model.hoverSlot)
-        .animation(.easeOut(duration: 0.15), value: revealed)
-        .allowsHitTesting(false)
-    }
-
-    private var hub: some View {
-        ZStack {
-            Circle()
-                .fill(Color.primary.opacity(0.06))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            VStack(spacing: 2) {
-                if let slot = model.hoverSlot,
-                   model.visuals.indices.contains(slot),
-                   model.mode != .colorMemory || model.feedback != nil {
-                    Text(verbatim: model.visuals[slot].target.appName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                } else {
-                    Text("Halo")
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
-                        .foregroundStyle(.tint)
-                }
-            }
-            .padding(8)
-        }
-        .frame(width: hubDiameter, height: hubDiameter)
-        .allowsHitTesting(false)
-    }
-
-    /// Transparent disc that owns hover + click hit-testing via
-    /// `RadialGeometry.sectorIndex`, so the arena uses exactly the live
-    /// wheel's angular math.
-    private var hitArea: some View {
-        Color.clear
-            .frame(width: diameter, height: diameter)
-            .contentShape(Circle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    let slot = sectorIndex(at: location)
-                    if slot != model.hoverSlot { model.hoverSlot = slot }
-                case .ended:
-                    model.hoverSlot = nil
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onEnded { value in
-                        if let slot = sectorIndex(at: value.location) {
-                            model.choose(slot: slot)
-                        }
-                    }
-            )
-    }
-
-    private func sectorIndex(at location: CGPoint) -> Int? {
-        RadialGeometry.sectorIndex(
-            forGestureLocation: location,
-            panelScale: 1,
-            totalDiameter: diameter,
-            sectorCount: n,
-            innerRadius: hubDiameter / 2,
-            outerRadius: diameter / 2
-        )
-    }
-
-    private func offset(slot: Int, radius: CGFloat) -> CGSize {
-        let p = RadialGeometry.center(of: slot, sectorCount: n, radius: radius)
-        return CGSize(width: p.x, height: -p.y)
-    }
-}
-
-/// Soft breathing ring on the guided target sector.
-private struct PulsingSector: View {
-    let index: Int
-    let sectorCount: Int
-    @State private var pulse = false
-
-    var body: some View {
-        SectorShape(index: index, sectorCount: sectorCount, gapDegrees: 1.0)
-            .stroke(Color.accentColor, lineWidth: 3)
-            .shadow(color: Color.accentColor.opacity(0.8), radius: pulse ? 14 : 4)
-            .opacity(pulse ? 0.95 : 0.35)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
-            }
-            .id(index)
-    }
-}
-
 /// Horizontal shake; each increment of `shakes` plays one wobble.
 private struct ShakeEffect: GeometryEffect {
     var shakes: CGFloat
@@ -858,14 +973,19 @@ private struct PracticeSummaryView: View {
                 .monospacedDigit()
             // Keep every tile the same height whether or not it has a detail.
             Text(verbatim: detail ?? " ")
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.tertiary)
+                .monospacedDigit()
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.vertical, 14)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.primary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
         )
     }
 }

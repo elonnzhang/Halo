@@ -19,6 +19,12 @@ public final class HaloState: ObservableObject {
         }
     }
     @Published public var slots: [HaloSlot] = []
+    @Published public var artwork = StudioArtwork()
+    public let studioActivity = StudioActivity()
+
+    public var wheelScale: CGFloat {
+        min(1.5, max(0.65, HaloUI.Geometry.panelScale * artwork.theme.scale))
+    }
     /// Currently-summoned Action Arc. When non-nil the RadialView overlays
     /// `ActionArcView` on top of layer 1. See
     /// `docs/superpowers/specs/2026-05-14-action-ring-design.md`.

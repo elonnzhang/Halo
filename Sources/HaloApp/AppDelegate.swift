@@ -20,6 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboarding = OnboardingOverlay()
     private var welcome = WelcomeWindowController()
     private var settingsWindowController: SettingsWindowController?
+    private let studioStorage = StudioStorage()
+    private var studioWindow: StudioWindowController?
+    private var artworkProfileID: UUID?
+    private var artworkLoad: Task<Void, Never>?
+
+    var activeArtwork: StudioArtwork { state.artwork }
 
     private var lastFrontmostBundleID: String?
     private var autoSwitcher = ProfileAutoSwitcher()
@@ -85,9 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.state.isGridMode {
                 self.state.scrollAnchor = nil
                 self.state.hideArc()
-                self.leaveGridMode()
-                self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
-                self.prefs.switchToProfile(id)
+                self.state.phase = .idle
+                self.leaveGridMode(switchingTo: id)
                 SoundEffectPlayer.shared.play(.slide)
                 return
             }
@@ -211,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyPreferencesBody() {
+        if artworkProfileID != prefs.activeProfileID { loadArtwork(for: prefs.activeProfileID) }
         if state.slotCount != prefs.slotCount {
             state.slotCount = prefs.slotCount
         }
@@ -448,104 +454,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerfSignpost.measure("refreshSlots") { refreshSlotsBody() }
     }
 
+    /// Compute the active profile's live radial wheel snapshot using the exact
+    /// same slot placement, dynamic slot count, and frequency-ranked OKLCH
+    /// conflict resolution shown on the live wheel. Read-only: does not mutate
+    /// `UsageStore` or switch apps.
+    func wheelSnapshot(profile: BindingProfile? = nil) -> WheelSlotSnapshot {
+        let selected = profile ?? prefs.activeProfile
+        return WheelSlotResolver.resolve(
+            slotCount: selected.slotCount,
+            frequencyProfile: selected.frequencyProfile,
+            pinnedBundleIDs: selected.pinnedBundleIDs,
+            usageRecords: usageStore.allRecords(),
+            identityOverride: { selected.identityOverrides[$0] },
+            appRef: { [self] bundleID in
+                self.appRef(forBundleID: bundleID)
+            },
+            extractColor: { [self] bundleID in
+                if let cached = self.identityColorCache[bundleID] {
+                    return cached
+                }
+                if let icon = AppIconResolver.icon(for: bundleID),
+                   let extracted = self.extractor.extract(from: icon) {
+                    self.identityColorCache[bundleID] = extracted
+                    return extracted
+                }
+                return nil
+            },
+            resolver: resolver,
+            blocklist: Self.systemBundleBlocklist
+        )
+    }
+
     private func refreshSlotsBody() {
         // Wheel slots aren't visible while the ALL grid is on — skip
         // the work so the activation observer doesn't churn through
         // identity-color extraction during a grid session.
         guard !state.isGridMode else { return }
-        let userMaxN = prefs.slotCount
-        let records = usageStore.allRecords().filter {
-            !Self.systemBundleBlocklist.contains($0.app.bundleID)
-        }
-        let pinSlots = prefs.pinnedBundleIDs           // [String?] length == userMaxN
-        let pinnedBundleIDs = Set(pinSlots.compactMap { $0 })
-        let hasPins = !pinnedBundleIDs.isEmpty
-
-        // Frequency-sorted apps. Compute the full top-N once; reuse it
-        // for (a) filling unpinned slots and (b) building the resolver's
-        // frequencyRanking dict. Pre-fix this called `freqEngine.top`
-        // twice — fine for ~10 apps but it doubled the work on every
-        // workspace activation event and prefs `objectWillChange`.
-        let freqEngine = HaloEngine(profile: prefs.frequencyProfile, pinned: [])
-        let freqTopN = freqEngine.top(n: userMaxN, from: records)
-        let freqApps = freqTopN.filter { !pinnedBundleIDs.contains($0.bundleID) }
-
-        // Decide what app (if any) sits at each visible slot.
-        let placed: [AppRef?]
-        let displayN: Int
-
-        if hasPins {
-            // Honour the user's explicit pin → slot mapping. Wheel is the
-            // full configured `userMaxN` so a slot 5 pin actually lands at
-            // visual slot 5 (6 o'clock for N=10), not collapsed to the
-            // first available position. Unpinned indices get filled by
-            // the freq-sorted list in order; anything left over is empty.
-            displayN = userMaxN
-            var freqIter = freqApps.makeIterator()
-            placed = (0..<userMaxN).map { i in
-                if i < pinSlots.count, let id = pinSlots[i] {
-                    return appRef(forBundleID: id)
-                }
-                return freqIter.next()
-            }
-        } else {
-            // No pins → dynamic `apps + 1` so the user sees only a single
-            // "+" placeholder until they fill the wheel.
-            displayN = max(1, min(freqApps.count + 1, userMaxN))
-            placed = (0..<displayN).map { i in
-                i < freqApps.count ? freqApps[i] : nil
-            }
-        }
-
-        let candidates: [IdentityColor?] = (0..<displayN).map { i in
-            guard let app = placed[i] else { return nil }
-            if let override = prefs.identityOverride(for: app.bundleID) {
-                return override
-            }
-            if let cached = identityColorCache[app.bundleID] {
-                return cached
-            }
-            if let icon = AppIconResolver.icon(for: app.bundleID),
-               let extracted = extractor.extract(from: icon) {
-                identityColorCache[app.bundleID] = extracted
-                return extracted
-            }
-            return nil
-        }
-        // Rank slots by their app's real activation frequency, not slot
-        // index — the resolver locks earlier entries first, so a pinned but
-        // rarely-used app at slot 0 used to shadow a high-frequency app at
-        // slot 3 when their hues collided. `freqEngine.top` is preconditioned
-        // to N ∈ 4...12, and `userMaxN` is already clamped to that range;
-        // pinned apps that don't make it into the top-N (and empty slots)
-        // fall back to `Int.max`, tiebroken by slot index.
-        let frequencyRanking = freqTopN
-            .enumerated()
-            .reduce(into: [String: Int]()) { acc, pair in
-                acc[pair.element.bundleID] = pair.offset
-            }
-        let usageOrder = (0..<displayN).sorted { lhs, rhs in
-            let lr = placed[lhs].flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
-            let rr = placed[rhs].flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
-            return lr == rr ? lhs < rhs : lr < rr
-        }
-        let palette = resolver.resolve(
-            candidates: candidates,
-            usageOrder: usageOrder,
-            n: displayN
-        )
+        let snapshot = wheelSnapshot()
+        let displayN = snapshot.displaySlotCount
 
         if state.slotCount != displayN {
             state.slotCount = displayN
         }
 
         let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
-        state.slots = (0..<displayN).map { i in
-            if let app = placed[i] {
+        state.slots = snapshot.slots.map { slot in
+            if let app = slot.app {
                 let runState: HaloSlot.RunState = runningIDs.contains(app.bundleID) ? .running : .launchable
-                return HaloSlot(id: i, app: app, identityColor: palette[i], runState: runState)
+                return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
             }
-            return HaloSlot.emptySlot(id: i, fallback: palette[i])
+            return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
         }
     }
 
@@ -632,7 +590,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.summon(at: CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    private func openSettings() {
+    private func loadArtwork(for id: UUID) {
+        artworkLoad?.cancel()
+        artworkProfileID = id
+        if state.artwork.theme != StudioTheme() { window.setArtwork(StudioArtwork()) }
+        artworkLoad = Task { [weak self, studioStorage] in
+            do {
+                let theme = try await studioStorage.load(id)
+                guard theme != StudioTheme() else { return }
+                let artwork = try await studioStorage.artwork(for: theme)
+                guard let self, !Task.isCancelled, self.prefs.activeProfileID == id else { return }
+                self.window.setArtwork(artwork)
+            } catch {
+                HaloLog.settings.info("Studio artwork unavailable, using built-in appearance")
+            }
+        }
+    }
+
+    func openStudio() {
+        if studioWindow == nil {
+            studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
+                activity: state.studioActivity, snapshot: { [unowned self] profile in
+                    self.wheelSnapshot(profile: profile)
+                }, applied: { [weak self] id, artwork in
+                    guard let self, self.prefs.activeProfileID == id else { return }
+                    self.artworkLoad?.cancel()
+                    self.artworkProfileID = id
+                    self.window?.setArtwork(artwork)
+                })
+        }
+        studioWindow?.show()
+    }
+
+    func openSettings() {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(prefs: prefs)
         }
@@ -833,9 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if nextID == GridProfile.id {
             enterGridMode()
         } else if state.isGridMode {
-            leaveGridMode()
-            autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
-            prefs.switchToProfile(nextID)
+            leaveGridMode(switchingTo: nextID)
         } else {
             autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.cycleActiveProfile(by: delta)
@@ -889,5 +877,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Restore the wheel and dismiss the grid. Idempotent.
     private func leaveGridMode() {
         grid.leave()
+    }
+
+    /// Leave the ALL grid directly into `profileID`. Updating the active
+    /// profile and starting its artwork transition before `leaveGridMode()`
+    /// orders the wheel back on screen prevents the previous profile's
+    /// backdrop or pill highlight from flashing for a frame, and avoids a
+    /// duplicate load when `applyPreferences()` runs on the next turn.
+    private func leaveGridMode(switchingTo profileID: UUID) {
+        autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
+        prefs.switchToProfile(profileID)
+        if artworkProfileID != prefs.activeProfileID {
+            loadArtwork(for: prefs.activeProfileID)
+        }
+        leaveGridMode()
     }
 }

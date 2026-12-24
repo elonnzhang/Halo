@@ -4,11 +4,16 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Halo Studio
+
+- Open Studio in Settings → Appearance to design a wheel and background for each profile. Adjust individual petals, import local images, place a clock and task status, preview full screen, and exchange .halotheme files.
+- Generate draft changes with Codex CLI and a local Ollama model, or create images with a local stable-diffusion.cpp executable and weights. Layer locks, cancellation, preview and undo protect edits before applying.
+
 ### Auto-switch scenes, shareable cards & Practice Arena
 
 - **Auto-switch profile on app focus**: Bind apps to any profile under Settings → Apps & Profiles so Halo automatically switches to that scene when you activate one of those apps (AX-free, powered by `NSWorkspace`). A manual profile switch (`Tab`, pill click, or menu bar) stays sticky while you remain in the current app and resets as soon as you switch to another app. Trigger rules are included in `.haloprofile` exports/imports.
 - **Shareable Halo Profile Card**: Export any profile as a Retina `@2x` (1200×760) dark or light glass visual card via Settings → Apps & Profiles (`⋯` or chip right-click → **Share Profile Card…**) — copy directly to the clipboard or save as PNG. Privacy-safe by design: shows only the profile name, wheel icons, OKLCH identity colours, and app display names (never bundle IDs, local paths, or usage counts).
-- **Interactive Practice Arena**: Open from Settings → System → Getting Started (**Open Practice…**) or the Welcome card (**Try Practice…**) to build directional and colour-memory muscle memory without switching apps. Includes **Guided** (4-step tutorial), **Speed Drill** (8-round reaction-time & accuracy drill on your active profile's real wheel), and **Color Memory** (blind icon mode — navigate purely by *Hue*-style identity colour and direction), with pointer, arrow-key, and digit-key input.
+- **Interactive Practice Arena**: Open from Settings → System → Getting Started (**Open Practice…**) or the Welcome card (**Try Practice…**) to build directional and colour-memory muscle memory without switching apps. Includes **Guided** (4-step tutorial), **Speed Drill** (8-round reaction-time & accuracy drill on your active profile's real wheel), and **Color Memory** (blind icon mode — navigate purely by *Hue*-style identity colour and direction). Practice Arena now renders the real `RadialView` (identical Liquid Glass disc, specular arc, feathered edge, identity glow, recessed hub preview, floating glass label chip, running dots, and commit ripple) backed by the live wheel's exact slot layout and frequency-ranked OKLCH palette, supports hover-click, drag-from-center release, scroll-wheel cycling, arrow keys, and digit keys, stays stable within a run, refreshes on reopen / mode switch / Play Again, and never quizzes empty slots as apps.
 
 ### Settings
 

@@ -76,6 +76,12 @@ The sidebar opens seven pages directly. The window starts at 960 × 760 and resi
 
 Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md). Working language is Chinese.
 
+## Halo Studio
+
+Open **Settings → Appearance → Open Halo Studio…**. Try Pond, Spring or Starry sky, edit individual petals, import a background or texture, and drag the clock and task status into position. Preview slot counts independently of your bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
+
+For optional generation, choose Codex CLI, enter an installed Ollama model with the local service running and use **Test generation**. Lock layers before describing a change. Images use a separate local stable-diffusion.cpp `sd-cli` and model file. Studio can detect Claude Code and agy, with generation gated on verified offline inference support. Saved themes work without a running model.
+
 ## Develop
 
 ```sh
@@ -106,7 +112,7 @@ Accessibility is requested only when you commit an Action Arc chip that needs it
 
 ## Data & privacy
 
-Halo runs **entirely on-device**. No network calls, no telemetry, no analytics. The only path that surfaces local data is Settings → System → Diagnostics → **Export…**, which writes a file to `~/Downloads/` for you to share manually.
+Halo runs on-device. Studio passes a creative request to the selected tool when you generate. Codex uses a loopback connection to local Ollama. Tool detection and image generation run with network access denied. Theme files and diagnostic logs are exported locally for you to share manually.
 
 What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a macOS Login Item registration via `SMAppService.mainApp` when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots.
 

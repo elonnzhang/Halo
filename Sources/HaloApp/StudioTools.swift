@@ -1,0 +1,198 @@
+import AppKit
+import SwiftUI
+import HaloCore
+
+extension StudioProvider {
+    var title: String {
+        switch self {
+        case .codex: "Codex CLI"
+        case .claude: "Claude Code"
+        case .agy: "agy"
+        }
+    }
+}
+
+extension StudioTheme.Layer {
+    var title: String {
+        switch self {
+        case .wheel: NSLocalizedString("Wheel", comment: "Studio layer")
+        case .background: NSLocalizedString("Background", comment: "Studio layer")
+        case .widgets: NSLocalizedString("Widgets", comment: "Studio layer")
+        }
+    }
+}
+
+@MainActor
+final class StudioTools: ObservableObject {
+    struct Configuration {
+        let provider: StudioProvider
+        let path, model, imageTool, modelFile: String
+    }
+
+    private let defaults: UserDefaults
+    @Published var provider: StudioProvider {
+        didSet { defaults.set(provider.rawValue, forKey: "halo.studio.provider") }
+    }
+    @Published var model: String {
+        didSet { defaults.set(model, forKey: "halo.studio.model") }
+    }
+    @Published var imageTool: String {
+        didSet { defaults.set(imageTool, forKey: "halo.studio.sdCLI") }
+    }
+    @Published var modelFile: String {
+        didSet { defaults.set(modelFile, forKey: "halo.studio.sdModel") }
+    }
+    @Published private(set) var detected: [StudioProvider: StudioCLIInfo] = [:]
+    private var probes: [StudioProvider: Task<Void, Never>] = [:]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        provider = StudioProvider(rawValue: defaults.string(forKey: "halo.studio.provider") ?? "") ?? .codex
+        model = defaults.string(forKey: "halo.studio.model") ?? ""
+        imageTool = defaults.string(forKey: "halo.studio.sdCLI") ?? ""
+        modelFile = defaults.string(forKey: "halo.studio.sdModel") ?? ""
+    }
+
+    var configuration: Configuration {
+        Configuration(provider: provider, path: detected[provider]?.path ?? "", model: model,
+                      imageTool: imageTool, modelFile: modelFile)
+    }
+
+    var canGenerate: Bool {
+        detected[provider]?.canGenerate == true && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var hasImageTool: Bool { !imageTool.isEmpty && !modelFile.isEmpty }
+
+    func unavailableReason(for target: StudioModel.Target) -> String? {
+        switch target {
+        case .theme:
+            guard let info = detected[provider] else {
+                return NSLocalizedString("Checking local tool…", comment: "Studio CLI probe in progress")
+            }
+            if !info.canGenerate {
+                return NSLocalizedString(info.detail, comment: "Studio CLI availability")
+            }
+            if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return NSLocalizedString(
+                    "Enter an installed Ollama model in Local tools to generate, or try the style presets and manual controls on the right.",
+                    comment: "Studio missing local model hint"
+                )
+            }
+            return nil
+        case .picture, .texture:
+            if imageTool.isEmpty && modelFile.isEmpty {
+                return NSLocalizedString(
+                    "Choose local sd-cli and a model file in Local tools, or import an image on the right.",
+                    comment: "Studio missing image tool and model"
+                )
+            }
+            if imageTool.isEmpty {
+                return NSLocalizedString("Choose a local sd-cli executable in Local tools.", comment: "")
+            }
+            if modelFile.isEmpty {
+                return NSLocalizedString("Choose a local image model file in Local tools.", comment: "")
+            }
+            return nil
+        }
+    }
+
+    func detect(_ tool: StudioProvider, custom: String? = nil) {
+        let key = "halo.studio.path." + tool.rawValue
+        if let custom { defaults.set(custom, forKey: key) }
+        let path = defaults.string(forKey: key)
+        probes[tool]?.cancel()
+        detected[tool] = nil
+        probes[tool] = Task { [weak self] in
+            let info = await StudioCLI.detect(tool, path: path)
+            guard !Task.isCancelled else { return }
+            self?.detected[tool] = info
+            self?.probes[tool] = nil
+        }
+    }
+}
+
+struct StudioToolSettings: View {
+    @ObservedObject var tools: StudioTools
+    @ObservedObject var model: StudioModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Local generation tools").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }.padding(20)
+            Form {
+                Section {
+                    Picker("Provider", selection: $tools.provider) {
+                        ForEach(StudioProvider.allCases, id: \.self) { tool in
+                            Text(verbatim: tool.title).tag(tool)
+                        }
+                    }.pickerStyle(.segmented).labelsHidden()
+                    if let info = tools.detected[tools.provider] {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let version = info.version { Text(version).font(.headline).lineLimit(1) }
+                            if let path = info.path { fileLabel(path) }
+                            Text(NSLocalizedString(info.detail, comment: "Studio CLI availability"))
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else { ProgressView().controlSize(.small) }
+                    HStack {
+                        Button("Detect again") { tools.detect(tools.provider, custom: "") }
+                        Button("Choose executable…") {
+                            choose { tools.detect(tools.provider, custom: $0) }
+                        }
+                    }
+                    if tools.provider == .codex {
+                        TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
+                        Button("Test generation") { model.generate(test: true) }
+                            .disabled(!tools.canGenerate || model.generating)
+                    }
+                } header: {
+                    Text("Theme agent")
+                } footer: {
+                    Text("No model is required to use Halo Studio. You can always try built-in presets, edit layers manually, or import local images.")
+                }
+                Section {
+                    LabeledContent("sd-cli") {
+                        if !tools.imageTool.isEmpty { fileLabel(tools.imageTool) }
+                        Button("Choose…") { choose { tools.imageTool = $0 } }
+                    }
+                    LabeledContent("Model file") {
+                        if !tools.modelFile.isEmpty { fileLabel(tools.modelFile) }
+                        Button("Choose…") { choose { tools.modelFile = $0 } }
+                    }
+                } header: {
+                    Text("Local image generation")
+                } footer: {
+                    Text("Choose stable-diffusion.cpp and a local model for images. Older tools may receive image prompts as process arguments.")
+                }
+            }
+            .formStyle(.grouped)
+            .disabled(model.generating)
+            if !model.message.isEmpty {
+                HStack {
+                    Text(model.message).font(.callout).textSelection(.enabled)
+                    Spacer()
+                    if model.generating { Button("Cancel") { model.cancel() } }
+                }.padding(18)
+            }
+        }
+        .frame(width: 540, height: 590)
+        .onAppear {
+            for tool in StudioProvider.allCases where tools.detected[tool] == nil { tools.detect(tool) }
+        }
+    }
+
+    private func fileLabel(_ path: String) -> some View {
+        Text(verbatim: path).lineLimit(1).truncationMode(.middle).font(.caption).textSelection(.enabled)
+    }
+
+    private func choose(_ action: (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let file = panel.url { action(file.path) }
+    }
+}

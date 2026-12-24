@@ -134,6 +134,12 @@ struct AppearanceSettings: View {
     var body: some View {
         SettingsForm(section: .appearance) {
             Section {
+                LabeledContent {
+                    Button("Open Halo Studio…") { (NSApp.delegate as? AppDelegate)?.openStudio() }
+                } label: {
+                    Text("Halo Studio")
+                    Text("Customize this profile’s wheel, background and widgets.")
+                }
                 LabeledContent("Theme") {
                     Picker("Theme", selection: $prefs.appearanceMode) {
                         Text("System").tag(AppearanceMode.system)

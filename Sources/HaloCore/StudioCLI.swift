@@ -1,0 +1,1658 @@
+import Darwin
+import Foundation
+
+/// Supported local CLI providers for Halo Studio text generation.
+public enum StudioProvider: String, CaseIterable, Codable, Sendable {
+    case codex, claude, agy
+}
+
+/// Result of a read-only, network-denied local CLI probe (`--version` / `--help` only).
+public struct StudioCLIInfo: Equatable, Sendable {
+    public let path: String?
+    public let version: String?
+    public let canGenerate: Bool
+    /// Fixed short English localizable key describing the detected state.
+    public let detail: String
+
+    public init(path: String?, version: String?, canGenerate: Bool, detail: String) {
+        self.path = path
+        self.version = version
+        self.canGenerate = canGenerate
+        self.detail = detail
+    }
+}
+
+/// Sanitized errors thrown by `StudioCLI.generate` and `StudioCLI.renderImage`.
+/// Every case exposes a fixed short English localizable key (never raw prompts,
+/// paths, stdout, or stderr).
+public enum StudioCLIError: Error, LocalizedError, Equatable, Sendable {
+    case notFound
+    case invalidExecutablePath
+    case isolationUnavailable
+    case providerUnsupportedOffline
+    case invalidModel
+    case missingLocalModel
+    case cloudModelRejected
+    case invalidModelFile
+    case invalidPrompt
+    case invalidSchema
+    case nonLoopbackHost
+    case unsupportedCLIVersion
+    case timedOut
+    case cancelled
+    case outputLimitExceeded
+    case emptyOutput
+    case invalidJSONOutput
+    case invalidImageOutput
+    case processFailed
+    case launchFailed
+
+    /// Fixed short English key suitable for `NSLocalizedString`.
+    public var localizationKey: String {
+        switch self {
+        case .notFound:                   return "studio.cli.error.notFound"
+        case .invalidExecutablePath:      return "studio.cli.error.invalidPath"
+        case .isolationUnavailable:       return "studio.cli.error.isolationUnavailable"
+        case .providerUnsupportedOffline: return "studio.cli.error.offlineUnsupported"
+        case .invalidModel:               return "studio.cli.error.invalidModel"
+        case .missingLocalModel:          return "studio.cli.error.missingLocalModel"
+        case .cloudModelRejected:         return "studio.cli.error.cloudModelRejected"
+        case .invalidModelFile:           return "studio.cli.error.invalidModelFile"
+        case .invalidPrompt:              return "studio.cli.error.invalidPrompt"
+        case .invalidSchema:              return "studio.cli.error.invalidSchema"
+        case .nonLoopbackHost:            return "studio.cli.error.nonLoopbackHost"
+        case .unsupportedCLIVersion:      return "studio.cli.error.unsupportedVersion"
+        case .timedOut:                   return "studio.cli.error.timedOut"
+        case .cancelled:                  return "studio.cli.error.cancelled"
+        case .outputLimitExceeded:        return "studio.cli.error.outputLimit"
+        case .emptyOutput:                return "studio.cli.error.emptyOutput"
+        case .invalidJSONOutput:          return "studio.cli.error.invalidJSON"
+        case .invalidImageOutput:         return "studio.cli.error.invalidImage"
+        case .processFailed:              return "studio.cli.error.processFailed"
+        case .launchFailed:               return "studio.cli.error.launchFailed"
+        }
+    }
+
+    public var errorDescription: String? { localizationKey }
+}
+
+/// Strictly local, OS-sandboxed CLI adapter for Halo Studio.
+///
+/// Every subprocess executes under macOS built-in `/usr/bin/sandbox-exec` (Seatbelt)
+/// in its own dedicated POSIX process group (`POSIX_SPAWN_SETPGROUP`):
+/// - `detect` runs `--version` / `--help` with ALL network denied and writes restricted
+///   to an ephemeral workspace.
+/// - `generate` permits only `codex exec --oss --local-provider ollama` with Seatbelt
+///   denying all network except loopback TCP to the exact `127.0.0.1:<port>` Ollama port,
+///   rejecting cloud model tags & non-local Modelfile aliases, scrubbing cloud keys/proxies,
+///   disabling agent/interactive/goal tools, passing prompt solely over stdin, and isolating
+///   temp workspace & `CODEX_HOME`.
+/// - `renderImage` runs a user-selected `stable-diffusion.cpp` `sd-cli` with a local
+///   model file under total network denial, returning validated PNG `Data`.
+/// - If OS sandbox isolation is unavailable, all operations fail explicitly rather than
+///   falling back to unsandboxed execution.
+public enum StudioCLI {
+
+    // MARK: - Detail keys (fixed short English localizable keys)
+
+    public enum DetailKey {
+        public static let notFound                = "studio.cli.detail.notFound"
+        public static let invalidPath             = "studio.cli.detail.invalidPath"
+        public static let isolationUnavailable    = "studio.cli.detail.isolationUnavailable"
+        public static let probeFailed             = "studio.cli.detail.probeFailed"
+        public static let codexLocalReady         = "studio.cli.detail.codexLocalReady"
+        public static let codexUpgradeRequired    = "studio.cli.detail.codexUpgradeRequired"
+        public static let claudeOfflineUnverified = "studio.cli.detail.claudeOfflineUnverified"
+        public static let agyOfflineUnverified    = "studio.cli.detail.agyOfflineUnverified"
+    }
+
+    // MARK: - Internal configuration & constants
+
+    internal static let minTimeoutSeconds: TimeInterval = 0.05
+    internal static let maxTimeoutSeconds: TimeInterval = 300.0
+
+    private static let sigtermGraceSeconds: TimeInterval = 0.20
+    private static let abortReapCapSeconds: TimeInterval = 0.50
+    private static let postExitPipeGraceSeconds: TimeInterval = 0.15
+    private static let postExitPipeKillCapSeconds: TimeInterval = 0.30
+
+    private static let disabledCodexFeatures = [
+        "shell_tool",
+        "unified_exec",
+        "apps",
+        "plugins",
+        "hooks",
+        "view_image",
+        "default_mode_request_user_input",
+        "goals",
+    ]
+
+    private static let codexRequiredFlags: Set<String> = [
+        "--oss", "--local-provider", "--output-schema", "--ephemeral", "--sandbox", "--web-search",
+    ]
+
+    private static let codexProbedFlags = [
+        "--oss", "--local-provider", "--output-schema", "--ephemeral",
+        "--skip-git-repo-check", "--sandbox", "--web-search",
+        "--no-subagents", "--no-read-memories", "--ignore-user-config",
+        "--ignore-rules", "--color", "--output-last-message",
+    ]
+
+    internal struct Configuration: Sendable {
+        var environment: [String: String]
+        var homeDirectory: String
+        var temporaryBaseDirectory: URL
+        var sandboxExecPath: String
+        var detectTimeoutSeconds: TimeInterval
+        var generateTimeoutSeconds: TimeInterval
+        var imageTimeoutSeconds: TimeInterval
+        var maxStdoutBytes: Int
+        var maxStderrBytes: Int
+        var maxPromptBytes: Int
+        var maxSchemaBytes: Int
+        var maxImageBytes: Int
+
+        static var live: Configuration {
+            Configuration(
+                environment: ProcessInfo.processInfo.environment,
+                homeDirectory: NSHomeDirectory(),
+                temporaryBaseDirectory: FileManager.default.temporaryDirectory,
+                sandboxExecPath: "/usr/bin/sandbox-exec",
+                detectTimeoutSeconds: 5.0,
+                generateTimeoutSeconds: 60.0,
+                imageTimeoutSeconds: 120.0,
+                maxStdoutBytes: 512 * 1024,
+                maxStderrBytes: 128 * 1024,
+                maxPromptBytes: 64 * 1024,
+                maxSchemaBytes: 256 * 1024,
+                maxImageBytes: 16 * 1024 * 1024
+            )
+        }
+    }
+
+    internal struct LoopbackEndpoint: Equatable, Sendable {
+        let port: Int
+        var urlString: String { "http://127.0.0.1:\(port)" }
+    }
+
+    private enum SandboxPolicy: Sendable {
+        case denyAllNetwork
+        case loopbackTCP(port: Int)
+    }
+
+    private struct Deadline: Sendable {
+        private let endUptime: TimeInterval
+
+        init(timeout: TimeInterval) {
+            self.endUptime = ProcessInfo.processInfo.systemUptime + StudioCLI.clampedTimeout(timeout)
+        }
+
+        func remaining(cappedBy stepLimit: TimeInterval? = nil) throws -> TimeInterval {
+            let left = endUptime - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { throw StudioCLIError.timedOut }
+            if let stepLimit {
+                return min(StudioCLI.clampedTimeout(stepLimit), left)
+            }
+            return min(StudioCLI.maxTimeoutSeconds, left)
+        }
+    }
+
+    internal static func clampedTimeout(_ raw: TimeInterval) -> TimeInterval {
+        if raw.isNaN || raw <= 0 { return minTimeoutSeconds }
+        if !raw.isFinite { return maxTimeoutSeconds }
+        return min(max(raw, minTimeoutSeconds), maxTimeoutSeconds)
+    }
+
+    // MARK: - Public API
+
+    /// Detect a local CLI binary and probe its `--version` / `--help` under total network denial.
+    public static func detect(_ provider: StudioProvider, path: String?) async -> StudioCLIInfo {
+        await detect(provider, path: path, config: .live)
+    }
+
+    /// Run a strictly local offline structured JSON generation via Codex + local Ollama (`127.0.0.1:<port>`).
+    /// Returns raw validated JSON `Data`; schema/domain validation is owned by the caller.
+    public static func generate(
+        _ provider: StudioProvider,
+        path: String,
+        model: String,
+        prompt: String,
+        schema: Data
+    ) async throws -> Data {
+        try await generate(provider, path: path, model: model, prompt: prompt, schema: schema, config: .live)
+    }
+
+    /// Run an optional strictly local offline image render via user-selected `stable-diffusion.cpp`
+    /// `sd-cli` and a local model file under total network denial. Returns validated PNG `Data`.
+    public static func renderImage(
+        path: String,
+        modelFile: URL,
+        prompt: String
+    ) async throws -> Data {
+        try await renderImage(path: path, modelFile: modelFile, prompt: prompt, config: .live)
+    }
+
+    // MARK: - Detect
+
+    internal static func detect(
+        _ provider: StudioProvider,
+        path: String?,
+        config: Configuration
+    ) async -> StudioCLIInfo {
+        guard isValidExecutable(config.sandboxExecPath) else {
+            return StudioCLIInfo(path: nil, version: nil, canGenerate: false, detail: DetailKey.isolationUnavailable)
+        }
+
+        let resolved: String
+        let trimmedCustom = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let custom = trimmedCustom, !custom.isEmpty {
+            guard let valid = validateExecutablePath(custom, homeDirectory: config.homeDirectory) else {
+                return StudioCLIInfo(path: nil, version: nil, canGenerate: false, detail: DetailKey.invalidPath)
+            }
+            resolved = valid
+        } else {
+            guard let found = discoverBinary(named: provider.rawValue, config: config) else {
+                return StudioCLIInfo(path: nil, version: nil, canGenerate: false, detail: DetailKey.notFound)
+            }
+            resolved = found
+        }
+
+        guard let workspace = try? makeIsolatedWorkspace(base: config.temporaryBaseDirectory) else {
+            return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.probeFailed)
+        }
+        defer { cleanupWorkspace(workspace.root) }
+
+        let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: nil, config: config)
+        let deadline = Deadline(timeout: config.detectTimeoutSeconds)
+
+        // 1. Read-only, network-denied `--version` probe.
+        let versionOut: ProcessOutcome
+        do {
+            versionOut = try await runSandboxedProcess(
+                executablePath: resolved,
+                arguments: ["--version"],
+                workspace: workspace,
+                policy: .denyAllNetwork,
+                environment: env,
+                stdinData: nil,
+                timeout: try deadline.remaining(),
+                maxStdoutBytes: 64 * 1024,
+                maxStderrBytes: 64 * 1024,
+                config: config
+            )
+        } catch StudioCLIError.isolationUnavailable {
+            return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.isolationUnavailable)
+        } catch {
+            return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.probeFailed)
+        }
+
+        let version = parseVersionString(stdout: versionOut.stdout, stderr: versionOut.stderr)
+        guard versionOut.exitCode == 0, version != nil else {
+            return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.probeFailed)
+        }
+
+        // 2. Read-only, network-denied `--help` capability probe.
+        switch provider {
+        case .codex:
+            do {
+                guard let caps = try await probeCodexExecCapabilities(
+                    executablePath: resolved,
+                    workspace: workspace,
+                    environment: env,
+                    timeout: try deadline.remaining(),
+                    config: config
+                ) else {
+                    return StudioCLIInfo(path: resolved, version: version, canGenerate: false, detail: DetailKey.probeFailed)
+                }
+                return StudioCLIInfo(
+                    path: resolved,
+                    version: version,
+                    canGenerate: caps.supportsLocalOllama,
+                    detail: caps.supportsLocalOllama ? DetailKey.codexLocalReady : DetailKey.codexUpgradeRequired
+                )
+            } catch StudioCLIError.isolationUnavailable {
+                return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.isolationUnavailable)
+            } catch {
+                return StudioCLIInfo(path: resolved, version: version, canGenerate: false, detail: DetailKey.probeFailed)
+            }
+
+        case .claude, .agy:
+            if let stepTimeout = try? deadline.remaining() {
+                _ = try? await runSandboxedProcess(
+                    executablePath: resolved,
+                    arguments: ["--help"],
+                    workspace: workspace,
+                    policy: .denyAllNetwork,
+                    environment: env,
+                    stdinData: nil,
+                    timeout: stepTimeout,
+                    maxStdoutBytes: 64 * 1024,
+                    maxStderrBytes: 64 * 1024,
+                    config: config
+                )
+            }
+            let detail = provider == .claude ? DetailKey.claudeOfflineUnverified : DetailKey.agyOfflineUnverified
+            return StudioCLIInfo(path: resolved, version: version, canGenerate: false, detail: detail)
+        }
+    }
+
+    // MARK: - Generate (Codex + Local Ollama 127.0.0.1:<port>)
+
+    internal static func generate(
+        _ provider: StudioProvider,
+        path: String,
+        model: String,
+        prompt: String,
+        schema: Data,
+        config: Configuration
+    ) async throws -> Data {
+        try Task.checkCancellation()
+
+        guard provider == .codex else { throw StudioCLIError.providerUnsupportedOffline }
+        guard isValidExecutable(config.sandboxExecPath) else { throw StudioCLIError.isolationUnavailable }
+
+        let executablePath = try validateExecutablePathForExecution(path, homeDirectory: config.homeDirectory)
+        let trimmedModel = try validatedLocalModelName(model)
+        let promptData = try validatedPromptData(prompt, maxBytes: config.maxPromptBytes)
+
+        guard !schema.isEmpty,
+              schema.count <= config.maxSchemaBytes,
+              let parsedSchema = try? JSONSerialization.jsonObject(with: schema),
+              parsedSchema is [String: Any]
+        else {
+            throw StudioCLIError.invalidSchema
+        }
+
+        let endpoint = try validatedLoopbackOllamaEndpoint(from: config.environment)
+        let workspace = try makeIsolatedWorkspaceOrThrow(base: config.temporaryBaseDirectory)
+        defer { cleanupWorkspace(workspace.root) }
+
+        let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: endpoint, config: config)
+        let deadline = Deadline(timeout: config.generateTimeoutSeconds)
+
+        guard let caps = try await probeCodexExecCapabilities(
+            executablePath: executablePath,
+            workspace: workspace,
+            environment: env,
+            timeout: try deadline.remaining(cappedBy: config.detectTimeoutSeconds),
+            config: config
+        ) else {
+            throw StudioCLIError.launchFailed
+        }
+        guard caps.supportsLocalOllama else { throw StudioCLIError.unsupportedCLIVersion }
+
+        // A loopback endpoint alone doesn't prove local inference: a missing model
+        // or a local alias pointing to a remote/cloud tag must be rejected before
+        // invoking Codex.
+        guard let ollama = discoverBinary(named: "ollama", config: config) else {
+            throw StudioCLIError.missingLocalModel
+        }
+        let info = try await runSandboxedProcess(
+            executablePath: ollama,
+            arguments: ["show", trimmedModel, "--modelfile"],
+            workspace: workspace,
+            policy: .loopbackTCP(port: endpoint.port),
+            environment: env,
+            stdinData: nil,
+            timeout: try deadline.remaining(cappedBy: config.detectTimeoutSeconds),
+            maxStdoutBytes: 512 * 1024,
+            maxStderrBytes: 32 * 1024,
+            config: config
+        )
+        let definition = String(decoding: info.stdout, as: UTF8.self)
+        guard info.exitCode == 0, hasLocalWeights(definition) else {
+            throw StudioCLIError.missingLocalModel
+        }
+
+        try Task.checkCancellation()
+        try writePrivateFile(schema, to: workspace.schemaFile)
+        _ = Darwin.unlink(workspace.outputFile.path)
+
+        let outcome = try await runSandboxedProcess(
+            executablePath: executablePath,
+            arguments: buildCodexExecArguments(model: trimmedModel, caps: caps, workspace: workspace),
+            workspace: workspace,
+            policy: .loopbackTCP(port: endpoint.port),
+            environment: env,
+            stdinData: promptData,
+            timeout: try deadline.remaining(),
+            maxStdoutBytes: config.maxStdoutBytes,
+            maxStderrBytes: config.maxStderrBytes,
+            config: config
+        )
+
+        guard outcome.exitCode == 0 else { throw StudioCLIError.processFailed }
+
+        // In `--oss` mode without `--json`, `-o` receives the clean last assistant
+        // message while stdout may carry progress/banner noise. Reject any forged
+        // symlink, FIFO, or non-regular output file instead of following or falling back.
+        let rawPayload: Data
+        if caps.hasOutputLastMessage {
+            switch try readBoundedRegularFile(
+                at: workspace.outputFile,
+                maxBytes: config.maxStdoutBytes,
+                invalidFileError: .invalidJSONOutput
+            ) {
+            case .data(let fileData) where !fileData.isEmpty:
+                rawPayload = fileData
+            case .data, .missing:
+                rawPayload = outcome.stdout
+            }
+        } else {
+            rawPayload = outcome.stdout
+        }
+
+        return try extractValidatedJSONData(from: rawPayload, maxBytes: config.maxStdoutBytes)
+    }
+
+    private static func buildCodexExecArguments(
+        model: String,
+        caps: CodexExecCapabilities,
+        workspace: IsolatedWorkspace
+    ) -> [String] {
+        // Prompt is NEVER placed in argv; trailing `-` reads strictly from stdin.
+        var args: [String] = ["exec"]
+        for feature in disabledCodexFeatures {
+            args.append(contentsOf: ["--disable", feature])
+        }
+        args.append(contentsOf: [
+            "--oss",
+            "--local-provider", "ollama",
+            "--ephemeral",
+            "--model", model,
+            "--output-schema", workspace.schemaFile.path,
+            "-C", workspace.work.path,
+        ])
+        let optionalFlags: [(String, [String])] = [
+            ("--skip-git-repo-check", ["--skip-git-repo-check"]),
+            ("--sandbox", ["--sandbox", "read-only"]),
+            ("--web-search", ["--web-search", "disabled"]),
+            ("--no-subagents", ["--no-subagents"]),
+            ("--no-read-memories", ["--no-read-memories"]),
+            ("--ignore-user-config", ["--ignore-user-config"]),
+            ("--ignore-rules", ["--ignore-rules"]),
+            ("--color", ["--color", "never"]),
+            ("--output-last-message", ["-o", workspace.outputFile.path]),
+        ]
+        for (flag, emission) in optionalFlags where caps.supports(flag) {
+            args.append(contentsOf: emission)
+        }
+        args.append("-")
+        return args
+    }
+
+    // MARK: - Render Image (stable-diffusion.cpp `sd-cli`, total network denial)
+
+    internal static func renderImage(
+        path: String,
+        modelFile: URL,
+        prompt: String,
+        config: Configuration
+    ) async throws -> Data {
+        try Task.checkCancellation()
+
+        guard isValidExecutable(config.sandboxExecPath) else { throw StudioCLIError.isolationUnavailable }
+
+        let executablePath = try validateExecutablePathForExecution(path, homeDirectory: config.homeDirectory)
+        let validatedModelPath = try validateLocalModelFile(modelFile)
+        let promptData = try validatedPromptData(prompt, maxBytes: config.maxPromptBytes)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let workspace = try makeIsolatedWorkspaceOrThrow(base: config.temporaryBaseDirectory)
+        defer { cleanupWorkspace(workspace.root) }
+
+        let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: nil, config: config)
+        let deadline = Deadline(timeout: config.imageTimeoutSeconds)
+
+        guard let caps = try await probeSDCLICapabilities(
+            executablePath: executablePath,
+            workspace: workspace,
+            environment: env,
+            timeout: try deadline.remaining(cappedBy: config.detectTimeoutSeconds),
+            config: config
+        ) else {
+            throw StudioCLIError.unsupportedCLIVersion
+        }
+
+        try Task.checkCancellation()
+        _ = Darwin.unlink(workspace.imageOutputFile.path)
+
+        // Prefer private `--prompt-file` when supported by the binary; otherwise pass the user's
+        // image prompt directly as a process argument (`-p` / `--prompt`), never through a shell.
+        var args: [String] = [
+            caps.modelFlag, validatedModelPath,
+            caps.outputFlag, workspace.imageOutputFile.path,
+        ]
+        if let promptFileFlag = caps.promptFileFlag {
+            try writePrivateFile(promptData, to: workspace.promptFile)
+            args.append(contentsOf: [promptFileFlag, workspace.promptFile.path])
+        } else if let promptFlag = caps.promptFlag {
+            args.append(contentsOf: [promptFlag, trimmedPrompt])
+        } else {
+            throw StudioCLIError.unsupportedCLIVersion
+        }
+
+        let outcome = try await runSandboxedProcess(
+            executablePath: executablePath,
+            arguments: args,
+            workspace: workspace,
+            policy: .denyAllNetwork,
+            environment: env,
+            stdinData: nil,
+            timeout: try deadline.remaining(),
+            maxStdoutBytes: config.maxStdoutBytes,
+            maxStderrBytes: config.maxStderrBytes,
+            config: config
+        )
+
+        guard outcome.exitCode == 0 else { throw StudioCLIError.processFailed }
+
+        switch try readBoundedRegularFile(
+            at: workspace.imageOutputFile,
+            maxBytes: config.maxImageBytes,
+            invalidFileError: .invalidImageOutput
+        ) {
+        case .missing:
+            throw StudioCLIError.emptyOutput
+        case .data(let imageData):
+            return try extractValidatedPNGData(from: imageData, maxBytes: config.maxImageBytes)
+        }
+    }
+
+    // MARK: - Path discovery & input validation
+
+    internal static func searchDirectories(config: Configuration) -> [String] {
+        var dirs: [String] = []
+        var seen: Set<String> = []
+        let home = config.homeDirectory
+
+        func appendDir(_ raw: String) {
+            let expanded = expandTilde(raw, homeDirectory: home)
+            guard expanded.hasPrefix("/"), !expanded.contains("\0"), seen.insert(expanded).inserted else {
+                return
+            }
+            dirs.append(expanded)
+        }
+
+        if let envPath = config.environment["PATH"] {
+            for component in envPath.split(separator: ":") { appendDir(String(component)) }
+        }
+
+        let wellKnown = [
+            "\(home)/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/Library/pnpm",
+            "\(home)/.local/share/pnpm",
+            "\(home)/.volta/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.cargo/bin",
+            "\(home)/.asdf/shims",
+            "\(home)/.local/share/mise/shims",
+            "/opt/local/bin",
+            "/usr/bin",
+            "/bin",
+        ]
+        wellKnown.forEach(appendDir)
+
+        let nvmRoot = "\(home)/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
+            for version in versions.sorted().reversed().prefix(16) {
+                appendDir("\(nvmRoot)/\(version)/bin")
+            }
+        }
+        return dirs
+    }
+
+    internal static func discoverBinary(named name: String, config: Configuration) -> String? {
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        for dir in searchDirectories(config: config) {
+            let candidate = (dir as NSString).appendingPathComponent(name)
+            if let valid = validateExecutablePath(candidate, homeDirectory: config.homeDirectory) {
+                return valid
+            }
+        }
+        return nil
+    }
+
+    internal static func validateExecutablePath(_ rawPath: String, homeDirectory: String) -> String? {
+        try? validateExecutablePathForExecution(rawPath, homeDirectory: homeDirectory)
+    }
+
+    private static func validateExecutablePathForExecution(_ rawPath: String, homeDirectory: String) throws -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { throw StudioCLIError.invalidExecutablePath }
+        let standardized = (expandTilde(trimmed, homeDirectory: homeDirectory) as NSString).standardizingPath
+        guard standardized.hasPrefix("/") else { throw StudioCLIError.invalidExecutablePath }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir) else {
+            throw StudioCLIError.notFound
+        }
+        guard !isDir.boolValue, FileManager.default.isExecutableFile(atPath: standardized) else {
+            throw StudioCLIError.invalidExecutablePath
+        }
+        return standardized
+    }
+
+    private static func isValidExecutable(_ path: String) -> Bool {
+        validateExecutablePath(path, homeDirectory: "/") != nil
+    }
+
+    private static func validateLocalModelFile(_ url: URL) throws -> String {
+        guard url.isFileURL else { throw StudioCLIError.invalidModelFile }
+        let standardized = url.resolvingSymlinksInPath().standardizedFileURL.path
+        guard standardized.hasPrefix("/"), !standardized.contains("\0") else {
+            throw StudioCLIError.invalidModelFile
+        }
+        let fm = FileManager.default
+        guard fm.isReadableFile(atPath: standardized),
+              let attrs = try? fm.attributesOfItem(atPath: standardized),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = attrs[.size] as? NSNumber,
+              size.int64Value > 0
+        else {
+            throw StudioCLIError.invalidModelFile
+        }
+        return standardized
+    }
+
+    private static func validatedPromptData(_ prompt: String, maxBytes: Int) throws -> Data {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !prompt.contains("\0"),
+              let data = prompt.data(using: .utf8),
+              data.count <= maxBytes
+        else {
+            throw StudioCLIError.invalidPrompt
+        }
+        return data
+    }
+
+    private static func expandTilde(_ path: String, homeDirectory: String) -> String {
+        if path == "~" { return homeDirectory }
+        if path.hasPrefix("~/") { return homeDirectory + String(path.dropFirst()) }
+        return path
+    }
+
+    // MARK: - Loopback Ollama endpoint & local model validation
+
+    /// Strictly validates `OLLAMA_HOST` and `CODEX_OSS_BASE_URL`.
+    /// Only HTTP on `127.0.0.1` (or `localhost`, canonicalized to `127.0.0.1` so zero DNS
+    /// lookup is required under Seatbelt network denial) with an explicit or default port
+    /// `11434` is permitted.
+    internal static func validatedLoopbackOllamaEndpoint(from environment: [String: String]) throws -> LoopbackEndpoint {
+        var ossEndpoint: LoopbackEndpoint?
+        if let ossBase = environment["CODEX_OSS_BASE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ossBase.isEmpty {
+            ossEndpoint = try parseLoopbackEndpoint(ossBase, allowV1Path: true)
+        }
+
+        if let raw = environment["OLLAMA_HOST"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return try parseLoopbackEndpoint(raw, allowV1Path: false)
+        }
+        return ossEndpoint ?? LoopbackEndpoint(port: 11434)
+    }
+
+    private static func parseLoopbackEndpoint(_ raw: String, allowV1Path: Bool) throws -> LoopbackEndpoint {
+        let candidate = raw.contains("://") ? raw : "http://\(raw)"
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http",
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let host = components.host?.lowercased(),
+              (host == "127.0.0.1" || host == "localhost")
+        else {
+            throw StudioCLIError.nonLoopbackHost
+        }
+
+        let validPath: Bool = allowV1Path
+            ? (components.path.isEmpty || components.path == "/" || components.path == "/v1" || components.path == "/v1/")
+            : (components.path.isEmpty || components.path == "/")
+        guard validPath else { throw StudioCLIError.nonLoopbackHost }
+
+        let port = components.port ?? 11434
+        guard (1...65535).contains(port) else { throw StudioCLIError.nonLoopbackHost }
+        return LoopbackEndpoint(port: port)
+    }
+
+    /// Validates a local Ollama model identifier and rejects cloud model tags or remote registries.
+    internal static func validatedLocalModelName(_ rawModel: String) throws -> String {
+        let model = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let disallowed = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        guard !model.isEmpty,
+              model.count <= 128,
+              !model.hasPrefix("-"),
+              !model.hasPrefix("/"),
+              !model.contains(".."),
+              model.rangeOfCharacter(from: disallowed) == nil
+        else {
+            throw StudioCLIError.invalidModel
+        }
+
+        let lower = model.lowercased()
+        let cloudExact: Set<String> = ["o1", "o3", "o4", "cloud"]
+        let cloudPrefixes = [
+            "http://", "https://",
+            "openai/", "openai:",
+            "anthropic/", "anthropic:",
+            "google/", "google:",
+            "gemini/", "gemini:",
+            "claude/", "claude:",
+            "azure/", "azure:",
+            "bedrock/", "bedrock:",
+            "vertex/", "vertex:",
+            "openrouter/", "openrouter:",
+            "xai/", "xai:",
+            "cloud/", "cloud:",
+            "hf.co/", "huggingface.co/",
+            "registry.ollama.ai/", "ollama.com/",
+            "claude-", "gemini-", "chatgpt-", "codex-", "grok-",
+            "gpt-3.5", "gpt-4", "gpt-5",
+            "o1-", "o1:", "o3-", "o3:", "o4-", "o4:",
+        ]
+
+        let hasRemoteRegistryPrefix: Bool = {
+            guard let slash = lower.firstIndex(of: "/") else { return false }
+            let firstSegment = lower[..<slash]
+            return firstSegment.contains(".") || firstSegment.contains(":")
+        }()
+
+        let hasCloudTagToken: Bool = {
+            guard let colon = lower.firstIndex(of: ":") else { return false }
+            let tag = lower[lower.index(after: colon)...]
+            return tag.split { $0 == "-" || $0 == "_" || $0 == "." || $0 == "/" }.contains("cloud")
+        }()
+
+        if cloudExact.contains(lower)
+            || hasRemoteRegistryPrefix
+            || hasCloudTagToken
+            || lower.hasSuffix(":cloud") || lower.hasSuffix("-cloud")
+            || lower.contains(":cloud-") || lower.contains("-cloud:") || lower.contains("/cloud")
+            || cloudPrefixes.contains(where: { lower.hasPrefix($0) })
+            || lower.contains("://")
+        {
+            throw StudioCLIError.cloudModelRejected
+        }
+
+        return model
+    }
+
+    static func hasLocalWeights(_ definition: String) -> Bool {
+        // Inspect the first non-comment directive only. System prompts in later lines
+        // may themselves contain examples of FROM directives.
+        for line in definition.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            guard trimmed.count >= 5,
+                  trimmed.prefix(4).caseInsensitiveCompare("FROM") == .orderedSame,
+                  let fifth = trimmed.dropFirst(4).first,
+                  fifth == " " || fifth == "\t"
+            else {
+                return false
+            }
+
+            var file = trimmed.dropFirst(4).trimmingCharacters(in: .whitespaces)
+            if file.count >= 2, file.hasPrefix("\""), file.hasSuffix("\"") {
+                file = String(file.dropFirst().dropLast())
+            }
+            guard file.hasPrefix("/"), !file.hasPrefix("//"), !file.contains("\0") else {
+                return false
+            }
+
+            var st = stat()
+            return Darwin.lstat(file, &st) == 0
+                && (st.st_mode & S_IFMT) == S_IFREG
+                && st.st_size > 0
+        }
+        return false
+    }
+
+    // MARK: - Capability probes (all network-denied)
+
+    private struct CodexExecCapabilities: Sendable {
+        let supportedFlags: Set<String>
+
+        func supports(_ flag: String) -> Bool { supportedFlags.contains(flag) }
+        var hasOutputLastMessage: Bool { supports("--output-last-message") }
+        var supportsLocalOllama: Bool { StudioCLI.codexRequiredFlags.isSubset(of: supportedFlags) }
+    }
+
+    private struct SDCLICapabilities: Sendable {
+        let modelFlag: String
+        let outputFlag: String
+        let promptFileFlag: String?
+        let promptFlag: String?
+    }
+
+    private static func probeCodexExecCapabilities(
+        executablePath: String,
+        workspace: IsolatedWorkspace,
+        environment: [String: String],
+        timeout: TimeInterval,
+        config: Configuration
+    ) async throws -> CodexExecCapabilities? {
+        let out = try await runSandboxedProcess(
+            executablePath: executablePath,
+            arguments: ["exec", "--help"],
+            workspace: workspace,
+            policy: .denyAllNetwork,
+            environment: environment,
+            stdinData: nil,
+            timeout: timeout,
+            maxStdoutBytes: 128 * 1024,
+            maxStderrBytes: 64 * 1024,
+            config: config
+        )
+        guard out.exitCode == 0 else { return nil }
+
+        let text = combinedUTF8(out.stdout, out.stderr)
+        return CodexExecCapabilities(supportedFlags: Set(codexProbedFlags.filter { text.contains($0) }))
+    }
+
+    private static func probeSDCLICapabilities(
+        executablePath: String,
+        workspace: IsolatedWorkspace,
+        environment: [String: String],
+        timeout: TimeInterval,
+        config: Configuration
+    ) async throws -> SDCLICapabilities? {
+        let out = try await runSandboxedProcess(
+            executablePath: executablePath,
+            arguments: ["--help"],
+            workspace: workspace,
+            policy: .denyAllNetwork,
+            environment: environment,
+            stdinData: nil,
+            timeout: timeout,
+            maxStdoutBytes: 128 * 1024,
+            maxStderrBytes: 64 * 1024,
+            config: config
+        )
+        guard out.exitCode == 0 else { return nil }
+
+        let text = combinedUTF8(out.stdout, out.stderr)
+        let modelFlag: String? = text.contains("--model") ? "--model" : (containsShortFlag(text, "-m") ? "-m" : nil)
+        let outputFlag: String? = text.contains("--output") ? "--output" : (containsShortFlag(text, "-o") ? "-o" : nil)
+        let promptFileFlag: String? = text.contains("--prompt-file") ? "--prompt-file" : nil
+        let promptFlag: String? = text.contains("--prompt") ? "--prompt" : (containsShortFlag(text, "-p") ? "-p" : nil)
+
+        guard let modelFlag, let outputFlag, (promptFileFlag != nil || promptFlag != nil) else {
+            return nil
+        }
+        return SDCLICapabilities(
+            modelFlag: modelFlag,
+            outputFlag: outputFlag,
+            promptFileFlag: promptFileFlag,
+            promptFlag: promptFlag
+        )
+    }
+
+    private static func containsShortFlag(_ text: String, _ flag: String) -> Bool {
+        let pattern = "(^|[\\s,])" + NSRegularExpression.escapedPattern(for: flag) + "([\\s,=]|$)"
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    // MARK: - Isolated workspace, Seatbelt profile & scrubbed env
+
+    private struct IsolatedWorkspace: Sendable {
+        let root: URL
+        let canonicalWritablePath: String
+        let work: URL
+        let home: URL
+        let codexHome: URL
+        let schemaFile: URL
+        let promptFile: URL
+        let outputFile: URL
+        let imageOutputFile: URL
+        let sandboxProfileFile: URL
+    }
+
+    private static func makeIsolatedWorkspaceOrThrow(base: URL) throws -> IsolatedWorkspace {
+        do {
+            return try makeIsolatedWorkspace(base: base)
+        } catch {
+            throw StudioCLIError.launchFailed
+        }
+    }
+
+    private static func makeIsolatedWorkspace(base: URL) throws -> IsolatedWorkspace {
+        let fm = FileManager.default
+        let root = base.appendingPathComponent("halo-studio-cli-\(UUID().uuidString)", isDirectory: true)
+        let control = root.appendingPathComponent("control", isDirectory: true)
+        let runtime = root.appendingPathComponent("runtime", isDirectory: true)
+        let work = runtime.appendingPathComponent("work", isDirectory: true)
+        let home = runtime.appendingPathComponent("home", isDirectory: true)
+        let codexHome = runtime.appendingPathComponent("codex-home", isDirectory: true)
+        let attrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: attrs)
+        do {
+            for directory in [control, runtime, work, home, codexHome] {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: attrs)
+            }
+        } catch {
+            cleanupWorkspace(root)
+            throw error
+        }
+        // Foundation may abbreviate /private/var to /var after resolving a
+        // file URL. Seatbelt matches the kernel path, including /private.
+        guard let buffer = realpath(runtime.path, nil) else {
+            cleanupWorkspace(root)
+            throw StudioCLIError.isolationUnavailable
+        }
+        defer { free(buffer) }
+
+        return IsolatedWorkspace(
+            root: root,
+            canonicalWritablePath: String(cString: buffer),
+            work: work,
+            home: home,
+            codexHome: codexHome,
+            schemaFile: control.appendingPathComponent("schema.json"),
+            promptFile: control.appendingPathComponent("prompt.txt"),
+            outputFile: runtime.appendingPathComponent("output.json"),
+            imageOutputFile: runtime.appendingPathComponent("output.png"),
+            sandboxProfileFile: control.appendingPathComponent("sandbox.sb")
+        )
+    }
+
+    private static func cleanupWorkspace(_ root: URL) {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private static func writePrivateFile(_ data: Data, to url: URL) throws {
+        do {
+            try data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            throw StudioCLIError.launchFailed
+        }
+    }
+
+    private enum BoundedFileResult {
+        case missing
+        case data(Data)
+    }
+
+    /// Reads an output file written by a sandboxed child without following symlinks,
+    /// without blocking on FIFOs/devices, rejecting hardlinks and non-regular files,
+    /// and strictly capping the total bytes read to `maxBytes`.
+    private static func readBoundedRegularFile(
+        at url: URL,
+        maxBytes: Int,
+        invalidFileError: StudioCLIError
+    ) throws -> BoundedFileResult {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT { return .missing }
+            throw invalidFileError
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_nlink == 1
+        else {
+            throw invalidFileError
+        }
+
+        let safeLimit = max(0, maxBytes)
+        if st.st_size > Int64(safeLimit) {
+            throw StudioCLIError.outputLimitExceeded
+        }
+
+        var result = Data()
+        result.reserveCapacity(min(Int(max(0, st.st_size)), safeLimit))
+        var scratch = [UInt8](repeating: 0, count: 16 * 1024)
+
+        while true {
+            let remainingWithSentinel = (safeLimit + 1) - result.count
+            guard remainingWithSentinel > 0 else { throw StudioCLIError.outputLimitExceeded }
+            let want = min(scratch.count, remainingWithSentinel)
+            let count = scratch.withUnsafeMutableBytes { buf -> Int in
+                guard let base = buf.baseAddress else { return -1 }
+                return Darwin.read(fd, base, want)
+            }
+            if count > 0 {
+                result.append(contentsOf: scratch[0..<count])
+                if result.count > safeLimit { throw StudioCLIError.outputLimitExceeded }
+            } else if count == 0 {
+                return .data(result)
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw invalidFileError
+            }
+        }
+    }
+
+    private static func seatbeltProfile(workspace: IsolatedWorkspace, policy: SandboxPolicy) throws -> String {
+        let path = workspace.canonicalWritablePath
+        guard !path.contains("\0"), !path.contains("\n"), !path.contains("\r") else {
+            throw StudioCLIError.isolationUnavailable
+        }
+        let escapedPath = path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+
+        var lines = [
+            "(version 1)",
+            "(allow default)",
+            "(deny network*)",
+        ]
+        if case .loopbackTCP(let port) = policy {
+            lines.append("(allow network-outbound (remote tcp \"localhost:\(port)\"))")
+        }
+        lines.append("(deny file-write*)")
+        lines.append("(allow file-write* (subpath \"\(escapedPath)\"))")
+        lines.append("(allow file-write* (literal \"/dev/null\"))")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func makeScrubbedEnvironment(
+        workspace: IsolatedWorkspace,
+        ollamaEndpoint: LoopbackEndpoint?,
+        config: Configuration
+    ) -> [String: String] {
+        var env: [String: String] = [
+            "PATH": searchDirectories(config: config).joined(separator: ":"),
+            "HOME": workspace.home.path,
+            "TMPDIR": workspace.home.path,
+            "XDG_CACHE_HOME": workspace.home.path,
+            "XDG_CONFIG_HOME": workspace.home.path,
+            "XDG_DATA_HOME": workspace.home.path,
+            "CODEX_HOME": workspace.codexHome.path,
+            "NO_PROXY": "127.0.0.1,localhost,::1",
+            "no_proxy": "127.0.0.1,localhost,::1",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "OLLAMA_NOHISTORY": "1",
+            "LANG": "en_US.UTF-8",
+            "LC_ALL": "en_US.UTF-8",
+            "TERM": "dumb",
+            "NO_COLOR": "1",
+        ]
+        if let ollamaEndpoint {
+            env["OLLAMA_HOST"] = ollamaEndpoint.urlString
+            env["CODEX_OSS_BASE_URL"] = ollamaEndpoint.urlString + "/v1"
+        }
+        return env
+    }
+
+    // MARK: - Output validation
+
+    private static func combinedUTF8(_ a: Data, _ b: Data) -> String {
+        String(decoding: a, as: UTF8.self) + "\n" + String(decoding: b, as: UTF8.self)
+    }
+
+    private static func parseVersionString(stdout: Data, stderr: Data) -> String? {
+        for line in combinedUTF8(stdout, stderr).split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return String(trimmed.prefix(64)) }
+        }
+        return nil
+    }
+
+    internal static func extractValidatedJSONData(from raw: Data, maxBytes: Int) throws -> Data {
+        guard raw.count <= maxBytes else { throw StudioCLIError.outputLimitExceeded }
+        guard let text = String(data: raw, encoding: .utf8) else { throw StudioCLIError.invalidJSONOutput }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw StudioCLIError.emptyOutput }
+        guard let candidate = trimmed.data(using: .utf8) else { throw StudioCLIError.invalidJSONOutput }
+        do {
+            _ = try JSONSerialization.jsonObject(with: candidate, options: [])
+        } catch {
+            throw StudioCLIError.invalidJSONOutput
+        }
+        return candidate
+    }
+
+    internal static func extractValidatedPNGData(from raw: Data, maxBytes: Int) throws -> Data {
+        guard !raw.isEmpty else { throw StudioCLIError.emptyOutput }
+        guard raw.count <= maxBytes else { throw StudioCLIError.outputLimitExceeded }
+        let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        let ihdrTag: [UInt8] = [0x49, 0x48, 0x44, 0x52] // "IHDR"
+        guard raw.count >= 24,
+              Array(raw.prefix(8)) == pngSignature,
+              Array(raw[12..<16]) == ihdrTag
+        else {
+            throw StudioCLIError.invalidImageOutput
+        }
+        return raw
+    }
+
+    // MARK: - Bounded, process-group-isolated Seatbelt subprocess runner
+
+    private struct ProcessOutcome: Sendable {
+        let exitCode: Int32
+        let stdout: Data
+        let stderr: Data
+    }
+
+    private struct PipePair {
+        let readFD: Int32
+        let writeFD: Int32
+
+        static func make() -> PipePair? {
+            var fds: [Int32] = [-1, -1]
+            guard Darwin.pipe(&fds) == 0 else { return nil }
+            _ = Darwin.fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+            _ = Darwin.fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+            return PipePair(readFD: fds[0], writeFD: fds[1])
+        }
+
+        func closeBoth() {
+            _ = Darwin.close(readFD)
+            _ = Darwin.close(writeFD)
+        }
+    }
+
+    private static func setNonBlocking(_ fd: Int32) {
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 { _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+    }
+
+    private static func decodeWaitStatus(_ status: Int32) -> Int32 {
+        let sig = status & 0x7f
+        return sig == 0 ? ((status >> 8) & 0xff) : (128 + sig)
+    }
+
+    private static func signalIsolatedProcessGroup(pid: pid_t, signal: Int32) {
+        guard pid > 0 else { return }
+        // The child was spawned with POSIX_SPAWN_SETPGROUP (pgroup = 0), so its
+        // PGID equals its own PID. Verify it never matches our own PGID.
+        if pid != Darwin.getpgrp() {
+            _ = Darwin.kill(-pid, signal)
+        }
+        _ = Darwin.kill(pid, signal)
+    }
+
+    private static func withCStringArray<R>(_ strings: [String], _ body: ([UnsafeMutablePointer<CChar>?]) -> R) -> R? {
+        var ptrs: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        defer { ptrs.forEach { if let p = $0 { free(p) } } }
+        guard !ptrs.contains(where: { $0 == nil }) else { return nil }
+        ptrs.append(nil)
+        return body(ptrs)
+    }
+
+    private final class ProcessSession: @unchecked Sendable {
+        private let ioQueue = DispatchQueue(label: "com.halo.studio.cli.process", qos: .utility)
+        private let gateLock = NSLock()
+        private var launched = false
+        private var preLaunchAbort: StudioCLIError?
+
+        private let sandboxExecPath: String
+        private let arguments: [String]
+        private let workingDirectory: String
+        private let environment: [String: String]
+        private let stdinData: Data
+        private let timeout: TimeInterval
+        private let maxStdoutBytes: Int
+        private let maxStderrBytes: Int
+
+        // Confined to `ioQueue` once launched.
+        private var childPid: pid_t = 0
+        private var childExited = false
+        private var exitCode: Int32?
+        private var stdoutData = Data()
+        private var stderrData = Data()
+        private var stdoutClosed = false
+        private var stderrClosed = false
+        private var stdinOffset = 0
+        private var abortError: StudioCLIError?
+        private var completed = false
+        private var continuation: CheckedContinuation<ProcessOutcome, Error>?
+
+        private var stdinSource: DispatchSourceWrite?
+        private var stdoutSource: DispatchSourceRead?
+        private var stderrSource: DispatchSourceRead?
+        private var processSource: DispatchSourceProcess?
+        private var timeoutTimer: DispatchWorkItem?
+        private var escalationTimer: DispatchWorkItem?
+        private var hardCapTimer: DispatchWorkItem?
+        private var postExitTimer: DispatchWorkItem?
+
+        init(
+            sandboxExecPath: String,
+            arguments: [String],
+            workingDirectory: String,
+            environment: [String: String],
+            stdinData: Data?,
+            timeout: TimeInterval,
+            maxStdoutBytes: Int,
+            maxStderrBytes: Int
+        ) {
+            self.sandboxExecPath = sandboxExecPath
+            self.arguments = arguments
+            self.workingDirectory = workingDirectory
+            self.environment = environment
+            self.stdinData = stdinData ?? Data()
+            self.timeout = StudioCLI.clampedTimeout(timeout)
+            self.maxStdoutBytes = max(0, maxStdoutBytes)
+            self.maxStderrBytes = max(0, maxStderrBytes)
+        }
+
+        func start(continuation: CheckedContinuation<ProcessOutcome, Error>) {
+            ioQueue.async { self.launchOnQueue(continuation: continuation) }
+        }
+
+        func requestAbort(_ error: StudioCLIError) {
+            gateLock.lock()
+            if !launched {
+                if preLaunchAbort == nil { preLaunchAbort = error }
+                gateLock.unlock()
+                return
+            }
+            gateLock.unlock()
+            ioQueue.async { self.abortOnQueue(error) }
+        }
+
+        private func launchOnQueue(continuation: CheckedContinuation<ProcessOutcome, Error>) {
+            self.continuation = continuation
+
+            gateLock.lock()
+            if let pending = preLaunchAbort {
+                gateLock.unlock()
+                finishOnQueue(.failure(pending))
+                return
+            }
+            launched = true
+            gateLock.unlock()
+
+            guard let pipes = makePipeTriple() else {
+                finishOnQueue(.failure(.launchFailed))
+                return
+            }
+
+            let pid = spawnIsolatedChild(stdinPipe: pipes.stdin, stdoutPipe: pipes.stdout, stderrPipe: pipes.stderr)
+            _ = Darwin.close(pipes.stdin.readFD)
+            _ = Darwin.close(pipes.stdout.writeFD)
+            _ = Darwin.close(pipes.stderr.writeFD)
+
+            guard pid > 0 else {
+                _ = Darwin.close(pipes.stdin.writeFD)
+                _ = Darwin.close(pipes.stdout.readFD)
+                _ = Darwin.close(pipes.stderr.readFD)
+                finishOnQueue(.failure(.launchFailed))
+                return
+            }
+
+            self.childPid = pid
+            StudioCLI.setNonBlocking(pipes.stdout.readFD)
+            StudioCLI.setNonBlocking(pipes.stderr.readFD)
+
+            attachReadSource(fd: pipes.stdout.readFD, isStdout: true)
+            attachReadSource(fd: pipes.stderr.readFD, isStdout: false)
+            attachStdinWriter(fd: pipes.stdin.writeFD)
+            attachProcessWatcher(pid: pid)
+
+            scheduleTimer(&timeoutTimer, after: timeout) { [weak self] in
+                self?.abortOnQueue(.timedOut)
+            }
+
+            // Handle immediate exit before the process source was armed, without reaping early.
+            var si = siginfo_t()
+            if Darwin.waitid(P_PID, id_t(pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0, si.si_pid == pid {
+                onChildExitedOnQueue()
+            }
+        }
+
+        private func makePipeTriple() -> (stdin: PipePair, stdout: PipePair, stderr: PipePair)? {
+            guard let stdin = PipePair.make() else { return nil }
+            guard let stdout = PipePair.make() else { stdin.closeBoth(); return nil }
+            guard let stderr = PipePair.make() else { stdin.closeBoth(); stdout.closeBoth(); return nil }
+            return (stdin, stdout, stderr)
+        }
+
+        private func spawnIsolatedChild(
+            stdinPipe: PipePair,
+            stdoutPipe: PipePair,
+            stderrPipe: PipePair
+        ) -> pid_t {
+            var fileActions: posix_spawn_file_actions_t?
+            guard posix_spawn_file_actions_init(&fileActions) == 0 else { return -1 }
+            defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+            var attr: posix_spawnattr_t?
+            guard posix_spawnattr_init(&attr) == 0 else { return -1 }
+            defer { posix_spawnattr_destroy(&attr) }
+
+            guard posix_spawn_file_actions_addchdir_np(&fileActions, workingDirectory) == 0,
+                  posix_spawn_file_actions_adddup2(&fileActions, stdinPipe.readFD, STDIN_FILENO) == 0,
+                  posix_spawn_file_actions_adddup2(&fileActions, stdoutPipe.writeFD, STDOUT_FILENO) == 0,
+                  posix_spawn_file_actions_adddup2(&fileActions, stderrPipe.writeFD, STDERR_FILENO) == 0,
+                  posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+                  posix_spawnattr_setpgroup(&attr, 0) == 0
+            else {
+                return -1
+            }
+
+            let envStrings = environment.map { "\($0.key)=\($0.value)" }
+            let spawned: pid_t? = StudioCLI.withCStringArray([sandboxExecPath] + arguments) { argv in
+                StudioCLI.withCStringArray(envStrings) { envp in
+                    var pid: pid_t = 0
+                    let rc = posix_spawn(&pid, sandboxExecPath, &fileActions, &attr, argv, envp)
+                    return rc == 0 ? pid : -1
+                } ?? -1
+            }
+            return spawned ?? -1
+        }
+
+        private func scheduleTimer(_ slot: inout DispatchWorkItem?, after delay: TimeInterval, action: @escaping () -> Void) {
+            slot?.cancel()
+            let item = DispatchWorkItem(block: action)
+            slot = item
+            ioQueue.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+
+        private func attachStdinWriter(fd: Int32) {
+            if stdinData.isEmpty {
+                _ = Darwin.close(fd)
+                return
+            }
+            StudioCLI.setNonBlocking(fd)
+            _ = Darwin.fcntl(fd, F_SETNOSIGPIPE, 1)
+
+            let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: ioQueue)
+            source.setCancelHandler { _ = Darwin.close(fd) }
+            source.setEventHandler { [weak self] in self?.writeStdinChunkOnQueue(fd: fd) }
+            stdinSource = source
+            source.resume()
+        }
+
+        private func writeStdinChunkOnQueue(fd: Int32) {
+            while stdinOffset < stdinData.count {
+                let written = stdinData.withUnsafeBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return -1 }
+                    return Darwin.write(fd, base.advanced(by: stdinOffset), stdinData.count - stdinOffset)
+                }
+                if written > 0 {
+                    stdinOffset += written
+                } else if written < 0, errno == EINTR {
+                    continue
+                } else if written < 0, (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    return
+                } else {
+                    cancelStdinOnQueue()
+                    return
+                }
+            }
+            cancelStdinOnQueue()
+        }
+
+        private func attachReadSource(fd: Int32, isStdout: Bool) {
+            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+            source.setCancelHandler { _ = Darwin.close(fd) }
+            source.setEventHandler { [weak self] in self?.readChunkOnQueue(fd: fd, isStdout: isStdout) }
+            if isStdout { stdoutSource = source } else { stderrSource = source }
+            source.resume()
+        }
+
+        private func readChunkOnQueue(fd: Int32, isStdout: Bool) {
+            if completed || abortError != nil {
+                closeReadSourceOnQueue(isStdout: isStdout)
+                return
+            }
+
+            let limit = isStdout ? maxStdoutBytes : maxStderrBytes
+            var scratch = [UInt8](repeating: 0, count: 16 * 1024)
+
+            while true {
+                let count = scratch.withUnsafeMutableBytes { buf -> Int in
+                    guard let base = buf.baseAddress else { return -1 }
+                    return Darwin.read(fd, base, buf.count)
+                }
+                if count > 0 {
+                    let currentCount = isStdout ? stdoutData.count : stderrData.count
+                    if currentCount + count > limit {
+                        abortOnQueue(.outputLimitExceeded)
+                        return
+                    }
+                    if isStdout {
+                        stdoutData.append(contentsOf: scratch[0..<count])
+                    } else {
+                        stderrData.append(contentsOf: scratch[0..<count])
+                    }
+                } else if count == 0 {
+                    closeReadSourceOnQueue(isStdout: isStdout)
+                    tryCompleteNormalOnQueue()
+                    return
+                } else if errno == EINTR {
+                    continue
+                } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                    return
+                } else {
+                    closeReadSourceOnQueue(isStdout: isStdout)
+                    tryCompleteNormalOnQueue()
+                    return
+                }
+            }
+        }
+
+        private func attachProcessWatcher(pid: pid_t) {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: ioQueue)
+            // Strong capture keeps `self` alive until the child is reaped and `processSource` is cleared.
+            source.setEventHandler { self.onChildExitedOnQueue() }
+            processSource = source
+            source.resume()
+        }
+
+        private func onChildExitedOnQueue() {
+            childExited = true
+            escalationTimer?.cancel()
+            escalationTimer = nil
+
+            if let abortError {
+                // Kill any surviving SIGTERM-ignoring descendants in the isolated PGID
+                // BEFORE reaping `childPid` (while `childPid` cannot be recycled by the OS).
+                StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGKILL)
+                reapChildNowOnQueue()
+                finishOnQueue(.failure(abortError))
+                return
+            }
+
+            if stdoutClosed && stderrClosed {
+                reapChildNowOnQueue()
+                finishNormalOnQueue()
+                return
+            }
+
+            // Direct child exited while pipes remain open (buffered output or a stray
+            // descendant holding pipes). Keep `childPid` unreaped during this bounded window
+            // so the PGID cannot be recycled before signaling stray descendants.
+            if postExitTimer == nil {
+                scheduleTimer(&postExitTimer, after: StudioCLI.postExitPipeGraceSeconds) { [weak self] in
+                    self?.cleanupLingeringDescendantsAfterExitOnQueue()
+                }
+            }
+        }
+
+        private func reapChildNowOnQueue() {
+            guard childPid > 0, exitCode == nil else { return }
+            var status: Int32 = 0
+            while true {
+                let rc = Darwin.waitpid(childPid, &status, WNOHANG)
+                if rc == childPid {
+                    exitCode = StudioCLI.decodeWaitStatus(status)
+                    processSource?.cancel()
+                    processSource = nil
+                    return
+                } else if rc < 0, errno == EINTR {
+                    continue
+                } else if rc < 0, errno == ECHILD {
+                    exitCode = -1
+                    processSource?.cancel()
+                    processSource = nil
+                    return
+                } else {
+                    return
+                }
+            }
+        }
+
+        private func cleanupLingeringDescendantsAfterExitOnQueue() {
+            guard !completed, abortError == nil else { return }
+            StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGTERM)
+
+            let remaining = max(0.05, StudioCLI.postExitPipeKillCapSeconds - StudioCLI.postExitPipeGraceSeconds)
+            scheduleTimer(&hardCapTimer, after: remaining) { [weak self] in
+                guard let self, !self.completed, self.abortError == nil else { return }
+                StudioCLI.signalIsolatedProcessGroup(pid: self.childPid, signal: SIGKILL)
+                self.reapChildNowOnQueue()
+                self.cancelAllIOOnQueue()
+                self.finishNormalOnQueue()
+            }
+        }
+
+        private func abortOnQueue(_ error: StudioCLIError) {
+            if completed { return }
+            if abortError == nil { abortError = error }
+
+            timeoutTimer?.cancel()
+            timeoutTimer = nil
+            postExitTimer?.cancel()
+            postExitTimer = nil
+
+            // Close all pipe handles immediately so descendants holding pipes cannot block us.
+            cancelAllIOOnQueue()
+
+            if childExited || exitCode != nil {
+                if exitCode == nil {
+                    StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGKILL)
+                    reapChildNowOnQueue()
+                }
+                finishOnQueue(.failure(abortError!))
+                return
+            }
+
+            if childPid > 0 {
+                StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGTERM)
+            }
+
+            if escalationTimer == nil {
+                scheduleTimer(&escalationTimer, after: StudioCLI.sigtermGraceSeconds) { [weak self] in
+                    guard let self, !self.childExited, self.exitCode == nil, self.childPid > 0 else { return }
+                    StudioCLI.signalIsolatedProcessGroup(pid: self.childPid, signal: SIGKILL)
+                }
+            }
+
+            if hardCapTimer == nil {
+                scheduleTimer(&hardCapTimer, after: StudioCLI.abortReapCapSeconds) { [weak self] in
+                    guard let self, !self.completed else { return }
+                    if self.exitCode == nil, self.childPid > 0 {
+                        StudioCLI.signalIsolatedProcessGroup(pid: self.childPid, signal: SIGKILL)
+                        self.reapChildNowOnQueue()
+                    }
+                    if !self.completed {
+                        self.finishOnQueue(.failure(self.abortError ?? error))
+                    }
+                }
+            }
+        }
+
+        private func tryCompleteNormalOnQueue() {
+            guard !completed, abortError == nil, childExited, stdoutClosed, stderrClosed else { return }
+            reapChildNowOnQueue()
+            finishNormalOnQueue()
+        }
+
+        private func finishNormalOnQueue() {
+            guard !completed else { return }
+            let code = exitCode ?? -1
+            if (code == 65 || code == 71),
+               String(decoding: stderrData, as: UTF8.self).contains("sandbox-exec:") {
+                finishOnQueue(.failure(.isolationUnavailable))
+            } else {
+                finishOnQueue(.success(ProcessOutcome(exitCode: code, stdout: stdoutData, stderr: stderrData)))
+            }
+        }
+
+        private func finishOnQueue(_ result: Result<ProcessOutcome, StudioCLIError>) {
+            guard !completed else { return }
+            completed = true
+            timeoutTimer?.cancel(); timeoutTimer = nil
+            escalationTimer?.cancel(); escalationTimer = nil
+            hardCapTimer?.cancel(); hardCapTimer = nil
+            postExitTimer?.cancel(); postExitTimer = nil
+            cancelAllIOOnQueue()
+
+            let cont = continuation
+            continuation = nil
+            switch result {
+            case .success(let outcome): cont?.resume(returning: outcome)
+            case .failure(let error):   cont?.resume(throwing: error)
+            }
+        }
+
+        private func cancelAllIOOnQueue() {
+            cancelStdinOnQueue()
+            closeReadSourceOnQueue(isStdout: true)
+            closeReadSourceOnQueue(isStdout: false)
+        }
+
+        private func cancelStdinOnQueue() {
+            stdinSource?.cancel()
+            stdinSource = nil
+        }
+
+        private func closeReadSourceOnQueue(isStdout: Bool) {
+            if isStdout {
+                stdoutClosed = true
+                stdoutSource?.cancel()
+                stdoutSource = nil
+            } else {
+                stderrClosed = true
+                stderrSource?.cancel()
+                stderrSource = nil
+            }
+        }
+    }
+
+    private static func runSandboxedProcess(
+        executablePath: String,
+        arguments: [String],
+        workspace: IsolatedWorkspace,
+        policy: SandboxPolicy,
+        environment: [String: String],
+        stdinData: Data?,
+        timeout: TimeInterval,
+        maxStdoutBytes: Int,
+        maxStderrBytes: Int,
+        config: Configuration
+    ) async throws -> ProcessOutcome {
+        try Task.checkCancellation()
+        guard isValidExecutable(config.sandboxExecPath) else {
+            throw StudioCLIError.isolationUnavailable
+        }
+
+        let profileText = try seatbeltProfile(workspace: workspace, policy: policy)
+        try writePrivateFile(Data(profileText.utf8), to: workspace.sandboxProfileFile)
+
+        let wrappedArgs = ["-f", workspace.sandboxProfileFile.path, "--", executablePath] + arguments
+        let session = ProcessSession(
+            sandboxExecPath: config.sandboxExecPath,
+            arguments: wrappedArgs,
+            workingDirectory: workspace.work.path,
+            environment: environment,
+            stdinData: stdinData,
+            timeout: timeout,
+            maxStdoutBytes: maxStdoutBytes,
+            maxStderrBytes: maxStderrBytes
+        )
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                session.start(continuation: continuation)
+            }
+        } onCancel: {
+            session.requestAbort(.cancelled)
+        }
+    }
+}

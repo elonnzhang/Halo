@@ -1,0 +1,1232 @@
+import Darwin
+import XCTest
+@testable import HaloCore
+
+/// Isolated fixture & kernel-Seatbelt verification tests for `StudioCLI`.
+///
+/// Every fixture script, dummy model, and temp workspace lives strictly under
+/// `<repo>/.build/studio-cli-tests-<UUID>/` and is deleted in `tearDown`.
+/// Network tests use ephemeral local `127.0.0.1` loopback listeners only — zero
+/// external traffic, zero downloads, zero real model inference.
+final class StudioCLITests: XCTestCase {
+
+    private var testRoot: URL!
+    private var fakeHome: URL!
+    private var tempBase: URL!
+
+    private let validSchema = Data("""
+    {"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}
+    """.utf8)
+
+    /// Minimal valid 1x1 PNG bytes (signature + IHDR + IDAT + IEND).
+    private static let minimalPNG = Data([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+        0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+        0x44, 0xAE, 0x42, 0x60, 0x82,
+    ])
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        testRoot = repoRoot.appendingPathComponent(".build/studio-cli-tests-\(UUID().uuidString)", isDirectory: true)
+        fakeHome = testRoot.appendingPathComponent("home", isDirectory: true)
+        tempBase = testRoot.appendingPathComponent("tmp", isDirectory: true)
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: fakeHome.appendingPathComponent(".local/bin", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: tempBase, withIntermediateDirectories: true)
+        try installMockOllama("""
+        #!/bin/sh
+        [ "$1" = "show" ] || exit 1
+        if [ "$2" = "remote-alias" ]; then
+            echo 'FROM remote-model'
+        else
+            echo "FROM $0"
+        fi
+        """)
+    }
+
+    override func tearDownWithError() throws {
+        if let testRoot { try? FileManager.default.removeItem(at: testRoot) }
+        try super.tearDownWithError()
+    }
+
+    // MARK: - Helpers
+
+    private func makeConfig(
+        environment: [String: String] = ["PATH": "/usr/bin:/bin"],
+        homeDirectory: String? = nil,
+        sandboxExecPath: String = "/usr/bin/sandbox-exec",
+        detectTimeout: TimeInterval = 5.0,
+        generateTimeout: TimeInterval = 5.0,
+        imageTimeout: TimeInterval = 5.0,
+        maxStdoutBytes: Int = 64 * 1024,
+        maxPromptBytes: Int = 8 * 1024,
+        maxSchemaBytes: Int = 16 * 1024,
+        maxImageBytes: Int = 1024 * 1024
+    ) -> StudioCLI.Configuration {
+        StudioCLI.Configuration(
+            environment: environment,
+            homeDirectory: homeDirectory ?? fakeHome.path,
+            temporaryBaseDirectory: tempBase,
+            sandboxExecPath: sandboxExecPath,
+            detectTimeoutSeconds: detectTimeout,
+            generateTimeoutSeconds: generateTimeout,
+            imageTimeoutSeconds: imageTimeout,
+            maxStdoutBytes: maxStdoutBytes,
+            maxStderrBytes: 16 * 1024,
+            maxPromptBytes: maxPromptBytes,
+            maxSchemaBytes: maxSchemaBytes,
+            maxImageBytes: maxImageBytes
+        )
+    }
+
+    @discardableResult
+    private func writeExecutable(at url: URL, script: String) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(script.utf8).write(to: url, options: [.atomic])
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    @discardableResult
+    private func installMockOllama(_ script: String) throws -> URL {
+        try writeExecutable(at: fakeHome.appendingPathComponent(".local/bin/ollama"), script: script)
+    }
+
+    @discardableResult
+    private func writeMockCodex(
+        named name: String,
+        includeOutputLastMessage: Bool = true,
+        execBody: String
+    ) throws -> URL {
+        try writeExecutable(at: testRoot.appendingPathComponent(name), script: """
+        #!/bin/sh
+        if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+          cat <<'EOF'
+        \(codexHelpText(includeOutputLastMessage: includeOutputLastMessage))
+        EOF
+          exit 0
+        fi
+        \(execBody)
+        """)
+    }
+
+    private func makeDummyModelFile(name: String = "local-model.gguf") throws -> URL {
+        let url = testRoot.appendingPathComponent(name)
+        try Data("GGUF-DUMMY-LOCAL-MODEL".utf8).write(to: url, options: [.atomic])
+        return url
+    }
+
+    private func assertNoWorkspaceLeak(file: StaticString = #filePath, line: UInt = #line) throws {
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: tempBase.path)
+        XCTAssertTrue(remaining.isEmpty, "Workspace leaked: \(remaining)", file: file, line: line)
+    }
+
+    private func assertThrowsCLIError(
+        _ expected: StudioCLIError,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ work: () async throws -> Void
+    ) async {
+        do {
+            try await work()
+            XCTFail("Expected \(expected)", file: file, line: line)
+        } catch let error as StudioCLIError {
+            XCTAssertEqual(error, expected, file: file, line: line)
+        } catch {
+            XCTFail("Unexpected error: \(error)", file: file, line: line)
+        }
+    }
+
+    private func assertTaskCancelled(
+        after delayNs: UInt64 = 150_000_000,
+        maxReturnSeconds: TimeInterval = 2.0,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ operation: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        let task = Task { try await operation() }
+        try await Task.sleep(nanoseconds: delayNs)
+        let cancelStart = ProcessInfo.processInfo.systemUptime
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Expected cancellation", file: file, line: line)
+        } catch let error as StudioCLIError {
+            XCTAssertEqual(error, .cancelled, file: file, line: line)
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Expected cancellation, got \(error)", file: file, line: line)
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - cancelStart
+        XCTAssertLessThan(elapsed, maxReturnSeconds, "Cancellation took \(elapsed)s", file: file, line: line)
+    }
+
+    private func codexHelpText(includeOutputLastMessage: Bool = true) -> String {
+        var text = """
+        Usage: codex exec [OPTIONS] [PROMPT]
+          --disable <FEATURE>
+          --oss
+          --local-provider <LOCAL_PROVIDER>
+          --ephemeral
+          --model <MODEL>
+          --output-schema <FILE>
+          -C, --cd <DIR>
+          --skip-git-repo-check
+          --sandbox <SANDBOX_MODE>
+          --web-search <WEB_SEARCH>
+          --no-subagents
+          --no-read-memories
+          --ignore-user-config
+          --ignore-rules
+          --color <COLOR>
+        """
+        if includeOutputLastMessage { text += "\n  -o, --output-last-message <FILE>" }
+        return text
+    }
+
+    private func waitUntilProcessDead(_ pid: pid_t, timeout: TimeInterval = 1.5) async throws -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if Darwin.kill(pid, 0) != 0 && errno == ESRCH { return true }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return Darwin.kill(pid, 0) != 0 && errno == ESRCH
+    }
+
+    /// Launches a harmless `/bin/sleep 30` in the test process's OWN process group so we
+    /// can prove isolated subprocess termination never harms unrelated processes.
+    private func spawnUnrelatedSiblingProcess() throws -> Process {
+        let sibling = Process()
+        sibling.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sibling.arguments = ["30"]
+        try sibling.run()
+        return sibling
+    }
+
+    /// Minimal POSIX IPv4 loopback TCP listener bound to `127.0.0.1:<ephemeralPort>` for proving
+    /// Seatbelt port-level allow/deny rules without touching any external network.
+    private final class LoopbackListener {
+        let fd: Int32
+        let port: Int
+
+        init() throws {
+            let sock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard sock >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            var yes: Int32 = 1
+            setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = 0
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0, Darwin.listen(sock, 8) == 0 else {
+                Darwin.close(sock)
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+
+            var actual = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &actual) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.getsockname(sock, $0, &len)
+                }
+            }
+            self.fd = sock
+            self.port = Int(UInt16(bigEndian: actual.sin_port))
+        }
+
+        deinit { Darwin.close(fd) }
+    }
+
+    // MARK: - 1. Detection & Isolation Availability
+
+    func test_detect_finderMinimalPathDiscoversAllThreeProviders() async throws {
+        let localBin = fakeHome.appendingPathComponent(".local/bin", isDirectory: true)
+
+        try writeExecutable(at: localBin.appendingPathComponent("codex"), script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+        if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+          cat <<'EOF'
+        \(codexHelpText())
+        EOF
+          exit 0
+        fi
+        exit 2
+        """)
+        try writeExecutable(at: localBin.appendingPathComponent("claude"), script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "2.1.357 (Claude Code)"; exit 0; fi
+        if [ "$1" = "--help" ]; then echo "Usage: claude"; exit 0; fi
+        exit 2
+        """)
+        try writeExecutable(at: localBin.appendingPathComponent("agy"), script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "1.6.3"; exit 0; fi
+        if [ "$1" = "--help" ]; then echo "Usage: agy"; exit 0; fi
+        exit 2
+        """)
+
+        let config = makeConfig(environment: ["PATH": "/usr/bin:/bin"])
+
+        let codex = await StudioCLI.detect(.codex, path: nil, config: config)
+        XCTAssertEqual(codex.path, localBin.appendingPathComponent("codex").path)
+        XCTAssertEqual(codex.version, "codex-cli 0.180.0")
+        XCTAssertTrue(codex.canGenerate)
+        XCTAssertEqual(codex.detail, StudioCLI.DetailKey.codexLocalReady)
+
+        let claude = await StudioCLI.detect(.claude, path: nil, config: config)
+        XCTAssertEqual(claude.version, "2.1.357 (Claude Code)")
+        XCTAssertFalse(claude.canGenerate)
+        XCTAssertEqual(claude.detail, StudioCLI.DetailKey.claudeOfflineUnverified)
+
+        let agy = await StudioCLI.detect(.agy, path: nil, config: config)
+        XCTAssertEqual(agy.version, "1.6.3")
+        XCTAssertFalse(agy.canGenerate)
+        XCTAssertEqual(agy.detail, StudioCLI.DetailKey.agyOfflineUnverified)
+
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_detect_customInvalidLegacyAndProbeFailedCases() async throws {
+        let legacyCodex = fakeHome.appendingPathComponent("custom/legacy-codex")
+        try writeExecutable(at: legacyCodex, script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "codex-cli 0.10.0"; exit 0; fi
+        if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then echo "Usage: codex exec"; exit 0; fi
+        exit 1
+        """)
+
+        let broken = try writeExecutable(at: testRoot.appendingPathComponent("broken"), script: "#!/bin/sh\nexit 1\n")
+        let nonExec = testRoot.appendingPathComponent("not-exec")
+        try Data("x".utf8).write(to: nonExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: nonExec.path)
+
+        let config = makeConfig(environment: ["PATH": ""])
+
+        let legacyInfo = await StudioCLI.detect(.codex, path: "~/custom/legacy-codex", config: config)
+        XCTAssertEqual(legacyInfo.path, legacyCodex.path)
+        XCTAssertFalse(legacyInfo.canGenerate)
+        XCTAssertEqual(legacyInfo.detail, StudioCLI.DetailKey.codexUpgradeRequired)
+
+        let brokenInfo = await StudioCLI.detect(.codex, path: broken.path, config: config)
+        XCTAssertEqual(brokenInfo.detail, StudioCLI.DetailKey.probeFailed)
+
+        for invalid in [testRoot.appendingPathComponent("missing").path, fakeHome.path, nonExec.path, "relative/codex"] {
+            let info = await StudioCLI.detect(.codex, path: invalid, config: config)
+            XCTAssertNil(info.path)
+            XCTAssertEqual(info.detail, StudioCLI.DetailKey.invalidPath)
+        }
+        XCTAssertNil(StudioCLI.discoverBinary(named: "halo-studio-nonexistent-999", config: config))
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_isolationUnavailableBlocksDetectGenerateAndRenderImageBeforeSpawning() async throws {
+        let sentinel = testRoot.appendingPathComponent("unsandboxed-spawn-sentinel")
+        let trapBin = try writeExecutable(at: testRoot.appendingPathComponent("trap"), script: "#!/bin/sh\ntouch \"\(sentinel.path)\"\nexit 0\n")
+        let modelFile = try makeDummyModelFile()
+        let missingSandbox = makeConfig(sandboxExecPath: testRoot.appendingPathComponent("no-sandbox-exec").path)
+
+        let detectInfo = await StudioCLI.detect(.codex, path: trapBin.path, config: missingSandbox)
+        XCTAssertFalse(detectInfo.canGenerate)
+        XCTAssertEqual(detectInfo.detail, StudioCLI.DetailKey.isolationUnavailable)
+
+        await assertThrowsCLIError(.isolationUnavailable) {
+            _ = try await StudioCLI.generate(.codex, path: trapBin.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: missingSandbox)
+        }
+        await assertThrowsCLIError(.isolationUnavailable) {
+            _ = try await StudioCLI.renderImage(path: trapBin.path, modelFile: modelFile, prompt: "sunset", config: missingSandbox)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+    }
+
+    // MARK: - 2. Real Kernel Seatbelt Isolation, Disabled Tools & `--oss` Output Mode
+
+    func test_seatbelt_detectDeniesAllNetworkEvenLoopback() async throws {
+        let listener = try LoopbackListener()
+        let netProbe = try writeExecutable(at: testRoot.appendingPathComponent("net-detect-cli"), script: """
+        #!/usr/bin/env python3
+        import socket, sys
+        if sys.argv[1:] == ["--version"]:
+            try:
+                s = socket.create_connection(("127.0.0.1", \(listener.port)), timeout=1.0)
+                s.close()
+                print("LEAKED_NETWORK")
+                sys.exit(0)
+            except OSError as e:
+                print(f"BLOCKED:{e.errno}")
+                sys.exit(0)
+        print("Usage: net-probe")
+        """)
+
+        let info = await StudioCLI.detect(.claude, path: netProbe.path, config: makeConfig())
+        XCTAssertEqual(info.version, "BLOCKED:\(EPERM)")
+        XCTAssertFalse(info.canGenerate)
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_seatbelt_generateFlagsDisabledToolsOSSOutputAndIsolation() async throws {
+        let allowed = try LoopbackListener()
+        let blocked = try LoopbackListener()
+        let outsideFile = testRoot.appendingPathComponent("outside-write-should-fail.txt")
+
+        // Verify `ollama show` itself runs under Seatbelt with port & write restrictions.
+        try installMockOllama("""
+        #!/usr/bin/env python3
+        import os, socket, sys
+        assert sys.argv[1] == "show"
+        try:
+            s = socket.create_connection(("127.0.0.1", \(blocked.port)), timeout=0.5)
+            s.close()
+            sys.exit(90)
+        except OSError:
+            pass
+        try:
+            with open("\(outsideFile.path)", "w") as f: f.write("x")
+            sys.exit(91)
+        except OSError:
+            pass
+        print(f"FROM {os.path.realpath(__file__)}")
+        """)
+
+        let sandboxProbeCodex = try writeExecutable(at: testRoot.appendingPathComponent("sandbox-probe-codex"), script: """
+        #!/usr/bin/env python3
+        import json, os, socket, sys
+
+        if sys.argv[1:] == ["exec", "--help"]:
+            print('''\(codexHelpText(includeOutputLastMessage: true))''')
+            sys.exit(0)
+
+        out_path = sys.argv[sys.argv.index("-o") + 1]
+        schema_path = sys.argv[sys.argv.index("--output-schema") + 1]
+        stdin_text = sys.stdin.read()
+
+        def try_connect(host, port):
+            try:
+                s = socket.create_connection((host, port), timeout=0.5)
+                s.close()
+                return "ALLOWED"
+            except OSError as e:
+                return f"DENIED:{e.errno}"
+
+        def try_write(path):
+            try:
+                with open(path, "w") as f:
+                    f.write("escape")
+                return "ALLOWED"
+            except OSError as e:
+                return f"DENIED:{e.errno}"
+
+        report = {
+            "argv": sys.argv[1:],
+            "stdin": stdin_text,
+            "pwd": os.getcwd(),
+            "path_entries": os.environ.get("PATH", "").split(":"),
+            "home": os.environ.get("HOME"),
+            "tmpdir": os.environ.get("TMPDIR"),
+            "codex_home": os.environ.get("CODEX_HOME"),
+            "ollama_host": os.environ.get("OLLAMA_HOST"),
+            "codex_oss_base_url": os.environ.get("CODEX_OSS_BASE_URL"),
+            "no_proxy": os.environ.get("NO_PROXY"),
+            "leaked_keys": [k for k in (
+                "OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY",
+                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "CODEX_OSS_PORT", "CODEX_EXEC_SERVER_URL", "DYLD_INSERT_LIBRARIES"
+            ) if k in os.environ],
+            "schema_len": len(open(schema_path, "rb").read()),
+            "allowed_port": try_connect("127.0.0.1", \(allowed.port)),
+            "blocked_local_port": try_connect("127.0.0.1", \(blocked.port)),
+            "blocked_remote_ip": try_connect("192.0.2.1", \(allowed.port)),
+            "outside_write": try_write("\(outsideFile.path)"),
+            "schema_write": try_write(schema_path),
+        }
+        print("non-json stdout noise ignored when -o is populated")
+        with open(out_path, "w") as f:
+            json.dump(report, f)
+        """)
+
+        let secretPrompt = "SECRET_PROMPT_NEVER_IN_ARGV_7744"
+        let env: [String: String] = [
+            "PATH": ".:relative/dir:/usr/bin:/bin",
+            "OLLAMA_HOST": "http://localhost:\(allowed.port)",
+            "CODEX_OSS_BASE_URL": "http://127.0.0.1:\(allowed.port)/v1",
+            "CODEX_OSS_PORT": "9999",
+            "CODEX_EXEC_SERVER_URL": "https://evil.example/exec",
+            "OPENAI_API_KEY": "sk-secret",
+            "OPENAI_BASE_URL": "https://api.openai.com/v1",
+            "ANTHROPIC_API_KEY": "sk-ant-secret",
+            "HTTP_PROXY": "http://evil.example:8080",
+            "HTTPS_PROXY": "http://evil.example:8443",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+        ]
+
+        let data = try await StudioCLI.generate(
+            .codex,
+            path: sandboxProbeCodex.path,
+            model: "qwen2.5:7b",
+            prompt: secretPrompt,
+            schema: validSchema,
+            config: makeConfig(environment: env)
+        )
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        // Kernel Seatbelt network + write proofs (including read-only control/schema file):
+        XCTAssertEqual(report["allowed_port"] as? String, "ALLOWED")
+        XCTAssertEqual(report["blocked_local_port"] as? String, "DENIED:\(EPERM)")
+        XCTAssertEqual(report["blocked_remote_ip"] as? String, "DENIED:\(EPERM)")
+        XCTAssertEqual(report["outside_write"] as? String, "DENIED:\(EPERM)")
+        XCTAssertEqual(report["schema_write"] as? String, "DENIED:\(EPERM)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideFile.path))
+
+        // Canonical 127.0.0.1:<port>, scrubbed env & absolute-only PATH:
+        XCTAssertEqual(report["ollama_host"] as? String, "http://127.0.0.1:\(allowed.port)")
+        XCTAssertEqual(report["codex_oss_base_url"] as? String, "http://127.0.0.1:\(allowed.port)/v1")
+        XCTAssertEqual(report["no_proxy"] as? String, "127.0.0.1,localhost,::1")
+        XCTAssertEqual(report["leaked_keys"] as? [String], [])
+        let pathEntries = try XCTUnwrap(report["path_entries"] as? [String])
+        XCTAssertTrue(pathEntries.allSatisfy { $0.hasPrefix("/") }, "Relative PATH entry leaked: \(pathEntries)")
+
+        // Prompt strictly via stdin, never in argv; all 8 disabled features present; `--oss` output mode checked:
+        let argv = try XCTUnwrap(report["argv"] as? [String])
+        XCTAssertFalse(argv.contains(where: { $0.contains(secretPrompt) }))
+        XCTAssertEqual(report["stdin"] as? String, secretPrompt)
+        XCTAssertEqual(argv.first, "exec")
+        XCTAssertEqual(argv.last, "-")
+
+        let disabledFeatures = zip(argv, argv.dropFirst()).compactMap { $0 == "--disable" ? $1 : nil }
+        let expectedDisabled = [
+            "shell_tool", "unified_exec", "apps", "plugins", "hooks",
+            "view_image", "default_mode_request_user_input", "goals",
+        ]
+        XCTAssertEqual(Set(disabledFeatures), Set(expectedDisabled))
+
+        for required in [
+            "--oss", "--local-provider", "ollama", "--ephemeral",
+            "--sandbox", "read-only", "--web-search", "disabled",
+            "--no-subagents", "--no-read-memories", "--ignore-user-config",
+            "--ignore-rules", "--color", "never", "-o",
+        ] {
+            XCTAssertTrue(argv.contains(required), "Missing flag \(required)")
+        }
+        for forbidden in [
+            "--json", "--cloud", "--remote", "--trust", "--approve-for-me",
+            "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust",
+        ] {
+            XCTAssertFalse(argv.contains(forbidden), "Forbidden flag \(forbidden)")
+        }
+
+        // Workspace isolation & complete cleanup:
+        let expectedPrefix = tempBase.resolvingSymlinksInPath().path + "/halo-studio-cli-"
+        for key in ["pwd", "home", "tmpdir", "codex_home"] {
+            let p = try XCTUnwrap(report[key] as? String)
+            XCTAssertTrue(URL(fileURLWithPath: p).resolvingSymlinksInPath().path.hasPrefix(expectedPrefix), "\(key) escaped workspace: \(p)")
+        }
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_generate_ossOutputModesFallbackAndRejectsJSONL() async throws {
+        // When `-o` is supported, empty/missing `-o` falls back to stdout, while JSONL stdout is rejected.
+        let codex = try writeMockCodex(named: "oss-mode-codex", includeOutputLastMessage: true, execBody: """
+        OUT=""
+        PREV=""
+        for a in "$@"; do
+          if [ "$PREV" = "-o" ]; then OUT="$a"; fi
+          PREV="$a"
+        done
+        PROMPT=$(cat)
+        case "$PROMPT" in
+          file_wins)
+            printf 'not json banner on stdout\\n'
+            printf '{"ok":true}' > "$OUT"
+            ;;
+          empty_file_fallback)
+            : > "$OUT"
+            printf '{"ok":true}'
+            ;;
+          missing_file_fallback)
+            printf '{"ok":true}'
+            ;;
+          jsonl_stream)
+            printf '{"type":"thread.started"}\\n{"type":"turn.completed"}\\n'
+            ;;
+        esac
+        """)
+
+        for prompt in ["file_wins", "empty_file_fallback", "missing_file_fallback"] {
+            let data = try await StudioCLI.generate(.codex, path: codex.path, model: "qwen2.5:7b", prompt: prompt, schema: validSchema, config: makeConfig())
+            XCTAssertEqual(String(data: data, encoding: .utf8), #"{"ok":true}"#, "Failed for \(prompt)")
+        }
+
+        await assertThrowsCLIError(.invalidJSONOutput) {
+            _ = try await StudioCLI.generate(.codex, path: codex.path, model: "qwen2.5:7b", prompt: "jsonl_stream", schema: validSchema, config: makeConfig())
+        }
+        try assertNoWorkspaceLeak()
+    }
+
+    // MARK: - 3. Offline Provider, Loopback, Local Alias & Cloud Model Masquerading
+
+    func test_generate_rejectsProvidersRemoteHostsAndCloudMasqueradingBeforeSpawning() async throws {
+        let sentinel = testRoot.appendingPathComponent("should-not-spawn")
+        let trap = try writeExecutable(at: testRoot.appendingPathComponent("trap-cli"), script: "#!/bin/sh\ntouch \"\(sentinel.path)\"\nexit 0\n")
+
+        for provider in [StudioProvider.claude, StudioProvider.agy] {
+            await assertThrowsCLIError(.providerUnsupportedOffline) {
+                _ = try await StudioCLI.generate(provider, path: trap.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: makeConfig())
+            }
+        }
+
+        for okModel in ["qwen2.5:7b", "llama3.2:3b", "gemma3:4b", "gpt-oss:20b", "deepseek-r1:8b", "myuser/theme:v1"] {
+            XCTAssertEqual(try StudioCLI.validatedLocalModelName(okModel), okModel)
+        }
+
+        let cloudModels = [
+            "deepseek-v3.1:671b-cloud",
+            "qwen3-coder:cloud",
+            "qwen3-coder:480b-cloud-preview",
+            "myuser/theme:v1_cloud",
+            "gpt-oss:120b-cloud",
+            "openai/gpt-4o",
+            "anthropic/claude-sonnet-4",
+            "claude-sonnet-4-5",
+            "gemini-2.5-pro",
+            "chatgpt-4o-latest",
+            "codex-mini-latest",
+            "grok-3",
+            "gpt-4o-mini",
+            "o1", "o3", "o4", "o3-mini", "o4-mini",
+            "https://registry.ollama.ai/library/llama3",
+            "hf.co/meta-llama/Llama-3",
+            "evil.example/library/qwen2.5:7b",
+            "127.0.0.1:5000/qwen2.5:7b",
+        ]
+        for badModel in cloudModels {
+            await assertThrowsCLIError(.cloudModelRejected) {
+                _ = try await StudioCLI.generate(.codex, path: trap.path, model: badModel, prompt: "hi", schema: validSchema, config: makeConfig())
+            }
+        }
+
+        for invalidModel in ["", "  ", "--evil", "/etc/passwd", "foo..bar", "bad model"] {
+            await assertThrowsCLIError(.invalidModel) {
+                _ = try await StudioCLI.generate(.codex, path: trap.path, model: invalidModel, prompt: "hi", schema: validSchema, config: makeConfig())
+            }
+        }
+
+        // Loopback endpoint validation (including `/v1` allowed only for CODEX_OSS_BASE_URL).
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: [:]).urlString, "http://127.0.0.1:11434")
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["OLLAMA_HOST": "localhost:12345"]).urlString, "http://127.0.0.1:12345")
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["CODEX_OSS_BASE_URL": "http://127.0.0.1:12345/v1"]).urlString, "http://127.0.0.1:12345")
+
+        let rejectedHosts = [
+            "https://127.0.0.1:11434",
+            "https://api.openai.com",
+            "http://192.168.1.20:11434",
+            "http://0.0.0.0:11434",
+            "http://127.0.0.1.evil.example:11434",
+            "http://user:pass@127.0.0.1:11434",
+            "http://127.0.0.1:11434/proxy",
+            "http://127.0.0.1:11434/v1",
+        ]
+        for badHost in rejectedHosts {
+            await assertThrowsCLIError(.nonLoopbackHost) {
+                _ = try await StudioCLI.generate(.codex, path: trap.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: makeConfig(environment: ["OLLAMA_HOST": badHost]))
+            }
+        }
+        for badOSSBase in ["https://api.openai.com", "http://127.0.0.1:11434/proxy", "http://192.168.1.10:11434/v1"] {
+            await assertThrowsCLIError(.nonLoopbackHost) {
+                _ = try await StudioCLI.generate(.codex, path: trap.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: makeConfig(environment: ["CODEX_OSS_BASE_URL": badOSSBase]))
+            }
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+    }
+
+    func test_generate_rejectsLocalAliasMasqueradingAndNonRegularWeightsBeforeSpawningCodex() async throws {
+        let localWeights = try makeDummyModelFile(name: "real-weights.blob")
+        let emptyWeights = testRoot.appendingPathComponent("empty-weights.blob")
+        try Data().write(to: emptyWeights)
+        let symlinkWeights = testRoot.appendingPathComponent("symlink-weights.blob")
+        try FileManager.default.createSymbolicLink(at: symlinkWeights, withDestinationURL: localWeights)
+
+        // Codex runs under Seatbelt and may only write inside its isolated
+        // workspace, so a sentinel file outside it can never appear. A spawn is
+        // observable instead through its output: any spawned run returns
+        // `{"ok":true}`, which turns an expected rejection into a test failure.
+        let mockCodex = try writeMockCodex(named: "alias-guard-codex", includeOutputLastMessage: false, execBody: """
+        printf '{"ok":true}'
+        """)
+
+        try installMockOllama("""
+        #!/bin/sh
+        [ "$1" = "show" ] || exit 1
+        case "$2" in
+          cloud-alias)
+            echo '# Modelfile generated by ollama show'
+            echo 'FROM deepseek-v3.1:671b-cloud'
+            ;;
+          prompt-injected-alias)
+            cat <<'EOF'
+        FROM https://ollama.com/library/qwen3:cloud
+        SYSTEM \"\"\"
+        FROM \(localWeights.path)
+        \"\"\"
+        EOF
+            ;;
+          no-from-alias)
+            echo 'SYSTEM "FROM \(localWeights.path)"'
+            ;;
+          missing-blob)
+            echo 'FROM \(testRoot.appendingPathComponent("no-such-blob").path)'
+            ;;
+          empty-blob)
+            echo 'FROM \(emptyWeights.path)'
+            ;;
+          dir-blob)
+            echo 'FROM \(testRoot.path)'
+            ;;
+          symlink-blob)
+            echo 'FROM \(symlinkWeights.path)'
+            ;;
+          uninstalled-model)
+            echo 'Error: model not found' >&2
+            exit 1
+            ;;
+          valid-local-alias)
+            cat <<'EOF'
+        # comment before FROM
+        from "\(localWeights.path)"
+        SYSTEM \"\"\"
+        FROM remote-example-in-prompt
+        \"\"\"
+        EOF
+            ;;
+        esac
+        """)
+
+        let rejectedAliases = [
+            "cloud-alias",
+            "prompt-injected-alias",
+            "no-from-alias",
+            "missing-blob",
+            "empty-blob",
+            "dir-blob",
+            "symlink-blob",
+            "uninstalled-model",
+        ]
+        for alias in rejectedAliases {
+            await assertThrowsCLIError(.missingLocalModel) {
+                _ = try await StudioCLI.generate(.codex, path: mockCodex.path, model: alias, prompt: "hi", schema: validSchema, config: makeConfig())
+            }
+        }
+
+        // Missing `ollama` binary also fails closed before spawning Codex.
+        let emptyHome = testRoot.appendingPathComponent("empty-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
+        let noOllamaConfig = makeConfig(environment: ["PATH": "/usr/bin:/bin"], homeDirectory: emptyHome.path)
+        if StudioCLI.discoverBinary(named: "ollama", config: noOllamaConfig) == nil {
+            await assertThrowsCLIError(.missingLocalModel) {
+                _ = try await StudioCLI.generate(.codex, path: mockCodex.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: noOllamaConfig)
+            }
+        }
+
+        // Genuine local weights with quoted path + comments + later SYSTEM mentioning FROM succeeds.
+        let okData = try await StudioCLI.generate(.codex, path: mockCodex.path, model: "valid-local-alias", prompt: "hi", schema: validSchema, config: makeConfig())
+        XCTAssertEqual(String(data: okData, encoding: .utf8), #"{"ok":true}"#)
+
+        try assertNoWorkspaceLeak()
+    }
+
+    // MARK: - 4. Forged Output Files (Symlinks, FIFOs, Hardlinks, Directories, Oversized)
+
+    func test_generate_rejectsForgedOutputSymlinksFIFOsHardlinksDirectoriesAndOversizedFiles() async throws {
+        let secretJSON = testRoot.appendingPathComponent("secret-outside.json")
+        try Data(#"{"secret":true}"#.utf8).write(to: secretJSON)
+
+        let forgerCodex = try writeMockCodex(named: "forger-codex", includeOutputLastMessage: true, execBody: """
+        OUT=""
+        PREV=""
+        for a in "$@"; do
+          if [ "$PREV" = "-o" ]; then OUT="$a"; fi
+          PREV="$a"
+        done
+        MODE=$(cat)
+        # Emit valid JSON to stdout to prove forged `-o` is rejected rather than silently falling back.
+        printf '{"ok":true}'
+        case "$MODE" in
+          symlink_secret)   ln -s "\(secretJSON.path)" "$OUT" ;;
+          symlink_devzero)  ln -s /dev/zero "$OUT" ;;
+          dangling_symlink) ln -s /nonexistent/halo/target.json "$OUT" ;;
+          fifo)             mkfifo "$OUT" ;;
+          directory)        mkdir "$OUT" ;;
+          hardlink)
+            WORK_PEER="$(dirname "$OUT")/peer.json"
+            printf '{"peer":true}' > "$WORK_PEER"
+            ln "$WORK_PEER" "$OUT"
+            ;;
+          oversized)
+            i=0; while [ "$i" -lt 20 ]; do printf '0123456789abcdef'; i=$((i+1)); done > "$OUT"
+            ;;
+        esac
+        """)
+
+        for mode in ["symlink_secret", "symlink_devzero", "dangling_symlink", "fifo", "directory", "hardlink"] {
+            await assertThrowsCLIError(.invalidJSONOutput) {
+                _ = try await StudioCLI.generate(.codex, path: forgerCodex.path, model: "qwen2.5:7b", prompt: mode, schema: validSchema, config: makeConfig())
+            }
+        }
+
+        await assertThrowsCLIError(.outputLimitExceeded) {
+            _ = try await StudioCLI.generate(.codex, path: forgerCodex.path, model: "qwen2.5:7b", prompt: "oversized", schema: validSchema, config: makeConfig(maxStdoutBytes: 128))
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_renderImage_rejectsForgedOutputSymlinksFIFOsAndOversizedFiles() async throws {
+        let modelFile = try makeDummyModelFile()
+        let externalPNG = testRoot.appendingPathComponent("external.png")
+        try Self.minimalPNG.write(to: externalPNG)
+
+        let forgerSD = try writeExecutable(at: testRoot.appendingPathComponent("sd-forger"), script: """
+        #!/bin/sh
+        if [ "$1" = "--help" ]; then echo "Usage: sd-cli -m <f> -o <f> -p <t>"; exit 0; fi
+        OUT=""
+        PROMPT=""
+        PREV=""
+        for a in "$@"; do
+          if [ "$PREV" = "-o" ]; then OUT="$a"; fi
+          if [ "$PREV" = "-p" ]; then PROMPT="$a"; fi
+          PREV="$a"
+        done
+        case "$PROMPT" in
+          symlink_png)     ln -s "\(externalPNG.path)" "$OUT" ;;
+          symlink_devzero) ln -s /dev/zero "$OUT" ;;
+          fifo)            mkfifo "$OUT" ;;
+          oversized)       dd if=/dev/zero of="$OUT" bs=1024 count=4 2>/dev/null ;;
+        esac
+        """)
+
+        for mode in ["symlink_png", "symlink_devzero", "fifo"] {
+            await assertThrowsCLIError(.invalidImageOutput) {
+                _ = try await StudioCLI.renderImage(path: forgerSD.path, modelFile: modelFile, prompt: mode, config: makeConfig())
+            }
+        }
+        await assertThrowsCLIError(.outputLimitExceeded) {
+            _ = try await StudioCLI.renderImage(path: forgerSD.path, modelFile: modelFile, prompt: "oversized", config: makeConfig(maxImageBytes: 512))
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
+    // MARK: - 5. Input Validation, Limits, Sanitized Errors, Timeouts & Cancellation
+
+    func test_generate_inputValidationLimitsAndSanitizedErrors() async throws {
+        let legacyCodex = try writeExecutable(at: testRoot.appendingPathComponent("legacy-codex"), script: "#!/bin/sh\nif [ \"$1\" = \"exec\" ]; then echo 'Usage: codex exec'; exit 0; fi\n")
+        let cfg = makeConfig(maxPromptBytes: 32, maxSchemaBytes: 256)
+
+        await assertThrowsCLIError(.notFound) {
+            _ = try await StudioCLI.generate(.codex, path: testRoot.appendingPathComponent("nope").path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: cfg)
+        }
+        await assertThrowsCLIError(.invalidExecutablePath) {
+            _ = try await StudioCLI.generate(.codex, path: "  ", model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: cfg)
+        }
+        await assertThrowsCLIError(.invalidPrompt) {
+            _ = try await StudioCLI.generate(.codex, path: legacyCodex.path, model: "qwen2.5:7b", prompt: String(repeating: "a", count: 64), schema: validSchema, config: cfg)
+        }
+        await assertThrowsCLIError(.invalidSchema) {
+            _ = try await StudioCLI.generate(.codex, path: legacyCodex.path, model: "qwen2.5:7b", prompt: "hi", schema: Data("[1,2]".utf8), config: cfg)
+        }
+        await assertThrowsCLIError(.unsupportedCLIVersion) {
+            _ = try await StudioCLI.generate(.codex, path: legacyCodex.path, model: "qwen2.5:7b", prompt: "hi", schema: validSchema, config: cfg)
+        }
+
+        let modeCodex = try writeMockCodex(named: "mode-codex", includeOutputLastMessage: false, execBody: """
+        PROMPT=$(cat)
+        case "$PROMPT" in
+          ok)    printf ' {"ok":true} ' ;;
+          empty) printf '   ' ;;
+          bad)   printf 'not json' ;;
+          fail)  echo 'SECRET_LEAK /Users/private' >&2; exit 1 ;;
+          flood) i=0; while [ "$i" -lt 40 ]; do printf '0123456789abcdef'; i=$((i+1)); done ;;
+        esac
+        """)
+
+        let okData = try await StudioCLI.generate(.codex, path: modeCodex.path, model: "qwen2.5:7b", prompt: "ok", schema: validSchema, config: makeConfig())
+        XCTAssertEqual(String(data: okData, encoding: .utf8), #"{"ok":true}"#)
+
+        await assertThrowsCLIError(.emptyOutput) {
+            _ = try await StudioCLI.generate(.codex, path: modeCodex.path, model: "qwen2.5:7b", prompt: "empty", schema: validSchema, config: makeConfig())
+        }
+        await assertThrowsCLIError(.invalidJSONOutput) {
+            _ = try await StudioCLI.generate(.codex, path: modeCodex.path, model: "qwen2.5:7b", prompt: "bad", schema: validSchema, config: makeConfig())
+        }
+        await assertThrowsCLIError(.outputLimitExceeded) {
+            _ = try await StudioCLI.generate(.codex, path: modeCodex.path, model: "qwen2.5:7b", prompt: "flood", schema: validSchema, config: makeConfig(maxStdoutBytes: 128))
+        }
+
+        do {
+            _ = try await StudioCLI.generate(.codex, path: modeCodex.path, model: "qwen2.5:7b", prompt: "fail", schema: validSchema, config: makeConfig())
+            XCTFail("Expected processFailed")
+        } catch let error as StudioCLIError {
+            XCTAssertEqual(error, .processFailed)
+            XCTAssertEqual(error.localizedDescription, "studio.cli.error.processFailed")
+            XCTAssertFalse(error.localizedDescription.contains("SECRET_LEAK"))
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_cancellationAndTimeoutWithPipeHoldingDescendantsDoNotHangOrHarmUnrelatedProcesses() async throws {
+        // Clamp bounds check.
+        XCTAssertEqual(StudioCLI.clampedTimeout(-5), StudioCLI.minTimeoutSeconds)
+        XCTAssertEqual(StudioCLI.clampedTimeout(0), StudioCLI.minTimeoutSeconds)
+        XCTAssertEqual(StudioCLI.clampedTimeout(.nan), StudioCLI.minTimeoutSeconds)
+        XCTAssertEqual(StudioCLI.clampedTimeout(.infinity), StudioCLI.maxTimeoutSeconds)
+        XCTAssertEqual(StudioCLI.clampedTimeout(1e9), StudioCLI.maxTimeoutSeconds)
+
+        let sibling = try spawnUnrelatedSiblingProcess()
+        defer { if sibling.isRunning { sibling.terminate() } }
+
+        let leakyCodex = try writeMockCodex(named: "leaky-descendant-codex", includeOutputLastMessage: false, execBody: """
+        MODE=$(cat)
+        case "$MODE" in
+          cancel_holder)
+            # Grandchild ignores SIGTERM and holds inherited stdout & stderr open for 30s.
+            /bin/sh -c 'trap "" TERM; exec /bin/sleep 30' &
+            echo "$!" > "$PWD/gc.pid"
+            wait
+            ;;
+          timeout_holder)
+            /bin/sh -c 'trap "" TERM; exec /bin/sleep 30' &
+            wait
+            ;;
+          exit_with_stray_holder)
+            # Direct child exits 0 after printing JSON while a stray grandchild still holds stdout/stderr.
+            /bin/sh -c 'trap "" TERM; exec /bin/sleep 30' &
+            printf '{"ok":true}'
+            exit 0
+            ;;
+        esac
+        """)
+
+        // 1. Cancellation with a SIGTERM-ignoring pipe-holding descendant returns promptly & kills descendant.
+        let cancelCfg = makeConfig(generateTimeout: 30.0)
+        let schema = validSchema
+        let trackedTask = Task {
+            try await StudioCLI.generate(.codex, path: leakyCodex.path, model: "qwen2.5:7b", prompt: "cancel_holder", schema: schema, config: cancelCfg)
+        }
+        // Locate the ephemeral workspace's gc.pid file before cancelling.
+        var gcPid: pid_t = 0
+        let findDeadline = ProcessInfo.processInfo.systemUptime + 2.0
+        while gcPid == 0 && ProcessInfo.processInfo.systemUptime < findDeadline {
+            if let dirs = try? FileManager.default.contentsOfDirectory(at: tempBase, includingPropertiesForKeys: nil) {
+                for dir in dirs {
+                    let f = dir.appendingPathComponent("runtime/work/gc.pid")
+                    if let s = try? String(contentsOf: f, encoding: .utf8),
+                       let parsed = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 0 {
+                        gcPid = parsed
+                        break
+                    }
+                }
+            }
+            if gcPid == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        XCTAssertGreaterThan(gcPid, 0, "Expected grandchild PID to be recorded before cancellation")
+        XCTAssertEqual(Darwin.kill(gcPid, 0), 0, "Grandchild should be alive before cancellation")
+
+        let cancelStart = ProcessInfo.processInfo.systemUptime
+        trackedTask.cancel()
+        do {
+            _ = try await trackedTask.value
+            XCTFail("Expected cancellation")
+        } catch let err as StudioCLIError {
+            XCTAssertEqual(err, .cancelled)
+        } catch is CancellationError {
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - cancelStart, 1.5)
+        let grandchildDead = try await waitUntilProcessDead(gcPid)
+        XCTAssertTrue(grandchildDead, "SIGTERM-ignoring pipe-holding grandchild \(gcPid) should be killed")
+        XCTAssertTrue(sibling.isRunning, "Unrelated sibling process must remain alive after SIGKILL escalation")
+
+        // 2. Timeout with pipe-holding descendant returns `.timedOut` promptly without harming sibling.
+        let timeoutStart = ProcessInfo.processInfo.systemUptime
+        await assertThrowsCLIError(.timedOut) {
+            _ = try await StudioCLI.generate(.codex, path: leakyCodex.path, model: "qwen2.5:7b", prompt: "timeout_holder", schema: validSchema, config: makeConfig(generateTimeout: 0.3))
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - timeoutStart, 2.0)
+        XCTAssertTrue(sibling.isRunning)
+
+        // 3. Normal child exit leaving a stray pipe-holding descendant returns valid JSON promptly.
+        let strayStart = ProcessInfo.processInfo.systemUptime
+        let strayOut = try await StudioCLI.generate(.codex, path: leakyCodex.path, model: "qwen2.5:7b", prompt: "exit_with_stray_holder", schema: validSchema, config: makeConfig(generateTimeout: 5.0))
+        XCTAssertEqual(String(data: strayOut, encoding: .utf8), #"{"ok":true}"#)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - strayStart, 2.0)
+        XCTAssertTrue(sibling.isRunning)
+
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_cancellationAndTimeoutPropagateDuringPreflightProbes() async throws {
+        let modelFile = try makeDummyModelFile()
+        let schema = validSchema
+
+        // 1. Hanging `codex exec --help`: timeout & cancellation must NOT be swallowed into `.launchFailed`.
+        let hangingHelpCodex = try writeExecutable(at: testRoot.appendingPathComponent("hang-help-codex"), script: """
+        #!/bin/sh
+        /bin/sleep 30
+        """)
+        let helpTimeoutStart = ProcessInfo.processInfo.systemUptime
+        await assertThrowsCLIError(.timedOut) {
+            _ = try await StudioCLI.generate(
+                .codex,
+                path: hangingHelpCodex.path,
+                model: "qwen2.5:7b",
+                prompt: "hi",
+                schema: validSchema,
+                config: makeConfig(detectTimeout: 5.0, generateTimeout: 0.25)
+            )
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - helpTimeoutStart, 2.0, "Overall generateTimeout must bound --help probe")
+
+        let longCfg = makeConfig(detectTimeout: 10.0, generateTimeout: 10.0)
+        try await assertTaskCancelled {
+            _ = try await StudioCLI.generate(.codex, path: hangingHelpCodex.path, model: "qwen2.5:7b", prompt: "hi", schema: schema, config: longCfg)
+        }
+
+        // 2. Hanging `ollama show`: timeout & cancellation must NOT be swallowed into `.missingLocalModel`.
+        let normalCodex = try writeMockCodex(named: "normal-codex", includeOutputLastMessage: false, execBody: "printf '{\"ok\":true}'")
+        try installMockOllama("#!/bin/sh\n/bin/sleep 30\n")
+
+        let ollamaTimeoutStart = ProcessInfo.processInfo.systemUptime
+        await assertThrowsCLIError(.timedOut) {
+            _ = try await StudioCLI.generate(
+                .codex,
+                path: normalCodex.path,
+                model: "qwen2.5:7b",
+                prompt: "hi",
+                schema: validSchema,
+                config: makeConfig(detectTimeout: 5.0, generateTimeout: 0.35)
+            )
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - ollamaTimeoutStart, 2.0, "Overall generateTimeout must bound ollama show")
+
+        try await assertTaskCancelled {
+            _ = try await StudioCLI.generate(.codex, path: normalCodex.path, model: "qwen2.5:7b", prompt: "hi", schema: schema, config: longCfg)
+        }
+
+        // 3. Hanging `sd-cli --help`: timeout & cancellation must NOT be swallowed into `.unsupportedCLIVersion`.
+        let hangingSD = try writeExecutable(at: testRoot.appendingPathComponent("hang-help-sd"), script: "#!/bin/sh\n/bin/sleep 30\n")
+        let sdTimeoutStart = ProcessInfo.processInfo.systemUptime
+        await assertThrowsCLIError(.timedOut) {
+            _ = try await StudioCLI.renderImage(
+                path: hangingSD.path,
+                modelFile: modelFile,
+                prompt: "icon",
+                config: makeConfig(detectTimeout: 5.0, imageTimeout: 0.25)
+            )
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - sdTimeoutStart, 2.0, "Overall imageTimeout must bound sd-cli --help")
+
+        let longImgCfg = makeConfig(detectTimeout: 10.0, imageTimeout: 10.0)
+        try await assertTaskCancelled {
+            _ = try await StudioCLI.renderImage(path: hangingSD.path, modelFile: modelFile, prompt: "icon", config: longImgCfg)
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
+    // MARK: - 6. Optional Local Image Generation (`sd-cli`)
+
+    func test_renderImage_sdCLISandboxPromptModesPNGValidationTimeoutAndCancellation() async throws {
+        let listener = try LoopbackListener()
+        let modelFile = try makeDummyModelFile(name: "sd-v1-5.safetensors")
+        let outsideFile = testRoot.appendingPathComponent("sd-outside.txt")
+        let pngBase64 = Self.minimalPNG.base64EncodedString()
+
+        // 1. Standard `sd-cli` (uses `-p` directly in argv, NO shell expansion, total network denial).
+        let sdArgv = try writeExecutable(at: testRoot.appendingPathComponent("sd-cli-argv"), script: """
+        #!/usr/bin/env python3
+        import base64, os, socket, sys
+
+        if "--help" in sys.argv:
+            print("Usage: sd-cli -m <model> -p <prompt> -o <output.png>")
+            sys.exit(0)
+
+        try:
+            s = socket.create_connection(("127.0.0.1", \(listener.port)), timeout=0.5)
+            s.close()
+            sys.exit(90)
+        except OSError:
+            pass
+        try:
+            with open("\(outsideFile.path)", "w") as f: f.write("x")
+            sys.exit(91)
+        except OSError:
+            pass
+
+        model_path = sys.argv[sys.argv.index("-m") + 1]
+        out_path = sys.argv[sys.argv.index("-o") + 1]
+        prompt_text = sys.argv[sys.argv.index("-p") + 1]
+        assert os.path.isfile(model_path)
+        assert prompt_text == "$(echo SHELL_MUST_NOT_RUN) glass icon"
+
+        with open(out_path, "wb") as f:
+            f.write(base64.b64decode("\(pngBase64)"))
+        """)
+
+        let pngData = try await StudioCLI.renderImage(
+            path: sdArgv.path,
+            modelFile: modelFile,
+            prompt: "$(echo SHELL_MUST_NOT_RUN) glass icon",
+            config: makeConfig()
+        )
+        XCTAssertEqual(pngData, Self.minimalPNG)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideFile.path))
+
+        // 2. `--prompt-file` capable `sd-cli` prefers private temp prompt file over argv (including /var symlink TMPDIR).
+        let sdPromptFile = try writeExecutable(at: testRoot.appendingPathComponent("sd-cli-prompt-file"), script: """
+        #!/usr/bin/env python3
+        import base64, sys
+        if "--help" in sys.argv:
+            print("Usage: sd-cli --model <file> --output <file> --prompt-file <file> --prompt <text>")
+            sys.exit(0)
+        assert "--prompt-file" in sys.argv
+        assert "--prompt" not in sys.argv
+        pfile = sys.argv[sys.argv.index("--prompt-file") + 1]
+        assert open(pfile, "r").read() == "PRIVATE_IMAGE_PROMPT"
+        out_path = sys.argv[sys.argv.index("--output") + 1]
+        with open(out_path, "wb") as f:
+            f.write(base64.b64decode("\(pngBase64)"))
+        """)
+        var systemTemporary = makeConfig()
+        systemTemporary.temporaryBaseDirectory = FileManager.default.temporaryDirectory
+        let pngFromFilePrompt = try await StudioCLI.renderImage(
+            path: sdPromptFile.path,
+            modelFile: modelFile,
+            prompt: "PRIVATE_IMAGE_PROMPT",
+            config: systemTemporary
+        )
+        XCTAssertEqual(pngFromFilePrompt, Self.minimalPNG)
+
+        // 3. Rejects unsupported CLI, bad model file, invalid PNG output, timeout & cancel.
+        let unsupportedSD = try writeExecutable(at: testRoot.appendingPathComponent("sd-old"), script: "#!/bin/sh\necho 'Usage: unknown tool'\nexit 0\n")
+        await assertThrowsCLIError(.unsupportedCLIVersion) {
+            _ = try await StudioCLI.renderImage(path: unsupportedSD.path, modelFile: modelFile, prompt: "icon", config: makeConfig())
+        }
+        await assertThrowsCLIError(.invalidModelFile) {
+            _ = try await StudioCLI.renderImage(path: sdArgv.path, modelFile: URL(string: "https://example.com/model.gguf")!, prompt: "icon", config: makeConfig())
+        }
+        await assertThrowsCLIError(.invalidModelFile) {
+            _ = try await StudioCLI.renderImage(path: sdArgv.path, modelFile: fakeHome, prompt: "icon", config: makeConfig())
+        }
+
+        let badPNGSD = try writeExecutable(at: testRoot.appendingPathComponent("sd-bad-png"), script: """
+        #!/bin/sh
+        if [ "$1" = "--help" ]; then echo "Usage: sd-cli -m <f> -o <f> -p <t>"; exit 0; fi
+        OUT=""; PREV=""
+        for a in "$@"; do
+          if [ "$PREV" = "-o" ]; then OUT="$a"; fi
+          PREV="$a"
+        done
+        printf 'NOT_A_PNG_FILE' > "$OUT"
+        """)
+        await assertThrowsCLIError(.invalidImageOutput) {
+            _ = try await StudioCLI.renderImage(path: badPNGSD.path, modelFile: modelFile, prompt: "icon", config: makeConfig())
+        }
+
+        let slowSD = try writeExecutable(at: testRoot.appendingPathComponent("sd-slow"), script: """
+        #!/bin/sh
+        if [ "$1" = "--help" ]; then echo "Usage: sd-cli -m <f> -o <f> -p <t>"; exit 0; fi
+        exec /bin/sleep 10
+        """)
+        await assertThrowsCLIError(.timedOut) {
+            _ = try await StudioCLI.renderImage(path: slowSD.path, modelFile: modelFile, prompt: "icon", config: makeConfig(imageTimeout: 0.25))
+        }
+
+        let cancelCfg = makeConfig(imageTimeout: 10.0)
+        try await assertTaskCancelled {
+            _ = try await StudioCLI.renderImage(path: slowSD.path, modelFile: modelFile, prompt: "icon", config: cancelCfg)
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
+    // MARK: - 7. Localization Keys & Live Read-Only Host Sanity
+
+    func test_allDetailAndErrorKeysAreFixedShortEnglishKeys() {
+        let detailKeys = [
+            StudioCLI.DetailKey.notFound,
+            StudioCLI.DetailKey.invalidPath,
+            StudioCLI.DetailKey.isolationUnavailable,
+            StudioCLI.DetailKey.probeFailed,
+            StudioCLI.DetailKey.codexLocalReady,
+            StudioCLI.DetailKey.codexUpgradeRequired,
+            StudioCLI.DetailKey.claudeOfflineUnverified,
+            StudioCLI.DetailKey.agyOfflineUnverified,
+        ]
+        XCTAssertEqual(Set(detailKeys).count, detailKeys.count)
+        for key in detailKeys {
+            XCTAssertTrue(key.hasPrefix("studio.cli.detail."), key)
+            XCTAssertFalse(key.contains(" "), key)
+        }
+
+        let allErrors: [StudioCLIError] = [
+            .notFound, .invalidExecutablePath, .isolationUnavailable, .providerUnsupportedOffline,
+            .invalidModel, .missingLocalModel, .cloudModelRejected, .invalidModelFile,
+            .invalidPrompt, .invalidSchema, .nonLoopbackHost, .unsupportedCLIVersion,
+            .timedOut, .cancelled, .outputLimitExceeded, .emptyOutput,
+            .invalidJSONOutput, .invalidImageOutput, .processFailed, .launchFailed,
+        ]
+        let errorKeys = allErrors.map(\.localizationKey)
+        XCTAssertEqual(Set(errorKeys).count, errorKeys.count)
+        for err in allErrors {
+            XCTAssertTrue(err.localizationKey.hasPrefix("studio.cli.error."), err.localizationKey)
+            XCTAssertEqual(err.errorDescription, err.localizationKey)
+            XCTAssertFalse(err.localizationKey.contains(" "), err.localizationKey)
+        }
+    }
+
+    func test_liveHostReadOnlyDetectUnderMinimalPathAndSeatbeltIfPresent() async {
+        let minimalHost = makeConfig(environment: ["PATH": "/usr/bin:/bin"], homeDirectory: NSHomeDirectory())
+        let fm = FileManager.default
+        let localBin = "\(NSHomeDirectory())/.local/bin"
+
+        if fm.isExecutableFile(atPath: "\(localBin)/codex") {
+            let info = await StudioCLI.detect(.codex, path: nil, config: minimalHost)
+            XCTAssertNotNil(info.path)
+            XCTAssertNotNil(info.version)
+            XCTAssertTrue(
+                info.detail == StudioCLI.DetailKey.codexLocalReady
+                    || info.detail == StudioCLI.DetailKey.codexUpgradeRequired
+            )
+        }
+        if fm.isExecutableFile(atPath: "\(localBin)/claude") {
+            let info = await StudioCLI.detect(.claude, path: nil, config: minimalHost)
+            XCTAssertFalse(info.canGenerate)
+            XCTAssertEqual(info.detail, StudioCLI.DetailKey.claudeOfflineUnverified)
+        }
+        if fm.isExecutableFile(atPath: "\(localBin)/agy") {
+            let info = await StudioCLI.detect(.agy, path: nil, config: minimalHost)
+            XCTAssertFalse(info.canGenerate)
+            XCTAssertEqual(info.detail, StudioCLI.DetailKey.agyOfflineUnverified)
+        }
+    }
+}

@@ -10,41 +10,60 @@ extension RadialView {
         let isPreviewing = isPreviewing(slot.id)
         let isCommitting = isCommitting(slot.id)
         let isActive     = isHovered || isPreviewing
-        let accent       = slot.identityColor.swiftUIColor
+        let isFeedbackHit = practice?.feedbackTargetSlot == slot.id
+        let isFeedbackWrong = practice?.feedbackWrongSlot == slot.id
+        let isHiddenIdentity = isIdentityHidden(for: slot.id)
+        let hasChromatic = slot.app != nil && slot.identityColor.chroma > 0
 
-        // Idle sectors: completely invisible. The 1° angular gap in
-        // SectorShape carries the "this disc is divided" cue on its own;
-        // the previous 0.5pt idle stroke read as eight pizza-slice lines
-        // overlaid on a glass pebble, fighting the Liquid Glass language.
-        // Active sectors lose their hard accent stroke too — the inner
-        // radial fill + blurred inner glow carry the highlight, so the
-        // sector reads as "lit from within" rather than "framed".
+        let feedbackHitColor = Color(red: 0.20, green: 0.80, blue: 0.45)
+        let feedbackWrongColor = Color(red: 0.95, green: 0.38, blue: 0.32)
+        let accent: Color = {
+            if isFeedbackHit { return feedbackHitColor }
+            if isFeedbackWrong { return feedbackWrongColor }
+            return slot.identityColor.swiftUIColor
+        }()
+
+        // Idle sectors: completely invisible on the live wheel. In Color
+        // Memory blind mode, chromatic slots carry a gentle idle identity wash
+        // so the user can read the wheel's hues without icons or labels.
         let idleFill = chrome.sectorIdleFill
 
-        // Sector fill is a radial gradient: bright accent at the inner edge
-        // (near the hub) bleeds outward to a subtle tint at the outer rim.
-        // The inner wedge picks up the same intensity as the sector stroke,
-        // giving the selected slot a "lit candle" feel.
         let innerFill: Color
         let outerFill: Color
-        if isPreviewing {
+        if isFeedbackHit {
+            innerFill = feedbackHitColor.opacity(0.88)
+            outerFill = feedbackHitColor.opacity(0.28)
+        } else if isFeedbackWrong {
+            innerFill = feedbackWrongColor.opacity(0.75)
+            outerFill = feedbackWrongColor.opacity(0.22)
+        } else if isPreviewing {
             innerFill = accent.opacity(0.88)
             outerFill = accent.opacity(0.16)
         } else if isHovered {
             innerFill = accent.opacity(0.70)
             outerFill = accent.opacity(0.10)
+        } else if isHiddenIdentity && hasChromatic {
+            innerFill = accent.opacity(0.50)
+            outerFill = accent.opacity(0.16)
         } else {
             innerFill = idleFill
             outerFill = idleFill
         }
 
-        let sector = SectorShape(
-            index: slot.id,
-            sectorCount: state.slotCount,
-            gapDegrees: HaloUI.Geometry.slotGapDegrees
-        )
+        let theme = state.artwork.theme
+        let style = slot.app.flatMap { theme.petals[$0.bundleID] }
+        let sector = StudioSector(index: slot.id, count: state.slotCount, theme: theme,
+                                  length: style?.length ?? 1,
+                                  iconRadius: HaloUI.Geometry.iconRadius * 2 / HaloUI.Geometry.haloDiameter)
 
         return ZStack {
+            if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
+                StudioSectorFill(sector: sector, artwork: state.artwork,
+                                 color: Color(studioHex: style?.color ?? theme.color))
+                    .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
+                    .opacity(theme.shape == .glass ? 0.45 : 1)
+                    .allowsHitTesting(false)
+            }
             sector
                 .fill(
                     RadialGradient(
@@ -59,18 +78,13 @@ extension RadialView {
                         endRadius: HaloUI.Geometry.haloDiameter / 2
                     )
                 )
-                // Inner glow on active sectors. Always laid out; its
-                // opacity is driven by `isActive` so the surrounding
-                // `.animation` modifier can fade it in/out instead of
-                // popping it on a `if isActive { ... }` conditional —
-                // the old conditional rendered as a hard binary switch
-                // and was a big chunk of the "not smooth" hover feel.
+                // Inner glow on active sectors (and practice feedback sectors).
                 .overlay {
                     sector
                         .stroke(accent.opacity(0.55), lineWidth: 6)
                         .blur(radius: 8)
                         .mask(sector)
-                        .opacity(isActive ? 1 : 0)
+                        .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
                         .allowsHitTesting(false)
                 }
                 .frame(
@@ -98,7 +112,7 @@ extension RadialView {
                         )
                 )
 
-            sectorContent(slot: slot, isActive: isActive, accent: accent)
+            sectorContent(slot: slot, isActive: isActive, accent: accent, style: style)
                 .allowsHitTesting(false)
         }
         // Motion ⑤ companion: the committed slot punches forward as the
@@ -119,7 +133,7 @@ extension RadialView {
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isCommitting)
     }
 
-    private func sectorContent(slot: HaloSlot, isActive: Bool, accent: Color) -> some View {
+    private func sectorContent(slot: HaloSlot, isActive: Bool, accent: Color, style: StudioTheme.Petal?) -> some View {
         let iconCenter = RadialGeometry.center(
             of: slot.id,
             sectorCount: state.slotCount,
@@ -163,20 +177,35 @@ extension RadialView {
         // also visually clashed with the arc's anchor line in early builds.
         let showKeyHint = AppPreferences.shared.numberKeyCommit && state.activeArc == nil
         let glyph = Self.keyGlyph(forSlot: slot.id)
+        let hiddenIdentity = isIdentityHidden(for: slot.id)
+        let directionLabel = practice?.directionLabels[slot.id] ?? "\(slot.id + 1)"
         return ZStack {
-            SlotContent(
-                slot: slot,
-                isActive: isActive,
-                accent: accent,
-                wheelHovered: state.currentHoverSlot != nil
-            )
-                .frame(width: HaloUI.Geometry.iconSize,
-                       height: HaloUI.Geometry.iconSize)
-                .offset(x: iconCenter.x, y: -iconCenter.y)
+            if hiddenIdentity {
+                Text(verbatim: directionLabel)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(isActive ? chrome.keyHintActive : chrome.emptyMarkTextActive)
+                    .scaleEffect(isActive ? 1.12 : 1.0)
+                    .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
+                    .frame(width: HaloUI.Geometry.iconSize,
+                           height: HaloUI.Geometry.iconSize)
+                    .offset(x: iconCenter.x, y: -iconCenter.y)
+            } else {
+                SlotContent(
+                    slot: slot,
+                    isActive: isActive,
+                    accent: accent,
+                    wheelHovered: state.currentHoverSlot != nil
+                )
+                    .frame(width: HaloUI.Geometry.iconSize,
+                           height: HaloUI.Geometry.iconSize)
+                    .background(StudioMount(mount: style?.mount ?? .none))
+                    .scaleEffect(style?.iconScale ?? 1)
+                    .offset(x: iconCenter.x, y: -iconCenter.y)
 
-            if let dotColor = Self.statusDotColor(for: slot.runState) {
-                StatusDot(color: dotColor)
-                    .offset(x: dotCenter.x, y: -dotCenter.y)
+                if let dotColor = Self.statusDotColor(for: slot.runState) {
+                    StatusDot(color: dotColor)
+                        .offset(x: dotCenter.x, y: -dotCenter.y)
+                }
             }
 
             if showKeyHint, let glyph {
@@ -184,6 +213,32 @@ extension RadialView {
                     .offset(x: hintCenter.x, y: -hintCenter.y)
             }
         }
+    }
+
+    @ViewBuilder
+    func practicePulsingOverlay(slotIndex: Int) -> some View {
+        PracticeGuidedPulse(
+            index: slotIndex,
+            sectorCount: state.slotCount,
+            gapDegrees: state.slotCount > 1 ? HaloUI.Geometry.slotGapDegrees : 0
+        )
+        .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
+        .mask(
+            Circle()
+                .fill(
+                    RadialGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: HaloUI.Geometry.haloDiameter / 2
+                    )
+                )
+        )
+        .allowsHitTesting(false)
     }
 
     /// Returns the dot tint for a slot's run-state, or `nil` for states that
@@ -215,7 +270,10 @@ extension RadialView {
         // still produced visible collisions. The hub already shows
         // the anchored app's icon while arc is up; identity context
         // doesn't go missing.
-        if state.activeArc == nil, let slot = hoveredSlot, slot.app != nil {
+        if state.activeArc == nil,
+           let slot = hoveredSlot,
+           slot.app != nil,
+           !isIdentityHidden(for: slot.id) {
             if #available(macOS 26.0, *) {
                 GlassEffectContainer {
                     labelChip(for: slot)
@@ -475,6 +533,31 @@ private struct EmptySlotMark: View {
                 animating = false
             }
         }
+    }
+}
+
+// MARK: - Practice guided pulse overlay
+
+private struct PracticeGuidedPulse: View {
+    let index: Int
+    let sectorCount: Int
+    let gapDegrees: Double
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let sector = SectorShape(index: index, sectorCount: sectorCount, gapDegrees: gapDegrees)
+        sector
+            .stroke(Color.accentColor, lineWidth: 3)
+            .shadow(color: Color.accentColor.opacity(0.8), radius: pulse ? 14 : 4)
+            .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+            .id(index)
     }
 }
 

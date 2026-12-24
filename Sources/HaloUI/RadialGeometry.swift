@@ -154,6 +154,54 @@ public enum RadialGeometry {
         let angle = .pi / 2 - Double(sectorIndex) * slice
         return CGPoint(x: cos(angle) * Double(radius), y: sin(angle) * Double(radius))
     }
+
+    /// Converts a screen-space cursor location (Cocoa y-up) into unscaled
+    /// wheel-center coordinates (y-up) for hit-testing sectors and Action Arc
+    /// chips against a scaled panel frame.
+    public static func centeredPoint(
+        forScreenCursor cursor: CGPoint,
+        inPanelFrame panelFrame: CGRect,
+        wheelScale: CGFloat
+    ) -> CGPoint {
+        let scale = max(wheelScale, 0.001)
+        return CGPoint(
+            x: (cursor.x - panelFrame.midX) / scale,
+            y: (cursor.y - panelFrame.midY) / scale
+        )
+    }
+
+    /// Returns true when `point` (wheel-center y-up coordinates) sits past the
+    /// visible disc rim on the side occupied by the profile tab strip.
+    public static func isInProfileStripCorridor(
+        centeredPoint point: CGPoint,
+        edgeAnchor: SummonEdgeAnchor,
+        visibleOuterRadius: CGFloat,
+        profileCount: Int
+    ) -> Bool {
+        guard profileCount > 1 else { return false }
+        switch edgeAnchor {
+        case .top:
+            return point.y <= -visibleOuterRadius
+        case .none, .bottom:
+            return point.y >= visibleOuterRadius
+        }
+    }
+}
+
+/// Clamped panel frame and matching screen-edge anchor resolved by
+/// `RadialPanelFrame.placement(...)`.
+public struct RadialPanelPlacement: Equatable, Sendable {
+    public let frame: CGRect
+    public let edgeAnchor: SummonEdgeAnchor
+
+    public var center: CGPoint {
+        CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    public init(frame: CGRect, edgeAnchor: SummonEdgeAnchor) {
+        self.frame = frame
+        self.edgeAnchor = edgeAnchor
+    }
 }
 
 /// Pure geometry for clamping the wheel to the screen when summoned at the
@@ -171,6 +219,12 @@ public enum RadialGeometry {
 /// Degenerate fallback: if `visibleFrame` can't even fit the disc, the panel
 /// is centred on the visible frame.
 public enum RadialPanelFrame {
+    /// Tolerance in points when classifying a panel frame as flush against the
+    /// top or bottom visible edge. Rasterized panel frames can land a
+    /// half-pixel off the edge after clamping, so hard equality would
+    /// mis-classify those as centred.
+    public static let edgeAnchorTolerance: CGFloat = 4
+
     public static func frame(
         forCursor cursor: CGPoint,
         in visibleFrame: CGRect,
@@ -199,5 +253,42 @@ public enum RadialPanelFrame {
         let clampedX = max(minX, min(desiredX, maxX))
         let clampedY = max(minY, min(desiredY, maxY))
         return CGRect(origin: CGPoint(x: clampedX, y: clampedY), size: size)
+    }
+
+    /// Which vertical edge of `visibleFrame` `frame` sits against (Cocoa y-up:
+    /// `visibleFrame.maxY` is top, `minY` is bottom). Drives profile-strip
+    /// placement and strip-corridor hit-testing.
+    public static func edgeAnchor(
+        for frame: CGRect,
+        in visibleFrame: CGRect,
+        tolerance: CGFloat = edgeAnchorTolerance
+    ) -> SummonEdgeAnchor {
+        if frame.maxY >= visibleFrame.maxY - tolerance {
+            return .top
+        } else if frame.minY <= visibleFrame.minY + tolerance {
+            return .bottom
+        } else {
+            return .none
+        }
+    }
+
+    /// Computes both the clamped panel frame and the matching edge anchor from
+    /// a single anchor point in Cocoa screen coordinates (y-up). Shared by
+    /// summon, live theme/scale updates, and returning from the ALL grid.
+    public static func placement(
+        forAnchor anchorPoint: CGPoint,
+        in visibleFrame: CGRect,
+        panelSize: CGFloat,
+        discSize: CGFloat,
+        edgeTolerance: CGFloat = edgeAnchorTolerance
+    ) -> RadialPanelPlacement {
+        let rect = frame(
+            forCursor: anchorPoint,
+            in: visibleFrame,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        let anchor = edgeAnchor(for: rect, in: visibleFrame, tolerance: edgeTolerance)
+        return RadialPanelPlacement(frame: rect, edgeAnchor: anchor)
     }
 }

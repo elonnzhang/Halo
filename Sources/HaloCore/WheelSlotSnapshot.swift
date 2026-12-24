@@ -1,0 +1,146 @@
+import Foundation
+
+/// One resolved slot on Halo's live radial wheel. Pure value type shared
+/// between `AppDelegate` (live wheel) and Practice Arena so both surfaces
+/// always display identical slot counts, app placements, and conflict-resolved
+/// OKLCH identity colours.
+public struct WheelResolvedSlot: Equatable, Sendable {
+    public let index: Int
+    public let app: AppRef?
+    public let isPinned: Bool
+    /// Final conflict-resolved identity colour for this slot (`IdentityConflictResolver.neutral`
+    /// when empty or when no chromatic colour could be extracted and no override was set).
+    public let identityColor: IdentityColor
+    /// Whether this slot carries an explicit override or extracted candidate colour
+    /// (false for empty slots and apps whose icon yielded no colour).
+    public let hasCandidateColor: Bool
+
+    public init(
+        index: Int,
+        app: AppRef?,
+        isPinned: Bool,
+        identityColor: IdentityColor,
+        hasCandidateColor: Bool
+    ) {
+        self.index = index
+        self.app = app
+        self.isPinned = isPinned
+        self.identityColor = identityColor
+        self.hasCandidateColor = hasCandidateColor
+    }
+
+    /// True when this slot holds an app with a non-neutral (chromatic) identity colour.
+    public var hasChromaticColor: Bool {
+        app != nil && identityColor.chroma > 0
+    }
+}
+
+/// Immutable snapshot of a profile's rendered radial wheel: display slot count,
+/// pinned + usage-filled app placement, and frequency-ranked final palette.
+public struct WheelSlotSnapshot: Equatable, Sendable {
+    public let configuredSlotCount: Int
+    public let slots: [WheelResolvedSlot]
+
+    public init(configuredSlotCount: Int, slots: [WheelResolvedSlot]) {
+        self.configuredSlotCount = configuredSlotCount
+        self.slots = slots
+    }
+
+    public var displaySlotCount: Int { slots.count }
+    public var appCount: Int { slots.filter { $0.app != nil }.count }
+    public var coloredAppCount: Int { slots.filter(\.hasChromaticColor).count }
+}
+
+/// Pure, UI-free builder for Halo's radial wheel slots and conflict-resolved
+/// identity palette. Extracted from `AppDelegate.refreshSlotsBody()` so the
+/// live wheel and Practice Arena share one exact algorithm.
+public enum WheelSlotResolver {
+    public static func resolve(
+        slotCount: Int,
+        frequencyProfile: FrequencyProfile,
+        pinnedBundleIDs: [String?],
+        usageRecords: [UsageRecord],
+        identityOverride: (String) -> IdentityColor?,
+        appRef: (String) -> AppRef,
+        extractColor: (String) -> IdentityColor?,
+        resolver: IdentityConflictResolver = IdentityConflictResolver(),
+        blocklist: Set<String> = UsageInsights.systemBundleBlocklist
+    ) -> WheelSlotSnapshot {
+        let userMaxN = max(4, min(12, slotCount))
+        let filteredRecords = usageRecords.filter { !blocklist.contains($0.app.bundleID) }
+        let pinSlots = pinnedBundleIDs
+        let pinnedSet = Set(pinSlots.prefix(userMaxN).compactMap { $0 })
+        let hasPins = !pinnedSet.isEmpty
+
+        // Compute the full top-N once; reuse it both to fill unpinned slots
+        // and to rank slots during OKLCH hue-conflict resolution.
+        let freqEngine = HaloEngine(profile: frequencyProfile, pinned: [])
+        let freqTopN = freqEngine.top(n: userMaxN, from: filteredRecords)
+        let freqApps = freqTopN.filter { !pinnedSet.contains($0.bundleID) }
+
+        let placed: [(app: AppRef?, isPinned: Bool)]
+        let displayN: Int
+
+        if hasPins {
+            // Explicit pins keep their configured indices on the full userMaxN wheel.
+            // Unpinned indices fill with freqApps in order; leftover indices stay empty.
+            displayN = userMaxN
+            var freqIter = freqApps.makeIterator()
+            placed = (0..<userMaxN).map { i in
+                if i < pinSlots.count, let id = pinSlots[i] {
+                    return (appRef(id), true)
+                }
+                return (freqIter.next(), false)
+            }
+        } else {
+            // No pins → dynamic `apps + 1` (clamped to 1...userMaxN) so the
+            // user sees a single "+" placeholder until the wheel fills up.
+            displayN = max(1, min(freqApps.count + 1, userMaxN))
+            placed = (0..<displayN).map { i in
+                i < freqApps.count ? (freqApps[i], false) : (nil, false)
+            }
+        }
+
+        let candidates: [IdentityColor?] = (0..<displayN).map { i in
+            guard let app = placed[i].app else { return nil }
+            if let override = identityOverride(app.bundleID) {
+                return override
+            }
+            return extractColor(app.bundleID)
+        }
+
+        // Higher-frequency apps lock their hue first; pinned apps outside
+        // top-N (and empty slots) fall back to Int.max, tie-broken by index.
+        let frequencyRanking = freqTopN
+            .enumerated()
+            .reduce(into: [String: Int]()) { acc, pair in
+                acc[pair.element.bundleID] = pair.offset
+            }
+        let usageOrder = (0..<displayN).sorted { lhs, rhs in
+            let lr = placed[lhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
+            let rr = placed[rhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
+            return lr == rr ? lhs < rhs : lr < rr
+        }
+
+        let palette = resolver.resolve(
+            candidates: candidates,
+            usageOrder: usageOrder,
+            n: displayN
+        )
+
+        let resolvedSlots: [WheelResolvedSlot] = (0..<displayN).map { i in
+            WheelResolvedSlot(
+                index: i,
+                app: placed[i].app,
+                isPinned: placed[i].isPinned,
+                identityColor: palette[i],
+                hasCandidateColor: candidates[i] != nil
+            )
+        }
+
+        return WheelSlotSnapshot(
+            configuredSlotCount: userMaxN,
+            slots: resolvedSlots
+        )
+    }
+}

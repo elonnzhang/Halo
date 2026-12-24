@@ -37,10 +37,26 @@ public final class HaloWindow {
     /// summoned again must neither hide the new wheel nor collapse its
     /// summon animation back to the hub.
     private var presentation: UInt = 0
+    private let backdrop = StudioBackdropPanel()
+    internal private(set) var isBackdropPresented = false
+    internal private(set) var panelFrameUpdateCount = 0
+
+    public func setArtwork(_ artwork: StudioArtwork) {
+        state.artwork = artwork
+        guard isWheelActivelyPresented else {
+            hideBackdrop()
+            return
+        }
+        guard let screen = activeScreen(for: currentAnchorPoint()) else {
+            hideBackdrop()
+            return
+        }
+        syncVisiblePresentation(on: screen)
+    }
 
     public init(state: HaloState) {
         self.state = state
-        let size = HaloUI.Geometry.scaledTotalDiameter
+        let size = HaloUI.Geometry.totalDiameter * state.wheelScale
         let rect = NSRect(x: 0, y: 0, width: size, height: size)
         // HaloOverlayPanel forces `canBecomeKey` — a borderless
         // `.nonactivatingPanel` otherwise refuses key focus, so keyDown for
@@ -82,45 +98,20 @@ public final class HaloWindow {
 
     public func summon(at origin: CGPoint? = nil) {
         cursorGeneration &+= 1
-        // Recompute scaled size each summon — `panelScale` can change at
-        // runtime via Settings without an app restart.
-        let scaledSize = HaloUI.Geometry.scaledTotalDiameter
-        let discSize = HaloUI.Geometry.haloDiameter * HaloUI.Geometry.panelScale
+        // Recompute scaled size each summon — `panelScale` and theme scale can
+        // change at runtime without an app restart.
         let cursor = origin ?? NSEvent.mouseLocation
-        let screen = screenContaining(cursor) ?? NSScreen.main ?? NSScreen.screens.first!
-        let visible = screen.visibleFrame
-        let frame = RadialPanelFrame.frame(
-            forCursor: cursor,
-            in: visible,
-            panelSize: scaledSize,
-            discSize: discSize
-        )
-        panel.setFrame(frame, display: true)
-
-        // Edge anchor — drives the profile tab strip's placement so
-        // it doesn't slam against the menu bar when Halo summons near
-        // the top of the screen (or the Dock at the bottom). 4pt of
-        // tolerance: rasterized panel frames can land a half-pixel off
-        // the visible-frame edge after clamp, and a hard equality
-        // check would mis-classify those as "centred". Cocoa y-up:
-        // visible.maxY is the screen top, visible.minY is the bottom.
-        let edgeTolerance: CGFloat = 4
-        let anchor: SummonEdgeAnchor
-        if frame.maxY >= visible.maxY - edgeTolerance {
-            anchor = .top
-        } else if frame.minY <= visible.minY + edgeTolerance {
-            anchor = .bottom
-        } else {
-            anchor = .none
+        guard let screen = screenContaining(cursor) ?? NSScreen.main ?? NSScreen.screens.first else {
+            return
         }
-        state.edgeAnchor = anchor
+        let placement = applyPanelPlacement(forAnchor: cursor, on: screen, forceFrameUpdate: true)
 
         // Always warp the cursor to the panel centre on summon. When the
         // summon was already cursor-anchored AND no edge clamp happened
         // this is a no-op; on edge clamps or menu-bar summons it pulls
         // the cursor into the deadzone so the user can immediately point
         // out toward a slot. User directive: 鼠标始终在 Halo 圆心.
-        warpCursorToPanelCentre(frame: frame)
+        warpCursorToPanelCentre(frame: placement.frame)
 
         previousFrontApp = NSWorkspace.shared.frontmostApplication.flatMap { app in
             app.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : app
@@ -140,6 +131,7 @@ public final class HaloWindow {
         presentation &+= 1
         panel.alphaValue = 0
         panel.orderFrontRegardless()
+        presentBackdrop(on: screen, measureSignpost: true)
         // Activate without pulling every Halo window to the front. On
         // macOS 14+ the new `NSApp.activate()` honours that intent —
         // local NSEvent monitors still fire (we need ESC / arrow / digit)
@@ -171,7 +163,6 @@ public final class HaloWindow {
             panel.animator().alphaValue = 1
         }
 
-        state.center = CGPoint(x: frame.midX, y: frame.midY)
         if state.phase == .hidden { state.phase = .idle }
         installCursorTimer()
 
@@ -187,6 +178,7 @@ public final class HaloWindow {
     }
 
     public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) {
+        hideBackdrop()
         cursorGeneration &+= 1
         uninstallCursorTimer()
         state.phase = .hidden
@@ -245,6 +237,7 @@ public final class HaloWindow {
     // MARK: - Ripple
 
     public func fireRipple(color: IdentityColor) {
+        guard state.artwork.theme.ripple, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let rippleSize: CGFloat = 1200
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
         let rect = NSRect(x: center.x - rippleSize / 2,
@@ -309,36 +302,39 @@ public final class HaloWindow {
     /// The wheel panel is kept alive for the cross-fade, so merely ordering it
     /// out is not enough to prevent stale hit-tests against its old frame.
     public func pauseCursorTracking() {
+        hideBackdrop()
         cursorGeneration &+= 1
         uninstallCursorTimer()
     }
 
-    /// Resume hover tracking after returning from the ALL grid.
+    /// Resume hover tracking after returning from the ALL grid. Reconciles any
+    /// artwork scale or edge-anchor change that occurred while the wheel was
+    /// hidden behind ALL, without re-summoning or warping the cursor.
     public func resumeCursorTracking() {
-        guard state.phase != .hidden, !state.isGridMode else { return }
+        guard isWheelActivelyPresented else {
+            hideBackdrop()
+            return
+        }
+        if let screen = activeScreen(for: currentAnchorPoint()) {
+            syncVisiblePresentation(on: screen)
+        } else {
+            hideBackdrop()
+        }
         cursorGeneration &+= 1
         installCursorTimer()
     }
 
     private func updateHoverFromCursor() {
-        guard state.phase != .hidden, !state.isGridMode, panel.isVisible else { return }
+        guard isWheelActivelyPresented else { return }
         let mouse = NSEvent.mouseLocation
         // Panel frame is screen coords, y-up. The SwiftUI root inside the
-        // panel is `scaleEffect(panelScale)`-ed, so the unscaled view
-        // coordinates we feed `RadialGeometry` need the cursor offset
-        // divided by `panelScale` before centering.
-        let scale = HaloUI.Geometry.panelScale
-        let local = CGPoint(
-            x: (mouse.x - panel.frame.minX) / scale,
-            y: (mouse.y - panel.frame.minY) / scale
-        )
-        let size = HaloUI.Geometry.totalDiameter
-        // Centered: NSEvent.mouseLocation is y-up (Cocoa convention), and
-        // panel.frame.minY is also y-up. After subtracting (size/2, size/2)
-        // we have a math-convention point (y-up, +y is "up the screen").
-        let centered = CGPoint(
-            x: local.x - size / 2,
-            y: local.y - size / 2
+        // panel is `scaleEffect(wheelScale)`-ed, so divide the cursor offset
+        // from panel centre by `wheelScale` to obtain math-convention coords
+        // (y-up, origin at wheel centre).
+        let centered = RadialGeometry.centeredPoint(
+            forScreenCursor: mouse,
+            inPanelFrame: panel.frame,
+            wheelScale: state.wheelScale
         )
 
         // Arc active: hit-test chips first. Chips sit outside the wheel's
@@ -381,14 +377,12 @@ public final class HaloWindow {
         // sector hover" so the wedge releases before the cursor
         // reaches the pill row. Only kicks in when the strip is
         // actually rendered (≥2 profiles).
-        let inStripCorridor: Bool = {
-            guard state.profilePills.count > 1 else { return false }
-            let visibleR = HaloUI.Geometry.visibleOuterRadius
-            switch state.edgeAnchor {
-            case .top:    return centered.y <= -visibleR   // strip below
-            case .none, .bottom: return centered.y >= visibleR  // strip above
-            }
-        }()
+        let inStripCorridor = RadialGeometry.isInProfileStripCorridor(
+            centeredPoint: centered,
+            edgeAnchor: state.edgeAnchor,
+            visibleOuterRadius: HaloUI.Geometry.visibleOuterRadius,
+            profileCount: state.profilePills.count
+        )
 
         let index: Int?
         if inStripCorridor {
@@ -409,6 +403,80 @@ public final class HaloWindow {
             generation: state.inputSelectionGeneration
         )
         state.updateHover(slot: index, pointerMoved: pointerMoved)
+    }
+
+    // MARK: - Panel layout & backdrop sync
+
+    private var isWheelActivelyPresented: Bool {
+        panel.isVisible && state.phase != .hidden && !state.isGridMode
+    }
+
+    private func currentAnchorPoint() -> CGPoint {
+        state.center == .zero
+            ? CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+            : state.center
+    }
+
+    private func activeScreen(for anchor: CGPoint) -> NSScreen? {
+        screenContaining(anchor) ?? panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.5) -> Bool {
+        abs(lhs.origin.x - rhs.origin.x) <= tolerance
+            && abs(lhs.origin.y - rhs.origin.y) <= tolerance
+            && abs(lhs.size.width - rhs.size.width) <= tolerance
+            && abs(lhs.size.height - rhs.size.height) <= tolerance
+    }
+
+    @discardableResult
+    private func applyPanelPlacement(
+        forAnchor anchor: CGPoint,
+        on screen: NSScreen,
+        forceFrameUpdate: Bool = false
+    ) -> RadialPanelPlacement {
+        let scale = state.wheelScale
+        let placement = RadialPanelFrame.placement(
+            forAnchor: anchor,
+            in: screen.visibleFrame,
+            panelSize: HaloUI.Geometry.totalDiameter * scale,
+            discSize: HaloUI.Geometry.haloDiameter * scale
+        )
+        if forceFrameUpdate || !Self.framesMatch(panel.frame, placement.frame) {
+            panel.setFrame(placement.frame, display: true)
+            panelFrameUpdateCount &+= 1
+        }
+        if state.edgeAnchor != placement.edgeAnchor {
+            state.edgeAnchor = placement.edgeAnchor
+        }
+        if state.center != placement.center {
+            state.center = placement.center
+        }
+        return placement
+    }
+
+    private func syncVisiblePresentation(on screen: NSScreen) {
+        applyPanelPlacement(forAnchor: currentAnchorPoint(), on: screen, forceFrameUpdate: false)
+        presentBackdrop(on: screen)
+    }
+
+    private func presentBackdrop(on screen: NSScreen, measureSignpost: Bool = false) {
+        guard state.artwork.theme.needsBackdrop else {
+            hideBackdrop()
+            return
+        }
+        if measureSignpost {
+            PerfSignpost.measure("studio.backdrop") {
+                backdrop.present(behind: panel, on: screen, state: state)
+            }
+        } else {
+            backdrop.present(behind: panel, on: screen, state: state)
+        }
+        isBackdropPresented = true
+    }
+
+    private func hideBackdrop() {
+        backdrop.hide()
+        isBackdropPresented = false
     }
 
     // MARK: - Screen helpers

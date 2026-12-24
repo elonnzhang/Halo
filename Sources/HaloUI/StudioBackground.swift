@@ -1,0 +1,492 @@
+import SwiftUI
+import HaloCore
+
+public struct StudioBackground: View {
+    let artwork: StudioArtwork
+    let center: UnitPoint
+    let live: Bool
+
+    public init(artwork: StudioArtwork, center: UnitPoint = .center, live: Bool = false) {
+        self.artwork = artwork
+        self.center = center
+        self.live = live
+    }
+
+    public var body: some View {
+        let theme = artwork.theme
+        ZStack {
+            switch theme.backdrop {
+            case .transparent, .dim:
+                Color.clear
+            case .blur:
+                VisualEffectBackground(material: .hudWindow, blendingMode: live ? .behindWindow : .withinWindow)
+            case .image:
+                if let image = artwork.image {
+                    GeometryReader { proxy in
+                        let rect = StudioGeometry.crop(image: CGSize(width: image.width, height: image.height),
+                                                       in: proxy.size, x: theme.cropX, y: theme.cropY)
+                        Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                            .frame(width: rect.width, height: rect.height)
+                            .position(x: rect.midX, y: rect.midY)
+                    }.clipped()
+                }
+            case .gradient:
+                LinearGradient(colors: [Color(studioHex: theme.backgroundColor), Color(studioHex: theme.color)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            case .pond, .night, .dawn:
+                let pond = theme.backdrop == .pond
+                let night = theme.backdrop == .night
+                let palette = pond ? ["#4A8479", "#174A4C", "#071E2A"] :
+                    (night ? ["#5B4684", "#24325B", "#0B1226"] : ["#FBD0A0", "#D38792", "#594472"])
+                GeometryReader { proxy in
+                    RadialGradient(colors: palette.map { Color(studioHex: $0) },
+                                   center: pond ? center : .bottomLeading, startRadius: 0,
+                                   endRadius: max(proxy.size.width, proxy.size.height) * (pond ? 0.74 : 1.08))
+                        .overlay {
+                            Canvas { context, size in
+                                if pond {
+                                    drawPond(context, size: size)
+                                } else {
+                                    drawSpecks(context, size: size, stars: night)
+                                }
+                            }
+                        }
+                }
+            }
+            if theme.backdrop != .transparent {
+                Color.black.opacity(theme.dim)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func drawSpecks(_ context: GraphicsContext, size: CGSize, stars: Bool) {
+        // Stable deterministic positions avoid reshuffling on hover or edits.
+        for i in 1...(stars ? 280 : 64) {
+            let x = abs(sin(Double(i) * 47.47)) * size.width
+            let y = abs(sin(Double(i) * 11.35)) * size.height
+            let radius = CGFloat(i % 4 + 1) * (stars ? 0.55 : 2.3)
+            let rect = CGRect(x: x, y: y, width: radius, height: stars ? radius : radius * 0.48)
+            context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.12 + Double(i % 7) * 0.08)))
+        }
+    }
+
+    private func drawPond(_ context: GraphicsContext, size: CGSize) {
+        let unit = min(size.width, size.height)
+        let point = CGPoint(x: size.width * center.x, y: size.height * center.y)
+
+        // 1. Soft water caustic glow near wheel center + gentle upper-left sky reflection.
+        let sheenCenter = CGPoint(x: size.width * 0.34, y: size.height * 0.26)
+        let sheenRect = CGRect(x: sheenCenter.x - unit * 0.55, y: sheenCenter.y - unit * 0.42,
+                               width: unit * 1.1, height: unit * 0.84)
+        context.fill(
+            Path(ellipseIn: sheenRect),
+            with: .radialGradient(
+                Gradient(colors: [Color(studioHex: "#A4DFD2").opacity(0.15), Color(studioHex: "#5CA89B").opacity(0.05), .clear]),
+                center: sheenCenter, startRadius: 0, endRadius: unit * 0.52
+            )
+        )
+
+        // 2. Tapered organic ripples radiating softly from the wheel center.
+        for i in 1...10 {
+            let t = Double(i) / 10.0
+            let radius = unit * (0.23 + pow(Double(i), 1.28) * 0.022)
+            let ring = CGRect(x: point.x - radius, y: point.y - radius * 0.92,
+                              width: radius * 2, height: radius * 1.84)
+            let highlight = 0.13 * (1 - t * 0.78)
+            let shadow = 0.06 * (1 - t * 0.7)
+            context.stroke(
+                Path(ellipseIn: ring),
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color(studioHex: "#C7F2E6").opacity(highlight), location: 0.0),
+                        .init(color: .clear, location: 0.45),
+                        .init(color: Color(studioHex: "#04161D").opacity(shadow), location: 0.75),
+                        .init(color: Color(studioHex: "#A8DDD1").opacity(highlight * 0.7), location: 1.0),
+                    ]),
+                    startPoint: CGPoint(x: ring.minX, y: ring.minY),
+                    endPoint: CGPoint(x: ring.maxX, y: ring.maxY)
+                ),
+                lineWidth: max(0.7, 1.35 - t * 0.6)
+            )
+        }
+
+        // 3. Botanical corner lily pads with lotus notch, underwater shadow, and curved veins.
+        let pads: [(origin: CGPoint, scale: CGFloat, notchDeg: Double)] = [
+            (CGPoint(x: size.width * 0.03, y: size.height * 0.96), 1.06, -34),
+            (CGPoint(x: size.width * 0.93, y: size.height * 1.03), 1.12, -132),
+            (CGPoint(x: size.width * 0.21, y: -0.08 * unit), 0.92, 108),
+        ]
+        for padSpec in pads {
+            drawLilyPad(context, origin: padSpec.origin, scale: unit / 580 * padSpec.scale, notchDeg: padSpec.notchDeg)
+        }
+
+        // 4. Layered lotus blossom resting on the lower-left pad.
+        drawLotusBlossom(context, origin: CGPoint(x: size.width * 0.09, y: size.height * 0.855), scale: unit / 620)
+    }
+
+    private func drawLilyPad(_ context: GraphicsContext, origin: CGPoint, scale: CGFloat, notchDeg: Double) {
+        var pad = context
+        pad.translateBy(x: origin.x, y: origin.y)
+        pad.scaleBy(x: scale, y: scale)
+        pad.rotate(by: .degrees(notchDeg))
+
+        // Build notched circular pad silhouette.
+        var shape = Path()
+        shape.move(to: .zero)
+        let steps = 56
+        let startAngle = 0.20
+        let endAngle = 2 * Double.pi - 0.20
+        for step in 0...steps {
+            let a = startAngle + (endAngle - startAngle) * Double(step) / Double(steps)
+            let wave = 1.0 + 0.018 * sin(a * 9)
+            shape.addLine(to: CGPoint(x: cos(a) * 104 * wave, y: sin(a) * 97 * wave))
+        }
+        shape.closeSubpath()
+
+        // Cast soft depth shadow onto the pond water.
+        var shadow = pad
+        shadow.translateBy(x: 6, y: 10)
+        shadow.fill(shape, with: .color(Color(studioHex: "#03141A").opacity(0.36)))
+
+        // Layered botanical fill + subtle sunlit rim.
+        pad.fill(
+            shape,
+            with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: Color(studioHex: "#4D8567"), location: 0.0),
+                    .init(color: Color(studioHex: "#245746"), location: 0.52),
+                    .init(color: Color(studioHex: "#0D3530"), location: 1.0),
+                ]),
+                center: CGPoint(x: -14, y: -12),
+                startRadius: 4,
+                endRadius: 112
+            )
+        )
+        pad.stroke(shape, with: .color(Color(studioHex: "#A4DFBD").opacity(0.18)), lineWidth: 1.0)
+
+        // Delicate curved botanical veins radiating from pad center.
+        for i in 0..<13 {
+            let a = startAngle + 0.16 + (endAngle - startAngle - 0.32) * Double(i) / 12.0
+            var vein = Path()
+            vein.move(to: .zero)
+            let ctrl = CGPoint(x: cos(a + 0.07) * 52, y: sin(a + 0.07) * 48)
+            let end = CGPoint(x: cos(a) * 94, y: sin(a) * 88)
+            vein.addQuadCurve(to: end, control: ctrl)
+            pad.stroke(vein, with: .color(Color(studioHex: "#C7F2B4").opacity(0.11)), lineWidth: 0.9)
+        }
+    }
+
+    private func drawLotusBlossom(_ context: GraphicsContext, origin: CGPoint, scale: CGFloat) {
+        var flower = context
+        flower.translateBy(x: origin.x, y: origin.y)
+        flower.scaleBy(x: scale, y: scale)
+
+        // Soft ambient shadow beneath the lotus.
+        flower.fill(
+            Path(ellipseIn: CGRect(x: -44, y: -38, width: 92, height: 86)),
+            with: .radialGradient(
+                Gradient(colors: [Color(studioHex: "#04161A").opacity(0.42), .clear]),
+                center: CGPoint(x: 3, y: 5), startRadius: 6, endRadius: 46
+            )
+        )
+
+        func pointedPetal(length: CGFloat, width: CGFloat) -> Path {
+            var p = Path()
+            p.move(to: .zero)
+            p.addQuadCurve(to: CGPoint(x: 0, y: -length), control: CGPoint(x: -width, y: -length * 0.56))
+            p.addQuadCurve(to: .zero, control: CGPoint(x: width, y: -length * 0.56))
+            p.closeSubpath()
+            return p
+        }
+
+        // Outer petals (soft rose-magenta).
+        for i in 0..<9 {
+            var p = flower
+            p.rotate(by: .degrees(Double(i) * 40.0 + 12.0))
+            let petal = pointedPetal(length: 44, width: 14)
+            p.fill(petal, with: .linearGradient(
+                Gradient(colors: [Color(studioHex: "#FBD0E1"), Color(studioHex: "#C45B82"), Color(studioHex: "#873355")]),
+                startPoint: CGPoint(x: 0, y: -44), endPoint: .zero))
+            p.stroke(petal, with: .color(.white.opacity(0.22)), lineWidth: 0.6)
+        }
+        // Inner translucent blush petals.
+        for i in 0..<7 {
+            var p = flower
+            p.rotate(by: .degrees(Double(i) * (360.0 / 7.0) - 8.0))
+            let petal = pointedPetal(length: 30, width: 11)
+            p.fill(petal, with: .linearGradient(
+                Gradient(colors: [Color(studioHex: "#FFF0F6"), Color(studioHex: "#F0A2BE")]),
+                startPoint: CGPoint(x: 0, y: -30), endPoint: .zero))
+        }
+        // Warm golden stamen center with soft glow.
+        flower.fill(
+            Path(ellipseIn: CGRect(x: -10, y: -10, width: 20, height: 20)),
+            with: .radialGradient(
+                Gradient(colors: [Color(studioHex: "#FFE98A"), Color(studioHex: "#E3A736"), Color(studioHex: "#B8721E").opacity(0.7)]),
+                center: .zero, startRadius: 1, endRadius: 10
+            )
+        )
+    }
+}
+
+/// Shared by Halo Studio and the launcher backdrop. Reports only tasks submitted
+/// from Halo Studio, scoped per profile so switching profiles never leaks status.
+@MainActor
+public final class StudioActivity: ObservableObject {
+    public enum Status: String, Sendable { case running, needsInput, done, failed }
+
+    public struct Entry: Equatable, Sendable {
+        public let status: Status
+        public let tool: String
+
+        public init(status: Status, tool: String) {
+            self.status = status
+            self.tool = tool
+        }
+    }
+
+    @Published public private(set) var status: Status?
+    @Published public private(set) var tool = ""
+    @Published private var entries: [UUID: Entry] = [:]
+    private var activeProfileID: UUID?
+
+    public init() {}
+
+    public func selectProfile(_ profileID: UUID) {
+        activeProfileID = profileID
+        syncPublished()
+    }
+
+    public func report(_ status: Status?, tool: String, for profileID: UUID? = nil) {
+        let target = profileID ?? activeProfileID
+        if let target {
+            if let status {
+                entries[target] = Entry(status: status, tool: tool)
+            } else {
+                entries.removeValue(forKey: target)
+            }
+            if activeProfileID == nil || target == activeProfileID {
+                syncPublished(for: target)
+            }
+        } else {
+            self.tool = status == nil ? "" : tool
+            self.status = status
+        }
+    }
+
+    public func entry(for profileID: UUID?) -> Entry? {
+        if let profileID {
+            return entries[profileID]
+        }
+        guard let status else { return nil }
+        return Entry(status: status, tool: tool)
+    }
+
+    private func syncPublished(for profileID: UUID? = nil) {
+        let id = profileID ?? activeProfileID
+        if let id, let entry = entries[id] {
+            status = entry.status
+            tool = entry.tool
+        } else {
+            status = nil
+            tool = ""
+        }
+    }
+}
+
+public struct StudioWidgets: View {
+    public enum Kind: Hashable { case clock, agents }
+    let theme: StudioTheme
+    @ObservedObject var activity: StudioActivity
+    let profileID: UUID?
+    let blocked: CGRect
+    let unit: CGFloat
+    let focusReset: Int
+    let onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)?
+    @State private var origin: StudioTheme.Widget?
+    @State private var dragging: Kind?
+    @FocusState private var focus: Kind?
+
+    public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
+                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0,
+                onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)? = nil) {
+        self.theme = theme
+        self.activity = activity
+        self.profileID = profileID
+        self.blocked = avoiding
+        self.unit = unit
+        self.focusReset = focusReset
+        self.onMove = onMove
+    }
+
+    private var currentEntry: StudioActivity.Entry? { activity.entry(for: profileID) }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            let area = CGRect(origin: .zero, size: proxy.size)
+            let clockSize = CGSize(width: 166 * unit * theme.clock.scale, height: 72 * unit * theme.clock.scale)
+            let clockFrame = theme.clock.visible ? resolvedFrame(theme.clock, kind: .clock, size: clockSize,
+                                                                 in: area, avoiding: [blocked]) : nil
+            if let clockFrame {
+                widget(.clock, theme.clock, frame: clockFrame, area: area) {
+                    Text(Date(), style: .time)
+                        .monospacedDigit()
+                        .font(.system(size: 46, weight: .light))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                }
+            }
+            let agentSize = CGSize(width: 214 * unit * theme.agents.scale, height: 54 * unit * theme.agents.scale)
+            if theme.agents.visible,
+               !theme.waitingOnly || currentEntry?.status == .needsInput || onMove != nil,
+               let rect = resolvedFrame(theme.agents, kind: .agents, size: agentSize,
+                                        in: area, avoiding: [blocked] + [clockFrame].compactMap { $0 }) {
+                widget(.agents, theme.agents, frame: rect, area: area) {
+                    agentPill
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .coordinateSpace(name: "studio-widgets")
+        .compatOnChange(of: profileID) { _ in focus = nil; dragging = nil; origin = nil }
+        .compatOnChange(of: focusReset) { _ in focus = nil }
+        .compatOnChange(of: onMove == nil) { disabled in
+            if disabled { focus = nil; dragging = nil; origin = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var agentPill: some View {
+        let content = HStack(spacing: 8) {
+            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Text(currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo")
+                .fontWeight(.medium)
+            Spacer(minLength: 6)
+            statusText.foregroundStyle(.white.opacity(0.88))
+        }
+        .font(.system(size: 13.5))
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .padding(.horizontal, 14)
+        .frame(height: 50)
+
+        if #available(macOS 26.0, *) {
+            content
+                .background(.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                )
+        } else {
+            content
+                .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                )
+        }
+    }
+
+    private func resolvedFrame(
+        _ item: StudioTheme.Widget,
+        kind: Kind,
+        size: CGSize,
+        in area: CGRect,
+        avoiding: [CGRect]
+    ) -> CGRect? {
+        if dragging == kind {
+            // While dragging, follow the pointer smoothly inside bounds instead of jumping
+            // abruptly to a fallback corner if the pointer brushes the wheel.
+            let bounds = area.insetBy(dx: 10, dy: 10)
+            guard bounds.width >= size.width, bounds.height >= size.height else { return nil }
+            return CGRect(
+                x: bounds.minX + (bounds.width - size.width) * item.x,
+                y: bounds.minY + (bounds.height - size.height) * item.y,
+                width: size.width,
+                height: size.height
+            )
+        }
+        return StudioGeometry.widget(item, size: size, in: area, avoiding: avoiding)
+    }
+
+    private var statusColor: Color {
+        switch currentEntry?.status {
+        case .needsInput: .orange
+        case .running: .green
+        case .failed: .red
+        case .done: .mint
+        case nil: .gray
+        }
+    }
+
+    private var statusText: Text {
+        switch currentEntry?.status {
+        case .needsInput: Text("Review draft")
+        case .running: Text("Generating…")
+        case .failed: Text("Failed")
+        case .done: Text("Applied")
+        case nil: Text("No active tasks")
+        }
+    }
+
+    private func widget<Content: View>(_ kind: Kind, _ item: StudioTheme.Widget, frame: CGRect,
+                                       area: CGRect, @ViewBuilder content: () -> Content) -> some View {
+        let scale = max(0.1, unit * item.scale)
+        let isInteractive = onMove != nil
+        return content()
+            .frame(width: frame.width / scale, height: frame.height / scale)
+            .scaleEffect(scale)
+            .frame(width: frame.width, height: frame.height)
+            .overlay {
+                if isInteractive && focus == kind {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.5)
+                        .padding(-3)
+                }
+            }
+            .contentShape(Rectangle())
+            .focusable(isInteractive)
+            .focused($focus, equals: kind)
+            .onMoveCommand { direction in
+                guard isInteractive else { return }
+                let step: CGSize
+                switch direction {
+                case .up: step = CGSize(width: 0, height: -10)
+                case .down: step = CGSize(width: 0, height: 10)
+                case .left: step = CGSize(width: -10, height: 0)
+                case .right: step = CGSize(width: 10, height: 0)
+                default: return
+                }
+                onMove?(kind, StudioGeometry.moved(item, by: step, size: frame.size, area: area.size), true)
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .named("studio-widgets"))
+                    .onChanged { drag in
+                        guard isInteractive else { return }
+                        if origin == nil {
+                            origin = item
+                            dragging = kind
+                            focus = kind
+                        }
+                        let next = StudioGeometry.moved(origin ?? item, by: drag.translation, size: frame.size, area: area.size)
+                        onMove?(kind, next, false)
+                    }
+                    .onEnded { drag in
+                        guard isInteractive else { return }
+                        let value = StudioGeometry.moved(origin ?? item, by: drag.translation, size: frame.size, area: area.size)
+                        origin = nil
+                        dragging = nil
+                        onMove?(kind, value, true)
+                    }
+            )
+            .onTapGesture {
+                guard isInteractive else { return }
+                focus = kind
+            }
+            .position(x: frame.midX, y: frame.midY)
+    }
+}

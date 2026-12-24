@@ -1,0 +1,228 @@
+import XCTest
+@testable import HaloCore
+
+/// Regression tests for `WheelSlotResolver` and Practice Arena live-wheel sync
+/// (`HALO-PRACTICE-SYNC`): verifies no-pins, partial-pins, full-pins, manual
+/// identity colour overrides, frequency-ranked near-hue conflict resolution,
+/// empty-slot handling, and zero side effects on `UsageStore`.
+final class WheelSlotSnapshotTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 2_000_000)
+
+    private func record(_ id: String, name: String, activations: Int, minutesAgo: Double = 5) -> UsageRecord {
+        UsageRecord(
+            app: AppRef(bundleID: id, name: name),
+            activations: activations,
+            lastUsed: now.addingTimeInterval(-minutesAgo * 60)
+        )
+    }
+
+    private func color(hue: Double, chroma: Double = 0.16, lightness: Double = 0.68) -> IdentityColor {
+        IdentityColor(lightness: lightness, chroma: chroma, hue: hue)
+    }
+
+    // MARK: - 1. No pins (dynamic display slot count)
+
+    func test_noPins_zeroRecords_singleEmptySlotAndGuidedRemainsPlayable() {
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            usageRecords: [],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil }
+        )
+
+        XCTAssertEqual(snapshot.configuredSlotCount, 8)
+        XCTAssertEqual(snapshot.displaySlotCount, 1)
+        XCTAssertNil(snapshot.slots[0].app)
+        XCTAssertEqual(snapshot.slots[0].identityColor, IdentityConflictResolver.neutral)
+
+        let targets = snapshot.practiceTargets()
+        let guided = PracticeSession(mode: .guided, slots: targets, seed: 1)
+        XCTAssertFalse(guided.isUnavailable)
+        XCTAssertEqual(guided.targets.count, 4)
+
+        let speed = PracticeSession(mode: .speedDrill, slots: targets, seed: 1)
+        XCTAssertEqual(speed.unavailableReason, .insufficientApps(required: 2, available: 0))
+
+        let colorMem = PracticeSession(mode: .colorMemory, slots: targets, seed: 1)
+        XCTAssertEqual(colorMem.unavailableReason, .insufficientColoredApps(required: 2, available: 0))
+    }
+
+    func test_noPins_usageFillsDynamicSlotsAndFeedsSpeedDrillWithoutEmptyTargets() {
+        let records = [
+            record("com.apple.Safari", name: "Safari", activations: 20, minutesAgo: 2),
+            record("com.apple.Terminal", name: "Terminal", activations: 12, minutesAgo: 5),
+            // System process must be filtered out identically to AppDelegate.
+            record("com.apple.dock", name: "Dock", activations: 99, minutesAgo: 1),
+        ]
+        let paletteByID: [String: IdentityColor] = [
+            "com.apple.Safari": color(hue: 220),
+            "com.apple.Terminal": color(hue: 140),
+        ]
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 8,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { paletteByID[$0] }
+        )
+
+        // Dynamic displayN = min(2 + 1, 8) = 3 (Safari, Terminal, empty "+").
+        XCTAssertEqual(snapshot.displaySlotCount, 3)
+        XCTAssertEqual(snapshot.slots[0].app?.bundleID, "com.apple.Safari")
+        XCTAssertEqual(snapshot.slots[1].app?.bundleID, "com.apple.Terminal")
+        XCTAssertNil(snapshot.slots[2].app)
+        XCTAssertFalse(snapshot.slots[0].isPinned)
+
+        // Speed Drill & Color Memory quiz ONLY the 2 real apps — never slot 2 (empty).
+        let targets = snapshot.practiceTargets()
+        for seed in UInt64(0)..<20 {
+            let speed = PracticeSession(mode: .speedDrill, slots: targets, seed: seed)
+            XCTAssertFalse(speed.isUnavailable)
+            XCTAssertTrue(speed.targets.allSatisfy { $0.bundleID != nil && $0.slotIndex != 2 })
+
+            let cm = PracticeSession(mode: .colorMemory, slots: targets, seed: seed)
+            XCTAssertFalse(cm.isUnavailable)
+            XCTAssertTrue(cm.targets.allSatisfy { $0.bundleID != nil && $0.slotIndex != 2 })
+        }
+    }
+
+    // MARK: - 2. Partial pins (full configured slotCount, usage fills unpinned indices)
+
+    func test_partialPins_preservesPinPositionsFillsUnpinnedByUsageAndLeavesRestEmpty() {
+        let records = [
+            record("com.example.mail", name: "Mail", activations: 30, minutesAgo: 1),
+            record("com.example.notes", name: "Notes", activations: 20, minutesAgo: 2),
+            // Already pinned at slot 2 -> must not be duplicated into slot 0 or 1.
+            record("com.example.figma", name: "Figma", activations: 50, minutesAgo: 1),
+        ]
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 6,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [nil, nil, "com.example.figma", nil, nil, nil],
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: "Figma") },
+            extractColor: { _ in color(hue: 200) }
+        )
+
+        XCTAssertEqual(snapshot.displaySlotCount, 6)
+        XCTAssertEqual(snapshot.slots[0].app?.bundleID, "com.example.mail")
+        XCTAssertFalse(snapshot.slots[0].isPinned)
+        XCTAssertEqual(snapshot.slots[1].app?.bundleID, "com.example.notes")
+        XCTAssertFalse(snapshot.slots[1].isPinned)
+        XCTAssertEqual(snapshot.slots[2].app?.bundleID, "com.example.figma")
+        XCTAssertTrue(snapshot.slots[2].isPinned)
+        XCTAssertNil(snapshot.slots[3].app)
+        XCTAssertNil(snapshot.slots[4].app)
+        XCTAssertNil(snapshot.slots[5].app)
+
+        // Speed Drill draws strictly from the 3 occupied slots (0, 1, 2).
+        let targets = snapshot.practiceTargets()
+        let drill = PracticeSession(mode: .speedDrill, slots: targets, seed: 7)
+        XCTAssertFalse(drill.isUnavailable)
+        XCTAssertTrue(drill.targets.allSatisfy { [0, 1, 2].contains($0.slotIndex) })
+    }
+
+    // MARK: - 3. Full pins
+
+    func test_fullPins_keepsAllExplicitPinsInExactOrder() {
+        let pins = ["com.a", "com.b", "com.c", "com.d"]
+        let records = [record("com.other", name: "Other", activations: 999, minutesAgo: 1)]
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pins,
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0.uppercased()) },
+            extractColor: { _ in color(hue: 100) }
+        )
+
+        XCTAssertEqual(snapshot.displaySlotCount, 4)
+        XCTAssertEqual(snapshot.slots.map { $0.app?.bundleID }, pins)
+        XCTAssertTrue(snapshot.slots.allSatisfy(\.isPinned))
+    }
+
+    // MARK: - 4. Manual colour override & near-hue conflict resolution by frequency rank
+
+    func test_manualOverrideWinsOverExtractedColor_andConflictResolutionFollowsFrequencyRank() {
+        // Slot 0: pinned rarely-used app ("com.pinned.low", not in top-N) with blue hue 210°.
+        // Slot 1: usage-filled high-frequency app ("com.freq.high", rank 0) with near-identical blue hue 212°.
+        // Slot 2: pinned app ("com.pinned.override") whose extracted color is red (10°),
+        //         but user manually overrode it to green (130°).
+        let records = [
+            record("com.freq.high", name: "HighFreq", activations: 100, minutesAgo: 1),
+        ]
+        let extracted: [String: IdentityColor] = [
+            "com.pinned.low": color(hue: 210),
+            "com.freq.high": color(hue: 212),
+            "com.pinned.override": color(hue: 10),
+        ]
+        let manualOverride = color(hue: 130, chroma: 0.18, lightness: 0.66)
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.pinned.low", nil, "com.pinned.override", nil],
+            usageRecords: records,
+            identityOverride: { $0 == "com.pinned.override" ? manualOverride : nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { extracted[$0] }
+        )
+
+        // Slot 1 (high frequency, rank 0) MUST keep its original hue (212°),
+        // while slot 0 (pinned but unranked) gets pushed by 360/4 * 0.4 = 36° → 246°!
+        XCTAssertEqual(snapshot.slots[1].identityColor.hue, 212, accuracy: 0.001)
+        XCTAssertEqual(snapshot.slots[0].identityColor.hue, 246, accuracy: 0.001)
+
+        // Slot 2 MUST use the manual override (130°), not the extracted red (10°).
+        XCTAssertEqual(snapshot.slots[2].identityColor.hue, 130, accuracy: 0.001)
+        XCTAssertEqual(snapshot.slots[2].identityColor.chroma, 0.18, accuracy: 0.001)
+
+        // Practice targets carry the exact resolved hues.
+        let targets = snapshot.practiceTargets()
+        XCTAssertEqual(targets[0].color?.hue ?? -1, 246, accuracy: 0.001)
+        XCTAssertEqual(targets[1].color?.hue ?? -1, 212, accuracy: 0.001)
+        XCTAssertEqual(targets[2].color?.hue ?? -1, 130, accuracy: 0.001)
+        XCTAssertNil(targets[3].color)
+    }
+
+    // MARK: - 5. Read-only guarantee (no UsageStore writes) & Preferences integration
+
+    @MainActor
+    func test_snapshotWithIsolatedPrefsAndUsageStore_neverMutatesUsageRecords() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotCount = 6
+        let store = UsageStore(defaults: defaults)
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Finder", name: "Finder"))
+        let recordsBefore = store.allRecords()
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            usageRecords: store.allRecords(),
+            identityOverride: { prefs.identityOverride(for: $0) },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in color(hue: 200) }
+        )
+
+        var session = PracticeSession(mode: .speedDrill, slots: snapshot.practiceTargets(), seed: 9)
+        while let target = session.currentTarget {
+            session.submit(slotIndex: target.slotIndex, elapsedMs: 250)
+        }
+
+        XCTAssertTrue(session.isCompleted)
+        XCTAssertEqual(store.allRecords(), recordsBefore, "Practice must never write to UsageStore")
+    }
+}

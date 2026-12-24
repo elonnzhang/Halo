@@ -88,14 +88,16 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
-    func test_speedDrill_fallsBackToAllSlots_whenFewerThanTwoPinned() {
-        var seen = Set<Int>()
-        for seed in UInt64(0)..<30 {
-            let s = PracticeSession(mode: .speedDrill, slots: makeSlots(8, pinned: 1), seed: seed)
-            assertNoConsecutiveRepeats(s.targets)
-            seen.formUnion(s.targets.map(\.slotIndex))
+    func test_speedDrill_unavailableWhenFewerThanTwoApps_neverQuizzesEmptySlots() {
+        for appCount in [0, 1] {
+            var s = PracticeSession(mode: .speedDrill, slots: makeSlots(8, pinned: appCount), seed: 5)
+            XCTAssertTrue(s.isUnavailable)
+            XCTAssertFalse(s.isCompleted)
+            XCTAssertEqual(s.unavailableReason, .insufficientApps(required: 2, available: appCount))
+            XCTAssertTrue(s.targets.isEmpty)
+            XCTAssertEqual(s.progress, 0, accuracy: 1e-9)
+            XCTAssertEqual(s.submit(slotIndex: 0, elapsedMs: 120).targetSlot, -1)
         }
-        XCTAssertTrue(seen.contains { $0 >= 1 }, "empty slots should be drawn")
     }
 
     func test_sameSeed_sameTargets_differentSeed_differs() {
@@ -119,12 +121,28 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
-    func test_colorMemory_fallsBackToPinned_whenFewerThanTwoColored() {
-        for seed in UInt64(0)..<30 {
-            let s = PracticeSession(mode: .colorMemory, slots: makeSlots(8, pinned: 4, colored: 1), seed: seed)
-            XCTAssertTrue(s.targets.allSatisfy { $0.bundleID != nil })
-            assertNoConsecutiveRepeats(s.targets)
-        }
+    func test_colorMemory_unavailableWhenFewerThanTwoColoredApps_ignoresEmptyAndGreyscale() {
+        // 4 apps present, only 1 has chromatic colour -> unavailable (does not quiz uncolored apps).
+        let s1 = PracticeSession(mode: .colorMemory, slots: makeSlots(8, pinned: 4, colored: 1), seed: 1)
+        XCTAssertTrue(s1.isUnavailable)
+        XCTAssertEqual(s1.unavailableReason, .insufficientColoredApps(required: 2, available: 1))
+        XCTAssertTrue(s1.targets.isEmpty)
+
+        // Neutral chroma == 0 apps must not qualify for Color Memory.
+        let neutralSlots = [
+            PracticeTarget(slotIndex: 0, appName: "A", bundleID: "com.example.a", color: IdentityConflictResolver.neutral),
+            PracticeTarget(slotIndex: 1, appName: "B", bundleID: "com.example.b", color: IdentityConflictResolver.neutral),
+            PracticeTarget(slotIndex: 2, appName: "C", bundleID: "com.example.c", color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: 40)),
+        ]
+        let s2 = PracticeSession(mode: .colorMemory, slots: neutralSlots, seed: 2)
+        XCTAssertTrue(s2.isUnavailable)
+        XCTAssertEqual(s2.unavailableReason, .insufficientColoredApps(required: 2, available: 1))
+
+        // Guided mode remains playable even when all slots are empty or wheel has 1 slot.
+        let guidedEmpty = PracticeSession(mode: .guided, slots: makeSlots(1, pinned: 0), seed: 0)
+        XCTAssertFalse(guidedEmpty.isUnavailable)
+        XCTAssertEqual(guidedEmpty.targets.count, 4)
+        XCTAssertEqual(guidedEmpty.targets.map(\.slotIndex), [0, 0, 0, 0])
     }
 
     // MARK: Submission
@@ -219,9 +237,11 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertEqual(s, before)
     }
 
-    func test_emptySlots_completesImmediately() {
+    func test_emptySlots_isUnavailable() {
         var s = PracticeSession(mode: .speedDrill, slots: [], seed: 0)
-        XCTAssertTrue(s.isCompleted)
+        XCTAssertTrue(s.isUnavailable)
+        XCTAssertFalse(s.isCompleted)
+        XCTAssertEqual(s.unavailableReason, .noSlots)
         XCTAssertTrue(s.targets.isEmpty)
         XCTAssertEqual(s.submit(slotIndex: 0, elapsedMs: 10).targetSlot, -1)
     }

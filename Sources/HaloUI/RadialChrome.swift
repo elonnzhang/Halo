@@ -208,7 +208,7 @@ extension RadialView {
     private func visualEffectDisc(diameter d: CGFloat) -> some View {
         VisualEffectBackground(
             material: .hudWindow,
-            blendingMode: .behindWindow,
+            blendingMode: isPracticeMode ? .withinWindow : .behindWindow,
             state: .active
         )
         .clipShape(Circle())
@@ -287,7 +287,9 @@ extension RadialView {
                     .frame(width: iconSide, height: iconSide)
                     .id("arc-hub-\(arc.bundleID)")
             }
-        } else if let previewed = hoveredSlot?.app,
+        } else if let hovered = hoveredSlot,
+                  !isIdentityHidden(for: hovered.id),
+                  let previewed = hovered.app,
                   let icon = AppIconResolver.icon(for: previewed.bundleID) {
             Image(nsImage: icon)
                 .resizable()

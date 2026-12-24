@@ -35,6 +35,48 @@ public struct PracticeTarget: Equatable, Sendable {
         self.bundleID = bundleID
         self.color = color
     }
+
+    public var isApp: Bool { bundleID != nil }
+
+    /// True when this slot holds an app with a chromatic (non-neutral) identity
+    /// colour suitable for Color Memory drills.
+    public var hasChromaticColor: Bool {
+        bundleID != nil && (color?.chroma ?? 0) > 0
+    }
+}
+
+/// Reason why a practice mode cannot build a valid quiz from the current wheel
+/// snapshot (for example, when fewer than 2 real apps are present — empty slots
+/// never masquerade as apps).
+public enum PracticeUnavailableReason: Equatable, Sendable {
+    case noSlots
+    case insufficientApps(required: Int, available: Int)
+    case insufficientColoredApps(required: Int, available: Int)
+}
+
+public extension WheelSlotSnapshot {
+    /// Convert a resolved live-wheel snapshot into `PracticeTarget` entries,
+    /// preserving exact slot indices, display slot count, app names, and final
+    /// conflict-resolved identity colours. Empty slots keep `bundleID == nil`
+    /// and `color == nil` so they never masquerade as apps.
+    func practiceTargets(emptyLabel: (Int) -> String = { "Slot \($0 + 1)" }) -> [PracticeTarget] {
+        slots.map { slot in
+            guard let app = slot.app else {
+                return PracticeTarget(
+                    slotIndex: slot.index,
+                    appName: emptyLabel(slot.index),
+                    bundleID: nil,
+                    color: nil
+                )
+            }
+            return PracticeTarget(
+                slotIndex: slot.index,
+                appName: app.name,
+                bundleID: app.bundleID,
+                color: slot.hasCandidateColor ? slot.identityColor : nil
+            )
+        }
+    }
 }
 
 public struct PracticeAttempt: Equatable, Sendable {
@@ -109,6 +151,7 @@ public struct PracticeSession: Equatable, Sendable {
     public enum State: Equatable, Sendable {
         case inProgress(round: Int)
         case completed(PracticeSummary)
+        case unavailable(PracticeUnavailableReason)
     }
 
     public let mode: PracticeMode
@@ -151,9 +194,22 @@ public struct PracticeSession: Equatable, Sendable {
         return false
     }
 
+    public var isUnavailable: Bool {
+        if case .unavailable = state { return true }
+        return false
+    }
+
+    public var unavailableReason: PracticeUnavailableReason? {
+        if case .unavailable(let reason) = state { return reason }
+        return nil
+    }
+
+    public var appCount: Int { slots.filter(\.isApp).count }
+    public var coloredAppCount: Int { slots.filter(\.hasChromaticColor).count }
+
     /// 0...1 share of rounds answered.
     public var progress: Double {
-        guard !targets.isEmpty else { return 1 }
+        guard !targets.isEmpty else { return isUnavailable ? 0 : 1 }
         return Double(attempts.count) / Double(targets.count)
     }
 
@@ -227,11 +283,35 @@ public struct PracticeSession: Equatable, Sendable {
 
     private mutating func reset() {
         var rng = PracticeRandom(seed: seed)
-        targets = Self.makeTargets(mode: mode, slots: slots, using: &rng)
         attempts = []
         currentStreak = 0
         longestStreak = 0
+
+        if let reason = Self.unavailability(mode: mode, slots: slots) {
+            targets = []
+            state = .unavailable(reason)
+            return
+        }
+
+        targets = Self.makeTargets(mode: mode, slots: slots, using: &rng)
         state = targets.isEmpty ? .completed(makeSummary()) : .inProgress(round: 0)
+    }
+
+    public static func unavailability(
+        mode: PracticeMode,
+        slots: [PracticeTarget]
+    ) -> PracticeUnavailableReason? {
+        guard !slots.isEmpty else { return .noSlots }
+        switch mode {
+        case .guided:
+            return nil
+        case .speedDrill:
+            let apps = slots.filter(\.isApp).count
+            return apps >= 2 ? nil : .insufficientApps(required: 2, available: apps)
+        case .colorMemory:
+            let colored = slots.filter(\.hasChromaticColor).count
+            return colored >= 2 ? nil : .insufficientColoredApps(required: 2, available: colored)
+        }
     }
 
     static func makeTargets(
@@ -245,13 +325,13 @@ public struct PracticeSession: Equatable, Sendable {
         case .guided:
             return guidedSlotIndices(slotCount: n).map { slots[$0] }
         case .speedDrill:
-            return randomSequence(pool: speedDrillPool(slots), all: slots,
-                                  count: mode.roundCount, using: &rng)
+            let apps = slots.filter(\.isApp)
+            guard apps.count >= 2 else { return [] }
+            return randomSequence(pool: apps, count: mode.roundCount, using: &rng)
         case .colorMemory:
-            let colored = slots.filter { $0.color != nil }
-            let pool = colored.count >= 2 ? colored : speedDrillPool(slots)
-            return randomSequence(pool: pool, all: slots,
-                                  count: mode.roundCount, using: &rng)
+            let colored = slots.filter(\.hasChromaticColor)
+            guard colored.count >= 2 else { return [] }
+            return randomSequence(pool: colored, count: mode.roundCount, using: &rng)
         }
     }
 
@@ -264,26 +344,19 @@ public struct PracticeSession: Equatable, Sendable {
         }
     }
 
-    /// Pinned slots when at least two are pinned, otherwise every slot.
-    private static func speedDrillPool(_ slots: [PracticeTarget]) -> [PracticeTarget] {
-        let pinned = slots.filter { $0.bundleID != nil }
-        return pinned.count >= 2 ? pinned : slots
-    }
-
     /// Random draw that never repeats the previous slot while the pool has
     /// at least two entries.
     private static func randomSequence(
         pool: [PracticeTarget],
-        all: [PracticeTarget],
         count: Int,
         using rng: inout PracticeRandom
     ) -> [PracticeTarget] {
-        let source = pool.isEmpty ? all : pool
+        guard !pool.isEmpty else { return [] }
         var result: [PracticeTarget] = []
         var previous: Int?
         for _ in 0..<count {
-            var candidates = source.filter { $0.slotIndex != previous }
-            if candidates.isEmpty { candidates = source }
+            var candidates = pool.filter { $0.slotIndex != previous }
+            if candidates.isEmpty { candidates = pool }
             let pick = candidates[Int.random(in: 0..<candidates.count, using: &rng)]
             result.append(pick)
             previous = pick.slotIndex

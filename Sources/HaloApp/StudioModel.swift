@@ -1,0 +1,589 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import HaloCore
+import HaloUI
+
+extension StudioStorage {
+    func artwork(for theme: StudioTheme) throws -> StudioArtwork {
+        let picture = try theme.picture.map { try image($0) }
+        let texture = try theme.texture.map { try image($0) }
+        return StudioArtwork(theme: theme, image: picture, texture: texture)
+    }
+
+    func readImport(_ url: URL, isTheme: Bool) throws -> Data {
+        let limit = (isTheme ? 60 : 20) * 1024 * 1024
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: limit + 1), data.count <= limit else {
+            throw isTheme ? StudioError.invalidTheme : StudioError.invalidImage
+        }
+        return data
+    }
+}
+
+@MainActor
+final class StudioModel: ObservableObject {
+    enum Tab: CaseIterable { case appearance, petal, widgets }
+    enum ImportKind { case theme, texture, picture }
+    enum Target { case theme, picture, texture }
+
+    let prefs: AppPreferences
+    let storage: StudioStorage
+    let activity: StudioActivity
+    let wheel = HaloState()
+    let tools = StudioTools()
+    private let snapshot: (BindingProfile) -> WheelSlotSnapshot
+    private let applied: (UUID, StudioArtwork) -> Void
+
+    private var drafts: [UUID: StudioDraft] = [:]
+    private var selectedApps: [UUID: String] = [:]
+    private var pendingReview: [UUID: (tool: String, theme: StudioTheme)] = [:]
+    private var appliedByTool: [UUID: (tool: String, theme: StudioTheme)] = [:]
+
+    private var revision = UUID()
+    private var job: Task<Void, Never>?
+    private var importTask: Task<Void, Never>?
+    private var assetTask: Task<Void, Never>?
+    private var sourceSlots: [HaloSlot] = []
+    private var loadedProfiles: Set<UUID> = []
+
+    @Published private(set) var profileID: UUID
+    @Published private(set) var draft = StudioDraft(theme: .init())
+    @Published private(set) var artwork = StudioArtwork()
+    @Published private(set) var loading = true
+    @Published private(set) var saving = false
+    @Published private(set) var generating = false
+    @Published private(set) var importing = false
+    @Published var tab: Tab = .appearance
+    @Published var selectedAppID: String?
+    @Published var previewCount = 0
+    @Published var target: Target = .theme
+    @Published var prompt = ""
+    @Published var message = ""
+    @Published var immersive = false
+    @Published var toolSheet = false
+    @Published var showHandles = false
+    @Published var pulse: RippleSignal?
+    @Published private(set) var stageFocusReset = 0
+
+    init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
+         snapshot: @escaping (BindingProfile) -> WheelSlotSnapshot,
+         applied: @escaping (UUID, StudioArtwork) -> Void) {
+        self.prefs = prefs
+        self.storage = storage
+        self.activity = activity
+        self.snapshot = snapshot
+        self.applied = applied
+        self.profileID = prefs.activeProfileID
+        wheel.phase = .idle
+        wheel.summonProgress = 1
+        wheel.onCommit = { [weak self] in
+            guard let self, let index = self.wheel.currentHoverSlot,
+                  self.wheel.slots.indices.contains(index) else { return }
+            let slot = self.wheel.slots[index]
+            if let app = slot.app {
+                self.selectedAppID = app.bundleID
+                self.selectedApps[self.profileID] = app.bundleID
+            }
+            self.pulse = RippleSignal(color: slot.identityColor)
+            self.stageFocusReset &+= 1
+            if !self.immersive, slot.app != nil { self.tab = .petal }
+        }
+    }
+
+    var theme: StudioTheme { draft.theme }
+
+    /// Full profile slot apps, always independent of temporary `previewCount`.
+    var profileApps: [AppRef?] { sourceSlots.map(\.app) }
+
+    /// Ordered unique apps in the active profile for per-app petal customization.
+    var profileUniqueApps: [AppRef] {
+        var seen: Set<String> = []
+        return sourceSlots.compactMap(\.app).filter { seen.insert($0.bundleID).inserted }
+    }
+
+    var selectedID: String? {
+        if let id = selectedAppID, profileUniqueApps.contains(where: { $0.bundleID == id }) {
+            return id
+        }
+        return profileUniqueApps.first?.bundleID
+    }
+
+    var hasNoApps: Bool { sourceSlots.allSatisfy { $0.app == nil } }
+
+    func open(activeProfileID id: UUID) {
+        if loadedProfiles.contains(id), profileID == id, !loading {
+            if let profile = prefs.profiles.first(where: { $0.id == id }) {
+                refreshSlots(profile)
+            }
+            activity.selectProfile(id)
+            syncActivityForCurrentDraft()
+            return
+        }
+        selectProfile(id)
+    }
+
+    func selectProfile(_ id: UUID) {
+        guard !saving, let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
+        if !loading, loadedProfiles.contains(profileID) {
+            drafts[profileID] = draft
+            if let selectedAppID { selectedApps[profileID] = selectedAppID }
+        }
+        cancelInFlightOperations(clearMessage: true)
+        showHandles = false
+        profileID = id
+        previewCount = 0
+        refreshSlots(profile)
+        selectedAppID = selectedApps[id].flatMap { saved in
+            profileUniqueApps.contains(where: { $0.bundleID == saved }) ? saved : nil
+        } ?? profileUniqueApps.first?.bundleID
+        activity.selectProfile(id)
+
+        if let existing = drafts[id], loadedProfiles.contains(id) {
+            draft = existing
+            loading = false
+            hydrateArtwork(for: id, theme: existing.theme)
+            syncActivityForCurrentDraft()
+            return
+        }
+
+        loading = true
+        assetTask?.cancel()
+        assetTask = Task { [weak self, storage] in
+            do {
+                let value = try await storage.load(id)
+                let loadedArtwork = try await storage.artwork(for: value)
+                guard let self, !Task.isCancelled, self.profileID == id else { return }
+                let loadedDraft = StudioDraft(theme: value)
+                self.draft = loadedDraft
+                self.drafts[id] = loadedDraft
+                self.loadedProfiles.insert(id)
+                self.artwork = loadedArtwork
+                self.wheel.artwork = loadedArtwork
+                self.loading = false
+                self.syncActivityForCurrentDraft()
+            } catch {
+                guard let self, !Task.isCancelled, self.profileID == id else { return }
+                self.fallbackForCorruptProfile(id)
+            }
+        }
+    }
+
+    func prepareForClose() {
+        if !loading, loadedProfiles.contains(profileID) {
+            drafts[profileID] = draft
+            if let selectedAppID { selectedApps[profileID] = selectedAppID }
+        }
+        immersive = false
+        showHandles = false
+        cancelInFlightOperations(clearMessage: true)
+    }
+
+    func syncProfiles(_ profiles: [BindingProfile]) {
+        let validIDs = Set(profiles.map(\.id))
+        drafts = drafts.filter { validIDs.contains($0.key) }
+        selectedApps = selectedApps.filter { validIDs.contains($0.key) }
+        pendingReview = pendingReview.filter { validIDs.contains($0.key) }
+        appliedByTool = appliedByTool.filter { validIDs.contains($0.key) }
+        loadedProfiles = loadedProfiles.intersection(validIDs)
+
+        if let selected = profiles.first(where: { $0.id == profileID }) {
+            refreshSlots(selected)
+        } else {
+            selectProfile(prefs.activeProfileID)
+        }
+    }
+
+    func refreshSlots(_ profile: BindingProfile) {
+        let current = snapshot(profile)
+        let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        sourceSlots = current.slots.map { slot in
+            let runState: HaloSlot.RunState
+            if let bundleID = slot.app?.bundleID {
+                runState = runningBundleIDs.contains(bundleID) ? .running : .launchable
+            } else {
+                runState = .empty
+            }
+            return HaloSlot(id: slot.index, app: slot.app, identityColor: slot.identityColor, runState: runState)
+        }
+        wheel.profileTint = profile.tint
+        resizePreview(previewCount, cancelTasks: false)
+        if let currentID = selectedAppID, !profileUniqueApps.contains(where: { $0.bundleID == currentID }) {
+            selectedAppID = profileUniqueApps.first?.bundleID
+        } else if selectedAppID == nil {
+            selectedAppID = profileUniqueApps.first?.bundleID
+        }
+    }
+
+    /// Resizes only the temporary visual preview wheel without altering full
+    /// profile slot mappings used by per-app petals, import/export, or agents.
+    func resizePreview(_ count: Int, cancelTasks: Bool = false) {
+        if cancelTasks { invalidate() }
+        previewCount = count
+        let n = count == 0 ? max(1, sourceSlots.count) : count
+        wheel.phase = .idle
+        wheel.slotCount = n
+        wheel.slots = (0..<n).map { index in
+            if index < sourceSlots.count { return sourceSlots[index] }
+            return HaloSlot.emptySlot(id: index, fallback: IdentityConflictResolver.neutral)
+        }
+    }
+
+    func invalidate() {
+        cancelInFlightOperations(clearMessage: true)
+    }
+
+    private func cancelInFlightOperations(clearMessage: Bool) {
+        revision = UUID()
+        if generating {
+            job?.cancel()
+            job = nil
+            generating = false
+            syncActivityForCurrentDraft()
+        }
+        if importing {
+            importTask?.cancel()
+            importTask = nil
+            importing = false
+        }
+        if clearMessage { message = "" }
+    }
+
+    func set(_ next: StudioTheme, gesture: String? = nil) {
+        guard next != theme, !loading, !saving else { return }
+        cancelInFlightOperations(clearMessage: true)
+        draft.edit(next, coalescing: gesture)
+        drafts[profileID] = draft
+        if next.shape != .leaf && next.shape != .petal { showHandles = false }
+        hydrateArtwork(for: profileID, theme: next)
+        syncActivityForCurrentDraft()
+    }
+
+    func endGesture() {
+        draft.endGesture()
+        if !loading, loadedProfiles.contains(profileID) { drafts[profileID] = draft }
+    }
+
+    func edit(_ body: (inout StudioTheme) -> Void) {
+        var value = theme
+        body(&value)
+        set(value)
+    }
+
+    func tryStyle(_ style: StudioTheme.Backdrop) {
+        var value = StudioTheme()
+        value.backdrop = style
+        value.clock.visible = true
+        value.dim = 0.14
+        switch style {
+        case .pond:
+            value.shape = .leaf
+            value.color = "#50964D"
+            value.agents.visible = true
+        case .night:
+            value.shape = .glass
+            value.color = "#78A7E4"
+            value.agents.visible = true
+        case .dawn:
+            value.shape = .petal
+            value.color = "#F392B4"
+        default:
+            return
+        }
+        set(value)
+    }
+
+    func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {
+        Binding(get: { self.theme[keyPath: key] }, set: { value in
+            var next = self.theme
+            next[keyPath: key] = value
+            self.set(next, gesture: gesture)
+        })
+    }
+
+    func history(redo: Bool) {
+        guard !loading, !saving else { return }
+        cancelInFlightOperations(clearMessage: true)
+        if redo { draft.redo() } else { draft.undo() }
+        drafts[profileID] = draft
+        if theme.shape != .leaf && theme.shape != .petal { showHandles = false }
+        hydrateArtwork(for: profileID, theme: theme)
+        syncActivityForCurrentDraft()
+    }
+
+    func toggleLock(_ layer: StudioTheme.Layer) {
+        cancelInFlightOperations(clearMessage: true)
+        if !draft.locks.insert(layer).inserted { draft.locks.remove(layer) }
+        drafts[profileID] = draft
+    }
+
+    private func fallbackForCorruptProfile(_ id: UUID) {
+        let fresh = StudioDraft(theme: .init())
+        draft = fresh
+        drafts[id] = fresh
+        loadedProfiles.insert(id)
+        artwork = StudioArtwork()
+        wheel.artwork = artwork
+        loading = false
+        syncActivityForCurrentDraft()
+        message = NSLocalizedString("Could not load this theme. Using the built-in style.", comment: "")
+    }
+
+    /// Updates preview artwork immediately when image IDs are unchanged without
+    /// locking the editor or wiping draft state; resolves changed asset IDs from
+    /// `StudioStorage`'s single bounded cache in the background.
+    private func hydrateArtwork(for targetProfile: UUID, theme targetTheme: StudioTheme) {
+        assetTask?.cancel()
+        let reusePicture = targetTheme.picture != nil && targetTheme.picture == artwork.theme.picture ? artwork.image : nil
+        let reuseTexture = targetTheme.texture != nil && targetTheme.texture == artwork.theme.texture ? artwork.texture : nil
+        let immediate = StudioArtwork(theme: targetTheme, image: reusePicture, texture: reuseTexture)
+        artwork = immediate
+        wheel.artwork = immediate
+
+        let needsPicture = targetTheme.picture != nil && reusePicture == nil
+        let needsTexture = targetTheme.texture != nil && reuseTexture == nil
+        guard needsPicture || needsTexture else { return }
+
+        assetTask = Task { [weak self, storage] in
+            var pic = reusePicture
+            var tex = reuseTexture
+            var missing = false
+            if needsPicture, let id = targetTheme.picture {
+                if let img = try? await storage.image(id) { pic = img } else { missing = true }
+            }
+            if needsTexture, let id = targetTheme.texture {
+                if let img = try? await storage.image(id) { tex = img } else { missing = true }
+            }
+            guard let self, !Task.isCancelled, self.profileID == targetProfile,
+                  self.theme.picture == targetTheme.picture,
+                  self.theme.texture == targetTheme.texture
+            else { return }
+            let hydrated = StudioArtwork(theme: self.theme, image: pic, texture: tex)
+            self.artwork = hydrated
+            self.wheel.artwork = hydrated
+            if missing {
+                self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
+            }
+        }
+    }
+
+    private func syncActivityForCurrentDraft() {
+        guard !generating else { return }
+        if draft.modified, let pending = pendingReview[profileID], draft.theme == pending.theme {
+            activity.report(.needsInput, tool: pending.tool, for: profileID)
+        } else if !draft.modified, let done = appliedByTool[profileID], draft.theme == done.theme {
+            activity.report(.done, tool: done.tool, for: profileID)
+        } else {
+            let current = activity.entry(for: profileID)?.status
+            if current == .needsInput || current == .done || current == .running {
+                activity.report(nil, tool: "", for: profileID)
+            }
+        }
+    }
+
+    func apply() {
+        guard !loading, !saving, !generating, !importing else { return }
+        cancelInFlightOperations(clearMessage: true)
+        saving = true
+        let targetProfile = profileID
+        let targetTheme = theme
+        Task { [storage] in
+            defer { saving = false }
+            do {
+                let freshArtwork = try await storage.artwork(for: targetTheme)
+                try await storage.save(targetTheme, for: targetProfile)
+                guard profileID == targetProfile else { return }
+                artwork = freshArtwork
+                wheel.artwork = freshArtwork
+                let reviewTool = pendingReview[targetProfile].flatMap {
+                    $0.theme == targetTheme ? $0.tool : nil
+                }
+                draft.markApplied()
+                drafts[targetProfile] = draft
+                pendingReview.removeValue(forKey: targetProfile)
+                if let reviewTool {
+                    appliedByTool[targetProfile] = (tool: reviewTool, theme: targetTheme)
+                    activity.report(.done, tool: reviewTool, for: targetProfile)
+                } else {
+                    appliedByTool.removeValue(forKey: targetProfile)
+                    activity.report(nil, tool: "", for: targetProfile)
+                }
+                applied(targetProfile, freshArtwork)
+                message = NSLocalizedString("Theme applied to this profile.", comment: "")
+            } catch {
+                message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
+            }
+        }
+    }
+
+    func importFile(_ kind: ImportKind) {
+        guard !loading, !saving, !generating else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = kind == .theme ? [UTType(filenameExtension: "halotheme") ?? .json] : [.png, .jpeg, .webP]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importFromURL(url, kind: kind)
+    }
+
+    func importFromURL(_ url: URL, kind: ImportKind) {
+        guard !loading, !saving, !generating else { return }
+        cancelInFlightOperations(clearMessage: true)
+        let targetProfile = profileID
+        let token = UUID()
+        revision = token
+        importing = true
+        let baseTheme = theme
+        let ids = profileApps.map { $0?.bundleID }
+        importTask = Task { [weak self, storage] in
+            do {
+                let data = try await storage.readImport(url, isTheme: kind == .theme)
+                try Task.checkCancellation()
+                var next = baseTheme
+                switch kind {
+                case .theme:
+                    next = try await storage.importTheme(data, apps: ids)
+                case .picture:
+                    let id = try await storage.importImage(data)
+                    next.picture = id
+                    next.backdrop = .image
+                case .texture:
+                    next.texture = try await storage.importImage(data)
+                }
+                let importedArtwork = try await storage.artwork(for: next)
+                guard let self, !Task.isCancelled, self.profileID == targetProfile, self.revision == token else { return }
+                self.importing = false
+                self.importTask = nil
+                self.draft.edit(next)
+                self.drafts[targetProfile] = self.draft
+                self.artwork = importedArtwork
+                self.wheel.artwork = importedArtwork
+                self.syncActivityForCurrentDraft()
+                self.message = NSLocalizedString("Imported into preview. Apply when ready.", comment: "")
+            } catch {
+                guard let self, !Task.isCancelled, self.profileID == targetProfile, self.revision == token else { return }
+                self.importing = false
+                self.importTask = nil
+                self.message = NSLocalizedString("Could not import. Check the file type and size.", comment: "")
+            }
+        }
+    }
+
+    func exportTheme(includeImages: Bool) {
+        guard !loading, !saving else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Halo.halotheme"
+        panel.allowedContentTypes = [UTType(filenameExtension: "halotheme") ?? .json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let targetProfile = profileID
+        let exportSource = theme
+        let ids = profileApps.map { $0?.bundleID }
+        Task { [weak self, storage] in
+            do {
+                let data = try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages)
+                try data.write(to: url, options: .atomic)
+                guard let self, self.profileID == targetProfile else { return }
+                self.message = NSLocalizedString("Theme exported.", comment: "")
+            } catch {
+                guard let self, self.profileID == targetProfile else { return }
+                self.message = NSLocalizedString("Could not export theme.", comment: "")
+            }
+        }
+    }
+
+    func cancel() {
+        revision = UUID()
+        job?.cancel()
+        job = nil
+        generating = false
+        syncActivityForCurrentDraft()
+        message = NSLocalizedString("Generation cancelled.", comment: "")
+    }
+
+    func generate(test: Bool = false) {
+        guard !generating, !loading, !saving, !importing else { return }
+        let target: Target = test ? .theme : self.target
+        let layer: StudioTheme.Layer = target == .picture ? .background : .wheel
+        guard target == .theme || !draft.locks.contains(layer) else {
+            message = NSLocalizedString("Unlock this layer to generate an image.", comment: "")
+            return
+        }
+        let input = test ? "Set wheel shape to leaf." : prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        let config = tools.configuration
+        let tool = target == .theme ? config.provider.title : "sd-cli"
+        let targetProfile = profileID
+        let requestID = UUID()
+        revision = requestID
+        generating = true
+        activity.report(.running, tool: tool, for: targetProfile)
+        message = NSLocalizedString("Generating…", comment: "")
+        job = Task { [weak self, draft, profileApps, storage] in
+            do {
+                var value = draft.theme
+                var report = NSLocalizedString("Image ready for review.", comment: "")
+                if target == .theme {
+                    let request = try StudioRequest(text: input, theme: value, locked: draft.locks, apps: profileApps)
+                    let response = try await StudioCLI.generate(config.provider, path: config.path,
+                        model: config.model, prompt: request.prompt, schema: StudioRequest.schema())
+                    let result = try request.applying(response)
+                    value = result.theme
+                    report = Self.changeSummary(result)
+                } else {
+                    let data = try await StudioCLI.renderImage(path: config.imageTool,
+                        modelFile: URL(fileURLWithPath: config.modelFile), prompt: input)
+                    try Task.checkCancellation()
+                    let id = try await storage.importImage(data)
+                    if target == .picture {
+                        value.picture = id
+                        value.backdrop = .image
+                    } else { value.texture = id }
+                }
+                let generatedArtwork = !test ? try await storage.artwork(for: value) : nil
+                guard let self, self.profileID == targetProfile, self.revision == requestID, !Task.isCancelled else { return }
+                self.generating = false
+                self.job = nil
+                if test {
+                    self.syncActivityForCurrentDraft()
+                    self.message = NSLocalizedString("Test succeeded. Your draft is unchanged.", comment: "")
+                    return
+                }
+                if value != self.theme {
+                    self.draft.edit(value)
+                    self.drafts[targetProfile] = self.draft
+                    if let generatedArtwork {
+                        self.artwork = generatedArtwork
+                        self.wheel.artwork = generatedArtwork
+                    } else {
+                        self.hydrateArtwork(for: targetProfile, theme: value)
+                    }
+                    self.pendingReview[targetProfile] = (tool: tool, theme: value)
+                    self.activity.report(.needsInput, tool: tool, for: targetProfile)
+                } else {
+                    self.syncActivityForCurrentDraft()
+                }
+                self.message = report
+            } catch {
+                guard let self, self.profileID == targetProfile, self.revision == requestID, !Task.isCancelled else { return }
+                self.generating = false
+                self.job = nil
+                self.activity.report(.failed, tool: tool, for: targetProfile)
+                let key = (error as? StudioCLIError)?.localizationKey ?? "Invalid theme response. Try a simpler request."
+                self.message = NSLocalizedString(key, comment: "")
+            }
+        }
+    }
+
+    private static func changeSummary(_ result: StudioRequest.Result) -> String {
+        func layers(_ set: Set<StudioTheme.Layer>) -> String {
+            StudioTheme.Layer.allCases.filter { set.contains($0) }.map(\.title).joined(separator: ", ")
+        }
+        var parts: [String] = []
+        if !result.changed.isEmpty {
+            parts.append(String(format: NSLocalizedString("Updated %@", comment: ""), layers(result.changed)))
+        }
+        if !result.skipped.isEmpty {
+            parts.append(String(format: NSLocalizedString("Locked %@", comment: ""), layers(result.skipped)))
+        }
+        return parts.isEmpty ? NSLocalizedString("No changes suggested.", comment: "") : parts.joined(separator: " · ")
+    }
+}
