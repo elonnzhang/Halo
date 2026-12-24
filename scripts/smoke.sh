@@ -2,20 +2,20 @@
 # Golden-path UI smoke test for dist/Halo.app.
 #
 # Runs a throwaway copy under its own bundle id (com.halo.launcher.smoke), with
-# its own preferences, log directory and summon chord (⌃⌘J), so the user's
-# Halo and its data are never touched. It needs no privacy permission:
-# scripts/smoke/SmokeInjector.m is linked into the copy only and feeds Halo's
-# own hot-key, key and flags handlers from inside the process.
+# its own preferences, log directory, summon chord (⌃⌘J), virtual display
+# (CGVirtualDisplay), and in-process virtual pointer so the user's real mouse
+# cursor is never moved and Halo's panels stay off physical monitors.
 #
 # Steps:
 #   1. Copy dist/Halo.app, thin it to the host architecture, link the injector
-#   2. Seed the copy's preferences with a known wheel
-#   3. Launch it, run scripts/smoke/golden_path.py, then remove the copy
+#   2. Spin up a temporary 1440x900 virtual display (falls back gracefully if unavailable)
+#   3. Seed the copy's preferences with a known wheel
+#   4. Launch with HALO_VIRTUAL_POINTER=1 aimed at the virtual display center
+#   5. Run scripts/smoke/golden_path.py, then tear down display and copy
 #
-# The run moves the pointer and switches between Finder and Calculator for
-# about 20 s; keep hands off the keyboard and mouse. Extra arguments pick
-# steps (hotkey arc grid digit hover). A failing run keeps the copy's log in
-# .build/smoke/last.log. HALO_SMOKE_APP tests another bundle than dist/Halo.app.
+# Extra arguments pick steps (hotkey arc grid digit hover). A failing run keeps
+# the copy's log in .build/smoke/last.log. HALO_SMOKE_APP tests another bundle
+# than dist/Halo.app. Set HALO_SMOKE_VIRTUAL_DISPLAY=0 to skip virtual display.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,6 +43,8 @@ WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/halo-smoke.XXXXXX")" && pwd -P)"
 COPY="$WORK/Halo.app"
 BIN="$COPY/Contents/MacOS/Halo"
 LOG="$WORK/logs/halo.log"
+VDISPLAY_PID=""
+VDISPLAY_FIFO=""
 
 front_bundle() { lsappinfo info -only bundleid "$(lsappinfo front)" | sed -n 's/.*"\(.*\)".*/\1/p'; }
 FRONT_BEFORE="$(front_bundle)"
@@ -53,6 +55,11 @@ cleanup() {
     pkill -f "$BIN" 2>/dev/null || true
     for _ in {1..30}; do pgrep -f "$BIN" >/dev/null || break; sleep 0.1; done
     pkill -9 -f "$BIN" 2>/dev/null || true
+    if [[ -n "$VDISPLAY_PID" ]]; then
+        kill "$VDISPLAY_PID" 2>/dev/null || true
+        wait "$VDISPLAY_PID" 2>/dev/null || true
+    fi
+    exec 3>&- 2>/dev/null || true
     defaults delete "$SMOKE_ID" >/dev/null 2>&1 || true
     rm -f "$HOME/Library/Preferences/$SMOKE_ID.plist"
     [[ -d "$COPY" ]] && "$LSREGISTER" -u "$COPY" >/dev/null 2>&1 || true
@@ -67,7 +74,40 @@ mkdir -p "$WORK/ipc" "$WORK/logs"
 clang -dynamiclib -fobjc-arc -arch "$ARCH" -mmacosx-version-min=13.0 \
     -framework AppKit -framework Carbon \
     scripts/smoke/SmokeInjector.m -o "$WORK/libHaloSmoke.dylib"
+clang -fobjc-arc -arch "$ARCH" -mmacosx-version-min=13.0 \
+    -framework AppKit -framework CoreGraphics \
+    scripts/smoke/VirtualDisplay.m -o "$WORK/vdisplay"
 swiftc -O scripts/smoke/probe.swift -o "$WORK/probe"
+
+# Spin up an isolated 1440x900 virtual display so Halo renders off the user's
+# physical screen. Keep stdin open on fd 3 so vdisplay exits automatically if
+# this script terminates unexpectedly.
+VP_ARGS=(--env HALO_VIRTUAL_POINTER=1)
+if [[ "${HALO_SMOKE_VIRTUAL_DISPLAY:-1}" != "0" ]]; then
+    VDISPLAY_FIFO="$WORK/vdisplay.in"
+    mkfifo "$VDISPLAY_FIFO"
+    "$WORK/vdisplay" <"$VDISPLAY_FIFO" >"$WORK/vdisplay.out" 2>"$WORK/vdisplay.err" &
+    VDISPLAY_PID=$!
+    exec 3>"$VDISPLAY_FIFO"
+    VD_LINE=""
+    for _ in {1..40}; do
+        if grep -q "^ready " "$WORK/vdisplay.out" 2>/dev/null; then
+            VD_LINE="$(grep -m1 "^ready " "$WORK/vdisplay.out")"
+            break
+        fi
+        kill -0 "$VDISPLAY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ -n "$VD_LINE" ]]; then
+        read -r _ VD_ID VD_MIDX VD_MIDY VD_X VD_Y VD_W VD_H <<< "$VD_LINE"
+        echo "==> virtual display ready (id=$VD_ID, ${VD_W%.*}x${VD_H%.*} at ${VD_X%.*},${VD_Y%.*})"
+        VP_ARGS+=(--env HALO_VIRTUAL_POINTER_X="$VD_MIDX" --env HALO_VIRTUAL_POINTER_Y="$VD_MIDY")
+    else
+        echo "==> virtual display unavailable ($(tr '\n' ' ' <"$WORK/vdisplay.err" 2>/dev/null)); continuing with virtual pointer only"
+        kill "$VDISPLAY_PID" 2>/dev/null || true
+        VDISPLAY_PID=""
+    fi
+fi
 
 echo "==> prepare $SMOKE_ID copy"
 ditto "$APP" "$COPY"
@@ -100,10 +140,9 @@ defaults write "$SMOKE_ID" halo.prefs.soundEffectsEnabled -bool false
 defaults write "$SMOKE_ID" halo.onboarding.shown -bool true
 defaults write "$SMOKE_ID" halo.welcome.shown -bool true
 
-echo "==> launch — hands off the keyboard and mouse for about 20 s"
+echo "==> launch with virtual pointer (your physical mouse stays free)"
 : > "$WORK/ipc/out"
-open -n --env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs" \
-    --env HALO_PERF_LOG="${HALO_PERF_LOG:-0}" "$COPY"
+open -n --env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs" "${VP_ARGS[@]}" "$COPY"
 for _ in {1..100}; do grep -q "^ready" "$WORK/ipc/out" && break; sleep 0.1; done
 grep -q "^ready" "$WORK/ipc/out" || { echo "error: smoke copy did not load the injector" >&2; exit 1; }
 PID="$(pgrep -f "$BIN" | head -1 || true)"
@@ -118,8 +157,6 @@ sleep 1
 status=0
 HALO_SMOKE_DIR="$WORK/ipc" HALO_SMOKE_PID="$PID" HALO_SMOKE_LOG="$LOG" HALO_SMOKE_PROBE="$WORK/probe" \
     python3 scripts/smoke/golden_path.py "$@" || status=$?
-# HALO_SMOKE_KEEP_LOG=<path> keeps the copy's log, e.g. to read [perf] timings.
-[[ -n "${HALO_SMOKE_KEEP_LOG:-}" ]] && cp "$LOG" "$HALO_SMOKE_KEEP_LOG"
 if (( status != 0 )); then
     mkdir -p .build/smoke
     cp "$LOG" .build/smoke/last.log 2>/dev/null || true

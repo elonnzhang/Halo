@@ -520,8 +520,18 @@ public final class HaloWindow {
     /// (origin at the top-left of NSScreen[0], y-down), so we flip the
     /// Cocoa y-up frame.midY against the primary screen's height.
     private func warpCursorToPanelCentre(frame: NSRect) {
-        guard let primary = NSScreen.screens.first else { return }
         let centreCocoa = CGPoint(x: frame.midX, y: frame.midY)
+        // Smoke tests isolate pointer state in-process so the user's real
+        // mouse cursor is never hijacked during automated UI runs.
+        if ProcessInfo.processInfo.environment["HALO_VIRTUAL_POINTER"] == "1" {
+            NotificationCenter.default.post(
+                name: Notification.Name("com.halo.smoke.virtualWarp"),
+                object: nil,
+                userInfo: ["x": centreCocoa.x, "y": centreCocoa.y]
+            )
+            return
+        }
+        guard let primary = NSScreen.screens.first else { return }
         let globalY = primary.frame.height - centreCocoa.y
         CGWarpMouseCursorPosition(CGPoint(x: centreCocoa.x, y: globalY))
         // Re-associate after warp so subsequent movement deltas are

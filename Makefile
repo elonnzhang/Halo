@@ -8,7 +8,8 @@
 #   make install     Copy Halo.app into /Applications
 #   make run         Launch the assembled bundle
 #   make smoke       Golden-path UI smoke test of dist/Halo.app on a throwaway
-#                    copy (moves the pointer for ~20 s; no permissions needed)
+#                    copy using a temporary virtual display + virtual pointer
+#                    (does not touch your mouse; no permissions needed)
 #   make clean       Remove .build and dist
 #   make dist        Produce dist/Halo-vX.Y.Z.zip ready for sharing (+ sha256)
 #   make release     Full pipeline: app + notarize + staple + zip + sha256
