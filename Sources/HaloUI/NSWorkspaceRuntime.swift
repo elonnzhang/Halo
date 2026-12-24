@@ -9,7 +9,7 @@ public struct NSWorkspaceRuntime: AppRuntime {
     public init() {}
 
     public func isRunning(bundleID: String) -> Bool {
-        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
     public func activate(bundleID: String) -> Bool {
@@ -41,8 +41,8 @@ public struct NSWorkspaceRuntime: AppRuntime {
     /// both running and not-yet-running targets. We prefer the running
     /// instance's bundle URL so we don't relaunch a relocated binary.
     private func bundleURL(for bundleID: String) -> URL? {
-        let runningURL = NSWorkspace.shared.runningApplications
-            .first { $0.bundleIdentifier == bundleID }?.bundleURL
+        let runningURL = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first?.bundleURL
         return runningURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
     }
 

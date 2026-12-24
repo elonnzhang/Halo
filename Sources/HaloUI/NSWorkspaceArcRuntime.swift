@@ -31,7 +31,7 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     }
 
     private func runningApp(bundleID: String) -> NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleID }
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
     }
 }
 

@@ -89,9 +89,7 @@ final class ActionArcController {
             .builtin(.hide),
             customAction.map { .custom($0) } ?? .emptyCustom,
         ]
-        let runningApp = NSWorkspace.shared.runningApplications.first {
-            $0.bundleIdentifier == app.bundleID
-        }
+        let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first
         let isFs: Bool = {
             guard let runningApp = runningApp else { return false }
             return FullScreenToggler.isFullscreen(forPID: runningApp.processIdentifier)
