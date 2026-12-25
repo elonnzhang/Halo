@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var studioWindow: StudioWindowController?
     private var artworkProfileID: UUID?
     private var artworkLoad: Task<Void, Never>?
+    private var knownProfileIDs: Set<UUID> = []
 
     var activeArtwork: StudioArtwork { state.artwork }
 
@@ -204,6 +205,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         input.install()
 
+        // Seed known profile IDs at startup so profile additions or no-op
+        // preference updates trigger zero Studio storage disk I/O.
+        knownProfileIDs = Set(prefs.profiles.map(\.id))
+
         // Re-react whenever the user touches prefs. `objectWillChange`
         // fires synchronously *before* the value changes, so we defer
         // through the MainActor queue to see the post-mutation state.
@@ -307,6 +312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyPreferencesBody() {
+        let currentProfileIDs = Set(prefs.profiles.map(\.id))
+        let removedProfileIDs = knownProfileIDs.subtracting(currentProfileIDs)
+        knownProfileIDs = currentProfileIDs
+        if !removedProfileIDs.isEmpty {
+            StudioModel.requestAssetPrune(storage: studioStorage, prefs: prefs)
+        }
         if artworkProfileID != prefs.activeProfileID { loadArtwork(for: prefs.activeProfileID) }
         if state.slotCount != prefs.slotCount {
             state.slotCount = prefs.slotCount

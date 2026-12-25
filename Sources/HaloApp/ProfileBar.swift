@@ -316,7 +316,8 @@ struct ProfileBar<Page: View>: View {
         }
         Button("Import Profile…") {
             pendingImport = ProfileTransferUI.chooseImportFile(
-                existingProfileNames: prefs.profiles.map(\.name)
+                existingProfileNames: prefs.profiles.map(\.name),
+                existingDisplayTriggers: Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
             )
         }
         Divider()

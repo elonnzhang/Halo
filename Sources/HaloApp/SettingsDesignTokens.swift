@@ -107,6 +107,32 @@ enum SettingsLayout {
         dark: NSColor.black.withAlphaComponent(0.24)
     )
 
+    /// WCAG-AA adaptive warning foreground ink for inline advisories
+    /// (summon shortcut conflicts, duplicate action keybindings). Uses deep
+    /// legible amber-brown (>5:1) on light macOS Settings surfaces and warm
+    /// luminous amber (>7.5:1) on dark surfaces.
+    static let warningInk: Color = Color(nsColor: NSColor(name: nil) { appearance in
+        let match = appearance.bestMatch(from: [
+            .darkAqua,
+            .vibrantDark,
+            .accessibilityHighContrastDarkAqua,
+            .accessibilityHighContrastVibrantDark,
+            .aqua,
+            .vibrantLight,
+            .accessibilityHighContrastAqua,
+            .accessibilityHighContrastVibrantLight,
+        ])
+        switch match {
+        case .darkAqua,
+             .vibrantDark,
+             .accessibilityHighContrastDarkAqua,
+             .accessibilityHighContrastVibrantDark:
+            return NSColor(srgbRed: 1.0, green: 0.72, blue: 0.25, alpha: 1.0)
+        default:
+            return NSColor(srgbRed: 0.60, green: 0.30, blue: 0.0, alpha: 1.0)
+        }
+    })
+
     private static func adaptive(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light

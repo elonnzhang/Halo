@@ -84,7 +84,8 @@ enum ProfileTransferUI {
     /// Open a native `NSOpenPanel` for `.haloprofile` / `.json`, decode and build an import preview.
     static func chooseImportFile(
         existingProfileNames: [String],
-        existingActionBundleIDs: Set<String>? = nil
+        existingActionBundleIDs: Set<String>? = nil,
+        existingDisplayTriggers: Set<ProfileDisplayTrigger>? = nil
     ) -> PendingProfileImport? {
         let panel = NSOpenPanel()
         panel.title = NSLocalizedString("Import Profile", comment: "")
@@ -101,10 +102,14 @@ enum ProfileTransferUI {
             let resolvedExistingActionBundleIDs = existingActionBundleIDs ?? Set(
                 AppPreferences.shared.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key }
             )
-            let preview = ProfileImportPreview(
-                document: document,
+            let resolvedExistingDisplayTriggers = existingDisplayTriggers ?? Set(
+                AppPreferences.shared.profiles.map(\.displayTrigger).filter { $0 != .any }
+            )
+            let preview = ProfileTransfer.preview(
+                document,
                 existingProfileNames: existingProfileNames,
                 existingActionBundleIDs: resolvedExistingActionBundleIDs,
+                existingDisplayTriggers: resolvedExistingDisplayTriggers,
                 isAppInstalled: isAppInstalled
             )
             return PendingProfileImport(sourceFilename: url.lastPathComponent, preview: preview)
@@ -266,12 +271,33 @@ struct ProfileImportPreviewSheet: View {
                         )
                     }
                     if let triggerText = displayTriggerLabel(entry.displayTrigger) {
-                        quietMetaPill(
-                            systemImage: displayTriggerIcon(entry.displayTrigger),
-                            text: triggerText
-                        )
+                        if entry.willDropConflictingDisplayTrigger {
+                            quietMetaPill(
+                                systemImage: displayTriggerIcon(entry.displayTrigger),
+                                text: String(
+                                    format: NSLocalizedString(
+                                        "%@ (skipped)",
+                                        comment: "Import preview: display trigger badge suffix when skipped due to conflict"
+                                    ),
+                                    triggerText
+                                ),
+                                dimmed: true
+                            )
+                            .help(Text("Display trigger skipped — already assigned to another profile."))
+                        } else {
+                            quietMetaPill(
+                                systemImage: displayTriggerIcon(entry.displayTrigger),
+                                text: triggerText
+                            )
+                        }
                     }
                 }
+            }
+
+            if entry.willDropConflictingDisplayTrigger {
+                Text("Display trigger skipped — already assigned to another profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if entry.resolvedName != entry.originalName {
@@ -405,7 +431,7 @@ struct ProfileImportPreviewSheet: View {
             .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
     }
 
-    private func quietMetaPill(systemImage: String, text: String) -> some View {
+    private func quietMetaPill(systemImage: String, text: String, dimmed: Bool = false) -> some View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
                 .font(.system(size: 9.5, weight: .medium))
@@ -418,6 +444,7 @@ struct ProfileImportPreviewSheet: View {
         .padding(.vertical, 2)
         .background(Capsule().fill(SettingsLayout.controlFill))
         .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+        .opacity(dimmed ? 0.6 : 1)
     }
 
     private func statusPill(systemImage: String, text: String, color: Color) -> some View {

@@ -151,11 +151,11 @@ struct ControlsSettings: View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(SettingsLayout.warningInk)
                 .accessibilityHidden(true)
             Text(summonConflictMessage(for: conflict))
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(SettingsLayout.warningInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)

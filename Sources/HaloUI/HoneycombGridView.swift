@@ -67,7 +67,7 @@ public struct HoneycombGridView: View {
             .onAppear {
                 if state.isGridMode { suppressHoverBriefly() }
             }
-            .onChange(of: state.isGridMode) { visible in
+            .compatOnChange(of: state.isGridMode) { visible in
                 if visible { suppressHoverBriefly() }
                 else { stopEntrySuppression() }
             }

@@ -878,7 +878,7 @@ struct ActionEditorSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(SettingsLayout.warningInk)
                             .accessibilityHidden(true)
                         Text(String(
                             format: NSLocalizedString(
@@ -888,7 +888,7 @@ struct ActionEditorSheet: View {
                             duplicateName
                         ))
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(SettingsLayout.warningInk)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)

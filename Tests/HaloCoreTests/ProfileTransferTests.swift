@@ -903,4 +903,148 @@ final class ProfileTransferTests: XCTestCase {
         prefs.importProfiles(from: doc)
         XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [local])
     }
+
+    // MARK: - Import preview conflicting display trigger disclosure
+
+    func test_importPreview_displayTriggerNoConflict_setsWillDropFalse() {
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Desk",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .externalDisplay
+            ),
+            ExportedProfile(
+                name: "Mobile",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .builtInOnly
+            ),
+            ExportedProfile(
+                name: "General",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .any
+            ),
+            ExportedProfile(
+                name: "Legacy",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4)
+            ),
+        ])
+
+        // Even if .any is passed in existingDisplayTriggers, it never causes a conflict.
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingDisplayTriggers: [.any],
+            isAppInstalled: { _ in true }
+        )
+
+        XCTAssertEqual(preview.profiles.count, 4)
+        XCTAssertEqual(preview.profiles.map(\.displayTrigger), [.externalDisplay, .builtInOnly, .any, .any])
+        XCTAssertEqual(preview.profiles.map(\.willDropConflictingDisplayTrigger), [false, false, false, false])
+    }
+
+    func test_importPreview_displayTriggerConflictsWithExisting_setsWillDropTrue() {
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Desk",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .externalDisplay
+            ),
+            ExportedProfile(
+                name: "Mobile",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .builtInOnly
+            ),
+            ExportedProfile(
+                name: "General",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .any
+            ),
+        ])
+
+        let externalOnlyPreview = ProfileTransfer.preview(
+            doc,
+            existingDisplayTriggers: [.externalDisplay],
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertTrue(externalOnlyPreview.profiles[0].willDropConflictingDisplayTrigger)
+        XCTAssertFalse(externalOnlyPreview.profiles[1].willDropConflictingDisplayTrigger)
+        XCTAssertFalse(externalOnlyPreview.profiles[2].willDropConflictingDisplayTrigger)
+
+        let builtInOnlyPreview = ProfileTransfer.preview(
+            doc,
+            existingDisplayTriggers: [.builtInOnly],
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertFalse(builtInOnlyPreview.profiles[0].willDropConflictingDisplayTrigger)
+        XCTAssertTrue(builtInOnlyPreview.profiles[1].willDropConflictingDisplayTrigger)
+        XCTAssertFalse(builtInOnlyPreview.profiles[2].willDropConflictingDisplayTrigger)
+    }
+
+    @MainActor
+    func test_importPreview_duplicateDisplayTriggerInDocument_matchesImportProfiles() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let existingID = prefs.activeProfileID
+        prefs.setDisplayTrigger(.externalDisplay, for: existingID)
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Desk Import",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .externalDisplay
+            ),
+            ExportedProfile(
+                name: "Mobile First",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .builtInOnly
+            ),
+            ExportedProfile(
+                name: "Mobile Second",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .builtInOnly
+            ),
+            ExportedProfile(
+                name: "General",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                displayTrigger: .any
+            ),
+        ])
+
+        let existingTriggers = Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingProfileNames: prefs.profiles.map(\.name),
+            existingDisplayTriggers: existingTriggers,
+            isAppInstalled: { _ in true }
+        )
+
+        // Conflicts with existing local profile:
+        XCTAssertTrue(preview.profiles[0].willDropConflictingDisplayTrigger)
+        // First .builtInOnly in document wins:
+        XCTAssertFalse(preview.profiles[1].willDropConflictingDisplayTrigger)
+        // Second .builtInOnly in same document is dropped:
+        XCTAssertTrue(preview.profiles[2].willDropConflictingDisplayTrigger)
+        // .any never conflicts:
+        XCTAssertFalse(preview.profiles[3].willDropConflictingDisplayTrigger)
+
+        // Verify 100% parity with actual AppPreferences.importProfiles behavior.
+        let imported = prefs.importProfiles(from: doc)
+        XCTAssertEqual(imported.count, preview.profiles.count)
+        for (entry, created) in zip(preview.profiles, imported) {
+            let expectedTrigger: ProfileDisplayTrigger = entry.willDropConflictingDisplayTrigger
+                ? .any
+                : entry.displayTrigger
+            XCTAssertEqual(created.displayTrigger, expectedTrigger)
+        }
+        XCTAssertEqual(prefs.displayTrigger(for: existingID), .externalDisplay)
+    }
 }

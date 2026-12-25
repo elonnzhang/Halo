@@ -867,3 +867,7 @@
 "Clear 7-day usage…" = "清空 7 天使用记录…";
 "Clear 7-day usage history?" = "清空 7 天使用记录？";
 "This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected." = "这会移除本机过去 7 天内记录的所有应用激活历史。已固定的应用和场景不受影响。";
+
+/* 导入预览：冲突的显示器触发条件披露 */
+"%@ (skipped)" = "%@（已跳过）";
+"Display trigger skipped — already assigned to another profile." = "显示器触发已跳过 — 已分配给其他场景。";

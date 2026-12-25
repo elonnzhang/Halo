@@ -867,3 +867,7 @@
 "Clear 7-day usage…" = "Clear 7-day usage…";
 "Clear 7-day usage history?" = "Clear 7-day usage history?";
 "This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected." = "This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected.";
+
+/* Import preview: conflicting display trigger disclosure */
+"%@ (skipped)" = "%@ (skipped)";
+"Display trigger skipped — already assigned to another profile." = "Display trigger skipped — already assigned to another profile.";

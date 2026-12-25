@@ -43,19 +43,20 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.activeProfileID` | String (UUID) | Currently active `BindingProfile.id` |
 | `halo.prefs.autoSwitchProfile` | Bool | Master toggle for automatic profile switching when a trigger app becomes frontmost (default `true`) |
 | `halo.prefs.profilesFrequencyMigrated.v1` | Bool | **Migration sentinel:** records that legacy global `halo.prefs.frequencyProfile` was backfilled once into existing profiles |
+| `halo.prefs.dockDefaultPresetSeeded.v1` | Bool | **Migration sentinel:** one-time sentinel recording that the initial Dock preset was seeded on first launch without clobbering existing user pins |
 | `halo.prefs.pinnedSlots.v1` | Data (JSON) | **Legacy (migration only):** `[String?]` — v1.0 pinned slots, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.overflowPins.v1` | Data (JSON) | **Legacy (migration only):** `[String]` — v1.0 overflow pins, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.identityOverride.v1` | Data (JSON) | **Legacy (migration only):** `{ entries: { bundleID → OKLCH } }` — v1.0 identity colour overrides, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.whitelist.v1` | Data (JSON) | `[String]` — bundle IDs where Halo's triggers are suppressed |
 | `halo.prefs.actionBindings.v1` | Data (JSON) | `{ bundleID → [HaloAction] }` — per-app Action Arc custom actions |
 | `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write (`UsageStore`) |
-| `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestAccuracy`, `longestStreak`, `completedRuns`) and a 12-run FIFO ring buffer of positive median reaction times (`recentMedianMs`) for the summary sparkline (`PracticeStatsStore`) |
+| `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestSingleReactionMs`, `bestAccuracy`, `bestStreak`, `completedRuns`, `lastPlayedAt`) and a 12-run FIFO ring buffer of positive median reaction times (`recentMedianMs`) for the summary sparkline (`PracticeStatsStore`) |
 | `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
 | `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
 
 ## Halo Studio
 
-Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory, and orphaned PNGs not referenced by any saved profile theme or active Studio draft/undo history are pruned automatically after saving (fail-closed if any theme file cannot be read). PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
+Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory, and both deleted-profile `<UUID>.json` files and orphaned PNGs not referenced by any live saved profile theme or active Studio draft/undo history are pruned automatically after saving or deleting a profile (fail-closed if any live theme file cannot be read). PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
 
 ## `.haloprofile` transfers
 
@@ -123,6 +124,7 @@ First turn off **Launch Halo at login** in Settings (or remove Halo in macOS **S
 killall Halo
 rm -rf /Applications/Halo.app
 defaults delete com.halo.launcher
+rm -rf ~/Library/Application\ Support/com.halo.launcher
 rm -rf ~/Library/Logs/Halo
 rm -f  ~/Library/LaunchAgents/com.halo.launcher.plist  # legacy v1.0–v1.2 cleanup, if present
 ```

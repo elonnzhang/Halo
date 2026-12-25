@@ -93,20 +93,20 @@ struct HoneycombLensView: View {
                 syncModel(lensMetrics, animated: false)
                 if active { lens.startEntryBloom(reduceMotion: reduceMotion) }
             }
-            .onChange(of: active) { visible in
+            .compatOnChange(of: active) { visible in
                 guard visible else { return }
                 syncModel(lensMetrics, animated: false)
                 lens.startEntryBloom(reduceMotion: reduceMotion)
             }
-            .onChange(of: lensMetrics) { syncModel($0, animated: false) }
-            .onChange(of: gridState.filteredApps.map(\.bundleID)) { _ in
+            .compatOnChange(of: lensMetrics) { syncModel($0, animated: false) }
+            .compatOnChange(of: gridState.filteredApps.map(\.bundleID)) { _ in
                 guard active else { return }
                 syncModel(lensMetrics, animated: true)
             }
-            .onChange(of: gridState.hoveredBundleID) { _ in
+            .compatOnChange(of: gridState.hoveredBundleID) { _ in
                 lens.notifyHoverChanged()
             }
-            .onChange(of: gridState.committingBundleID) { target in
+            .compatOnChange(of: gridState.committingBundleID) { target in
                 if target != nil {
                     lens.startCommitAnimation(reduceMotion: reduceMotion)
                 }

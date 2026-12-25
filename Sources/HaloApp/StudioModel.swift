@@ -125,6 +125,56 @@ final class StudioModel: ObservableObject {
     private let snapshot: (BindingProfile) -> WheelSlotSnapshot
     private let applied: (UUID, StudioArtwork) -> Void
 
+    /// Weak registry of live `@MainActor` editor models plus a single-flight
+    /// coalescing prune scheduler so profile deletion, `apply()`, `importImage`,
+    /// `importTheme`, and `generate` never overlap or prune with stale snapshots.
+    private struct WeakModel { weak var value: StudioModel? }
+    private static var activeModels: [WeakModel] = []
+    private static var assetPruneTask: Task<Void, Never>?
+    private static var assetPrunePending = false
+
+    private var isMutatingStorage: Bool {
+        saving || importing || generating
+    }
+
+    private static var hasActiveStorageMutation: Bool {
+        activeModels.removeAll { $0.value == nil }
+        return activeModels.contains { $0.value?.isMutatingStorage == true }
+    }
+
+    static func activeInMemoryReferencedAssetIDs() -> Set<UUID> {
+        activeModels.removeAll { $0.value == nil }
+        var ids: Set<UUID> = []
+        for box in activeModels {
+            if let model = box.value {
+                ids.formUnion(model.inMemoryReferencedAssetIDs())
+            }
+        }
+        return ids
+    }
+
+    static func requestAssetPrune(storage: StudioStorage, prefs: AppPreferences) {
+        assetPrunePending = true
+        drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+    }
+
+    static func drainAssetPruneIfIdle(storage: StudioStorage, prefs: AppPreferences) {
+        guard assetPrunePending, assetPruneTask == nil, !hasActiveStorageMutation else { return }
+        assetPrunePending = false
+        let liveProfileIDs = Set(prefs.profiles.map(\.id))
+        let extraReferenced = activeInMemoryReferencedAssetIDs()
+        assetPruneTask = Task { @MainActor in
+            _ = await storage.pruneOrphanAssets(
+                activeProfileIDs: liveProfileIDs,
+                keeping: extraReferenced
+            )
+            assetPruneTask = nil
+            if assetPrunePending {
+                drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+            }
+        }
+    }
+
     private var drafts: [UUID: Draft] = [:]
     private var selectedApps: [UUID: String] = [:]
     private var pendingReview: [UUID: (tool: String, theme: StudioTheme)] = [:]
@@ -167,6 +217,8 @@ final class StudioModel: ObservableObject {
         self.snapshot = snapshot
         self.applied = applied
         self.profileID = prefs.activeProfileID
+        Self.activeModels.removeAll { $0.value == nil }
+        Self.activeModels.append(WeakModel(value: self))
         wheel.phase = .idle
         wheel.summonProgress = 1
         wheel.onCommit = { [weak self] in
@@ -302,12 +354,13 @@ final class StudioModel: ObservableObject {
     }
 
     func syncProfiles(_ profiles: [BindingProfile]) {
-        let validIDs = Set(profiles.map(\.id))
-        drafts = drafts.filter { validIDs.contains($0.key) }
-        selectedApps = selectedApps.filter { validIDs.contains($0.key) }
-        pendingReview = pendingReview.filter { validIDs.contains($0.key) }
-        appliedByTool = appliedByTool.filter { validIDs.contains($0.key) }
-        loadedProfiles = loadedProfiles.intersection(validIDs)
+        let liveIDs = Set(profiles.map(\.id))
+
+        drafts = drafts.filter { liveIDs.contains($0.key) }
+        selectedApps = selectedApps.filter { liveIDs.contains($0.key) }
+        pendingReview = pendingReview.filter { liveIDs.contains($0.key) }
+        appliedByTool = appliedByTool.filter { liveIDs.contains($0.key) }
+        loadedProfiles = loadedProfiles.intersection(liveIDs)
 
         if let selected = profiles.first(where: { $0.id == profileID }) {
             refreshSlots(selected)
@@ -357,18 +410,24 @@ final class StudioModel: ObservableObject {
 
     private func cancelInFlightOperations(clearMessage: Bool) {
         revision = UUID()
+        var clearedMutation = false
         if generating {
             job?.cancel()
             job = nil
             generating = false
+            clearedMutation = true
             syncActivityForCurrentDraft()
         }
         if importing {
             importTask?.cancel()
             importTask = nil
             importing = false
+            clearedMutation = true
         }
         if clearMessage { message = "" }
+        if clearedMutation {
+            Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+        }
     }
 
     func set(_ next: StudioTheme, gesture: String? = nil) {
@@ -483,14 +542,30 @@ final class StudioModel: ObservableObject {
     func apply() {
         guard !loading, !saving, !generating, !importing else { return }
         cancelInFlightOperations(clearMessage: true)
-        saving = true
         let targetProfile = profileID
+        guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        saving = true
         let targetTheme = theme
         Task { [storage] in
-            defer { saving = false }
+            var shouldRequestPrune = false
+            defer {
+                saving = false
+                if !prefs.profiles.contains(where: { $0.id == profileID }) {
+                    selectProfile(prefs.activeProfileID)
+                }
+                if shouldRequestPrune {
+                    Self.requestAssetPrune(storage: storage, prefs: prefs)
+                } else {
+                    Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+                }
+            }
             do {
                 let freshArtwork = try await storage.artwork(for: targetTheme)
+                guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
                 try await storage.save(targetTheme, for: targetProfile)
+                shouldRequestPrune = true
+                let liveProfileIDs = Set(prefs.profiles.map(\.id))
+                guard liveProfileIDs.contains(targetProfile) else { return }
                 guard profileID == targetProfile else { return }
                 artwork = freshArtwork
                 wheel.artwork = freshArtwork
@@ -509,18 +584,21 @@ final class StudioModel: ObservableObject {
                 }
                 applied(targetProfile, freshArtwork)
                 message = NSLocalizedString("Theme applied to this profile.", comment: "")
-                let extraReferenced = inMemoryReferencedAssetIDs()
-                _ = await storage.pruneOrphanAssets(keeping: extraReferenced)
             } catch {
+                guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
                 message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
             }
         }
     }
 
-    private func inMemoryReferencedAssetIDs() -> Set<UUID> {
-        var ids = draft.referencedAssetIDs
-        ids.formUnion(artwork.theme.referencedAssetIDs)
-        for sessionDraft in drafts.values {
+    func inMemoryReferencedAssetIDs() -> Set<UUID> {
+        let liveIDs = Set(prefs.profiles.map(\.id))
+        var ids: Set<UUID> = []
+        if !loading, loadedProfiles.contains(profileID), liveIDs.contains(profileID) {
+            ids.formUnion(draft.referencedAssetIDs)
+            ids.formUnion(artwork.theme.referencedAssetIDs)
+        }
+        for (id, sessionDraft) in drafts where liveIDs.contains(id) {
             ids.formUnion(sessionDraft.referencedAssetIDs)
         }
         return ids
@@ -568,11 +646,13 @@ final class StudioModel: ObservableObject {
                 self.wheel.artwork = importedArtwork
                 self.syncActivityForCurrentDraft()
                 self.message = NSLocalizedString("Imported into preview. Apply when ready.", comment: "")
+                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             } catch {
                 guard let self, !Task.isCancelled, self.profileID == targetProfile, self.revision == token else { return }
                 self.importing = false
                 self.importTask = nil
                 self.message = NSLocalizedString("Could not import. Check the file type and size.", comment: "")
+                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             }
         }
     }
@@ -654,6 +734,7 @@ final class StudioModel: ObservableObject {
                 if test {
                     self.syncActivityForCurrentDraft()
                     self.message = NSLocalizedString("Test succeeded. Your draft is unchanged.", comment: "")
+                    Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
                     return
                 }
                 if value != self.theme {
@@ -671,6 +752,7 @@ final class StudioModel: ObservableObject {
                     self.syncActivityForCurrentDraft()
                 }
                 self.message = report
+                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             } catch {
                 guard let self, self.profileID == targetProfile, self.revision == requestID, !Task.isCancelled else { return }
                 self.generating = false
@@ -678,6 +760,7 @@ final class StudioModel: ObservableObject {
                 self.activity.report(.failed, tool: tool, for: targetProfile)
                 let key = (error as? StudioCLIError)?.localizationKey ?? "Invalid theme response. Try a simpler request."
                 self.message = NSLocalizedString(key, comment: "")
+                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             }
         }
     }

@@ -85,25 +85,39 @@ actor StudioStorage {
         return cg
     }
 
-    /// Removes `.png` files in `assetsDir` that are neither referenced by any
-    /// saved profile theme on disk nor listed in `extraReferenced`.
-    /// Fails closed (returns `0` without deleting anything) if any theme file
-    /// in `themesDir` cannot be read or decoded.
+    /// Removes stale `<UUID>.json` theme files for profiles outside
+    /// `activeProfileIDs` (when provided), then removes `.png` files in
+    /// `assetsDir` that are neither referenced by any live saved profile theme
+    /// on disk nor listed in `extraReferenced`.
+    /// Fails closed on asset pruning (returns `0` without deleting any `.png`
+    /// files) if `themesDir` cannot be read or any live profile's theme file
+    /// cannot be read or decoded.
     @discardableResult
-    func pruneOrphanAssets(keeping extraReferenced: Set<UUID> = []) -> Int {
+    func pruneOrphanAssets(
+        activeProfileIDs: Set<UUID>? = nil,
+        keeping extraReferenced: Set<UUID> = []
+    ) -> Int {
         let fm = FileManager.default
         var assetsIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: assetsDir.path, isDirectory: &assetsIsDir), assetsIsDir.boolValue else {
+        let hasAssetsDir = fm.fileExists(atPath: assetsDir.path, isDirectory: &assetsIsDir) && assetsIsDir.boolValue
+        if !hasAssetsDir && activeProfileIDs == nil {
             return 0
         }
 
         var referenced = extraReferenced
+        var removedThemes = 0
+        defer {
+            if removedThemes > 0 {
+                HaloLog.settings.info("Pruned \(removedThemes) stale Studio theme file(s)")
+            }
+        }
+
         var themesIsDir: ObjCBool = false
         if fm.fileExists(atPath: themesDir.path, isDirectory: &themesIsDir) {
             guard themesIsDir.boolValue,
                   let themeFiles = try? fm.contentsOfDirectory(
                       at: themesDir,
-                      includingPropertiesForKeys: nil,
+                      includingPropertiesForKeys: [.isRegularFileKey],
                       options: [.skipsHiddenFiles]
                   )
             else {
@@ -111,18 +125,40 @@ actor StudioStorage {
                 return 0
             }
 
+            var liveDecodeFailed = false
             for fileURL in themeFiles where fileURL.pathExtension.lowercased() == "json" {
                 let stem = fileURL.deletingPathExtension().lastPathComponent
-                guard UUID(uuidString: stem) != nil else { continue }
+                guard let profileID = UUID(uuidString: stem) else { continue }
+
+                if let activeProfileIDs, !activeProfileIDs.contains(profileID) {
+                    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                        continue
+                    }
+                    do {
+                        try fm.removeItem(at: fileURL)
+                        removedThemes += 1
+                    } catch {
+                        continue
+                    }
+                    continue
+                }
+
+                guard hasAssetsDir, !liveDecodeFailed else { continue }
                 do {
                     let theme = try loadTheme(at: fileURL)
                     referenced.formUnion(theme.referencedAssetIDs)
                 } catch {
                     HaloLog.settings.debug("Skipped Studio orphan asset pruning: failed to decode theme \(fileURL.lastPathComponent)")
-                    return 0
+                    liveDecodeFailed = true
                 }
             }
+
+            if liveDecodeFailed {
+                return 0
+            }
         }
+
+        guard hasAssetsDir else { return 0 }
 
         guard let assetFiles = try? fm.contentsOfDirectory(
             at: assetsDir,

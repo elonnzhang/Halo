@@ -322,6 +322,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
         public let frequencyProfile: FrequencyProfile
         public let spatialMemoryMode: Bool
         public let displayTrigger: ProfileDisplayTrigger
+        /// `true` when `displayTrigger` is non-`.any` and will be reset to
+        /// `.any` on import because an existing local profile or an earlier
+        /// profile in the same document already claims it.
+        public let willDropConflictingDisplayTrigger: Bool
         public let installedBundleIDs: [String]
         public let missingBundleIDs: [String]
         /// Safe custom actions bundled with this profile (AppleScript is
@@ -343,6 +347,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
             frequencyProfile: FrequencyProfile,
             spatialMemoryMode: Bool = false,
             displayTrigger: ProfileDisplayTrigger = .any,
+            willDropConflictingDisplayTrigger: Bool = false,
             installedBundleIDs: [String],
             missingBundleIDs: [String],
             customActionCount: Int,
@@ -357,6 +362,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
             self.frequencyProfile = frequencyProfile
             self.spatialMemoryMode = spatialMemoryMode
             self.displayTrigger = displayTrigger
+            self.willDropConflictingDisplayTrigger = willDropConflictingDisplayTrigger
             self.installedBundleIDs = installedBundleIDs
             self.missingBundleIDs = missingBundleIDs
             self.customActionCount = customActionCount
@@ -389,10 +395,12 @@ public struct ProfileImportPreview: Equatable, Sendable {
         document: ProfileTransferDocument,
         existingProfileNames: [String] = [],
         existingActionBundleIDs: Set<String> = [],
+        existingDisplayTriggers: Set<ProfileDisplayTrigger> = [],
         isAppInstalled: (String) -> Bool
     ) {
         self.document = document
         var usedNames = existingProfileNames
+        var claimedDisplayTriggers = existingDisplayTriggers.filter { $0 != .any }
         var entries: [ProfileEntry] = []
         entries.reserveCapacity(document.profiles.count)
 
@@ -429,6 +437,14 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 includeBundleID: isAppInstalled
             )
 
+            let resolvedDisplayTrigger = profile.displayTrigger ?? .any
+            let willDropConflictingDisplayTrigger: Bool
+            if resolvedDisplayTrigger != .any {
+                willDropConflictingDisplayTrigger = !claimedDisplayTriggers.insert(resolvedDisplayTrigger).inserted
+            } else {
+                willDropConflictingDisplayTrigger = false
+            }
+
             entries.append(ProfileEntry(
                 id: index,
                 originalName: profile.name,
@@ -437,7 +453,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 ambientTint: profile.ambientTint,
                 frequencyProfile: profile.frequencyProfile,
                 spatialMemoryMode: profile.spatialMemoryMode ?? false,
-                displayTrigger: profile.displayTrigger ?? .any,
+                displayTrigger: resolvedDisplayTrigger,
+                willDropConflictingDisplayTrigger: willDropConflictingDisplayTrigger,
                 installedBundleIDs: installed,
                 missingBundleIDs: missing,
                 customActionCount: profile.customActions?.values.reduce(0) { $0 + $1.count } ?? 0,
@@ -845,12 +862,14 @@ public enum ProfileTransfer {
         _ document: ProfileTransferDocument,
         existingProfileNames: [String] = [],
         existingActionBundleIDs: Set<String> = [],
+        existingDisplayTriggers: Set<ProfileDisplayTrigger> = [],
         isAppInstalled: (String) -> Bool
     ) -> ProfileImportPreview {
         ProfileImportPreview(
             document: document,
             existingProfileNames: existingProfileNames,
             existingActionBundleIDs: existingActionBundleIDs,
+            existingDisplayTriggers: existingDisplayTriggers,
             isAppInstalled: isAppInstalled
         )
     }
