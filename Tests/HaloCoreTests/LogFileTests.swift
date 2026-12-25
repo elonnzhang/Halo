@@ -124,4 +124,56 @@ final class LogFileTests: XCTestCase {
         let summary = DiagnosticLogParser.summarize(entries)
         XCTAssertEqual(summary, DiagnosticLogSummary(total: 3, errorCount: 3, infoCount: 0, debugCount: 0))
     }
+
+    // MARK: - DiagnosticLog.redactedPath & export header privacy
+
+    func test_redactedPath_homeSubpath() {
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+    }
+
+    func test_redactedPath_exactHomePath() {
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice", homeDirectory: "/Users/alice"),
+            "~"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice/"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+    }
+
+    func test_redactedPath_leavesSiblingPrefixUntouched() {
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice2/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "/Users/alice2/Library/Logs/Halo/halo.log"
+        )
+    }
+
+    func test_redactedPath_leavesNonHomeAndEmptyHomeUntouched() {
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/var/log/halo.log", homeDirectory: "/Users/alice"),
+            "/var/log/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/var/log/halo.log", homeDirectory: ""),
+            "/var/log/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/var/log/halo.log", homeDirectory: "/"),
+            "/var/log/halo.log"
+        )
+    }
+
+    func test_makeHeader_redactsHomeDirectory() {
+        let home = NSHomeDirectory()
+        let userLogPath = (home as NSString).appendingPathComponent("Library/Logs/Halo/halo.log")
+        let header = DiagnosticLog.makeHeader(logPath: userLogPath, homeDirectory: home)
+        XCTAssertTrue(header.contains("~/Library/Logs/Halo/halo.log"), header)
+        if home != "/" && !home.isEmpty {
+            XCTAssertFalse(header.contains(home), header)
+        }
+    }
 }

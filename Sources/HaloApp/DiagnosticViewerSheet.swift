@@ -10,6 +10,8 @@ struct DiagnosticViewerSheet: View {
     @ObservedObject var prefs: AppPreferences
     var usageStore: UsageStore? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     enum Tab: String, CaseIterable, Identifiable {
         case insights
@@ -101,6 +103,7 @@ struct DiagnosticViewerSheet: View {
             constellationColorTask?.cancel()
             constellationColorTask = nil
         }
+        .compatOnChange(of: selectedTab) { if $0 == .log { refreshLogs() } }
         .compatOnChange(of: prefs.activeProfileID) { _ in refreshInsights() }
         .compatOnChange(of: prefs.slotCount) { _ in refreshInsights() }
         .compatOnChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
@@ -748,18 +751,18 @@ struct DiagnosticViewerSheet: View {
                 } label: {
                     Text(errorCountLabel(logSummary.errorCount))
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(isErrorFilterActive ? Color.white : Color.red)
+                        .foregroundStyle(errorBadgeInk(isActive: isErrorFilterActive))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(isErrorFilterActive ? Color.red.opacity(0.85) : Color.red.opacity(0.12))
+                                .fill(errorBadgeFill(isActive: isErrorFilterActive))
                         )
                         .overlay(
                             Capsule()
                                 .strokeBorder(
-                                    Color.red.opacity(isErrorFilterActive ? 0.95 : 0.24),
-                                    lineWidth: 0.75
+                                    errorBadgeStroke(isActive: isErrorFilterActive),
+                                    lineWidth: colorSchemeContrast == .increased ? 1.0 : 0.75
                                 )
                         )
                 }
@@ -792,7 +795,9 @@ struct DiagnosticViewerSheet: View {
             .buttonStyle(.plain)
             .disabled(!logFileExists)
             .help("Reveal in Finder")
-            .accessibilityLabel(Text("Reveal in Finder"))
+            .accessibilityLabel(
+                Text(verbatim: "\(NSLocalizedString("Reveal in Finder", comment: "")), \(logFileURL.lastPathComponent)")
+            )
 
             Spacer()
 
@@ -1083,6 +1088,47 @@ struct DiagnosticViewerSheet: View {
             shown,
             total
         )
+    }
+
+    private func errorBadgeInk(isActive: Bool) -> Color {
+        if isActive { return .white }
+        let increased = colorSchemeContrast == .increased
+        if colorScheme == .dark {
+            return increased
+                ? Color(red: 1.0, green: 0.66, blue: 0.66)
+                : Color(red: 1.0, green: 0.54, blue: 0.54)
+        }
+        return increased
+            ? Color(red: 0.58, green: 0.06, blue: 0.06)
+            : Color(red: 0.72, green: 0.11, blue: 0.11)
+    }
+
+    private func errorBadgeFill(isActive: Bool) -> Color {
+        let increased = colorSchemeContrast == .increased
+        if isActive {
+            if colorScheme == .dark {
+                return increased
+                    ? Color(red: 0.66, green: 0.10, blue: 0.10)
+                    : Color(red: 0.78, green: 0.15, blue: 0.15)
+            }
+            return increased
+                ? Color(red: 0.60, green: 0.08, blue: 0.08)
+                : Color(red: 0.74, green: 0.12, blue: 0.12)
+        }
+        return Color.red.opacity(colorScheme == .dark ? 0.15 : 0.10)
+    }
+
+    private func errorBadgeStroke(isActive: Bool) -> Color {
+        let increased = colorSchemeContrast == .increased
+        if isActive {
+            if increased {
+                return colorScheme == .dark
+                    ? Color(red: 1.0, green: 0.66, blue: 0.66)
+                    : Color(red: 0.44, green: 0.04, blue: 0.04)
+            }
+            return errorBadgeFill(isActive: true)
+        }
+        return errorBadgeInk(isActive: false).opacity(increased ? 0.65 : 0.28)
     }
 
     private func errorCountLabel(_ count: Int) -> String {

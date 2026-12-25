@@ -76,7 +76,7 @@ public enum AppIconResolver {
                 state.totalCost += clampedCost
                 evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
-            _ = displaced
+            withExtendedLifetime(displaced) {}
         }
 
         /// Insert `value` only when `key` is not already cached. Keeps an
@@ -99,7 +99,7 @@ public enum AppIconResolver {
                 state.totalCost += clampedCost
                 evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
-            _ = displaced
+            withExtendedLifetime(displaced) {}
         }
 
         func removeAll() {
@@ -109,7 +109,7 @@ public enum AppIconResolver {
                 state.entries.removeAll(keepingCapacity: false)
                 state.totalCost = 0
             }
-            _ = removed
+            withExtendedLifetime(removed) {}
         }
 
         var count: Int {
@@ -174,12 +174,13 @@ public enum AppIconResolver {
     /// Safe off the main thread, and the ALL grid only calls it there
     /// (`GridState` decode batches): both tiers are lock-protected bounded
     /// caches; `NSWorkspace` URL and icon lookups are thread-safe; and
-    /// `cgIcon` always loads a thread-private `NSImage` instead of copying a
-    /// live `@MainActor` `NSImage` out of `cache` (avoiding cross-thread
-    /// `_reps` races while SwiftUI views draw). `rasterize` draws a private
-    /// copy into a private `CGContext`, installing it only as the calling
-    /// thread's `NSGraphicsContext`. Two threads racing on the same cold icon
-    /// both decode it and the last cache write wins, which is harmless.
+    /// `cgIcon` loads a thread-private `NSImage`, rasterizes it into a
+    /// private `CGContext` (installing it only as the calling thread's
+    /// `NSGraphicsContext`), and only publishes `loaded` into `cache` via
+    /// `setValueIfAbsent` after rasterization completes — avoiding both an
+    /// `NSImage.copy()` and any cross-thread `_reps` race while SwiftUI
+    /// views draw from `cache`. Two threads racing on the same cold icon
+    /// both decode it and the last `cgCache` write wins, which is harmless.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
         if let cached = cgCache.value(forKey: bundleID) {
             return cached
@@ -187,9 +188,8 @@ public enum AppIconResolver {
         guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         else { return nil }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
-        let privateImage = (loaded.copy() as? NSImage) ?? loaded
+        guard let cg = rasterize(loaded, pixelSide: bitmapPixelSide) else { return nil }
         cache.setValueIfAbsent(loaded, forKey: bundleID)
-        guard let cg = rasterize(privateImage, pixelSide: bitmapPixelSide) else { return nil }
         cgCache.setValue(cg, forKey: bundleID, cost: bitmapPixelSide * bitmapPixelSide * 4)
         return cg
     }
@@ -204,6 +204,14 @@ public enum AppIconResolver {
               let id = app.bundleIdentifier
         else { return nil }
         return icon(for: id)
+    }
+
+    /// Warm the `NSImage` cache off-main without rasterizing 160×160 `CGImage` bitmaps.
+    public static func prefetchIcon(bundleID: String, url: URL? = nil) {
+        if cache.value(forKey: bundleID) != nil { return }
+        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
+        cache.setValueIfAbsent(loaded, forKey: bundleID)
     }
 
     /// Force-load and cache an `NSImage` + pre-decoded `CGImage`.

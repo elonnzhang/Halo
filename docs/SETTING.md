@@ -166,7 +166,7 @@ Halo 召唤后，除了"移动鼠标到目标方向"这条主路径外，还提�
 | 重播欢迎引导 | Button | — | 重新展示多步 onboarding（`WelcomeWindow` + `OnboardingView`） |
 | 重置 onboarding 蒙层 | Button | — | 让首次召唤的浮层提示再次出现 |
 | 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口，支持记录各模式个人最佳纪录、最近 12 局反应时间趋势折线图与连击统计（最快中位/单次反应时间、最佳准确率、最长连击，并可按模式或全部清除本机纪录） |
-| 配置体检（Config Doctor） | Button | — | 检查失效固定槽位、白名单、已卸载应用动作、失效自动切换触发应用以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空或目录不存在、`openURL` 链接无效）；勾选对应分类后精准清理坏项并保留同应用下其它健康配置 |
+| 配置体检（Config Doctor 2.2） | Button | — | 检查失效固定槽位、白名单、已卸载应用动作、失效自动切换触发应用、跨场景冲突（被遮蔽）的前台应用与显示器自动切换规则，以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空或目录不存在、`openURL` 链接无效）；勾选对应分类后精准清理坏项并保留同应用下其它健康配置 |
 | 导出诊断日志 | Button | — | 导出本地诊断日志（含 Halo/macOS 版本与硬件信息），写入 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中 |
 
 > 匿名调试快照导出（**Export Debug Snapshot…**）位于 **关于 → 诊断与排序洞察（Diagnostics & Insights）** 查看器顶部，详见 §5。
@@ -218,7 +218,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
 
 `BindingWheelView` 居中渲染当前槽位预览：
 
-- 点击空槽 → 弹出 `AppPickerSheet`（搜索/列出 `/Applications` 与 `/System/Applications`）
+- 点击空槽 → 弹出 `AppPickerSheet`（与召唤轮盘空槽 `PinPickerView` 共用 `AppListPicker`，搜索/列出已安装应用并支持模糊与首字母缩写排序；按 `Return` 直选首个匹配项，按 `Esc` 先清空搜索词再关闭）
 - 点击已 pin 槽位 → 弹出操作菜单（修改 identity color / 单步逆时针或顺时针调位 / 取消 pin）；同时支持拖放互换与 VoiceOver 旁白单步调位操作
 - 空槽在召唤时由频次模型自动填充
 
@@ -299,7 +299,7 @@ public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool
 使用应用图标和版本号，提供 GitHub 和 MIT 许可证链接，支持复制运行信息（Swift 版本、Bundle ID、日志 Subsystem），并提供内置快捷键速查表与两项本地诊断入口：
 
 - **键盘快捷键速查表（Keyboard Shortcuts）**：点击「查看快捷键…」打开 `KeyboardShortcutsSheet`，实时展示当前已配置的召唤快捷键，以及轮盘、Action Arc、ALL 应用网格、设置与练习场的全部快捷键。
-- **诊断与排序洞察（Diagnostics & Insights）**：点击「查看日志与洞察…」打开 `DiagnosticViewerSheet`，除活动日志与 7 日排序洞察外，提供 7 日**应用星图（App Constellation）**（内圈显示当前轮盘槽位应用，外圈显示候补应用，支持悬停查看、点击锁定星点详情及 VoiceOver 选中查看激活次数与占比）；查看器顶部提供 **Export Debug Snapshot…** 按钮，通过本地 `NSSavePanel` 导出默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），不含真实 bundle ID、本地路径、窗口标题或脚本原文，绝不联网发送；同时在 7 日洞察与星图标签顶部提供一键 **Clear 7-day usage…（清空 7 天使用记录…）** 重置按钮（经二次确认后仅清空本机最近 7 天的激活记录，不影响固定应用与场景配置）。
+- **诊断与排序洞察（Diagnostics & Insights）**：点击「查看日志与洞察…」打开 `DiagnosticViewerSheet`，包含「活动日志」与「7 日排序洞察」两个标签页：活动日志底部展示条目计数、可点击的**错误计数分诊胶囊**（高对比度样式，一键切换仅看 ERROR / 恢复全部级别）以及可点击的 `halo.log` 直达**在访达中显示**按钮，从洞察切回日志时自动刷新日志内容与文件状态；7 日排序洞察提供 7 日**应用星图（App Constellation）**（内圈显示当前轮盘槽位应用，外圈显示候补应用，支持悬停查看、点击锁定星点详情及 VoiceOver 选中查看激活次数与占比）；查看器顶部提供 **Export Debug Snapshot…** 按钮，通过本地 `NSSavePanel` 导出默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），不含真实 bundle ID、本地路径、窗口标题或脚本原文，绝不联网发送；同时在 7 日洞察与星图标签顶部提供一键 **Clear 7-day usage…（清空 7 天使用记录…）** 重置按钮（经二次确认后仅清空本机最近 7 天的激活记录，不影响固定应用与场景配置）。
 - **导出诊断日志**：导出本地诊断日志至 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中。
 
 ## 6. 默认配置策略

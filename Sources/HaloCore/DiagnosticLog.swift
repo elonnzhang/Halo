@@ -24,6 +24,27 @@ public enum DiagnosticLog {
         }
     }
 
+    /// Collapse a leading user home directory prefix to `~` so exported logs
+    /// never leak `/Users/<username>/...` while leaving sibling prefixes such
+    /// as `/Users/alice2` and non-home paths intact.
+    public static func redactedPath(
+        _ path: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String {
+        var home = homeDirectory
+        while home.count > 1 && home.hasSuffix("/") {
+            home.removeLast()
+        }
+        guard !home.isEmpty, home != "/" else { return path }
+        if path == home {
+            return "~"
+        }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
+    }
+
     /// Concatenate the current log file (and the rotated previous one, if
     /// any) into `~/Downloads/Halo-diagnostic-<timestamp>.log`. Returns
     /// the destination URL.
@@ -67,18 +88,21 @@ public enum DiagnosticLog {
             throw ExportError.writeFailed(error.localizedDescription)
         }
 
-        HaloLog.lifecycle.info("Diagnostic log exported to \(dest.path)")
+        HaloLog.settings.info("Exported diagnostic log to \(dest.lastPathComponent)")
         return dest
     }
 
-    private static func makeHeader() -> String {
+    static func makeHeader(
+        logPath: String = HaloLog.logFileURL.path,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String {
         """
         ===== Halo diagnostic =====
         Generated: \(Date())
         Halo version: \(Halo.version)
         macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
         Hardware: \(hardwareIdentifier())
-        Log path: \(HaloLog.logFileURL.path)
+        Log path: \(redactedPath(logPath, homeDirectory: homeDirectory))
         ===========================
         """
     }

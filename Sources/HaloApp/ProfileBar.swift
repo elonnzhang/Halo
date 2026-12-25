@@ -202,6 +202,9 @@ struct ProfileBar<Page: View>: View {
             renameChip(profile)
         } else {
             let isActive = profile.id == prefs.activeProfileID
+            let pinnedIDs = profile.pinnedBundleIDs.compactMap { $0 }
+            let canLaunchScene = !pinnedIDs.isEmpty
+            let canDelete = prefs.profiles.count > 1
             Button { select(profile) } label: {
                 SceneChip(
                     name: profile.name,
@@ -222,6 +225,7 @@ struct ProfileBar<Page: View>: View {
             .onDrop(of: [UTType.plainText], delegate: ProfileChipDropDelegate(
                 targetID: profile.id,
                 prefs: prefs,
+                reduceMotion: reduceMotion,
                 draggedID: $draggedID,
                 dropTargetID: $dropTargetID
             ))
@@ -230,24 +234,23 @@ struct ProfileBar<Page: View>: View {
             .accessibilityValue(Text(verbatim: chipSummary(for: profile)))
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { select(profile) }
-            .accessibilityAction(named: Text("Launch Scene")) {
-                let pinned = profile.pinnedBundleIDs.compactMap { $0 }
-                if !pinned.isEmpty {
-                    launchScene(for: profile, bundleIDs: pinned)
-                }
-            }
-            .accessibilityAction(named: Text("Rename…")) { startRename(profile) }
-            .accessibilityAction(named: Text("Duplicate")) { duplicate(profile) }
             .accessibilityActions {
+                if canLaunchScene {
+                    Button("Launch Scene") {
+                        launchScene(for: profile, bundleIDs: pinnedIDs)
+                    }
+                }
+                Button("Rename…") { startRename(profile) }
+                Button("Duplicate") { duplicate(profile) }
                 if index > 0 {
                     Button("Move Left") { moveProfile(profile.id, by: -1) }
                 }
                 if index < prefs.profiles.count - 1 {
                     Button("Move Right") { moveProfile(profile.id, by: 1) }
                 }
-            }
-            .accessibilityAction(named: Text("Delete")) {
-                if prefs.profiles.count > 1 { deletingID = profile.id }
+                if canDelete {
+                    Button("Delete") { deletingID = profile.id }
+                }
             }
         }
     }
@@ -401,6 +404,7 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func moveProfile(_ id: UUID, by delta: Int) {
+        if let activeRenameID = renamingID { commitRename(for: activeRenameID) }
         guard let currentIndex = prefs.profiles.firstIndex(where: { $0.id == id }) else { return }
         let targetIndex = currentIndex + delta
         guard targetIndex >= 0, targetIndex < prefs.profiles.count else { return }
@@ -578,6 +582,7 @@ struct ProfileBar<Page: View>: View {
 private struct ProfileChipDropDelegate: DropDelegate {
     let targetID: UUID
     let prefs: AppPreferences
+    let reduceMotion: Bool
     @Binding var draggedID: UUID?
     @Binding var dropTargetID: UUID?
 
@@ -601,8 +606,12 @@ private struct ProfileChipDropDelegate: DropDelegate {
         guard let dragged = draggedID, dragged != targetID,
               let targetIndex = prefs.profiles.firstIndex(where: { $0.id == targetID })
         else { return false }
-        withAnimation(.easeOut(duration: 0.18)) {
+        if reduceMotion {
             prefs.reorderProfile(dragged, to: targetIndex)
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) {
+                prefs.reorderProfile(dragged, to: targetIndex)
+            }
         }
         return true
     }

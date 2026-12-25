@@ -19,11 +19,17 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             self.completion = nil
             priorWindow.close()
             priorCompletion?(nil)
-            guard token == sessionToken else { return }
+            guard token == sessionToken else {
+                completion(nil)
+                return
+            }
         } else if let priorCompletion = self.completion {
             self.completion = nil
             priorCompletion(nil)
-            guard token == sessionToken else { return }
+            guard token == sessionToken else {
+                completion(nil)
+                return
+            }
         }
 
         self.completion = completion
@@ -38,7 +44,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         )
         w.title = String.localizedStringWithFormat(
             NSLocalizedString("Pin to slot %d", comment: "Pin picker window title"),
-            slot
+            slot + 1
         )
         w.contentViewController = host
         w.isReleasedWhenClosed = false

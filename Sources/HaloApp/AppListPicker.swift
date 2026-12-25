@@ -16,28 +16,55 @@ private final class AppCatalogLoader: ObservableObject {
     @Published var runningBundleIDs: Set<String> = []
     @Published var isLoading = true
 
+    private var loadTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+
     func load() {
-        guard isLoading else { return }   // one scan per picker instance
-        Task.detached(priority: .userInitiated) { [weak self] in
+        guard isLoading, loadTask == nil else { return }   // one scan per picker instance
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
             // Reuse the ALL grid's scanner: /Applications, /System/Applications,
             // ~/Applications with depth-2 recursion (Utilities surface), deduped
             // by bundleID, alphabetically sorted — coverage parity for free.
             let scanned = GridState.scanInstalledApps()
-            let prefetch = scanned.prefix(80).map(\.bundleID)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self else { return }
-                self.apps = scanned
-                self.runningBundleIDs = Set(
+                guard let self, !Task.isCancelled else { return }
+                let runningIDs = Set(
                     NSWorkspace.shared.runningApplications
                         .filter { !$0.isTerminated && $0.activationPolicy == .regular }
                         .compactMap(\.bundleIdentifier)
                 )
+                self.apps = scanned
+                self.runningBundleIDs = runningIDs
                 self.isLoading = false
-                // Warm the icon cache so the first visible rows hit memory
-                // instead of NSWorkspace.icon on the main thread.
-                for id in prefetch { AppIconResolver.prefetch(bundleID: id) }
+                self.loadTask = nil
+
+                // Warm the NSImage cache off-main (running apps first, then
+                // installed apps) without rasterizing 160×160 CGImage bitmaps.
+                let runningEntries = scanned
+                    .filter { runningIDs.contains($0.bundleID) }
+                    .map { (bundleID: $0.bundleID, url: $0.url) }
+                let installedEntries = scanned
+                    .filter { !runningIDs.contains($0.bundleID) }
+                    .map { (bundleID: $0.bundleID, url: $0.url) }
+                let prefetchEntries = Array((runningEntries + installedEntries).prefix(80))
+
+                self.prefetchTask?.cancel()
+                self.prefetchTask = Task.detached(priority: .utility) {
+                    for entry in prefetchEntries {
+                        if Task.isCancelled { return }
+                        AppIconResolver.prefetchIcon(bundleID: entry.bundleID, url: entry.url)
+                    }
+                }
             }
         }
+    }
+
+    func cancelTasks() {
+        loadTask?.cancel()
+        loadTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
     }
 }
 
@@ -68,6 +95,9 @@ struct AppListPicker: View {
             DispatchQueue.main.async {
                 searchFocused = true
             }
+        }
+        .onDisappear {
+            loader.cancelTasks()
         }
         .task(id: loader.isLoading) {
             guard loader.isLoading else {

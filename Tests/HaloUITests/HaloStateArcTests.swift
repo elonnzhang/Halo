@@ -164,6 +164,22 @@ final class HaloStateArcTests: XCTestCase {
 
 @MainActor
 final class ActionArcGeometryTests: XCTestCase {
+    private var savedHaloDiameter: CGFloat?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        savedHaloDiameter = AppPreferences.shared.haloDiameter
+        AppPreferences.shared.haloDiameter = AppPreferences.defaultHaloDiameter
+    }
+
+    override func tearDown() async throws {
+        if let savedHaloDiameter {
+            AppPreferences.shared.haloDiameter = savedHaloDiameter
+        }
+        savedHaloDiameter = nil
+        try await super.tearDown()
+    }
+
     func test_chipCenters_landOnExpectedRadius() {
         // 4 chips, slot 0 (12 o'clock), N=8.
         for i in 0..<4 {
@@ -231,13 +247,45 @@ final class ActionArcGeometryTests: XCTestCase {
                 ActionArcGeometry.arcSpanDegrees(forChipCount: count)
             )
         }
-        // On the smallest 280pt wheel, 4-chip and 5-chip arcs widen past their
-        // nominal spans to preserve `minChipSpacing` (66pt) label/badge clearance;
-        // 6-chip already exceeds 66pt chord at 102° and widens further on tighter radii.
+        // On the smallest 280pt wheel, 4-chip widens for chord spacing while
+        // 5-chip and 6-chip widen to preserve both chord and vertical 3/9 o'clock
+        // label/badge clearance.
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 4, radius: smallest), 48)
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 5, radius: smallest), 70)
-        XCTAssertGreaterThanOrEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: smallest), 102)
+        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: smallest), 102)
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: 180), 102)
+    }
+
+    func test_arcSpanAndChipAngle_edgeCountsAndRadiiStayConsistent() {
+        // Non-positive radii fall back to nominal span without NaN/crash.
+        for count in 1...6 {
+            let zeroSpan = ActionArcGeometry.arcSpanDegrees(forChipCount: count, radius: 0)
+            let negSpan = ActionArcGeometry.arcSpanDegrees(forChipCount: count, radius: -50)
+            XCTAssertEqual(zeroSpan, ActionArcGeometry.arcSpanDegrees(forChipCount: count))
+            XCTAssertEqual(negSpan, ActionArcGeometry.arcSpanDegrees(forChipCount: count))
+        }
+
+        // Across 2...6 chips and tight-to-wide radii (including ratio >= 1 clamp at r=100),
+        // `arcSpanDegrees` matches the outer chip angle difference and angles stay strictly decreasing.
+        let radii: [CGFloat] = [100, 180, 197.6, 220, 239.6, 300]
+        for radius in radii {
+            for count in 2...6 {
+                let angles = (0..<count).map {
+                    ActionArcGeometry.chipAngle(chipIndex: $0, chipCount: count, slotAngle: 0, radius: radius)
+                }
+                for i in 1..<count {
+                    XCTAssertLessThan(angles[i], angles[i - 1],
+                                      "angles must decrease monotonically for count=\(count) r=\(radius)")
+                }
+                let outerSpanDeg = (angles.first! - angles.last!) * 180 / .pi
+                XCTAssertEqual(
+                    outerSpanDeg,
+                    ActionArcGeometry.arcSpanDegrees(forChipCount: count, radius: radius),
+                    accuracy: 0.01,
+                    "arcSpanDegrees drifted from chipAngle outer delta for count=\(count) r=\(radius)"
+                )
+            }
+        }
     }
 
     func test_adjacentChips_neverCloserThanDiameterPlusGutter() {
@@ -262,12 +310,6 @@ final class ActionArcGeometryTests: XCTestCase {
     }
 
     func test_sixChipArc_atThreeOClock_clearsLabelPillAndNextDigitBadge() {
-        // Pin global haloDiameter to the default 380pt so host user defaults
-        // cannot make this geometry test flaky.
-        let savedDiameter = AppPreferences.shared.haloDiameter
-        AppPreferences.shared.haloDiameter = 380
-        defer { AppPreferences.shared.haloDiameter = savedDiameter }
-
         // 3 o'clock (slotIndex == 2 on 8-slot wheel): chips stack vertically,
         // so chip i's bottom pill label sits directly above chip i+1's top-left
         // digit badge. Verify both 5-chip and 6-chip arcs keep >= 64pt vertical
@@ -314,37 +356,124 @@ final class ActionArcGeometryTests: XCTestCase {
         }
     }
 
-    func test_liveChipCenters_hitTestRoundTripsForFourToSixChips() {
-        for count in 4...6 {
-            for slot in [0, 3, 7] {
-                let centers = (0..<count).map {
-                    ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, sectorCount: 8, chipCount: count)
-                }
-                for (idx, center) in centers.enumerated() {
-                    let r = (center.x * center.x + center.y * center.y).squareRoot()
-                    XCTAssertEqual(r, ActionArcGeometry.arcRadius, accuracy: 0.001)
-                    XCTAssertEqual(
-                        ActionArcGeometry.chipIndex(forCenteredPoint: center, slotIndex: slot, sectorCount: 8, chipCount: count),
-                        idx
-                    )
-                    if idx > 0 {
-                        let prev = centers[idx - 1]
-                        let distance = hypot(center.x - prev.x, center.y - prev.y)
-                        XCTAssertGreaterThan(distance, ActionArcGeometry.minChipSpacing)
-                        // A point 40% of the way from prev → current still picks prev.
-                        let nearPrev = CGPoint(
-                            x: prev.x + (center.x - prev.x) * 0.4,
-                            y: prev.y + (center.y - prev.y) * 0.4
-                        )
-                        XCTAssertEqual(
-                            ActionArcGeometry.chipIndex(forCenteredPoint: nearPrev, slotIndex: slot, sectorCount: 8, chipCount: count),
-                            idx - 1
+    func test_compactAndLargeWheels_fiveAndSixChips_clearVerticalLabelsAndStayInCanvas() {
+        let chipD = ActionArcGeometry.chipDiameter
+        let labelOffsetFromCenter = chipD / 2 + 11 // 32pt below chip centre
+        let labelHalfHeight: CGFloat = 10          // conservative 20pt tall pill (bottom 42pt below centre)
+        let labelHalfWidth: CGFloat = 59           // maxWidth 104 + 7pt horizontal padding each side
+        let badgeOffset = chipD * 0.36
+        let badgeRadius: CGFloat = 6.5             // 13×13pt digit badge
+
+        for diameter in [CGFloat(280), 320, 380, 440] {
+            AppPreferences.shared.haloDiameter = diameter
+            let canvas = HaloUI.Geometry.totalDiameter
+            let halfCanvas = canvas / 2
+            let canvasRect = CGRect(x: -halfCanvas, y: -halfCanvas, width: canvas, height: canvas)
+
+            // 3 o'clock (slot 2, 0°) and 9 o'clock (slot 6, 180°) on an 8-slot wheel.
+            for slot in [2, 6] {
+                for chipCount in [5, 6] {
+                    let centers = (0..<chipCount).map {
+                        ActionArcGeometry.chipCenter(
+                            chipIndex: $0,
+                            slotIndex: slot,
+                            sectorCount: 8,
+                            chipCount: chipCount
                         )
                     }
+                    for i in 0..<(chipCount - 1) {
+                        let a = centers[i]
+                        let b = centers[i + 1]
+                        let upper = a.y >= b.y ? a : b
+                        let lower = a.y >= b.y ? b : a
+                        let verticalGap = upper.y - lower.y
+                        let context = "d=\(diameter) slot=\(slot) chipCount=\(chipCount) pair=\(i)->\(i + 1)"
+
+                        XCTAssertGreaterThanOrEqual(verticalGap, 64, context)
+
+                        let labelPill = CGRect(
+                            x: upper.x - labelHalfWidth,
+                            y: upper.y - (labelOffsetFromCenter + labelHalfHeight),
+                            width: labelHalfWidth * 2,
+                            height: labelHalfHeight * 2
+                        )
+                        let nextDigitBadge = CGRect(
+                            x: lower.x - badgeOffset - badgeRadius,
+                            y: lower.y + badgeOffset - badgeRadius,
+                            width: badgeRadius * 2,
+                            height: badgeRadius * 2
+                        )
+                        let nextDiscTop = lower.y + chipD / 2
+                        XCTAssertGreaterThan(labelPill.minY, nextDigitBadge.maxY, context)
+                        XCTAssertGreaterThan(labelPill.minY, nextDiscTop, context)
+                        XCTAssertFalse(Self.rectsOverlap(labelPill, nextDigitBadge), context)
+                    }
                 }
-                XCTAssertNil(
-                    ActionArcGeometry.chipIndex(forCenteredPoint: .zero, slotIndex: slot, sectorCount: 8, chipCount: count)
-                )
+            }
+
+            // Every chip footprint across all 8 slots stays inside the panel canvas.
+            for slot in 0..<8 {
+                for chipCount in 4...6 {
+                    for chip in 0..<chipCount {
+                        let c = ActionArcGeometry.chipCenter(
+                            chipIndex: chip,
+                            slotIndex: slot,
+                            sectorCount: 8,
+                            chipCount: chipCount
+                        )
+                        let footprint = ArcWindowShelfLayout.chipFootprint(center: c)
+                        let conservativeLabelBottom = c.y - (labelOffsetFromCenter + labelHalfHeight)
+                        let context = "d=\(diameter) slot=\(slot) chipCount=\(chipCount) chip=\(chip)"
+                        XCTAssertTrue(canvasRect.contains(footprint), context)
+                        XCTAssertGreaterThanOrEqual(conservativeLabelBottom, canvasRect.minY, context)
+                    }
+                }
+            }
+        }
+    }
+
+    func test_liveChipCenters_hitTestRoundTripsForFourToSixChips() {
+        let hitR = ActionArcGeometry.chipDiameter / 2 + ActionArcGeometry.hitPadding
+        for diameter in [CGFloat(280), 380, 440] {
+            AppPreferences.shared.haloDiameter = diameter
+            for count in 4...6 {
+                for slot in [0, 3, 7] {
+                    let centers = (0..<count).map {
+                        ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, sectorCount: 8, chipCount: count)
+                    }
+                    for (idx, center) in centers.enumerated() {
+                        let context = "d=\(diameter) count=\(count) slot=\(slot) chip=\(idx)"
+                        let r = (center.x * center.x + center.y * center.y).squareRoot()
+                        XCTAssertEqual(r, ActionArcGeometry.arcRadius, accuracy: 0.001, context)
+                        XCTAssertEqual(
+                            ActionArcGeometry.chipIndex(forCenteredPoint: center, slotIndex: slot, sectorCount: 8, chipCount: count),
+                            idx,
+                            context
+                        )
+                        if idx > 0 {
+                            let prev = centers[idx - 1]
+                            let distance = hypot(center.x - prev.x, center.y - prev.y)
+                            XCTAssertGreaterThan(distance, ActionArcGeometry.minChipSpacing, context)
+                            // A point stepped toward the next chip while staying inside
+                            // `hitR` (40% on default/compact wheels, or `hitR - 1` when
+                            // the 440pt 6-chip chord exceeds `2 * hitR`) still picks prev.
+                            let fraction = min(0.4, (hitR - 1) / distance)
+                            let nearPrev = CGPoint(
+                                x: prev.x + (center.x - prev.x) * fraction,
+                                y: prev.y + (center.y - prev.y) * fraction
+                            )
+                            XCTAssertEqual(
+                                ActionArcGeometry.chipIndex(forCenteredPoint: nearPrev, slotIndex: slot, sectorCount: 8, chipCount: count),
+                                idx - 1,
+                                context
+                            )
+                        }
+                    }
+                    XCTAssertNil(
+                        ActionArcGeometry.chipIndex(forCenteredPoint: .zero, slotIndex: slot, sectorCount: 8, chipCount: count),
+                        "d=\(diameter) count=\(count) slot=\(slot)"
+                    )
+                }
             }
         }
     }
@@ -356,41 +485,44 @@ final class ActionArcGeometryTests: XCTestCase {
     }
 
     func test_windowShelf_clearsChipsLabelsDiscAndStaysInCanvas() {
-        for slotCount in [4, 6, 8, 12, 24, 36] {
-            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
-            let half = layout.totalDiameter / 2
-            for slot in 0..<slotCount {
-                for windowCount in 2...WindowSwitcher.maxDisplayedWindows {
-                    let shelf = ArcWindowShelfLayout.resolve(
-                        slotAngle: layout.bearingRadians(forSlot: slot),
-                        windowCount: windowCount,
-                        canvasDiameter: layout.totalDiameter
-                    )
-                    let rect = CGRect(
-                        x: shelf.center.x - shelf.size.width / 2,
-                        y: shelf.center.y - shelf.size.height / 2,
-                        width: shelf.size.width,
-                        height: shelf.size.height
-                    )
-                    let context = "slots=\(slotCount) slot=\(slot) windows=\(windowCount)"
-                    XCTAssertTrue(
-                        CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half).contains(rect),
-                        context
-                    )
-                    let inner = shelf.innerCorner
-                    XCTAssertGreaterThan(
-                        hypot(inner.x, inner.y),
-                        layout.visibleOuterRadius + 8,
-                        context
-                    )
-                    for chipCount in 4...6 {
-                        for chip in 0..<chipCount {
-                            let c = ActionArcGeometry.chipCenter(
-                                chipIndex: chip, slotIndex: slot, layout: layout, chipCount: chipCount
-                            )
-                            // Chip disc plus its pill label and digit badge (y-up).
-                            let footprint = ArcWindowShelfLayout.chipFootprint(center: c)
-                            XCTAssertFalse(Self.rectsOverlap(rect, footprint), "\(context) chips=\(chipCount) chip=\(chip)")
+        for diameter in [CGFloat(280), 380, 440] {
+            AppPreferences.shared.haloDiameter = diameter
+            for slotCount in [4, 6, 8, 12, 24, 36] {
+                let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+                let half = layout.totalDiameter / 2
+                for slot in 0..<slotCount {
+                    for windowCount in 2...WindowSwitcher.maxDisplayedWindows {
+                        let shelf = ArcWindowShelfLayout.resolve(
+                            slotAngle: layout.bearingRadians(forSlot: slot),
+                            windowCount: windowCount,
+                            canvasDiameter: layout.totalDiameter
+                        )
+                        let rect = CGRect(
+                            x: shelf.center.x - shelf.size.width / 2,
+                            y: shelf.center.y - shelf.size.height / 2,
+                            width: shelf.size.width,
+                            height: shelf.size.height
+                        )
+                        let context = "d=\(diameter) slots=\(slotCount) slot=\(slot) windows=\(windowCount)"
+                        XCTAssertTrue(
+                            CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half).contains(rect),
+                            context
+                        )
+                        let inner = shelf.innerCorner
+                        XCTAssertGreaterThan(
+                            hypot(inner.x, inner.y),
+                            layout.visibleOuterRadius + 8,
+                            context
+                        )
+                        for chipCount in 4...6 {
+                            for chip in 0..<chipCount {
+                                let c = ActionArcGeometry.chipCenter(
+                                    chipIndex: chip, slotIndex: slot, layout: layout, chipCount: chipCount
+                                )
+                                // Chip disc plus its pill label and digit badge (y-up).
+                                let footprint = ArcWindowShelfLayout.chipFootprint(center: c)
+                                XCTAssertFalse(Self.rectsOverlap(rect, footprint), "\(context) chips=\(chipCount) chip=\(chip)")
+                            }
                         }
                     }
                 }

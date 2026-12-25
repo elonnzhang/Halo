@@ -44,5 +44,46 @@ final class AppIconResolverCacheTests: XCTestCase {
         // non-optional setObject signature.
         XCTAssertNil(AppIconResolver.icon(for: probe))
     }
+
+    /// `prefetchIcon(bundleID:url:)` warms the `NSImage` cache without
+    /// rasterizing a 160×160 `CGImage` bitmap into `cgCache`.
+    func test_prefetchIcon_populatesNSImageCacheWithoutCGImage() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        // Use a synthetic bundle ID with Finder's URL so `icon(for:)` can only
+        // succeed if `prefetchIcon` populated `cache` itself (NSWorkspace lookup
+        // by this synthetic bundle ID returns nil).
+        let syntheticID = "com.halo.tests.prefetchIcon.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: syntheticID))
+        XCTAssertNil(AppIconResolver.cachedCGIcon(for: syntheticID))
+
+        AppIconResolver.prefetchIcon(bundleID: syntheticID, url: finderURL)
+
+        let cachedImage = AppIconResolver.icon(for: syntheticID)
+        XCTAssertNotNil(cachedImage, "prefetchIcon must populate the NSImage cache")
+        XCTAssertNil(
+            AppIconResolver.cachedCGIcon(for: syntheticID),
+            "prefetchIcon must not rasterize or populate cgCache"
+        )
+
+        // Calling prefetchIcon again keeps the existing cached NSImage identity.
+        AppIconResolver.prefetchIcon(bundleID: syntheticID, url: finderURL)
+        XCTAssertTrue(cachedImage === AppIconResolver.icon(for: syntheticID))
+
+        // Subsequent cgIcon rasterizes into cgCache while preserving the existing NSImage.
+        let cg = AppIconResolver.cgIcon(for: syntheticID, url: finderURL)
+        XCTAssertNotNil(cg)
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: syntheticID))
+        XCTAssertTrue(cachedImage === AppIconResolver.icon(for: syntheticID))
+
+        // Cold cgIcon populates both caches after rasterizing.
+        let coldID = "com.halo.tests.coldCGIcon.\(UUID().uuidString)"
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: coldID, url: finderURL))
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: coldID))
+        XCTAssertNotNil(AppIconResolver.icon(for: coldID))
+    }
 }
 
