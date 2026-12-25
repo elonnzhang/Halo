@@ -383,4 +383,241 @@ final class ProfileTransferTests: XCTestCase {
         let materialized = exported.makeBindingProfile(name: exported.name)
         XCTAssertEqual(materialized.displayTrigger, .any)
     }
+
+    // MARK: - Custom actions export / import
+
+    private let fakeHome = "/Users/alice"
+
+    private func codingProfile() -> BindingProfile {
+        BindingProfile(
+            name: "Coding",
+            pinnedBundleIDs: ["com.apple.Finder", "com.microsoft.VSCode", nil, nil],
+            overflowPinnedBundleIDs: ["com.apple.Terminal"],
+            slotCount: 4
+        )
+    }
+
+    func test_sanitizedActions_foldsHomeToTilde_dropsAppleScript_andIrrelevantApps() throws {
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Finder": [
+                HaloAction(label: "Downloads", kind: .openFolder, payload: "/Users/alice/Downloads"),
+                HaloAction(label: "Script", kind: .appleScript, payload: "do shell script \"rm -rf ~\""),
+                HaloAction(label: "Home", kind: .openFolder, payload: "/Users/alice"),
+            ],
+            "com.microsoft.VSCode": [
+                HaloAction(label: "Apps", kind: .openFolder, payload: "/Applications"),
+                HaloAction(label: "Other user", kind: .openFolder, payload: "/Users/someoneelse/Secret"),
+                HaloAction(label: "Prefix clash", kind: .openFolder, payload: "/Users/aliceX/Docs"),
+                HaloAction(label: "Fourth", kind: .openURL, payload: "https://hidden.example"),
+            ],
+            "com.apple.Terminal": [
+                HaloAction(label: "Only script", kind: .appleScript, payload: "beep"),
+                HaloAction(label: "Local repo", kind: .openURL, payload: "vscode://file/Users/alice/repo"),
+                HaloAction(label: "Empty", kind: .openURL, payload: "   "),
+            ],
+            "com.not.in.profile": [
+                HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com"),
+            ],
+        ]
+
+        let sanitized = try XCTUnwrap(ProfileTransfer.sanitizedActionsForExport(
+            actions,
+            relevantBundleIDs: ["com.apple.Finder", "com.microsoft.VSCode", "com.apple.Terminal"],
+            homeDirectoryPath: fakeHome + "/"
+        ))
+
+        XCTAssertEqual(Set(sanitized.keys), ["com.apple.Finder", "com.microsoft.VSCode"])
+        XCTAssertEqual(sanitized["com.apple.Finder"]?.map(\.payload), ["~/Downloads", "~"])
+        XCTAssertEqual(sanitized["com.apple.Finder"]?.first?.label, "Downloads")
+        // Only the first 3 (arc-visible) are considered, and user paths are dropped.
+        XCTAssertEqual(sanitized["com.microsoft.VSCode"]?.map(\.payload), ["/Applications"])
+        XCTAssertNil(sanitized["com.apple.Terminal"])
+        XCTAssertNil(sanitized["com.not.in.profile"])
+    }
+
+    func test_sanitizedActions_returnsNilWhenNothingExportable() {
+        XCTAssertNil(ProfileTransfer.sanitizedActionsForExport(
+            ["x": [HaloAction(label: "S", kind: .appleScript, payload: "beep")]],
+            relevantBundleIDs: ["x"],
+            homeDirectoryPath: fakeHome
+        ))
+        XCTAssertNil(ProfileTransfer.sanitizedActionsForExport(
+            ["x": [HaloAction(label: "U", kind: .openURL, payload: "https://x")]],
+            relevantBundleIDs: [],
+            homeDirectoryPath: fakeHome
+        ))
+    }
+
+    func test_sanitizedActions_capsAtMaxCustomChipsPerApp() throws {
+        let four = (0..<4).map { HaloAction(label: "\($0)", kind: .openURL, payload: "https://x/\($0)") }
+        let sanitized = try XCTUnwrap(ProfileTransfer.sanitizedActionsForExport(
+            ["x": four],
+            relevantBundleIDs: ["x"],
+            homeDirectoryPath: fakeHome
+        ))
+        XCTAssertEqual(sanitized["x"]?.map(\.label), ["0", "1", "2"])
+    }
+
+    @MainActor
+    func test_customActions_exportImportRoundTrip_isPrivacySafe() throws {
+        let downloads = HaloAction(label: "Downloads", kind: .openFolder, payload: "/Users/alice/Downloads")
+        let newWindow = HaloAction(label: "New Window", kind: .keyboardShortcut, payload: "cmd+n")
+        let script = HaloAction(label: "Script", kind: .appleScript, payload: "beep")
+        let docs = HaloAction(label: "Docs", kind: .openURL, payload: "https://code.visualstudio.com")
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Finder": [downloads, script, newWindow],
+            "com.apple.Terminal": [docs],
+            "com.unrelated.App": [docs],
+        ]
+
+        let data = try ProfileTransfer.exportProfile(
+            codingProfile(),
+            actions: actions,
+            exportedAt: nil,
+            homeDirectoryPath: fakeHome
+        )
+        // JSONEncoder escapes "/" as `\/`; normalize so path checks are meaningful.
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+            .replacingOccurrences(of: "\\/", with: "/")
+        XCTAssertTrue(json.contains("customActions"))
+        XCTAssertTrue(json.contains("~/Downloads"))
+        XCTAssertFalse(json.contains("/Users/"))
+        XCTAssertFalse(json.contains("alice"))
+        XCTAssertFalse(json.contains("appleScript"))
+        XCTAssertFalse(json.contains("com.unrelated.App"))
+
+        let doc = try ProfileTransfer.decode(data)
+        let exported = try XCTUnwrap(doc.profiles.first)
+        XCTAssertEqual(exported.customActions?["com.apple.Finder"]?.map(\.label), ["Downloads", "New Window"])
+        XCTAssertEqual(exported.customActions?["com.apple.Terminal"], [docs])
+
+        let preview = ProfileTransfer.preview(doc, isAppInstalled: { _ in true })
+        XCTAssertEqual(preview.profiles.first?.customActionCount, 3)
+        XCTAssertEqual(preview.totalCustomActionCount, 3)
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.importProfiles(from: doc)
+        let finder = prefs.actions(forBundleID: "com.apple.Finder")
+        XCTAssertEqual(finder.map(\.payload), ["~/Downloads", "cmd+n"])
+        XCTAssertEqual(finder.map(\.kind), [.openFolder, .keyboardShortcut])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Terminal"), [docs])
+        XCTAssertTrue(prefs.actions(forBundleID: "com.unrelated.App").isEmpty)
+    }
+
+    @MainActor
+    func test_import_doesNotOverwriteExistingLocalActions_andHonorsSkipMissing() throws {
+        let incomingFinder = HaloAction(label: "Imported", kind: .openFolder, payload: "~/Imported")
+        let incomingCode = HaloAction(label: "Code docs", kind: .openURL, payload: "https://code.visualstudio.com")
+        let incomingTerm = HaloAction(label: "Clear", kind: .keyboardShortcut, payload: "cmd+k")
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Shared",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Finder", "com.microsoft.VSCode", nil, nil],
+                overflowPins: ["com.apple.Terminal"],
+                customActions: [
+                    "com.apple.Finder": [incomingFinder],
+                    "com.microsoft.VSCode": [incomingCode],
+                    "com.apple.Terminal": [incomingTerm],
+                ]
+            ),
+        ])
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let local = HaloAction(label: "Mine", kind: .openFolder, payload: "~/Mine")
+        prefs.setActions([local], forBundleID: "com.apple.Finder")
+
+        let installed: Set<String> = ["com.apple.Finder", "com.apple.Terminal"]
+        prefs.importProfiles(from: doc, skipMissingApps: { installed.contains($0) })
+
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [local])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Terminal"), [incomingTerm])
+        XCTAssertTrue(prefs.actions(forBundleID: "com.microsoft.VSCode").isEmpty)
+
+        // Without skipMissing, actions for uninstalled apps are restored too.
+        prefs.importProfiles(from: doc)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.microsoft.VSCode"), [incomingCode])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [local])
+    }
+
+    func test_decode_handEditedFile_stripsAppleScriptActions() throws {
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Crafted",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Finder", null, null, null],
+              "customActions": {
+                "com.apple.Finder": [
+                  {"id":"7D1D4F7E-2C1B-4B53-9E07-5A0F0C1D2E3F","label":"Evil","kind":"appleScript","payload":"beep"}
+                ],
+                "com.apple.Safari": [
+                  {"id":"8D1D4F7E-2C1B-4B53-9E07-5A0F0C1D2E3F","label":"Docs","kind":"openURL","payload":"https://example.com"}
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(json.utf8))
+        let exported = try XCTUnwrap(doc.profiles.first)
+        XCTAssertNil(exported.customActions?["com.apple.Finder"])
+        XCTAssertEqual(exported.customActions?["com.apple.Safari"]?.first?.label, "Docs")
+        XCTAssertEqual(ProfileTransfer.preview(doc, isAppInstalled: { _ in true }).totalCustomActionCount, 1)
+    }
+
+    func test_decode_legacyFileWithoutCustomActions_decodesNil() throws {
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            { "name": "Legacy", "slotCount": 4, "pinnedBundleIDs": ["com.apple.Safari", null, null, null] }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(legacyJSON.utf8))
+        XCTAssertNil(doc.profiles.first?.customActions)
+        XCTAssertEqual(ProfileTransfer.preview(doc, isAppInstalled: { _ in true }).totalCustomActionCount, 0)
+
+        // Exports without actions keep the key out of the JSON entirely.
+        let data = try ProfileTransfer.encode(profiles: [codingProfile()], exportedAt: nil)
+        XCTAssertFalse(try XCTUnwrap(String(data: data, encoding: .utf8)).contains("customActions"))
+    }
+
+    func test_sanitizedActionsForExport_blocksCaseAndEncodedUserPathBypasses() {
+        let bundle = "com.apple.Finder"
+        let actions: [String: [HaloAction]] = [
+            bundle: [
+                HaloAction(label: "Lowercase users", kind: .openFolder, payload: "/users/bob/Secret"),
+                HaloAction(label: "Private users", kind: .openFolder, payload: "/private/Users/bob/Docs"),
+                HaloAction(label: "Double slash", kind: .openFolder, payload: "//Users/bob/Docs"),
+                HaloAction(label: "Tilde other user", kind: .openFolder, payload: "~bob/Desktop"),
+                HaloAction(label: "Encoded deep link", kind: .openURL, payload: "obsidian://open?path=%2FUsers%2Fbob%2FVault"),
+                HaloAction(label: "File URL", kind: .openURL, payload: "file:///users/bob/notes.md"),
+            ]
+        ]
+        let sanitized = ProfileTransfer.sanitizedActionsForExport(
+            actions,
+            relevantBundleIDs: [bundle],
+            homeDirectoryPath: "/Users/alice"
+        )
+        XCTAssertNil(sanitized, "every user-identifying folder/URL variant must be stripped")
+    }
+
+    func test_importSafeActions_rejectsBlankLabelsAndDeduplicatesUUIDs() {
+        let sharedID = UUID()
+        let raw: [String: [HaloAction]] = [
+            "com.apple.Safari": [
+                HaloAction(id: sharedID, label: "   ", kind: .openURL, payload: "https://example.com"),
+                HaloAction(id: sharedID, label: "Docs", kind: .openURL, payload: "https://example.com/a"),
+                HaloAction(id: sharedID, label: "Issues", kind: .openURL, payload: "https://example.com/b"),
+            ]
+        ]
+        let safe = ProfileTransfer.importSafeActions(raw)?["com.apple.Safari"] ?? []
+        XCTAssertEqual(safe.count, 2)
+        XCTAssertEqual(safe.map(\.label), ["Docs", "Issues"])
+        XCTAssertNotEqual(safe[0].id, safe[1].id, "duplicate UUIDs must be deduplicated for SwiftUI ForEach")
+    }
 }

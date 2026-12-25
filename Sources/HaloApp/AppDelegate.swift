@@ -168,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onLaunchActiveScene: { [weak self] in
                 self?.launchActiveScene()
             },
+            onTogglePresenterMode: { [weak self] in
+                self?.togglePresenterMode()
+            },
             onQuit: { NSApp.terminate(nil) }
         )
 
@@ -353,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             profileName: activeProfile.name,
             hasPinnedApps: activeProfile.pinnedBundleIDs.contains { $0 != nil }
         )
+        menuBar.setPresenterMode(prefs.presenterModeEnabled)
         refreshSlots()
         updateMenuBarFocusState()
     }
@@ -452,6 +456,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let result = MenuBarWhitelist.toggling(bundleID, in: prefs.whitelistedBundleIDs)
         prefs.whitelistedBundleIDs = result.list
         HaloLog.settings.info("Menu bar \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(bundleID)")
+    }
+
+    /// Menu bar Presenter Mode toggle. The prefs observer syncs the check
+    /// mark back through `applyPreferencesBody()`.
+    private func togglePresenterMode() {
+        prefs.presenterModeEnabled.toggle()
+        HaloLog.settings.info("Menu bar presenter mode \(self.prefs.presenterModeEnabled ? "on" : "off")")
     }
 
     /// Push the most recent non-Halo frontmost app to the menu bar. Before

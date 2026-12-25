@@ -38,10 +38,19 @@ enum ProfileTransferUI {
     }
 
     /// Open a native `NSSavePanel` and write one or more profiles as a `.haloprofile` JSON file.
-    static func exportProfiles(_ profiles: [BindingProfile], suggestedFileName: String) {
+    /// Each profile carries its pinned apps' privacy-safe custom actions
+    /// (`actions` defaults to the live bindings in `AppPreferences.shared`).
+    static func exportProfiles(
+        _ profiles: [BindingProfile],
+        suggestedFileName: String,
+        actions: [String: [HaloAction]]? = nil
+    ) {
         let data: Data
         do {
-            data = try ProfileTransfer.encode(profiles: profiles)
+            data = try ProfileTransfer.exportAllProfiles(
+                profiles,
+                actions: actions ?? AppPreferences.shared.allActionBindings
+            )
         } catch {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
@@ -247,6 +256,14 @@ struct ProfileImportPreviewSheet: View {
                         color: .orange
                     )
                 }
+                if entry.customActionCount > 0 {
+                    statusPill(
+                        systemImage: "bolt.circle.fill",
+                        text: customActionCountText(entry.customActionCount),
+                        color: .accentColor
+                    )
+                    .help(Text("Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported."))
+                }
             }
 
             if entry.totalAppCount == 0 {
@@ -335,6 +352,11 @@ struct ProfileImportPreviewSheet: View {
                 .font(HaloFont.micro)
         }
         .foregroundStyle(color)
+    }
+
+    private func customActionCountText(_ count: Int) -> String {
+        let key = count == 1 ? "%d custom action" : "%d custom actions"
+        return String(format: NSLocalizedString(key, comment: "Import preview: safe custom actions bundled with a profile"), count)
     }
 
     private func frequencyLabel(_ profile: FrequencyProfile) -> String {

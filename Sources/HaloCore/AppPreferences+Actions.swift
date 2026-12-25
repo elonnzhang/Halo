@@ -81,6 +81,21 @@ extension AppPreferences {
         setActions(current, forBundleID: bundleID)
     }
 
+    /// Moves the action at `sourceIndex` so it ends up at `destinationIndex`
+    /// (the final position, unlike SwiftUI `onMove`'s insertion offset).
+    /// The first three entries map to Action Arc keys `4`/`5`/`6`. No-op
+    /// when either index is out of bounds or both are equal.
+    public func moveAction(from sourceIndex: Int, to destinationIndex: Int, forBundleID bundleID: String) {
+        var current = actions(forBundleID: bundleID)
+        guard sourceIndex != destinationIndex,
+              current.indices.contains(sourceIndex),
+              current.indices.contains(destinationIndex)
+        else { return }
+        let moved = current.remove(at: sourceIndex)
+        current.insert(moved, at: destinationIndex)
+        setActions(current, forBundleID: bundleID)
+    }
+
     /// Appends `action` to the bundle's list. Returns false without writing
     /// when the bundle already has `HaloAction.maxCustomChipsPerApp`
     /// actions, so Settings cannot add chips the arc would never show.

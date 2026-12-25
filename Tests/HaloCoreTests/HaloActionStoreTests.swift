@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -155,6 +156,66 @@ final class HaloActionStoreTests: XCTestCase {
         let raw = try XCTUnwrap(String(data: data, encoding: .utf8))
         XCTAssertTrue(raw.contains("\"openFolder\""))
         XCTAssertTrue(raw.contains("\"openURL\""))
+    }
+
+    // MARK: - Reordering (Action Arc keys 4/5/6)
+
+    private func seedABC(_ prefs: AppPreferences) {
+        let list = ["A", "B", "C"].map { HaloAction(label: $0, kind: .openURL, payload: "https://\($0)") }
+        prefs.setActions(list, forBundleID: "x")
+    }
+
+    func test_moveAction_up_movesToFinalIndex() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        seedABC(prefs)
+        prefs.moveAction(from: 2, to: 0, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["C", "A", "B"])
+        prefs.moveAction(from: 2, to: 1, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["C", "B", "A"])
+    }
+
+    func test_moveAction_down_movesToFinalIndex() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        seedABC(prefs)
+        prefs.moveAction(from: 0, to: 1, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["B", "A", "C"])
+        prefs.moveAction(from: 0, to: 2, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["A", "C", "B"])
+    }
+
+    func test_moveAction_outOfBoundsOrSameIndex_isNoOp() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        seedABC(prefs)
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        prefs.moveAction(from: 1, to: 1, forBundleID: "x")
+        prefs.moveAction(from: -1, to: 0, forBundleID: "x")
+        prefs.moveAction(from: 0, to: 3, forBundleID: "x")
+        prefs.moveAction(from: 5, to: 0, forBundleID: "x")
+        prefs.moveAction(from: 0, to: 1, forBundleID: "missing.bundle")
+
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["A", "B", "C"])
+        XCTAssertTrue(prefs.actions(forBundleID: "missing.bundle").isEmpty)
+        XCTAssertEqual(changes, 0)
+    }
+
+    func test_moveAction_persistsAndNotifies() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        seedABC(prefs)
+        let ids = prefs.actions(forBundleID: "x").map(\.id)
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        prefs.moveAction(from: 1, to: 0, forBundleID: "x")
+        XCTAssertGreaterThan(changes, 0)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "x").map(\.label), ["B", "A", "C"])
+        XCTAssertEqual(reloaded.actions(forBundleID: "x").map(\.id), [ids[1], ids[0], ids[2]])
     }
 
     func test_storedListBeyondCap_isPreservedForLegacyProfiles() {

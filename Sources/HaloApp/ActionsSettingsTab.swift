@@ -319,7 +319,7 @@ struct ActionsTab: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-                customActionRow(action, index: index, bundleID: id)
+                customActionRow(action, index: index, count: actions.count, bundleID: id)
             }
             Button {
                 addAction(for: id)
@@ -341,28 +341,62 @@ struct ActionsTab: View {
         }
     }
 
-    private func customActionRow(_ action: HaloAction, index: Int, bundleID id: String) -> some View {
+    /// Up / down chevrons that reorder chips; the first three rows map to
+    /// Action Arc keys 4 / 5 / 6, so the badge updates as rows move.
+    private func reorderButtons(index: Int, count: Int, bundleID id: String) -> some View {
+        HStack(spacing: 2) {
+            Button {
+                prefs.moveAction(from: index, to: index - 1, forBundleID: id)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 20)
+            }
+            .disabled(index == 0)
+            .help("Move up")
+            .accessibilityLabel(Text("Move up"))
+            Button {
+                prefs.moveAction(from: index, to: index + 1, forBundleID: id)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 20)
+            }
+            .disabled(index >= count - 1)
+            .help("Move down")
+            .accessibilityLabel(Text("Move down"))
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+    }
+
+    private func customActionRow(_ action: HaloAction, index: Int, count: Int, bundleID id: String) -> some View {
         let shownOnArc = index < HaloAction.maxCustomChipsPerApp
         return HStack(spacing: 10) {
-            Text(verbatim: shownOnArc ? "\(index + 4)" : "–")
-                .font(HaloFont.monoCaption)
-                .foregroundStyle(.secondary)
-                .frame(width: 14)
-                .help(shownOnArc ? "Number key on the open Action Arc" : "Not shown on the Action Arc")
-            Image(systemName: action.effectiveSFSymbol)
-                .frame(width: 22, height: 22)
-                .foregroundStyle(Color.accentColor)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(action.label)
-                    .font(HaloFont.sectionTitle)
-                    .lineLimit(1)
-                Text(payloadPreview(action))
+            HStack(spacing: 10) {
+                Text(verbatim: shownOnArc ? "\(index + 4)" : "–")
                     .font(HaloFont.monoCaption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .frame(width: 14)
+                    .help(shownOnArc ? "Number key on the open Action Arc" : "Not shown on the Action Arc")
+                Image(systemName: action.effectiveSFSymbol)
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(action.label)
+                        .font(HaloFont.sectionTitle)
+                        .lineLimit(1)
+                    Text(payloadPreview(action))
+                        .font(HaloFont.monoCaption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer()
+            .contentShape(Rectangle())
+            .onTapGesture { editAction(at: index, for: id) }
+            reorderButtons(index: index, count: count, bundleID: id)
             Button("Edit") { editAction(at: index, for: id) }
                 .compatGlassButtonStyle()
             Button(role: .destructive) {
@@ -375,8 +409,6 @@ struct ActionsTab: View {
             .buttonStyle(.borderless)
         }
         .padding(12)
-        .contentShape(Rectangle())
-        .onTapGesture { editAction(at: index, for: id) }
         .background(rowBackground)
         .overlay(rowStroke)
     }

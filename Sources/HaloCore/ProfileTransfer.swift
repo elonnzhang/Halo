@@ -20,8 +20,9 @@ public enum ProfileTransferError: Error, LocalizedError, Equatable, Sendable {
 
 /// Privacy-safe wire representation of a single `BindingProfile`.
 /// Contains only profile configuration (slot layout, pins, tint, ranking,
-/// identity color overrides) — never usage history, machine identifiers,
-/// or local file paths.
+/// identity color overrides, sanitized custom actions) — never usage
+/// history, machine identifiers, AppleScript sources, or paths that name
+/// a local user.
 public struct ExportedProfile: Codable, Equatable, Sendable {
     public static let minSlotCount = 4
     public static let maxSlotCount = 12
@@ -45,6 +46,13 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
     /// backwards-compatible optional field). Older `.haloprofile` files
     /// decode this as `nil` (interpreted as `.any`).
     public let displayTrigger: ProfileDisplayTrigger?
+    /// Optional per-app custom Action Arc chips (`bundleID` → actions),
+    /// added as a backwards-compatible optional field. Older `.haloprofile`
+    /// files decode this as `nil`. Always passes through
+    /// `ProfileTransfer.importSafeActions`, so `.appleScript` never
+    /// survives decoding and each app keeps at most
+    /// `HaloAction.maxCustomChipsPerApp` entries.
+    public let customActions: [String: [HaloAction]]?
 
     public init(
         name: String,
@@ -56,7 +64,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         identityOverrides: [String: IdentityColor] = [:],
         triggerBundleIDs: [String]? = nil,
         slotSource: ProfileSlotSource? = nil,
-        displayTrigger: ProfileDisplayTrigger? = nil
+        displayTrigger: ProfileDisplayTrigger? = nil,
+        customActions: [String: [HaloAction]]? = nil
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = trimmedName.isEmpty ? "Imported Profile" : trimmedName
@@ -117,9 +126,18 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         }
         self.slotSource = slotSource
         self.displayTrigger = displayTrigger
+        self.customActions = customActions.flatMap(ProfileTransfer.importSafeActions)
     }
 
-    public init(from profile: BindingProfile) {
+    /// Export `profile`, attaching the sanitized custom actions of the apps
+    /// it pins (slots + overflow). See
+    /// `ProfileTransfer.sanitizedActionsForExport` for the privacy rules.
+    public init(
+        from profile: BindingProfile,
+        actions: [String: [HaloAction]] = [:],
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) {
+        let relevant = Set(profile.pinnedBundleIDs.compactMap { $0 } + profile.overflowPinnedBundleIDs)
         self.init(
             name: profile.name,
             slotCount: profile.slotCount,
@@ -130,7 +148,12 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             identityOverrides: profile.identityOverrides,
             triggerBundleIDs: profile.triggerBundleIDs.isEmpty ? nil : profile.triggerBundleIDs,
             slotSource: profile.slotSource == .usageAndPins ? nil : profile.slotSource,
-            displayTrigger: profile.displayTrigger == .any ? nil : profile.displayTrigger
+            displayTrigger: profile.displayTrigger == .any ? nil : profile.displayTrigger,
+            customActions: ProfileTransfer.sanitizedActionsForExport(
+                actions,
+                relevantBundleIDs: relevant,
+                homeDirectoryPath: homeDirectoryPath
+            )
         )
     }
 
@@ -145,6 +168,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         case triggerBundleIDs
         case slotSource
         case displayTrigger
+        case customActions
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,6 +183,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let triggerBundleIDs = try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)
         let slotSource = try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)
         let displayTrigger = try c.decodeIfPresent(ProfileDisplayTrigger.self, forKey: .displayTrigger)
+        let customActions = try c.decodeIfPresent([String: [HaloAction]].self, forKey: .customActions)
 
         self.init(
             name: name,
@@ -170,7 +195,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             identityOverrides: identityOverrides,
             triggerBundleIDs: triggerBundleIDs,
             slotSource: slotSource,
-            displayTrigger: displayTrigger
+            displayTrigger: displayTrigger,
+            customActions: customActions
         )
     }
 
@@ -234,11 +260,20 @@ public struct ProfileTransferDocument: Codable, Equatable, Sendable {
         self.profiles = profiles
     }
 
-    public init(profiles: [BindingProfile], exportedAt: Date? = Date()) {
+    /// Pass `actions` (usually `AppPreferences.allActionBindings`) to attach
+    /// each profile's sanitized custom actions; the default exports none.
+    public init(
+        profiles: [BindingProfile],
+        exportedAt: Date? = Date(),
+        actions: [String: [HaloAction]] = [:],
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) {
         self.init(
             schemaVersion: Self.currentSchemaVersion,
             exportedAt: exportedAt,
-            profiles: profiles.map(ExportedProfile.init(from:))
+            profiles: profiles.map {
+                ExportedProfile(from: $0, actions: actions, homeDirectoryPath: homeDirectoryPath)
+            }
         )
     }
 }
@@ -256,6 +291,9 @@ public struct ProfileImportPreview: Equatable, Sendable {
         public let frequencyProfile: FrequencyProfile
         public let installedBundleIDs: [String]
         public let missingBundleIDs: [String]
+        /// Safe custom actions bundled with this profile (AppleScript is
+        /// already stripped at decode time).
+        public let customActionCount: Int
 
         public var totalAppCount: Int {
             installedBundleIDs.count + missingBundleIDs.count
@@ -305,7 +343,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 ambientTint: profile.ambientTint,
                 frequencyProfile: profile.frequencyProfile,
                 installedBundleIDs: installed,
-                missingBundleIDs: missing
+                missingBundleIDs: missing,
+                customActionCount: profile.customActions?.values.reduce(0) { $0 + $1.count } ?? 0
             ))
         }
 
@@ -322,6 +361,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
 
     public var hasMissingApps: Bool {
         totalMissingCount > 0
+    }
+
+    public var totalCustomActionCount: Int {
+        profiles.reduce(0) { $0 + $1.customActionCount }
     }
 
     /// Unique missing bundle IDs across all profiles, in first-seen order.
@@ -362,8 +405,198 @@ public enum ProfileTransfer {
         }
     }
 
-    public static func encode(profiles: [BindingProfile], exportedAt: Date? = Date()) throws -> Data {
-        try encode(ProfileTransferDocument(profiles: profiles, exportedAt: exportedAt))
+    public static func encode(
+        profiles: [BindingProfile],
+        exportedAt: Date? = Date(),
+        actions: [String: [HaloAction]] = [:],
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) throws -> Data {
+        try encode(ProfileTransferDocument(
+            profiles: profiles,
+            exportedAt: exportedAt,
+            actions: actions,
+            homeDirectoryPath: homeDirectoryPath
+        ))
+    }
+
+    /// Encode one profile, attaching its apps' sanitized custom actions.
+    public static func exportProfile(
+        _ profile: BindingProfile,
+        actions: [String: [HaloAction]] = [:],
+        exportedAt: Date? = Date(),
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) throws -> Data {
+        try encode(profiles: [profile], exportedAt: exportedAt, actions: actions, homeDirectoryPath: homeDirectoryPath)
+    }
+
+    /// Encode every profile, each carrying its own apps' sanitized custom actions.
+    public static func exportAllProfiles(
+        _ profiles: [BindingProfile],
+        actions: [String: [HaloAction]] = [:],
+        exportedAt: Date? = Date(),
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) throws -> Data {
+        try encode(profiles: profiles, exportedAt: exportedAt, actions: actions, homeDirectoryPath: homeDirectoryPath)
+    }
+
+    // MARK: - Custom action privacy rules
+
+    /// Privacy-safe subset of `actions` for a `.haloprofile`:
+    /// - only apps in `relevantBundleIDs`, at most
+    ///   `HaloAction.maxCustomChipsPerApp` actions each (the ones the arc shows);
+    /// - `.appleScript` is always dropped so shared files never carry scripts;
+    /// - `.openFolder` paths under `homeDirectoryPath` fold to `~`; paths
+    ///   still naming a user folder (`/Users/<name>`) and empty payloads are dropped;
+    /// - `.openURL` links that embed the home path or any `/Users/` segment
+    ///   (e.g. `vscode://file/Users/<name>/…`) are dropped.
+    /// Returns `nil` when nothing is left, keeping the JSON free of empty keys.
+    public static func sanitizedActionsForExport(
+        _ actions: [String: [HaloAction]],
+        relevantBundleIDs: Set<String>,
+        homeDirectoryPath: String = NSHomeDirectory()
+    ) -> [String: [HaloAction]]? {
+        var home = homeDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        if home == "/" { home = "" }
+
+        var out: [String: [HaloAction]] = [:]
+        for (bundleID, list) in actions {
+            guard relevantBundleIDs.contains(bundleID) else { continue }
+            let safe = list
+                .prefix(HaloAction.maxCustomChipsPerApp)
+                .compactMap { sanitizedForExport($0, home: home) }
+            if !safe.isEmpty { out[bundleID] = safe }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private static func sanitizedForExport(_ action: HaloAction, home: String) -> HaloAction? {
+        let label = action.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, !payload.isEmpty else { return nil }
+        var copy = action
+        copy.label = label
+        let normalizedHome = normalizePathSlashes(home).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let homePrefix = normalizedHome.isEmpty ? "" : "/" + normalizedHome
+        let lowerHome = homePrefix.lowercased()
+        switch action.kind {
+        case .appleScript:
+            return nil
+        case .openFolder:
+            var path = normalizePathSlashes(payload)
+            // Block ~otheruser/... (names a local account) while allowing "~" and "~/..."
+            if path.hasPrefix("~") && path != "~" && !path.hasPrefix("~/") {
+                return nil
+            }
+            if !homePrefix.isEmpty {
+                let lower = path.lowercased()
+                if lower == lowerHome {
+                    path = "~"
+                } else if lower.hasPrefix(lowerHome + "/") {
+                    path = "~" + path.dropFirst(homePrefix.count)
+                }
+            }
+            if containsUserHomeSegment(path) { return nil }
+            copy.payload = path
+        case .openURL:
+            // Inspect both raw and percent-decoded forms (catches Obsidian
+            // `obsidian://open?path=%2FUsers%2F<name>%2FVault` and `file:///users/<name>/`).
+            let candidates = [payload, payload.removingPercentEncoding ?? payload]
+            for candidate in candidates {
+                let normalized = normalizePathSlashes(candidate)
+                if !lowerHome.isEmpty, normalized.lowercased().contains(lowerHome) {
+                    return nil
+                }
+                if containsUserHomeSegment(normalized) { return nil }
+            }
+            copy.payload = payload
+        case .keyboardShortcut, .runShortcut:
+            copy.payload = payload
+        }
+        return copy
+    }
+
+    private static func normalizePathSlashes(_ value: String) -> String {
+        var result = value
+        while result.contains("//") {
+            // Preserve URL scheme separator `://` while collapsing path slashes.
+            if let schemeRange = result.range(of: "://") {
+                let prefix = result[..<schemeRange.upperBound]
+                var rest = String(result[schemeRange.upperBound...])
+                while rest.contains("//") {
+                    rest = rest.replacingOccurrences(of: "//", with: "/")
+                }
+                return String(prefix) + rest
+            }
+            result = result.replacingOccurrences(of: "//", with: "/")
+        }
+        return result
+    }
+
+    private static func containsUserHomeSegment(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        return lower == "/users"
+            || lower.hasPrefix("/users/")
+            || lower.contains("/users/")
+            || lower == "/private/users"
+            || lower.hasPrefix("/private/users/")
+            || lower.contains("/private/users/")
+    }
+
+    /// Import-side safety net applied to every decoded `customActions` map,
+    /// so a hand-edited file can never install AppleScript or collide IDs:
+    /// drops `.appleScript`, blank labels, and blank payloads, deduplicates
+    /// UUIDs per app, trims bundle IDs, and caps each app at
+    /// `HaloAction.maxCustomChipsPerApp`. Returns `nil` when empty.
+    public static func importSafeActions(_ actions: [String: [HaloAction]]) -> [String: [HaloAction]]? {
+        var out: [String: [HaloAction]] = [:]
+        for (rawID, list) in actions {
+            let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, out[bundleID] == nil else { continue }
+            var seenIDs: Set<UUID> = []
+            var safe: [HaloAction] = []
+            for item in list {
+                guard safe.count < HaloAction.maxCustomChipsPerApp else { break }
+                guard item.kind != .appleScript else { continue }
+                let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                let payload = item.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !label.isEmpty, !payload.isEmpty else { continue }
+                var cleaned = item
+                cleaned.label = label
+                cleaned.payload = payload
+                if !seenIDs.insert(cleaned.id).inserted {
+                    cleaned.id = UUID()
+                    seenIDs.insert(cleaned.id)
+                }
+                safe.append(cleaned)
+            }
+            if !safe.isEmpty { out[bundleID] = safe }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// Actions an import would add: only apps with no local actions in
+    /// `existing` (local setups are never overwritten), only installed apps
+    /// when `isAppInstalled` is given, and the first profile wins when
+    /// several carry the same app.
+    public static func restorableActions(
+        in document: ProfileTransferDocument,
+        existing: [String: [HaloAction]],
+        skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
+    ) -> [String: [HaloAction]] {
+        var out: [String: [HaloAction]] = [:]
+        for profile in document.profiles {
+            guard let map = profile.customActions else { continue }
+            for bundleID in map.keys.sorted() {
+                guard out[bundleID] == nil,
+                      existing[bundleID]?.isEmpty ?? true,
+                      isAppInstalled?(bundleID) ?? true,
+                      let list = map[bundleID], !list.isEmpty
+                else { continue }
+                out[bundleID] = list
+            }
+        }
+        return out
     }
 
     public static func decode(_ data: Data) throws -> ProfileTransferDocument {
@@ -481,7 +714,10 @@ extension AppPreferences {
     ///   - document: A decoded `ProfileTransferDocument`.
     ///   - isAppInstalled: Optional predicate; when provided, uninstalled
     ///     pinned, overflow, and trigger apps are omitted on import. When
-    ///     `nil`, all exported bindings are preserved.
+    ///     `nil`, all exported bindings are preserved. The same predicate
+    ///     limits which bundled custom actions are restored; see
+    ///     `ProfileTransfer.restorableActions` (apps that already have local
+    ///     actions are never overwritten).
     /// - Returns: The newly created `BindingProfile` instances in import order.
     @discardableResult
     public func importProfiles(
@@ -514,8 +750,18 @@ extension AppPreferences {
         }
 
         appendProfiles(created, switchingToFirst: true)
+
+        let restored = ProfileTransfer.restorableActions(
+            in: document,
+            existing: allActionBindings,
+            skipMissingApps: isAppInstalled
+        )
+        for bundleID in restored.keys.sorted() {
+            setActions(restored[bundleID] ?? [], forBundleID: bundleID)
+        }
+
         HaloLog.settings.info(
-            "Imported \(created.count) profile(s): \(created.map(\.name).joined(separator: ", "))"
+            "Imported \(created.count) profile(s): \(created.map(\.name).joined(separator: ", ")); restored custom actions for \(restored.count) app(s)"
         )
         return created
     }

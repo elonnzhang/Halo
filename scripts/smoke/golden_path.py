@@ -2,9 +2,12 @@
 """Golden-path checks for scripts/smoke.sh, driven through SmokeInjector.
 
 Environment (set by smoke.sh): HALO_SMOKE_DIR, HALO_SMOKE_PID, HALO_SMOKE_LOG,
-HALO_SMOKE_PROBE. Optional arguments pick steps: hotkey arc grid digit hover.
+HALO_SMOKE_PROBE. Optional arguments pick steps: hotkey arc grid digit hover
+(the default list) and arc_digit (opt-in: Action Arc 2.0 digit pick + Esc exit;
+hides Calculator, then reopens it).
 
 Seeded wheel: 8 slots, slot 3 (4:30, down-right) is Calculator, slot 0 Finder.
+Action Arc chips: 1 Quit, 2 Fullscreen, 3 Hide, 4 custom / + Add.
 """
 import os
 import subprocess
@@ -153,19 +156,63 @@ def step_hotkey():
 
 
 def step_arc():
-    if not summon():
+    if not open_arc_on_slot3():
         return
-    point_at_slot3()
-    send(f"flags 56 {CTRL | CMD | SHIFT}")
-    time.sleep(0.05)
-    send(f"flags 56 {CTRL | CMD}")
-    time.sleep(0.45)
     mark_log()
     ok = commit_and_wait(lambda: send("hk release"), CALC)
     line = wait_log("commit phase=")
     check(line is not None and "arc=true" in line, f"⇧ opens the Action Arc ({line})")
     check(ok, f"release on the slot still switches to Calculator (front={front()})")
     check(wait_panels(False), "the wheel and the arc leave the screen")
+
+
+def open_arc_on_slot3():
+    """Summon, point at Calculator, and tap ⇧ to raise its Action Arc."""
+    if not summon():
+        return False
+    point_at_slot3()
+    send(f"flags 56 {CTRL | CMD | SHIFT}")
+    time.sleep(0.05)
+    send(f"flags 56 {CTRL | CMD}")
+    time.sleep(0.45)
+    return True
+
+
+def step_arc_digit():
+    subprocess.run(["open", "-b", CALC], check=False)
+    if not check(wait_front(CALC), f"Calculator is frontmost before the arc (front={front()})"):
+        return
+
+    if not open_arc_on_slot3():
+        return
+    mark_log()
+    send("key 26 7")
+    time.sleep(0.35)
+    check(wait_log("commit phase=", 0.1) is None and front() == CALC,
+          f"digit 7 is swallowed while the arc is up (front={front()})")
+    check(bool(panels()), "the wheel and the arc stay up after digit 7")
+    send("key 53 -")
+    send("hk release")
+    check(wait_log("cancel") is not None, "Esc cancels out of the arc")
+    check(wait_panels(False), "Esc takes the wheel and the arc off the screen")
+    check(wait_front(CALC), f"Calculator stays frontmost after Esc (front={front()})")
+    time.sleep(0.6)
+
+    if not open_arc_on_slot3():
+        return
+    mark_log()
+    send("key 20 3")
+    line = wait_log("commit phase=")
+    send("hk release")
+    check(line is not None and "arc=true" in line and "chip=Optional(2)" in line,
+          f"digit 3 picks the Hide chip directly ({line})")
+    deadline = time.time() + 3.0
+    while time.time() < deadline and front() == CALC:
+        time.sleep(0.02)
+    check(front() != CALC, f"Hide takes Calculator out of the front (front={front()})")
+    check(wait_panels(False), "the wheel and the arc leave the screen")
+    subprocess.run(["open", "-b", CALC], check=False)
+    wait_front(CALC)
 
 
 def tab_into_all(known):

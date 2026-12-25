@@ -751,3 +751,10 @@
 "This clears the personal bests for this mode on this Mac." = "This clears the personal bests for this mode on this Mac.";
 "Reset all practice records?" = "Reset all practice records?";
 "This clears the personal bests for every practice mode on this Mac." = "This clears the personal bests for every practice mode on this Mac.";
+
+/* Action reordering & profile action transfer */
+"Move up" = "Move up";
+"Move down" = "Move down";
+"%d custom action" = "%d custom action";
+"%d custom actions" = "%d custom actions";
+"Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported." = "Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported.";

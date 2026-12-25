@@ -15,15 +15,18 @@ final class MenuBarWhitelistTests: XCTestCase {
     }
 
     private var toggled: [String] = []
+    private var presenterToggles = 0
     private var controller: MenuBarController!
 
     override func setUp() async throws {
         toggled = []
+        presenterToggles = 0
         controller = MenuBarController(
             onSummon: {},
             onSettings: {},
             onProfileSelect: { _ in },
             onToggleSuppressFocusApp: { [weak self] in self?.toggled.append($0) },
+            onTogglePresenterMode: { [weak self] in self?.presenterToggles += 1 },
             onQuit: {}
         )
     }
@@ -155,5 +158,102 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertEqual(controller.focusState, figmaSuppressed)
         XCTAssertEqual(controller.focusToggleItem.title, "Resume Halo in Figma")
         XCTAssertEqual(controller.statusItem.button?.alphaValue ?? -1, 0.45, accuracy: 0.0001)
+    }
+
+    // MARK: - Launch Scene
+
+    func testLaunchSceneStartsHidden() {
+        XCTAssertTrue(controller.launchSceneItem.isHidden)
+    }
+
+    func testLaunchSceneShowsTitledItemWithPinnedApps() {
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        XCTAssertFalse(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch “Work”")
+    }
+
+    func testLaunchSceneHidesWithoutPinnedApps() {
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        controller.setLaunchScene(profileName: "Empty", hasPinnedApps: false)
+        XCTAssertTrue(controller.launchSceneItem.isHidden)
+    }
+
+    // MARK: - Presenter Mode
+
+    func testPresenterItemSitsBetweenLaunchSceneAndSettings() {
+        let items = controller.menu.items
+        let scene = items.firstIndex { $0 === controller.launchSceneItem }
+        let presenter = items.firstIndex { $0 === controller.presenterModeItem }
+        let settings = items.firstIndex { $0.title == "Settings…" }
+        XCTAssertNotNil(scene)
+        XCTAssertNotNil(presenter)
+        XCTAssertNotNil(settings)
+        XCTAssertLessThan(scene!, presenter!)
+        XCTAssertLessThan(presenter!, settings!)
+        XCTAssertEqual(controller.presenterModeItem.title, "Presenter mode")
+        XCTAssertFalse(controller.presenterModeItem.isHidden)
+        XCTAssertEqual(controller.presenterModeItem.state, .off)
+    }
+
+    func testSetPresenterModeSyncsCheckMark() {
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.presenterModeItem.state, .on)
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.presenterModeItem.state, .on)
+        controller.setPresenterMode(false)
+        XCTAssertEqual(controller.presenterModeItem.state, .off)
+    }
+
+    func testClickingPresenterItemFiresToggle() throws {
+        let item = controller.presenterModeItem
+        let target = try XCTUnwrap(item.target as? NSObject)
+        let action = try XCTUnwrap(item.action)
+        target.perform(action, with: item)
+        XCTAssertEqual(presenterToggles, 1)
+        XCTAssertEqual(item.state, .off, "the check mark only follows setPresenterMode")
+    }
+
+    func testPresenterItemHiddenWithoutHandler() {
+        let bare = MenuBarController(
+            onSummon: {},
+            onSettings: {},
+            onProfileSelect: { _ in },
+            onToggleSuppressFocusApp: { _ in },
+            onQuit: {}
+        )
+        defer { NSStatusBar.system.removeStatusItem(bare.statusItem) }
+        XCTAssertTrue(bare.presenterModeItem.isHidden)
+    }
+
+    // MARK: - Profiles
+
+    func testSingleProfileHidesSubmenu() {
+        controller.setProfiles([(id: UUID(), name: "Default", isActive: true)])
+        XCTAssertTrue(controller.profileItem.isHidden)
+        XCTAssertEqual(controller.profileMenu.items.map(\.title), ["Default"])
+    }
+
+    func testMultipleProfilesShowSubmenuAndCheckActive() {
+        let work = UUID()
+        let home = UUID()
+        controller.setProfiles([
+            (id: work, name: "Work", isActive: false),
+            (id: home, name: "Home", isActive: true),
+        ])
+        XCTAssertFalse(controller.profileItem.isHidden)
+        let items = controller.profileMenu.items
+        XCTAssertEqual(items.map(\.title), ["Work", "Home"])
+        XCTAssertEqual(items.map(\.state), [.off, .on])
+        XCTAssertEqual(items.compactMap { $0.representedObject as? UUID }, [work, home])
+    }
+
+    func testSetProfilesReplacesPreviousEntries() {
+        controller.setProfiles([
+            (id: UUID(), name: "A", isActive: true),
+            (id: UUID(), name: "B", isActive: false),
+        ])
+        controller.setProfiles([(id: UUID(), name: "C", isActive: true)])
+        XCTAssertEqual(controller.profileMenu.items.map(\.title), ["C"])
+        XCTAssertTrue(controller.profileItem.isHidden)
     }
 }
