@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HaloCore
 
@@ -9,6 +10,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case system, about
 
     var id: String { rawValue }
+
+    /// 1-based digit (`1`…`7`) matching `allCases` order for native `⌘1`–`⌘7` navigation.
+    var shortcutDigit: Character? {
+        guard let index = Self.allCases.firstIndex(of: self),
+              index < 9 else { return nil }
+        return Character("\(index + 1)")
+    }
 
     var localizedTitle: String {
         switch self {
@@ -56,24 +64,64 @@ struct SettingsSidebar: View {
     var systemColumn = false
 
     var body: some View {
-        if systemColumn {
-            sectionList
-                .listStyle(.sidebar)
-                .frame(minWidth: 200)
-                .safeAreaInset(edge: .top, spacing: 6) {
-                    brand.frame(maxWidth: .infinity, alignment: .leading)
-                }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                brand
+        Group {
+            if systemColumn {
                 sectionList
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
+                    .listStyle(.sidebar)
+                    .frame(minWidth: 200)
+                    .safeAreaInset(edge: .top, spacing: 6) {
+                        brand.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    brand
+                    sectionList
+                        .listStyle(.inset)
+                        .scrollContentBackground(.hidden)
+                }
+                // Leave the traffic lights and their drag region clear.
+                .padding(.top, 40)
+                .background(.regularMaterial)
             }
-            // Leave the traffic lights and their drag region clear.
-            .padding(.top, 40)
-            .background(.regularMaterial)
         }
+        .background {
+            sidebarShortcuts
+        }
+    }
+
+    private var sidebarShortcuts: some View {
+        ZStack {
+            ForEach(SettingsSection.allCases) { section in
+                if let digit = section.shortcutDigit {
+                    Button(section.localizedTitle) {
+                        activateShortcut(for: section)
+                    }
+                    .keyboardShortcut(KeyEquivalent(digit), modifiers: .command)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: 0, height: 0)
+        .clipped()
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func activateShortcut(for section: SettingsSection) {
+        // Defensive guard: never switch tabs behind an active modal sheet.
+        guard NSApp.keyWindow?.attachedSheet == nil,
+              NSApp.keyWindow?.sheetParent == nil else { return }
+        // `KeyCaptureView` records chords via `keyDown(with:)` without overriding
+        // `performKeyEquivalent(with:)`. If it is currently capturing a summon
+        // hotkey, forward the ⌘1–⌘7 event to it instead of switching sections.
+        if let capture = NSApp.keyWindow?.firstResponder as? KeyCaptureView {
+            if let event = NSApp.currentEvent, event.type == .keyDown {
+                capture.keyDown(with: event)
+            }
+            return
+        }
+        selection = section
     }
 
     private var brand: some View {
@@ -127,7 +175,15 @@ struct SettingsSidebar: View {
         .padding(.vertical, 4)
         .listRowSeparator(.hidden)
         .tag(section)
+        .help(rowHelp(for: section))
         .accessibilityHint(Text(section.hint))
+    }
+
+    private func rowHelp(for section: SettingsSection) -> Text {
+        if let digit = section.shortcutDigit {
+            return Text(verbatim: "\(section.localizedTitle) (⌘\(digit))")
+        }
+        return Text(verbatim: section.localizedTitle)
     }
 }
 

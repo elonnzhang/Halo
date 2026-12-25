@@ -90,7 +90,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 window.performClose(nil)
                 return nil
             }
-            // Leave ⌘-shortcuts (⌘W, ⌘Q, ⌘M) to the menu system.
+            // Leave ⌘-shortcuts (⌘W, ⌘Q, ⌘M, and summary ⌘R / ⌘C) to the responder/menu chain.
             if event.modifierFlags.contains(.command) { return event }
             return self.model?.handleKey(keyCode: Int(event.keyCode)) == true ? nil : event
         }
@@ -1600,6 +1600,8 @@ private struct PracticeSummaryView: View {
                 }
                 .compatGlassProminentButtonStyle()
                 .controlSize(.large)
+                .keyboardShortcut("r", modifiers: .command)
+                .help(Text(verbatim: "\(NSLocalizedString("Play Again", comment: "Practice summary replay button")) (⌘R)"))
 
                 if isCompetitiveDrill {
                     Button {
@@ -1612,6 +1614,8 @@ private struct PracticeSummaryView: View {
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.large)
+                    .keyboardShortcut("c", modifiers: .command)
+                    .help(Text(verbatim: "\(NSLocalizedString("Copy result", comment: "Practice summary copy result button")) (⌘C)"))
                 }
 
                 Menu {

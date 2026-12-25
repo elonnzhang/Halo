@@ -42,6 +42,8 @@ public struct ProfileCardModel: Equatable, Sendable {
     public let slotCount: Int
     public let pinnedCount: Int
     public let frequencyProfile: FrequencyProfile
+    public let slotSource: ProfileSlotSource
+    public let isSpatialMemoryActive: Bool
     public let ambientTint: IdentityColor?
     public let slots: [ProfileCardSlot]
     public let footerTagline: String
@@ -60,6 +62,8 @@ public struct ProfileCardModel: Equatable, Sendable {
         slotCount: Int,
         pinnedCount: Int,
         frequencyProfile: FrequencyProfile,
+        slotSource: ProfileSlotSource = .usageAndPins,
+        isSpatialMemoryActive: Bool = false,
         ambientTint: IdentityColor?,
         slots: [ProfileCardSlot],
         footerTagline: String = Self.defaultFooterTagline
@@ -68,6 +72,8 @@ public struct ProfileCardModel: Equatable, Sendable {
         self.slotCount = slotCount
         self.pinnedCount = pinnedCount
         self.frequencyProfile = frequencyProfile
+        self.slotSource = slotSource
+        self.isSpatialMemoryActive = isSpatialMemoryActive
         self.ambientTint = ambientTint
         self.slots = slots
         self.footerTagline = footerTagline
@@ -144,6 +150,8 @@ public struct ProfileCardModel: Equatable, Sendable {
             slotCount: clampedSlotCount,
             pinnedCount: pinnedCount,
             frequencyProfile: profile.frequencyProfile,
+            slotSource: profile.slotSource,
+            isSpatialMemoryActive: profile.isSpatialMemoryActive,
             ambientTint: profile.tint,
             slots: slots,
             footerTagline: footerTagline
@@ -201,6 +209,8 @@ public struct ProfileCardModel: Equatable, Sendable {
             slotCount: slots.count,
             pinnedCount: slots.filter(\.isPinned).count,
             frequencyProfile: profile.frequencyProfile,
+            slotSource: profile.slotSource,
+            isSpatialMemoryActive: profile.isSpatialMemoryActive,
             ambientTint: profile.tint,
             slots: slots,
             footerTagline: footerTagline

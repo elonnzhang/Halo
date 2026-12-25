@@ -333,7 +333,8 @@ final class ProfileCardModelTests: XCTestCase {
             extractColor: { colors[$0] },
             blocklist: [],
             slotSource: profile.slotSource,
-            runningBundleIDs: running
+            runningBundleIDs: running,
+            spatialMemoryMode: profile.isSpatialMemoryActive
         )
     }
 
@@ -447,5 +448,109 @@ final class ProfileCardModelTests: XCTestCase {
             XCTAssertFalse(name.contains("org."), "Card must not leak bundle IDs: \(name)")
             XCTAssertFalse(name.contains(".app"), "Card must not leak app bundle names: \(name)")
         }
+    }
+
+    // MARK: - Slot Source & Spatial Memory Mode Metadata
+
+    func test_init_defaultsSlotSourceAndSpatialMemory() {
+        let model = ProfileCardModel(
+            profileName: "Default",
+            slotCount: 4,
+            pinnedCount: 0,
+            frequencyProfile: .balanced,
+            ambientTint: nil,
+            slots: []
+        )
+
+        XCTAssertEqual(model.slotSource, .usageAndPins)
+        XCTAssertFalse(model.isSpatialMemoryActive)
+    }
+
+    func test_buildOverloads_defaultToUsageAndPinsWithSpatialMemoryInactive() {
+        let profile = BindingProfile(
+            name: "Daily",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4
+        )
+
+        let directModel = ProfileCardModel.build(
+            profile: profile,
+            displayNameForBundleID: { _ in "Safari" },
+            extractedColorForBundleID: { _ in nil }
+        )
+        XCTAssertEqual(directModel.slotSource, .usageAndPins)
+        XCTAssertFalse(directModel.isSpatialMemoryActive)
+
+        let snapshot = liveSnapshot(
+            for: profile,
+            names: ["com.apple.Safari": "Safari"]
+        )
+        let snapshotModel = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        XCTAssertEqual(snapshotModel.slotSource, .usageAndPins)
+        XCTAssertFalse(snapshotModel.isSpatialMemoryActive)
+    }
+
+    func test_buildOverloads_usageAndPinsWithSpatialMemoryEnabledSetsSpatialMemoryActive() {
+        let profile = BindingProfile(
+            name: "Muscle Memory",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins,
+            spatialMemoryMode: true
+        )
+
+        let directModel = ProfileCardModel.build(
+            profile: profile,
+            displayNameForBundleID: { _ in "Safari" },
+            extractedColorForBundleID: { _ in nil }
+        )
+        XCTAssertEqual(directModel.slotSource, .usageAndPins)
+        XCTAssertTrue(directModel.isSpatialMemoryActive)
+
+        let snapshot = liveSnapshot(
+            for: profile,
+            usage: ["com.apple.mail", "com.apple.Notes"],
+            names: [
+                "com.apple.Safari": "Safari",
+                "com.apple.mail": "Mail",
+                "com.apple.Notes": "Notes",
+            ]
+        )
+        let snapshotModel = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        XCTAssertEqual(snapshotModel.slotSource, .usageAndPins)
+        XCTAssertTrue(snapshotModel.isSpatialMemoryActive)
+        XCTAssertEqual(snapshotModel.populatedCount, 1)
+    }
+
+    func test_buildOverloads_runningDockAppsWithSpatialMemoryFlagKeepsSpatialMemoryInactive() {
+        let profile = BindingProfile(
+            name: "Open Apps",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            slotSource: .runningDockApps,
+            spatialMemoryMode: true
+        )
+
+        let directModel = ProfileCardModel.build(
+            profile: profile,
+            displayNameForBundleID: { _ in nil },
+            extractedColorForBundleID: { _ in nil }
+        )
+        XCTAssertEqual(directModel.slotSource, .runningDockApps)
+        XCTAssertFalse(directModel.isSpatialMemoryActive)
+
+        let snapshot = liveSnapshot(
+            for: profile,
+            running: ["com.apple.Safari", "com.apple.mail"],
+            names: [
+                "com.apple.Safari": "Safari",
+                "com.apple.mail": "Mail",
+            ]
+        )
+        let snapshotModel = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        XCTAssertEqual(snapshotModel.slotSource, .runningDockApps)
+        XCTAssertFalse(snapshotModel.isSpatialMemoryActive)
     }
 }

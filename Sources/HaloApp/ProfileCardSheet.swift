@@ -450,7 +450,7 @@ struct ProfileCardCanvas: View {
                 .padding(.bottom, 18)
 
             // Subtitle metadata pills
-            HStack(spacing: 10) {
+            FlowLayout(spacing: 8, lineSpacing: 8) {
                 metadataBadge(
                     icon: "circle.grid.cross",
                     text: String(
@@ -459,8 +459,8 @@ struct ProfileCardCanvas: View {
                     )
                 )
                 metadataBadge(
-                    icon: frequencySymbol(model.frequencyProfile),
-                    text: frequencyLabel(model.frequencyProfile)
+                    icon: modeBadgeSymbol,
+                    text: modeBadgeLabel
                 )
                 metadataBadge(
                     icon: "square.grid.2x2.fill",
@@ -496,8 +496,10 @@ struct ProfileCardCanvas: View {
             Text(text)
                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(palette.badgeText)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(
             Capsule(style: .circular)
@@ -514,10 +516,10 @@ struct ProfileCardCanvas: View {
         let legendSlots = populatedSlots
         if legendSlots.isEmpty {
             HStack(spacing: 12) {
-                Image(systemName: "sparkles")
+                Image(systemName: emptyLegendSymbol)
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(palette.accent)
-                Text("Dynamic wheel — empty slots adapt automatically by frequency.")
+                Text(emptyLegendMessage)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -989,6 +991,55 @@ struct ProfileCardCanvas: View {
             radius: iconOrbitRadius
         )
         return CGSize(width: point.x, height: -point.y)
+    }
+
+    private var modeBadgeLabel: String {
+        if model.slotSource == .runningDockApps {
+            return NSLocalizedString("Open apps", comment: "")
+        }
+        if model.isSpatialMemoryActive {
+            return NSLocalizedString("Spatial memory mode", comment: "")
+        }
+        return frequencyLabel(model.frequencyProfile)
+    }
+
+    private var modeBadgeSymbol: String {
+        if model.slotSource == .runningDockApps {
+            return "dock.rectangle"
+        }
+        if model.isSpatialMemoryActive {
+            return "scope"
+        }
+        return frequencySymbol(model.frequencyProfile)
+    }
+
+    private var emptyLegendSymbol: String {
+        if model.slotSource == .runningDockApps {
+            return "dock.rectangle"
+        }
+        if model.isSpatialMemoryActive {
+            return "scope"
+        }
+        return "sparkles"
+    }
+
+    private var emptyLegendMessage: String {
+        if model.slotSource == .runningDockApps {
+            return NSLocalizedString(
+                "Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.",
+                comment: ""
+            )
+        }
+        if model.isSpatialMemoryActive {
+            return NSLocalizedString(
+                "No pinned apps — unpinned slots stay open in spatial memory mode.",
+                comment: ""
+            )
+        }
+        return NSLocalizedString(
+            "Dynamic wheel — empty slots adapt automatically by frequency.",
+            comment: ""
+        )
     }
 
     private func frequencyLabel(_ profile: FrequencyProfile) -> String {
