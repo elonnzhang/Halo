@@ -12,6 +12,7 @@
 #                    (does not touch your mouse; no permissions needed)
 #   make clean       Remove .build and dist
 #   make dist        Produce dist/Halo-vX.Y.Z.zip ready for sharing (+ sha256)
+#   make dmg         Produce styled dist/Halo-vX.Y.Z.dmg installer (+ sha256)
 #   make release     Full pipeline: app + notarize + staple + zip + sha256
 #                    (requires HALO_SIGNING_IDENTITY env var + notarytool profile)
 
@@ -22,7 +23,7 @@ ICONSET     := Resources/$(APP_NAME).iconset
 ICNS        := Resources/$(APP_NAME).icns
 VERSION     := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist 2>/dev/null)
 
-.PHONY: build test icon app install run smoke clean dist release notarize
+.PHONY: build test icon app install run smoke clean dist dmg release notarize
 
 build:
 	$(SWIFT) build
@@ -65,6 +66,9 @@ dist: app
 	cd dist && ditto -c -k --sequesterRsrc --keepParent $(APP_NAME).app Halo-v$(VERSION).zip
 	@cd dist && shasum -a 256 Halo-v$(VERSION).zip | tee Halo-v$(VERSION).zip.sha256
 	@ls -lh dist/Halo-v$(VERSION).zip | awk '{print "    " $$5 "  " $$9}'
+
+dmg: app
+	bash scripts/build-dmg.sh
 
 # Notarize a Developer-ID-signed dist/Halo.app and staple the ticket.
 # Prerequisite: `xcrun notarytool store-credentials halo-notary` and a
