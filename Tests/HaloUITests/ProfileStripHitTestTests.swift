@@ -335,4 +335,69 @@ final class ProfileStripHitTestTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Active pill WCAG contrast ink
+
+    func test_activeForegroundIsLight_nilTintPreservesAppearanceDefaults() {
+        XCTAssertFalse(
+            ProfileTabBar.activeForegroundIsLight(for: nil, isDark: true),
+            "Dark Mode neutral pill (white 0.85) keeps dark ink"
+        )
+        XCTAssertTrue(
+            ProfileTabBar.activeForegroundIsLight(for: nil, isDark: false),
+            "Light Mode neutral pill (black 0.78) keeps white ink"
+        )
+    }
+
+    func test_activeForegroundIsLight_darkCustomTintsPickWhiteInkInBothSchemes() {
+        let darkTints: [(name: String, color: IdentityColor)] = [
+            ("navy #1E3A8A", IdentityColor.fromSRGB(r: 0x1E / 255.0, g: 0x3A / 255.0, b: 0x8A / 255.0)),
+            ("indigo #283593", IdentityColor.fromSRGB(r: 0x28 / 255.0, g: 0x35 / 255.0, b: 0x93 / 255.0)),
+            ("crimson #B91C1C", IdentityColor.fromSRGB(r: 0xB9 / 255.0, g: 0x1C / 255.0, b: 0x1C / 255.0)),
+        ]
+        for (name, tint) in darkTints {
+            XCTAssertTrue(
+                ProfileTabBar.activeForegroundIsLight(for: tint, isDark: false),
+                "\(name) should use white ink in Light Mode"
+            )
+            XCTAssertTrue(
+                ProfileTabBar.activeForegroundIsLight(for: tint, isDark: true),
+                "\(name) should use white ink in Dark Mode"
+            )
+        }
+    }
+
+    func test_activeForegroundIsLight_lightCustomTintsPickDarkInkInBothSchemes() {
+        let lightTints: [(name: String, color: IdentityColor)] = [
+            ("yellow #FACC15", IdentityColor.fromSRGB(r: 0xFA / 255.0, g: 0xCC / 255.0, b: 0x15 / 255.0)),
+            ("mint #6EE7B7", IdentityColor.fromSRGB(r: 0x6E / 255.0, g: 0xE7 / 255.0, b: 0xB7 / 255.0)),
+            ("cyan #22D3EE", IdentityColor.fromSRGB(r: 0x22 / 255.0, g: 0xD3 / 255.0, b: 0xEE / 255.0)),
+            ("white #FFFFFF", IdentityColor.fromSRGB(r: 1.0, g: 1.0, b: 1.0)),
+        ]
+        for (name, tint) in lightTints {
+            XCTAssertFalse(
+                ProfileTabBar.activeForegroundIsLight(for: tint, isDark: false),
+                "\(name) should use dark ink in Light Mode"
+            )
+            XCTAssertFalse(
+                ProfileTabBar.activeForegroundIsLight(for: tint, isDark: true),
+                "\(name) should use dark ink in Dark Mode"
+            )
+        }
+    }
+
+    func test_activeForegroundIsLight_thresholdAndPureBlack() {
+        let pureBlack = IdentityColor.fromSRGB(r: 0, g: 0, b: 0)
+        XCTAssertTrue(ProfileTabBar.activeForegroundIsLight(for: pureBlack, isDark: true))
+        XCTAssertTrue(ProfileTabBar.activeForegroundIsLight(for: pureBlack, isDark: false))
+
+        // Mid-grey sRGB 0.45 (L ≈ 0.171 < 0.1904 crossover) picks white ink;
+        // sRGB 0.50 (L ≈ 0.214 > 0.1904 crossover) picks dark ink.
+        let belowCrossover = IdentityColor.fromSRGB(r: 0.45, g: 0.45, b: 0.45)
+        let aboveCrossover = IdentityColor.fromSRGB(r: 0.50, g: 0.50, b: 0.50)
+        XCTAssertTrue(ProfileTabBar.activeForegroundIsLight(for: belowCrossover, isDark: true))
+        XCTAssertTrue(ProfileTabBar.activeForegroundIsLight(for: belowCrossover, isDark: false))
+        XCTAssertFalse(ProfileTabBar.activeForegroundIsLight(for: aboveCrossover, isDark: true))
+        XCTAssertFalse(ProfileTabBar.activeForegroundIsLight(for: aboveCrossover, isDark: false))
+    }
 }

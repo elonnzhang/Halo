@@ -155,7 +155,7 @@ public struct AXWindowRuntime: WindowRuntime {
         work: @escaping @Sendable () -> Value
     ) async -> Value {
         guard !Task.isCancelled, seconds > 0, seconds.isFinite else { return fallback }
-        let gate = ResumeOnce<Value>()
+        let gate = ContinuationTimeoutGate<Value>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
                 guard gate.install(continuation) else { return }
@@ -184,7 +184,7 @@ private struct AXWindowHandle: @unchecked Sendable {
 
 /// Resumes a continuation exactly once; whichever of the work, the
 /// deadline, or task cancellation finishes first wins.
-private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
+internal final class ContinuationTimeoutGate<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
     private var pendingValue: Value?

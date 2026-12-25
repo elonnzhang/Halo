@@ -82,7 +82,7 @@ public enum FullScreenToggler {
         work: @escaping @Sendable () -> Bool
     ) async -> Bool {
         guard !Task.isCancelled, timeout > 0, timeout.isFinite else { return false }
-        let gate = FullScreenResumeOnce<Bool>()
+        let gate = ContinuationTimeoutGate<Bool>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 guard gate.install(continuation) else { return }
@@ -127,77 +127,5 @@ public enum FullScreenToggler {
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         // Safe after verifying the CoreFoundation type ID matches AXUIElement.
         return (value as! AXUIElement)
-    }
-}
-
-/// Resumes a continuation exactly once; whichever of the AX read, the
-/// deadline, or task cancellation finishes first wins. Mirrors `ResumeOnce`
-/// in `WindowSwitcherRuntime.swift`.
-private final class FullScreenResumeOnce<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, Never>?
-    private var pendingValue: Value?
-    private var timeoutItem: DispatchWorkItem?
-    private var hasResumed = false
-
-    var isResolved: Bool {
-        lock.lock()
-        let resolved = hasResumed || pendingValue != nil
-        lock.unlock()
-        return resolved
-    }
-
-    func install(_ continuation: CheckedContinuation<Value, Never>) -> Bool {
-        lock.lock()
-        if let value = pendingValue {
-            pendingValue = nil
-            hasResumed = true
-            let item = timeoutItem
-            timeoutItem = nil
-            lock.unlock()
-            item?.cancel()
-            continuation.resume(returning: value)
-            return false
-        }
-        self.continuation = continuation
-        lock.unlock()
-        return true
-    }
-
-    func setTimeoutItem(_ item: DispatchWorkItem) -> Bool {
-        lock.lock()
-        if hasResumed || pendingValue != nil {
-            lock.unlock()
-            item.cancel()
-            return false
-        }
-        timeoutItem = item
-        lock.unlock()
-        return true
-    }
-
-    func resume(returning value: Value) {
-        lock.lock()
-        if hasResumed {
-            lock.unlock()
-            return
-        }
-        if let pending = continuation {
-            continuation = nil
-            hasResumed = true
-            let item = timeoutItem
-            timeoutItem = nil
-            lock.unlock()
-            item?.cancel()
-            pending.resume(returning: value)
-            return
-        }
-        if pendingValue == nil {
-            pendingValue = value
-        }
-        let item = timeoutItem
-        timeoutItem = nil
-        lock.unlock()
-        item?.cancel()
     }
 }

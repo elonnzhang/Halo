@@ -218,6 +218,41 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertLessThan(elapsed, .milliseconds(500))
     }
 
+    // MARK: - ContinuationTimeoutGate
+
+    func testContinuationTimeoutGateHandlesEarlyResumeAndCancelsTimeout() async {
+        let gate = ContinuationTimeoutGate<String>()
+        XCTAssertFalse(gate.isResolved)
+
+        // Early resume before `install` buffers the value and marks resolved.
+        gate.resume(returning: "first")
+        XCTAssertTrue(gate.isResolved)
+        gate.resume(returning: "second")
+
+        // Installing a timeout item after resolution immediately cancels it.
+        let lateTimeout = DispatchWorkItem {}
+        XCTAssertFalse(gate.setTimeoutItem(lateTimeout))
+        XCTAssertTrue(lateTimeout.isCancelled)
+
+        let value = await withCheckedContinuation { continuation in
+            XCTAssertFalse(gate.install(continuation))
+        }
+        XCTAssertEqual(value, "first")
+    }
+
+    func testContinuationTimeoutGateHandlesNestedOptionalEarlyNilResume() async {
+        let gate = ContinuationTimeoutGate<Int?>()
+        gate.resume(returning: nil)
+        XCTAssertTrue(gate.isResolved)
+        // A later non-nil resume must not overwrite the buffered `.some(.none)`.
+        gate.resume(returning: 99)
+
+        let value = await withCheckedContinuation { continuation in
+            XCTAssertFalse(gate.install(continuation))
+        }
+        XCTAssertNil(value)
+    }
+
     // MARK: - Helpers
 
     private func makeSignalStream() -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {

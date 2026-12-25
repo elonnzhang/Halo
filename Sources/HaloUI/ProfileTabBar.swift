@@ -72,7 +72,9 @@ struct ProfileTabBar: View {
         let isAll = pill.id == GridProfile.id
         let tintColor = pill.tint?.swiftUIColor ?? defaultTint
         let foreground: Color = isActive
-            ? (colorScheme == .dark ? Color(white: 0.06) : Color.white)
+            ? (Self.activeForegroundIsLight(for: pill.tint, isDark: colorScheme == .dark)
+                ? Color.white
+                : Color(white: 0.06))
             : (colorScheme == .dark
                 ? Color.white.opacity(0.72)
                 : Color.black.opacity(0.62))
@@ -174,6 +176,36 @@ struct ProfileTabBar: View {
         colorScheme == .dark
             ? Color.white.opacity(0.85)
             : Color.black.opacity(0.78)
+    }
+
+    /// Selects white (`true`) or dark (`false`, `Color(white: 0.06)`) active-pill
+    /// ink based on WCAG 2.1 sRGB contrast ratio against the pill background.
+    /// When `tint` is `nil`, preserves the default neutral-pill foreground
+    /// (`!isDark`: dark ink on `white 0.85` in Dark Mode, white ink on
+    /// `black 0.78` in Light Mode).
+    internal static func activeForegroundIsLight(for tint: IdentityColor?, isDark: Bool) -> Bool {
+        guard let tint else { return !isDark }
+        let rgb = tint.toSRGB()
+        let luminance = 0.2126 * sRGBToLinear(rgb.r)
+            + 0.7152 * sRGBToLinear(rgb.g)
+            + 0.0722 * sRGBToLinear(rgb.b)
+        let darkInkLuminance = sRGBToLinear(0.06)
+        let contrastWithWhite = wcagContrastRatio(1.0, luminance)
+        let contrastWithDark = wcagContrastRatio(luminance, darkInkLuminance)
+        return contrastWithWhite >= contrastWithDark
+    }
+
+    private static func sRGBToLinear(_ channel: Double) -> Double {
+        let clamped = max(0.0, min(1.0, channel))
+        return clamped <= 0.04045
+            ? clamped / 12.92
+            : pow((clamped + 0.055) / 1.055, 2.4)
+    }
+
+    private static func wcagContrastRatio(_ l1: Double, _ l2: Double) -> Double {
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
     }
 }
 

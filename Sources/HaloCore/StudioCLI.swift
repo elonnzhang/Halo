@@ -1445,6 +1445,7 @@ public enum StudioCLI {
         }
 
         private func onChildExitedOnQueue() {
+            guard !completed, !childExited else { return }
             childExited = true
             escalationTimer?.cancel()
             escalationTimer = nil
@@ -1453,13 +1454,13 @@ public enum StudioCLI {
                 // Kill any surviving SIGTERM-ignoring descendants in the isolated PGID
                 // BEFORE reaping `childPid` (while `childPid` cannot be recycled by the OS).
                 StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGKILL)
-                reapChildNowOnQueue()
+                reapChildNowOnQueue(blocking: true)
                 finishOnQueue(.failure(abortError))
                 return
             }
 
             if stdoutClosed && stderrClosed {
-                reapChildNowOnQueue()
+                reapChildNowOnQueue(blocking: true)
                 finishNormalOnQueue()
                 return
             }
@@ -1474,11 +1475,18 @@ public enum StudioCLI {
             }
         }
 
-        private func reapChildNowOnQueue() {
+        private func reapChildNowOnQueue(blocking: Bool) {
             guard childPid > 0, exitCode == nil else { return }
+            // XNU delivers kqueue `NOTE_EXIT` during `proc_exit` slightly before marking
+            // the child `SZOMB`. When `childExited` is already confirmed, a blocking
+            // `waitpid(..., 0)` finishes in microseconds and always yields the true exit
+            // status without leaking a zombie or falling back to `-1`. When `!childExited`
+            // (e.g. abort hard-cap on an unkillable D-state child), keep `WNOHANG` so
+            // `ioQueue` can never block indefinitely.
+            let options: Int32 = (blocking && childExited) ? 0 : WNOHANG
             var status: Int32 = 0
             while true {
-                let rc = Darwin.waitpid(childPid, &status, WNOHANG)
+                let rc = Darwin.waitpid(childPid, &status, options)
                 if rc == childPid {
                     exitCode = StudioCLI.decodeWaitStatus(status)
                     processSource?.cancel()
@@ -1505,7 +1513,7 @@ public enum StudioCLI {
             scheduleTimer(&hardCapTimer, after: remaining) { [weak self] in
                 guard let self, !self.completed, self.abortError == nil else { return }
                 StudioCLI.signalIsolatedProcessGroup(pid: self.childPid, signal: SIGKILL)
-                self.reapChildNowOnQueue()
+                self.reapChildNowOnQueue(blocking: true)
                 self.cancelAllIOOnQueue()
                 self.finishNormalOnQueue()
             }
@@ -1526,7 +1534,7 @@ public enum StudioCLI {
             if childExited || exitCode != nil {
                 if exitCode == nil {
                     StudioCLI.signalIsolatedProcessGroup(pid: childPid, signal: SIGKILL)
-                    reapChildNowOnQueue()
+                    reapChildNowOnQueue(blocking: true)
                 }
                 finishOnQueue(.failure(abortError!))
                 return
@@ -1548,7 +1556,7 @@ public enum StudioCLI {
                     guard let self, !self.completed else { return }
                     if self.exitCode == nil, self.childPid > 0 {
                         StudioCLI.signalIsolatedProcessGroup(pid: self.childPid, signal: SIGKILL)
-                        self.reapChildNowOnQueue()
+                        self.reapChildNowOnQueue(blocking: false)
                     }
                     if !self.completed {
                         self.finishOnQueue(.failure(self.abortError ?? error))
@@ -1559,7 +1567,7 @@ public enum StudioCLI {
 
         private func tryCompleteNormalOnQueue() {
             guard !completed, abortError == nil, childExited, stdoutClosed, stderrClosed else { return }
-            reapChildNowOnQueue()
+            reapChildNowOnQueue(blocking: true)
             finishNormalOnQueue()
         }
 
@@ -1581,6 +1589,7 @@ public enum StudioCLI {
             escalationTimer?.cancel(); escalationTimer = nil
             hardCapTimer?.cancel(); hardCapTimer = nil
             postExitTimer?.cancel(); postExitTimer = nil
+            processSource?.cancel(); processSource = nil
             cancelAllIOOnQueue()
 
             let cont = continuation

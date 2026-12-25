@@ -76,9 +76,16 @@ public enum ActionArcGeometry {
         slotAngle: Double,
         radius: CGFloat
     ) -> Double {
-        let offsets = chipAngleOffsets(forChipCount: chipCount, radius: radius)
-        if chipIndex >= 0, chipIndex < offsets.count {
-            return slotAngle + offsets[chipIndex]
+        if chipIndex >= 0, chipIndex < chipCount {
+            var matchedOffset: Double?
+            forEachChipAngleOffset(forChipCount: chipCount, radius: radius) { idx, offset in
+                if idx == chipIndex {
+                    matchedOffset = offset
+                }
+            }
+            if let offset = matchedOffset {
+                return slotAngle + offset
+            }
         }
         let spanRad = arcSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
         let step = spanRad / Double(max(chipCount - 1, 1))
@@ -96,8 +103,22 @@ public enum ActionArcGeometry {
         return max(nominal, minStepDegrees * Double(chipCount - 1))
     }
 
-    /// Symmetric per-chip angular offsets (radians, positive → negative) around
-    /// a slot's bearing at `radius`.
+    /// Allocation-free layout parameters for symmetric per-chip angular offsets
+    /// (radians, positive → negative) around a slot's bearing at `radius`.
+    private enum ChipOffsetLayout {
+        case empty
+        case single(Double)
+        case uniform(halfSpan: Double, step: Double)
+        case nonUniform(
+            radius: Double,
+            baseStep: Double,
+            minStepChord: Double,
+            targetDy: Double
+        )
+    }
+
+    /// Resolves the offset distribution for `chipCount` chips at `radius`
+    /// without heap allocations:
     ///
     /// - 1–3 chips keep uniform spacing over the chord-safe span.
     /// - 4–6+ chips keep uniform spacing whenever every adjacent pair at
@@ -108,28 +129,34 @@ public enum ActionArcGeometry {
     ///   inner step toward `minChipSpacing` (and widen the outer span only
     ///   when required) so every adjacent pair meets both chord and vertical
     ///   clearance without pushing chips outside the canvas.
-    private static func chipAngleOffsets(forChipCount chipCount: Int, radius: CGFloat) -> [Double] {
+    private static func offsetLayout(forChipCount chipCount: Int, radius: CGFloat) -> ChipOffsetLayout {
+        guard chipCount > 0 else { return .empty }
         let baseSpanRad = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
+        let halfSpan = baseSpanRad / 2
         guard chipCount > 1 else {
-            return chipCount == 1 ? [baseSpanRad / 2] : []
+            return .single(halfSpan)
         }
 
         let uniformStep = baseSpanRad / Double(chipCount - 1)
-        let uniform = (0..<chipCount).map { baseSpanRad / 2 - uniformStep * Double($0) }
-        guard chipCount >= 4, radius > 0 else { return uniform }
+        guard chipCount >= 4, radius > 0 else {
+            return .uniform(halfSpan: halfSpan, step: uniformStep)
+        }
 
         let targetDy = Double(minVerticalChipSpacing) + 0.1
         let r = Double(radius)
-        let uniformMinDy = zip(uniform, uniform.dropFirst()).reduce(Double.infinity) { best, pair in
-            min(best, r * (sin(pair.0) - sin(pair.1)))
+        var uniformMinDy = Double.infinity
+        var prevAngle = halfSpan - uniformStep * 0
+        for i in 1..<chipCount {
+            let angle = halfSpan - uniformStep * Double(i)
+            uniformMinDy = min(uniformMinDy, r * (sin(prevAngle) - sin(angle)))
+            prevAngle = angle
         }
         if uniformMinDy >= targetDy {
-            return uniform
+            return .uniform(halfSpan: halfSpan, step: uniformStep)
         }
 
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * r))
         let minStepChord = 2 * asin(halfChordRatio)
-        let targetHalfSpan = baseSpanRad / 2
 
         let tightOuter = outerPositiveOffset(
             chipCount: chipCount,
@@ -138,15 +165,9 @@ public enum ActionArcGeometry {
             minStepChord: minStepChord,
             targetDy: targetDy
         )
-        let positive: [Double]
-        if tightOuter >= targetHalfSpan {
-            positive = positiveOffsets(
-                chipCount: chipCount,
-                radius: r,
-                baseStep: minStepChord,
-                minStepChord: minStepChord,
-                targetDy: targetDy
-            )
+        let chosenBaseStep: Double
+        if tightOuter >= halfSpan {
+            chosenBaseStep = minStepChord
         } else {
             var lo = minStepChord
             var hi = uniformStep
@@ -159,30 +180,62 @@ public enum ActionArcGeometry {
                     minStepChord: minStepChord,
                     targetDy: targetDy
                 )
-                if outer <= targetHalfSpan {
+                if outer <= halfSpan {
                     lo = mid
                 } else {
                     hi = mid
                 }
             }
-            positive = positiveOffsets(
-                chipCount: chipCount,
-                radius: r,
-                baseStep: lo,
-                minStepChord: minStepChord,
-                targetDy: targetDy
-            )
+            chosenBaseStep = lo
         }
 
-        if chipCount.isMultiple(of: 2) {
-            return positive.reversed() + positive.map(-)
-        } else {
-            return positive.reversed() + [0] + positive.map(-)
+        return .nonUniform(
+            radius: r,
+            baseStep: chosenBaseStep,
+            minStepChord: minStepChord,
+            targetDy: targetDy
+        )
+    }
+
+    /// Allocation-free iteration over `(chipIndex, angleOffset)` pairs around a
+    /// slot bearing. Invokes `body` once per chip in `0..<chipCount` (note:
+    /// non-uniform layouts emit mirrored pairs from inner to outer).
+    internal static func forEachChipAngleOffset(
+        forChipCount chipCount: Int,
+        radius: CGFloat,
+        _ body: (Int, Double) -> Void
+    ) {
+        switch offsetLayout(forChipCount: chipCount, radius: radius) {
+        case .empty:
+            return
+        case .single(let offset):
+            body(0, offset)
+        case .uniform(let halfSpan, let step):
+            for i in 0..<chipCount {
+                body(i, halfSpan - step * Double(i))
+            }
+        case .nonUniform(let r, let baseStep, let minStepChord, let targetDy):
+            let halfCount = chipCount / 2
+            let isEven = chipCount.isMultiple(of: 2)
+            let negStart = isEven ? halfCount : halfCount + 1
+            if !isEven {
+                body(halfCount, 0)
+            }
+            forEachPositiveOffset(
+                chipCount: chipCount,
+                radius: r,
+                baseStep: baseStep,
+                minStepChord: minStepChord,
+                targetDy: targetDy
+            ) { k, angle in
+                body(halfCount - 1 - k, angle)
+                body(negStart + k, -angle)
+            }
         }
     }
 
-    /// Allocation-free scalar version of `positiveOffsets(...).last` used inside
-    /// `arcSpanDegrees` and the binary search in `chipAngleOffsets`.
+    /// Allocation-free scalar version of the outermost positive offset used
+    /// inside `arcSpanDegrees` and the binary search in `offsetLayout`.
     private static func outerPositiveOffset(
         chipCount: Int,
         radius: Double,
@@ -190,56 +243,41 @@ public enum ActionArcGeometry {
         minStepChord: Double,
         targetDy: Double
     ) -> Double {
-        let halfCount = chipCount / 2
-        guard halfCount > 0 else { return 0 }
-        let stepFloor = max(baseStep, minStepChord)
-
-        var prevAngle: Double
-        var prevY: Double
-        let startIndex: Int
-        if chipCount.isMultiple(of: 2) {
-            let a0 = max(stepFloor / 2, asin(min(1, (targetDy / 2) / radius)))
-            prevAngle = a0
-            prevY = radius * sin(min(a0, .pi / 2))
-            startIndex = 1
-        } else {
-            prevAngle = 0
-            prevY = 0
-            startIndex = 0
+        var outermost = 0.0
+        forEachPositiveOffset(
+            chipCount: chipCount,
+            radius: radius,
+            baseStep: baseStep,
+            minStepChord: minStepChord,
+            targetDy: targetDy
+        ) { _, angle in
+            outermost = angle
         }
-
-        for _ in startIndex..<halfCount {
-            let aStep = prevAngle + stepFloor
-            let ratio = (prevY + targetDy) / radius
-            let aVert = ratio < 1 ? asin(ratio) : .pi / 2
-            let angle = max(aStep, aVert)
-            prevAngle = angle
-            prevY = radius * sin(min(angle, .pi / 2))
-        }
-        return prevAngle
+        return outermost
     }
 
-    /// Builds the positive-side angular offsets (inner → outer) for `chipCount`
-    /// chips, ensuring each adjacent pair satisfies both `max(baseStep, minStepChord)`
-    /// angular separation and `targetDy` vertical clearance at 3 / 9 o'clock.
-    private static func positiveOffsets(
+    /// Visits positive-side angular offsets (inner → outer, index `0..<halfCount`)
+    /// without heap allocation, ensuring each adjacent pair satisfies both
+    /// `max(baseStep, minStepChord)` angular separation and `targetDy` vertical
+    /// clearance at 3 / 9 o'clock.
+    private static func forEachPositiveOffset(
         chipCount: Int,
         radius: Double,
         baseStep: Double,
         minStepChord: Double,
-        targetDy: Double
-    ) -> [Double] {
+        targetDy: Double,
+        _ body: (Int, Double) -> Void
+    ) {
         let halfCount = chipCount / 2
+        guard halfCount > 0 else { return }
         let stepFloor = max(baseStep, minStepChord)
-        var offsets: [Double] = []
-        offsets.reserveCapacity(halfCount)
 
         var prevAngle: Double
         var prevY: Double
         let startIndex: Int
         if chipCount.isMultiple(of: 2) {
             let a0 = max(stepFloor / 2, asin(min(1, (targetDy / 2) / radius)))
-            offsets.append(a0)
+            body(0, a0)
             prevAngle = a0
             prevY = radius * sin(min(a0, .pi / 2))
             startIndex = 1
@@ -249,16 +287,15 @@ public enum ActionArcGeometry {
             startIndex = 0
         }
 
-        for _ in startIndex..<halfCount {
+        for k in startIndex..<halfCount {
             let aStep = prevAngle + stepFloor
             let ratio = (prevY + targetDy) / radius
             let aVert = ratio < 1 ? asin(ratio) : .pi / 2
             let angle = max(aStep, aVert)
-            offsets.append(angle)
+            body(k, angle)
             prevAngle = angle
             prevY = radius * sin(min(angle, .pi / 2))
         }
-        return offsets
     }
     /// Cursor cushion past the visual chip rim so a cursor "near" the chip
     /// (including over its pill label or between wider 5–6 chip spans) still
@@ -400,15 +437,20 @@ public enum ActionArcGeometry {
     ) -> Int? {
         let hitR = chipDiameter / 2 + hitPadding
         let hitR2 = hitR * hitR
-        let offsets = chipAngleOffsets(forChipCount: chipCount, radius: r)
         var best: (idx: Int, d2: CGFloat)?
-        for i in 0..<offsets.count {
-            let a = baseAngle + offsets[i]
+        forEachChipAngleOffset(forChipCount: chipCount, radius: r) { i, offset in
+            let a = baseAngle + offset
             let dx = cos(a) * r - point.x
             let dy = sin(a) * r - point.y
             let d2 = dx * dx + dy * dy
-            guard d2 <= hitR2 else { continue }
-            if best == nil || d2 < best!.d2 { best = (i, d2) }
+            guard d2 <= hitR2 else { return }
+            if let current = best {
+                if d2 < current.d2 || (d2 == current.d2 && i < current.idx) {
+                    best = (i, d2)
+                }
+            } else {
+                best = (i, d2)
+            }
         }
         return best?.idx
     }

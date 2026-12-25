@@ -1079,6 +1079,74 @@ final class StudioCLITests: XCTestCase {
         try assertNoWorkspaceLeak()
     }
 
+    func test_rapidShortLivedExecutionsNeverDropExitCodeOrLeakWorkspaces() async throws {
+        // Pure-builtin `/bin/sh` stub (zero external forks) exits in milliseconds,
+        // stressing XNU's kqueue NOTE_EXIT vs. waitpid SZOMB transition window.
+        let fastCodex = try writeExecutable(at: testRoot.appendingPathComponent("fast-codex"), script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          printf 'codex-cli 0.99.0\\n'
+          exit 0
+        fi
+        if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+          printf 'Usage: codex exec --oss --local-provider <p> --output-schema <f> --ephemeral --sandbox <s> --web-search <w>\\n'
+          exit 0
+        fi
+        IFS= read -r PROMPT || true
+        case "$PROMPT" in
+          ok)   printf '{"ok":true}'; exit 0 ;;
+          bad)  printf 'not json'; exit 0 ;;
+          fail) exit 7 ;;
+          *)    printf '{"ok":false}'; exit 0 ;;
+        esac
+        """)
+
+        let cfg = makeConfig()
+        for iteration in 0..<25 {
+            let info = await StudioCLI.detect(.codex, path: fastCodex.path, config: cfg)
+            XCTAssertTrue(info.canGenerate, "Iteration \(iteration): detect lost readiness (\(info.detail))")
+            XCTAssertEqual(info.detail, StudioCLI.DetailKey.codexLocalReady, "Iteration \(iteration)")
+            XCTAssertEqual(info.version, "codex-cli 0.99.0", "Iteration \(iteration)")
+
+            switch iteration % 3 {
+            case 0:
+                let data = try await StudioCLI.generate(
+                    .codex,
+                    path: fastCodex.path,
+                    model: "qwen2.5:7b",
+                    prompt: "ok",
+                    schema: validSchema,
+                    config: cfg
+                )
+                XCTAssertEqual(String(data: data, encoding: .utf8), #"{"ok":true}"#, "Iteration \(iteration)")
+            case 1:
+                await assertThrowsCLIError(.invalidJSONOutput) {
+                    _ = try await StudioCLI.generate(
+                        .codex,
+                        path: fastCodex.path,
+                        model: "qwen2.5:7b",
+                        prompt: "bad",
+                        schema: validSchema,
+                        config: cfg
+                    )
+                }
+            default:
+                await assertThrowsCLIError(.processFailed) {
+                    _ = try await StudioCLI.generate(
+                        .codex,
+                        path: fastCodex.path,
+                        model: "qwen2.5:7b",
+                        prompt: "fail",
+                        schema: validSchema,
+                        config: cfg
+                    )
+                }
+            }
+        }
+
+        try assertNoWorkspaceLeak()
+    }
+
     // MARK: - 6. Optional Local Image Generation (`sd-cli`)
 
     func test_renderImage_sdCLISandboxPromptModesPNGValidationTimeoutAndCancellation() async throws {
