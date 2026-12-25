@@ -1,8 +1,8 @@
 import Foundation
-#if canImport(AppKit) && canImport(CoreImage)
-import AppKit
-import CoreImage
 import CoreGraphics
+#if canImport(CoreImage)
+import CoreImage
+#endif
 
 /// Extracts the dominant brand color from an app icon.
 ///
@@ -26,7 +26,8 @@ public struct DominantColorExtractor {
 
     /// Render side length, in pixels. 96 is enough to capture brand colour
     /// while keeping the per-icon cost negligible (~9k pixels).
-    private let renderSide = 96
+    public static let renderSide = 96
+    private var renderSide: Int { Self.renderSide }
 
     /// Per-pixel chroma below which a pixel is treated as greyscale and
     /// excluded from the histogram.
@@ -38,18 +39,13 @@ public struct DominantColorExtractor {
     private let lightnessLow = 0.20
     private let lightnessHigh = 0.92
 
-    public func extract(from image: NSImage) -> IdentityColor? {
-        PerfSignpost.measure("DCE.extract") {
-            guard let cg = rasterize(image: image, size: renderSide) else { return nil }
-            return extract(fromBitmap: cg)
-        }
-    }
-
+    #if canImport(CoreImage)
     public func extract(from ciImage: CIImage) -> IdentityColor? {
         let context = CIContext(options: [.workingColorSpace: NSNull()])
         guard let cg = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
         return extract(fromBitmap: cg)
     }
+    #endif
 
     /// Thread-safe extraction directly from a pre-decoded `CGImage`. Safe to
     /// call on any background executor without touching `NSGraphicsContext`.
@@ -73,30 +69,15 @@ public struct DominantColorExtractor {
         }
     }
 
-    // MARK: - Internals
-
-    private func rasterize(image: NSImage, size: Int) -> CGImage? {
-        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(
-                data: nil,
-                width: size,
-                height: size,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: cs,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              )
-        else { return nil }
-
-        let prev = NSGraphicsContext.current
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        image.draw(in: CGRect(x: 0, y: 0, width: size, height: size),
-                   from: .zero,
-                   operation: .copy,
-                   fraction: 1.0)
-        NSGraphicsContext.current = prev
-        return ctx.makeImage()
+    /// Extracts the dominant colour from a bitmap already rasterised in
+    /// sRGB premultipliedLast RGBA at `Self.renderSide` (used by HaloUI's
+    /// `NSImage` extension so it avoids a duplicate 96→96 redraw and keeps
+    /// one `DCE.extract` signpost around rasterise + histogram).
+    public func extract(fromPreRasterizedBitmap cg: CGImage) -> IdentityColor? {
+        extract(fromBitmap: cg)
     }
+
+    // MARK: - Internals
 
     private func extract(fromBitmap cg: CGImage) -> IdentityColor? {
         guard let provider = cg.dataProvider,
@@ -152,5 +133,3 @@ public struct DominantColorExtractor {
 }
 
 private func clamp01(_ x: Double) -> Double { min(max(x, 0), 1) }
-
-#endif

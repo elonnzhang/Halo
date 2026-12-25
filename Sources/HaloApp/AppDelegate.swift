@@ -919,6 +919,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // cursor / keyboard selection, then dismiss the grid panel.
         if state.isGridMode {
             grid.commitSelection(onNoSelection: { cancel() })
+            if !state.isGridMode {
+                refreshSlots()
+            }
             return
         }
 
@@ -1012,8 +1015,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
         state.hideArc()
-        if state.isGridMode {
+        let wasGridMode = state.isGridMode
+        if wasGridMode {
             grid.cancel()
+            // Sync slots in case the user pinned/unpinned apps via ⌘P or the
+            // ALL context menu while `refreshSlotsBody` was skipped during grid mode.
+            refreshSlots()
             return
         }
         window.dismiss(animated: true, restorePreviousFront: true)

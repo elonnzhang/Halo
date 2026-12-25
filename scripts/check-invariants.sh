@@ -155,13 +155,8 @@ import pathlib
 import re
 import sys
 
+# HaloCore stays platform-UI-free: no file may import these, no exceptions.
 FORBIDDEN = {"AppKit", "SwiftUI", "Carbon", "ApplicationServices"}
-# Legacy allowlist: only these 3 pre-existing files may import AppKit.
-LEGACY_APPKIT_ALLOWLIST = {
-    "Sources/HaloCore/SoundEffects.swift",
-    "Sources/HaloCore/DominantColorExtractor.swift",
-    "Sources/HaloCore/WhitelistSuggestions.swift",
-}
 
 IMPORT_RE = re.compile(
     r"^\s*(?:@[A-Za-z_][A-Za-z0-9_]*\s+)*(?:(?:public|internal|fileprivate|private|package)\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z_][A-Za-z0-9_]*)"
@@ -242,8 +237,6 @@ for swift_file in sorted(core_root.rglob("*.swift")):
         module = m.group(1)
         if module not in FORBIDDEN:
             continue
-        if module == "AppKit" and rel in LEGACY_APPKIT_ALLOWLIST:
-            continue
         violations.append(f"{rel}:{lineno}: forbidden import '{module}' in HaloCore")
 
 if violations:
@@ -251,7 +244,7 @@ if violations:
         print(v, file=sys.stderr)
     sys.exit(1)
 
-print("HaloCore import guard clean (3 legacy AppKit files allowed, 0 new violations)")
+print("HaloCore import guard clean (0 AppKit/SwiftUI/Carbon/ApplicationServices imports)")
 PY
 then
     pass "Sources/HaloCore/ import guard"

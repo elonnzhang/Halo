@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(AppKit)
-import AppKit
-#endif
-
 /// Recommended bundle IDs for the Settings → Whitelist "Apply recommended"
 /// button. The list is intentionally tilted toward apps where ⌥-chords are
 /// load-bearing (IDEs, design, 3D, remote desktop). Sourced from
@@ -38,15 +34,10 @@ public enum WhitelistSuggestions {
         "com.microsoft.rdc.macos",
     ]
 
-    #if canImport(AppKit)
-    /// Subset of `curated` whose app is currently installed on the user's
-    /// system. We avoid seeding bundle IDs that resolve to a missing icon
-    /// so the Whitelist tab never shows ghost rows.
-    @MainActor
-    public static func installedSubset() -> [String] {
-        curated.filter { bundleID in
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
-        }
+    /// Subset of `curated` for which `isInstalled` returns true, in curated
+    /// order. Platform-free so the filter is unit-testable; the AppKit
+    /// `installedSubset()` in HaloUI supplies the Launch Services lookup.
+    public static func filtered(isInstalled: (String) -> Bool) -> [String] {
+        curated.filter(isInstalled)
     }
-    #endif
 }

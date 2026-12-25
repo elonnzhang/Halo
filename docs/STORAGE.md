@@ -22,6 +22,10 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.soundEffectsEnabled` | Bool | Master switch for summon / slide / commit system sound effects (default `true`) |
 | `halo.prefs.hapticFeedbackEnabled` | Bool | Master switch for Force Touch trackpad haptics (slot ticks, Action Arc toggle, commit, ALL boundary bumps; default `true`) |
 | `halo.prefs.directionalBeamEnabled` | Bool | Project a soft identity-colour light beam from the hub toward the hovered slot (default `true`) |
+| `halo.prefs.alwaysShowSlotLabels` | Bool | Keep compact app name labels visible around the wheel without hovering (default `false`) |
+| `halo.prefs.largeSlotNumbers` | Bool | Enlarge `1–9` shortcut numbers on the outer rim for faster scanning (default `false`) |
+| `halo.prefs.highContrastWheel` | Bool | Higher-contrast disc backing, crisp borders, and stronger typography (default `false`; also follows macOS Increase Contrast) |
+| `halo.prefs.presenterModeEnabled` | Bool | Temporary Presenter Mode boost for screen recordings/demos; elevates `effectiveAlwaysShowSlotLabels`, `effectiveLargeSlotNumbers`, and `effectiveDirectionalBeamEnabled` without overwriting stored preferences (default `false`) |
 | `halo.prefs.doubleTapTrigger` | String | Auxiliary double-tap key (`leftOption` / `rightOption` / `command` / `control` / `middleMouse`, default `command`) |
 | `halo.prefs.scrollToSwitch` | Bool | Scroll-wheel cycles highlighted slot (default `true`) |
 | `halo.prefs.numberKeyCommit` | Bool | Digit keys `1–9 0 - =` commit a slot directly (default `true`) |
@@ -35,7 +39,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.allNew.ellipseAuto` | Bool | Match ALL grid lens ellipse ratio to screen aspect ratio (default `true`) |
 | `halo.prefs.allNew.ellipseRatio` | Double | Manual ALL grid lens long:short axis ratio (`1.00–2.20`, default `1.60`) |
 | `halo.prefs.allNew.rimFade` | Double | ALL grid lens edge fade depth (`0.0–0.8`, default `0.36`) |
-| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, ambient tint, frequency ranking, and auto-switch trigger bundle IDs |
+| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, `slotSource` (`usageAndPins` / `runningDockApps`), ambient tint, frequency ranking, auto-switch trigger bundle IDs, and `displayTrigger` (`any` / `builtInOnly` / `externalDisplay`, defaults to `any` on decode) |
 | `halo.prefs.activeProfileID` | String (UUID) | Currently active `BindingProfile.id` |
 | `halo.prefs.autoSwitchProfile` | Bool | Master toggle for automatic profile switching when a trigger app becomes frontmost (default `true`) |
 | `halo.prefs.profilesFrequencyMigrated.v1` | Bool | **Migration sentinel:** records that legacy global `halo.prefs.frequencyProfile` was backfilled once into existing profiles |
@@ -64,6 +68,14 @@ The `halo.studio.` defaults keys hold the chosen tool, executable paths and loca
 | `halo.log.1` | Rotated previous file (rolls over at 5 MB). |
 
 `HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log.
+
+### Anonymous debug snapshot (`DebugSessionSnapshot`)
+
+From the diagnostic viewer (**Export Debug Snapshot…**), Halo can export a local JSON file (`halo-debug-snapshot.json`, `schemaVersion = 1`) via `NSSavePanel` to help reproduce layout, ranking, or profile-switching issues without sharing private data:
+
+- **Anonymized by default (`anonymized: true`)**: every real bundle ID is stably mapped in first-seen order to an opaque token (`app-01`, `app-02`, …) shared consistently across profiles and the 7-day usage summary; profile names are replaced by generic labels (`Profile 1`, …).
+- **Safe structural metadata only**: records Halo/macOS version, profile topology (`slotCount`, `slotSource`, `frequencyProfile`, `displayTrigger`, tokenized `pinnedSlots`, and counts of overflow pins / trigger apps / custom actions), top-30 7-day usage entries with coarse recency buckets (`<1h`, `<24h`, `<7d`, `>=7d`), and non-sensitive settings.
+- **Zero sensitive leakage**: never includes real bundle IDs, app or profile names, folder paths, URLs, AppleScript/shortcut payloads, window titles, or exact activation timestamps. Written strictly to the user-selected local path and never transmitted over the network.
 
 ## Login Item (`SMAppService`)
 

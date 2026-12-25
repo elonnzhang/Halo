@@ -33,4 +33,17 @@ final class WhitelistTests: XCTestCase {
         prefs.whitelistedBundleIDs = ["a", "a", "b", "a"]
         XCTAssertEqual(prefs.whitelistedBundleIDs, ["a", "b"])
     }
+
+    func test_suggestionsFiltered_keepsInstalledInCuratedOrder() {
+        let installed: Set<String> = ["com.vmware.fusion", "com.apple.dt.Xcode", "not.in.curated"]
+        XCTAssertEqual(
+            WhitelistSuggestions.filtered { installed.contains($0) },
+            ["com.apple.dt.Xcode", "com.vmware.fusion"]
+        )
+    }
+
+    func test_suggestionsFiltered_allOrNone() {
+        XCTAssertEqual(WhitelistSuggestions.filtered { _ in true }, WhitelistSuggestions.curated)
+        XCTAssertTrue(WhitelistSuggestions.filtered { _ in false }.isEmpty)
+    }
 }

@@ -1,13 +1,13 @@
 # Halo, 视觉规格
 
-> 状态: 与 v1.1 实现对齐 (2026-05-14). 配套 [PRODUCT.md](PRODUCT.md) / [INTERACTION.md](INTERACTION.md) / [SETTING.md](SETTING.md).
-> 主语言: 中文. 可点击 mockup: [`mockups/halo.html`](../mockups/halo.html) (live 轮盘) · [`mockups/halo-settings.html`](../mockups/halo-settings.html) (v1.1 设置面板) · [`mockups/halo-redesign.html`](../mockups/halo-redesign.html) (v1.1 视觉 redesign).
+> 状态: 与 v1.3+ 实现对齐 (2026-12-25). 配套 [PRODUCT.md](PRODUCT.md) / [INTERACTION.md](INTERACTION.md) / [SETTING.md](SETTING.md).
+> 主语言: 中文.
 >
-> **v1.1 实施备注**:
-> - §2 几何参数表已更新: Halo 直径 / 图标尺寸 / 图标到圆心距离 / 面板缩放 panelScale 全部用户可调.
+> **实施备注**:
+> - §2 几何参数表已更新: Halo 直径 / 图标尺寸 / 图标到圆心距离 / 面板缩放 panelScale 全部用户可调，并补充动态多环 760pt 安全上限。
+> - §3.10 补充 Hue 方向光束、触觉阻尼与演示模式（Presenter Mode）视觉约束。
 > - §4.2 已删除 Hue-8 fallback (本节文字已更新).
 > - §8 资产清单中 "8 色 fallback 调色板" 行已移除, 与 §4.2 一致.
-> - `mockups/halo.html` 仍展示 v1.0 8-slot 几何 (320pt / 72pt deadzone), 是历史快照; 当前实现请看 `halo-redesign.html` 与 `halo-settings.html`.
 
 ## 1. 视觉主张
 
@@ -81,6 +81,19 @@
 - N=8：0=北 1=东北 2=东 3=东南 4=南 5=西南 6=西 7=西北
 - N=4：0=北 1=东 2=南 3=西
 - N=12：每 30° 一个，0=12 点位置，1 = 12 点顺时针 30°，依此类推
+
+### 多环同心布局与 760pt 安全上限
+
+当场景采用「已打开应用」实时模式且应用数超过 12 个时，轮盘自动切换为同心多环（`RadialGeometry.ringLayout`），相邻环间保留 `2pt` 缝隙并按单槽等面积原则分配环带半径：
+
+| 槽数范围 | 同心环数 | 环分配策略 | 图标尺寸与画布约束 |
+| --- | --- | --- | --- |
+| `1–12` | 1 环 | `[N]`（沿用经典单环几何） | 保持用户配置的 `iconSize`（默认 `48pt`） |
+| `13–20` | 2 环 | 内环 ≤ 外环（如 `13 → [6,7]`、`20 → [8,12]`） | 默认 `48pt` 图标下总画布仍在安全上限内，保持配置的 `iconSize` |
+| `21–36` | 3 环 | 内 ≤ 中 ≤ 外（如 `24 → [6,8,10]`、`36 → [8,12,16]`） | 受 `760pt` 总画布上限约束，图标在 `[28pt, iconSize]` 间平滑缩放，保证零重叠 |
+
+- **760pt 安全上限（`RadialGeometry.maxLiveTotalDiameter = 760`）**：将未缩放的实时多环总画布限制在 `760pt` 以内（圆盘外径 ≤ `560pt`，预留顶部场景切换条与外缘标签空间），确保在 1280×800 与 1440×900 笔记本屏幕上完整呈现而不溢出可见区域。
+- **最低图标下限（`minLiveIconSize = 28pt`）**：即便在 36 槽满载或用户调大基准图标时，图标也平滑缩小到可读下限以上，避免拥挤裁切。
 
 ## 3. 状态枚举
 
@@ -219,6 +232,26 @@
    - 非全屏遮罩，而是定位在 Halo 轮盘下方（近底边自动翻至上方）的 `368×86pt` 圆角胶囊芯片（`cornerRadius: 12pt`，双层柔和投影，鼠标穿透 `ignoresMouseEvents = true`）。
    - **内容**：首行以图标展示当前触发键的四步手势流（如「双击左 Option → 按住 → 选择 → 松开」），次行展示 `Center / ESC` 胶囊标签与「取消 · 数字键直选 · 第二次需按住」。
    - **材质与退场**：macOS 26 使用 `.glassEffect(.regular)`，macOS 13–25 使用 `hudWindow` + 主题 tint；高对比模式下增强底板不透明度与描边；8s 后自动淡出（`0.11s` ease-in），或在 Halo 提交/取消时立即淡出；Reduce Motion 下缩短入/退场时长并移除位移。
+
+### 3.10 方向光束、触觉阻尼与演示模式
+
+1. **Hue 方向光束（Directional Light Beam）**
+   - 悬停已占槽位时，从中心 hub 外缘向目标槽位图标内缘（距图标边缘留 `4pt` 缓冲）投射一道柔和的身份色窄角光束（半角 `14°`，高对比模式收紧为 `12°`），单环与同心多环均可精准追踪槽位所在环半径。
+   - **层级**：严格位于圆盘/植物主题底板之上、扇区图标与中心 hub 之下，确保外环光束绝不冲刷或遮挡内环图标。
+   - **零 blur 渲染**：采用 `RadialGradient` 叠 `AngularGradient` 楔形遮罩（深色下 `.plusLighter`、浅色下 `.normal`），**无任何高斯模糊 pass**，在 120 Hz ProMotion 与 macOS 13–25 / macOS 26 上开销极低且观感一致。
+   - **无障碍与动效**：跨槽切换时以 `snap` 曲线做透明度交叉淡化（避免光束长距离旋转扫过整盘）；系统开启 **Reduce Motion** 时自动隐藏。
+
+2. **触觉阻尼（Tactile Haptics）**
+   - 走零权限 `NSHapticFeedbackManager.defaultPerformer`，无 Force Touch 触控板的机型静默无操作，受 `外观 → 触觉反馈` 开关控制。
+   - 通道分工：跨槽 / Action Arc 芯片悬停触发 `.alignment`，展开或切换 Action Arc 触发 `.levelChange`，提交槽位/动作触发 `.generic`，ALL 网格边界橡皮筋回弹触发 `.alignment`。
+   - **防抖阻尼（`HapticTimingGate`）**：按通道独立执行 `25ms` 最小间隔节流（单通道上限 40 次/秒），既防止快速划过多环轮盘时触控板糊成连续蜂鸣，又保证高优先级的 `.levelChange` / `.generic` 提交触感不被扫槽吞掉。
+
+3. **演示模式（Presenter Mode）**
+   - 面向录屏、直播与现场分享的临时视觉增强开关（`外观 → 可读性 → 演示模式`）。
+   - 开启后仅通过 `effectiveAlwaysShowSlotLabels` / `effectiveLargeSlotNumbers` / `effectiveDirectionalBeamEnabled` 三个只读计算属性在渲染期生效，**绝不改写**用户的原始偏好设置，关闭即刻无损恢复：
+     - 常显所有已占槽位的精简应用名称标签；
+     - 在单环轮盘上放大外缘 `1–9` 快捷键数字编号并附带高辨识底圈；
+     - 强制启用方向光束并适度提高峰值不透明度（峰值 `+0.10`，上限 `0.46`），仍保持零 blur 且尊重 Reduce Motion。
 
 ## 4. 调色与身份色
 

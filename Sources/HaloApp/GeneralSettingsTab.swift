@@ -190,6 +190,10 @@ struct AppearanceSettings: View {
                     Text("High contrast mode")
                     Text("Stronger disc contrast, borders, and labels. Automatically enabled with macOS Increase Contrast.")
                 }
+                Toggle(isOn: $prefs.presenterModeEnabled) {
+                    Text("Presenter mode")
+                    Text("Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings.")
+                }
             }
 
             Section {

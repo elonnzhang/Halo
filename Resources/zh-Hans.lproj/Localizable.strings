@@ -716,3 +716,18 @@
 /* Action Arc 窗口胶囊 */
 "Window: %@" = "窗口：%@";
 "Minimized window: %@" = "已最小化的窗口：%@";
+
+/* 匿名调试快照导出 (DiagnosticViewerSheet) */
+"Export Debug Snapshot…" = "导出调试快照…";
+"Export Debug Snapshot" = "导出调试快照";
+"Anonymized: app IDs and profile names are replaced, and action paths, links, and scripts are left out." = "已匿名化：应用 ID 与场景名称已替换，不包含操作的路径、链接和脚本。";
+"Could not export debug snapshot" = "无法导出调试快照";
+
+/* Config Doctor 失效操作路径与链接 (ConfigDoctorSheet) */
+"Broken action folders & links" = "失效的操作文件夹与链接";
+"%@ · Missing folder" = "%@ · 文件夹不存在";
+"%@ · Invalid link" = "%@ · 链接无效";
+
+/* 演示模式 */
+"Presenter mode" = "演示模式";
+"Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings." = "适合录屏或演示，临时常显应用名称、放大槽位数字与强化方向光束，关闭后恢复原设置。";

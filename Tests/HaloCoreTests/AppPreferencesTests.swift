@@ -211,4 +211,65 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(reloaded.largeSlotNumbers)
         XCTAssertTrue(reloaded.highContrastWheel)
     }
+
+    func test_presenterMode_defaultsOff_andPersistsWithStableKey() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.presenterModeEnabled)
+        XCTAssertFalse(defaults.bool(forKey: "halo.prefs.presenterModeEnabled"))
+
+        prefs.presenterModeEnabled = true
+        XCTAssertTrue(defaults.bool(forKey: "halo.prefs.presenterModeEnabled"))
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertTrue(reloaded.presenterModeEnabled)
+
+        defaults.set(false, forKey: "halo.prefs.presenterModeEnabled")
+        XCTAssertFalse(reloaded.presenterModeEnabled)
+    }
+
+    func test_presenterMode_elevatesEffectiveProperties_andRestoresOriginalOnDisable() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // All underlying preferences turned off.
+        prefs.alwaysShowSlotLabels = false
+        prefs.largeSlotNumbers = false
+        prefs.directionalBeamEnabled = false
+
+        XCTAssertFalse(prefs.effectiveAlwaysShowSlotLabels)
+        XCTAssertFalse(prefs.effectiveLargeSlotNumbers)
+        XCTAssertFalse(prefs.effectiveDirectionalBeamEnabled)
+
+        // Enabling Presenter Mode elevates all three effective flags without
+        // mutating the user's persisted preferences.
+        prefs.presenterModeEnabled = true
+        XCTAssertTrue(prefs.effectiveAlwaysShowSlotLabels)
+        XCTAssertTrue(prefs.effectiveLargeSlotNumbers)
+        XCTAssertTrue(prefs.effectiveDirectionalBeamEnabled)
+        XCTAssertFalse(prefs.alwaysShowSlotLabels)
+        XCTAssertFalse(prefs.largeSlotNumbers)
+        XCTAssertFalse(prefs.directionalBeamEnabled)
+
+        // Turning Presenter Mode off restores the exact original values.
+        prefs.presenterModeEnabled = false
+        XCTAssertFalse(prefs.effectiveAlwaysShowSlotLabels)
+        XCTAssertFalse(prefs.effectiveLargeSlotNumbers)
+        XCTAssertFalse(prefs.effectiveDirectionalBeamEnabled)
+
+        // Mixed underlying preferences also round-trip without loss.
+        prefs.alwaysShowSlotLabels = true
+        prefs.largeSlotNumbers = false
+        prefs.directionalBeamEnabled = true
+
+        prefs.presenterModeEnabled = true
+        XCTAssertTrue(prefs.effectiveAlwaysShowSlotLabels)
+        XCTAssertTrue(prefs.effectiveLargeSlotNumbers)
+        XCTAssertTrue(prefs.effectiveDirectionalBeamEnabled)
+
+        prefs.presenterModeEnabled = false
+        XCTAssertTrue(prefs.effectiveAlwaysShowSlotLabels)
+        XCTAssertFalse(prefs.effectiveLargeSlotNumbers)
+        XCTAssertTrue(prefs.effectiveDirectionalBeamEnabled)
+    }
 }

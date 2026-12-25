@@ -88,6 +88,7 @@ public final class AppPreferences: ObservableObject {
         static let alwaysShowSlotLabels = "halo.prefs.alwaysShowSlotLabels"
         static let largeSlotNumbers     = "halo.prefs.largeSlotNumbers"
         static let highContrastWheel    = "halo.prefs.highContrastWheel"
+        static let presenterMode        = "halo.prefs.presenterModeEnabled"
         static let actionBindings  = "halo.prefs.actionBindings.v1"
         static let appearanceMode  = "halo.prefs.appearanceMode"
         static let onboardingShown = "halo.onboarding.shown"
@@ -161,6 +162,7 @@ public final class AppPreferences: ObservableObject {
             Keys.alwaysShowSlotLabels: false,
             Keys.largeSlotNumbers: false,
             Keys.highContrastWheel: false,
+            Keys.presenterMode: false,
             Keys.appearanceMode: AppearanceMode.system.rawValue,
             Keys.showAllProfile: false,
             Keys.autoSwitchProfile: true,
@@ -373,6 +375,32 @@ public final class AppPreferences: ObservableObject {
             objectWillChange.send()
             defaults.set(newValue, forKey: Keys.highContrastWheel)
         }
+    }
+
+    /// Temporary presentation boost for screen recordings and live demos.
+    /// Elevates `effective*` readability/beam properties without mutating the
+    /// user's underlying preferences, so turning it off restores them cleanly.
+    public var presenterModeEnabled: Bool {
+        get { defaults.bool(forKey: Keys.presenterMode) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.presenterMode)
+        }
+    }
+
+    /// Effective slot-label visibility accounting for Presenter Mode.
+    public var effectiveAlwaysShowSlotLabels: Bool {
+        presenterModeEnabled || alwaysShowSlotLabels
+    }
+
+    /// Effective large rim-number rendering accounting for Presenter Mode.
+    public var effectiveLargeSlotNumbers: Bool {
+        presenterModeEnabled || largeSlotNumbers
+    }
+
+    /// Effective directional beam visibility accounting for Presenter Mode.
+    public var effectiveDirectionalBeamEnabled: Bool {
+        presenterModeEnabled || directionalBeamEnabled
     }
 
     /// When true, the Profile Tab Strip shows a built-in "ALL" pill at

@@ -201,4 +201,122 @@ final class ConfigDoctorTests: XCTestCase {
         XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.apple.Safari"])
         XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.missing.Pin")
     }
+
+    // MARK: - Action Arc 2.0 broken payloads
+
+    func test_diagnose_flagsMissingOpenFolderPath_onInstalledApp() {
+        let healthyFolder = HaloAction(label: "Docs", kind: .openFolder, payload: "~/Documents")
+        let missingFolder = HaloAction(label: "Gone", kind: .openFolder, payload: "~/Nowhere")
+        let emptyFolder = HaloAction(label: "Empty", kind: .openFolder, payload: "   ")
+        let shortcut = HaloAction(label: "Run", kind: .runShortcut, payload: "")
+        let existing = (("~/Documents") as NSString).expandingTildeInPath
+        var checkedPaths: [String] = []
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: ["com.apple.Finder": [healthyFolder, missingFolder, emptyFolder, shortcut]],
+            whitelist: [],
+            isAppInstalled: { _ in true },
+            doesPathExist: { path in
+                checkedPaths.append(path)
+                return path == existing
+            }
+        )
+
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads), [
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: missingFolder.id, actionLabel: "Gone", kind: .openFolder),
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: emptyFolder.id, actionLabel: "Empty", kind: .openFolder),
+        ])
+        XCTAssertEqual(report.issueCount, 2)
+        XCTAssertFalse(checkedPaths.contains { $0.hasPrefix("~") })
+    }
+
+    func test_diagnose_flagsInvalidOpenURL_andSkipsUninstalledApps() {
+        let goodLink = HaloAction(label: "Site", kind: .openURL, payload: "https://example.com")
+        let deepLink = HaloAction(label: "Vault", kind: .openURL, payload: "obsidian://open?vault=x")
+        let bareHost = HaloAction(label: "Bare", kind: .openURL, payload: "example.com")
+        let schemeOnly = HaloAction(label: "Scheme", kind: .openURL, payload: "https://")
+        let orphanLink = HaloAction(label: "Orphan", kind: .openURL, payload: "nope")
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: [
+                "com.apple.Safari": [goodLink, deepLink, bareHost, schemeOnly],
+                "com.missing.App": [orphanLink],
+            ],
+            whitelist: [],
+            isAppInstalled: { $0 == "com.apple.Safari" },
+            doesPathExist: { _ in false }
+        )
+
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads), [
+            .brokenActionPayload(bundleID: "com.apple.Safari", actionID: bareHost.id, actionLabel: "Bare", kind: .openURL),
+            .brokenActionPayload(bundleID: "com.apple.Safari", actionID: schemeOnly.id, actionLabel: "Scheme", kind: .openURL),
+        ])
+        XCTAssertEqual(report.findings(in: .missingActionTargets), [.missingActionTarget(bundleID: "com.missing.App")])
+        XCTAssertEqual(report.issueCount, 3)
+    }
+
+    func test_diagnose_defaultPathPredicate_keepsExistingCallersUnchanged() {
+        let folder = HaloAction(label: "Somewhere", kind: .openFolder, payload: "/definitely/not/here")
+        let report = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: ["com.apple.Finder": [folder]],
+            whitelist: [],
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertTrue(report.isHealthy)
+    }
+
+    @MainActor
+    func test_applyCleanup_brokenActions_removesOnlyBrokenChips_andIsIdempotent() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let shortcut = HaloAction(label: "New", kind: .keyboardShortcut, payload: "cmd+n")
+        let goodFolder = HaloAction(label: "Docs", kind: .openFolder, payload: "/exists")
+        let badFolder = HaloAction(label: "Old", kind: .openFolder, payload: "/gone")
+        let badLink = HaloAction(label: "Bad", kind: .openURL, payload: "not a link")
+        let goodLink = HaloAction(label: "Site", kind: .openURL, payload: "https://example.com")
+        prefs.setActions([shortcut, badFolder, goodFolder, badLink], forBundleID: "com.apple.Finder")
+        prefs.setActions([goodLink], forBundleID: "com.apple.Safari")
+        prefs.setPinnedBundleID("com.missing.Pin", at: 0)
+
+        let doesPathExist: (String) -> Bool = { $0 == "/exists" }
+        let report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { $0 != "com.missing.Pin" },
+            doesPathExist: doesPathExist
+        )
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads).count, 2)
+        XCTAssertEqual(report.findings(in: .missingPinnedApps).count, 1)
+
+        let result = ConfigDoctor.applyCleanup(report: report, categories: [.brokenActionPayloads], to: prefs)
+        XCTAssertEqual(result.removedBrokenActions, 2)
+        XCTAssertEqual(result.removedActionTargets, 0)
+        XCTAssertEqual(result.clearedMissingPins, 0)
+        XCTAssertEqual(result.totalFixed, 2)
+
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [shortcut, goodFolder])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [goodLink])
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.missing.Pin")
+
+        let after = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { $0 != "com.missing.Pin" },
+            doesPathExist: doesPathExist
+        )
+        XCTAssertTrue(after.findings(in: .brokenActionPayloads).isEmpty)
+        XCTAssertEqual(ConfigDoctor.applyCleanup(report: report, categories: [.brokenActionPayloads], to: prefs).totalFixed, 0)
+    }
+
+    func test_cleanupResult_legacyInit_defaultsBrokenActionsToZero() {
+        let result = ConfigDoctorCleanupResult(
+            clearedMissingPins: 1,
+            deduplicatedPins: 0,
+            removedOverflowPins: 0,
+            removedActionTargets: 0,
+            removedWhitelistEntries: 2
+        )
+        XCTAssertEqual(result.removedBrokenActions, 0)
+        XCTAssertEqual(result.totalFixed, 3)
+    }
 }

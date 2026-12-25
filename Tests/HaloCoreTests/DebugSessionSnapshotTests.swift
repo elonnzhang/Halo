@@ -1,0 +1,200 @@
+import XCTest
+@testable import HaloCore
+
+final class DebugSessionSnapshotTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000.75)
+
+    private let settings = SnapshotSettings(
+        summonPosition: .mouse,
+        doubleTapTrigger: .command,
+        panelScale: 1.0,
+        iconSize: 56,
+        hudDiameter: 380,
+        showAllProfile: true,
+        autoSwitchEnabled: false,
+        hapticFeedbackEnabled: true,
+        directionalBeamEnabled: false
+    )
+
+    private func record(_ bundleID: String, name: String, activations: Int, ageSeconds: TimeInterval) -> UsageRecord {
+        UsageRecord(
+            app: AppRef(bundleID: bundleID, name: name),
+            activations: activations,
+            lastUsed: now.addingTimeInterval(-ageSeconds)
+        )
+    }
+
+    private func makeFixture(anonymize: Bool = true) -> (DebugSessionSnapshot, [BindingProfile]) {
+        let work = BindingProfile(
+            name: "Secret Client Work",
+            pinnedBundleIDs: ["com.acme.Secret", nil, "com.apple.Safari", "com.tinyspeck.slackmacgap"],
+            overflowPinnedBundleIDs: ["com.apple.Notes"],
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            triggerBundleIDs: ["com.acme.Secret", "com.apple.dt.Xcode"],
+            displayTrigger: .externalDisplay
+        )
+        let home = BindingProfile(
+            name: "Home of Jane Doe",
+            pinnedBundleIDs: ["com.apple.Notes", "com.acme.Secret", nil, nil],
+            slotCount: 4,
+            slotSource: .runningDockApps
+        )
+        let actions: [String: [HaloAction]] = [
+            "com.acme.Secret": [
+                HaloAction(label: "Vault", kind: .openFolder, payload: "/Users/jane/Clients/Acme"),
+                HaloAction(label: "Portal", kind: .openURL, payload: "https://intranet.acme.example/token=abc123"),
+            ],
+            "com.apple.Safari": [
+                HaloAction(label: "Script", kind: .appleScript, payload: "tell application \"Mail\" to quit"),
+            ],
+            "com.unpinned.App": [
+                HaloAction(label: "Other", kind: .runShortcut, payload: "Private Shortcut"),
+            ],
+        ]
+        let usage = [
+            record("com.apple.Safari", name: "Safari", activations: 40, ageSeconds: 120),
+            record("com.private.Diary", name: "My Diary", activations: 12, ageSeconds: 5 * 3_600),
+            record("com.acme.Secret", name: "Acme Secret", activations: 12, ageSeconds: 3 * 86_400),
+            record("com.acme.Secret", name: "Acme Secret (old name)", activations: 3, ageSeconds: 4 * 86_400),
+        ]
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [work, home],
+            activeProfileID: home.id,
+            actions: actions,
+            usageRecords: usage,
+            settings: settings,
+            anonymize: anonymize,
+            now: now,
+            haloVersion: "9.9.9",
+            macOSVersion: "26.1.0"
+        )
+        return (snapshot, [work, home])
+    }
+
+    func test_anonymizedTokens_areStableAcrossProfilesAndUsage() {
+        let (snapshot, _) = makeFixture()
+
+        XCTAssertTrue(snapshot.anonymized)
+        XCTAssertEqual(snapshot.schemaVersion, 1)
+        XCTAssertEqual(snapshot.activeProfileIndex, 1)
+        XCTAssertEqual(snapshot.profiles.map(\.label), ["Profile 1", "Profile 2"])
+
+        // First-seen order: Secret, Safari, Slack, Notes (overflow), then usage-only Diary.
+        XCTAssertEqual(snapshot.profiles[0].pinnedSlots, ["app-01", nil, "app-02", "app-03"])
+        XCTAssertEqual(snapshot.profiles[1].pinnedSlots, ["app-04", "app-01", nil, nil])
+        XCTAssertEqual(snapshot.usageSummary.map(\.appToken), ["app-02", "app-01", "app-05"])
+
+        XCTAssertEqual(snapshot.profiles[0].overflowPinCount, 1)
+        XCTAssertEqual(snapshot.profiles[0].triggerAppCount, 2)
+        XCTAssertEqual(snapshot.profiles[0].customActionCount, 3)
+        XCTAssertEqual(snapshot.profiles[1].customActionCount, 2)
+        XCTAssertEqual(snapshot.profiles[0].frequencyProfile, .mruOnly)
+        XCTAssertEqual(snapshot.profiles[0].displayTrigger, .externalDisplay)
+        XCTAssertEqual(snapshot.profiles[1].slotSource, .runningDockApps)
+
+        // Records sharing a bundle ID merge before ranking.
+        XCTAssertEqual(snapshot.usageSummary.map(\.activations7d), [40, 15, 12])
+    }
+
+    func test_anonymizedJSON_leaksNoBundleIDsNamesOrPayloads() throws {
+        let (snapshot, _) = makeFixture()
+        let json = try XCTUnwrap(String(data: snapshot.encodedJSON(), encoding: .utf8))
+
+        let forbidden = [
+            "com.", "Safari", "Acme", "Secret", "Diary", "Jane", "Client",
+            "/Users", "intranet", "token=", "https://", "tell application", "Private Shortcut",
+            "Vault", "Portal", "Script",
+        ]
+        for needle in forbidden {
+            XCTAssertFalse(json.contains(needle), "Snapshot JSON leaked \(needle)")
+        }
+        XCTAssertFalse(json.contains("1800000000"), "Exact timestamps must not appear")
+    }
+
+    func test_nonAnonymizedSnapshot_keepsRealIDs_butStillOmitsPayloads() throws {
+        let (snapshot, _) = makeFixture(anonymize: false)
+        XCTAssertFalse(snapshot.anonymized)
+        XCTAssertEqual(snapshot.profiles.map(\.label), ["Secret Client Work", "Home of Jane Doe"])
+        XCTAssertEqual(snapshot.profiles[0].pinnedSlots.first, "com.acme.Secret")
+        XCTAssertEqual(snapshot.usageSummary.first?.appToken, "com.apple.Safari")
+
+        let json = try XCTUnwrap(String(data: snapshot.encodedJSON(), encoding: .utf8))
+        XCTAssertFalse(json.contains("/Users/jane"))
+        XCTAssertFalse(json.contains("intranet"))
+        XCTAssertFalse(json.contains("tell application"))
+    }
+
+    func test_jsonRoundTrip_isLossless_andSortedPretty() throws {
+        let (snapshot, _) = makeFixture()
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.generatedAt, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(decoded.settings, settings)
+
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(json.contains("\n"))
+        XCTAssertTrue(json.contains("\"generatedAt\" : \"2027-01-15T08:00:00Z\""))
+        let keys = ["activeProfileIndex", "anonymized", "generatedAt", "haloVersion", "macOSVersion", "profiles"]
+        let positions = keys.compactMap { json.range(of: "\"\($0)\"")?.lowerBound }
+        XCTAssertEqual(positions.count, keys.count)
+        XCTAssertEqual(positions, positions.sorted())
+    }
+
+    func test_recencyBuckets() {
+        func bucket(_ age: TimeInterval) -> SnapshotRecencyBucket {
+            .bucket(lastUsed: now.addingTimeInterval(-age), now: now)
+        }
+        XCTAssertEqual(bucket(-30), .underOneHour)
+        XCTAssertEqual(bucket(0), .underOneHour)
+        XCTAssertEqual(bucket(3_599), .underOneHour)
+        XCTAssertEqual(bucket(3_600), .underOneDay)
+        XCTAssertEqual(bucket(86_399), .underOneDay)
+        XCTAssertEqual(bucket(86_400), .underOneWeek)
+        XCTAssertEqual(bucket(7 * 86_400 - 1), .underOneWeek)
+        XCTAssertEqual(bucket(7 * 86_400), .weekOrOlder)
+        XCTAssertEqual(SnapshotRecencyBucket.allCases.map(\.rawValue), ["<1h", "<24h", "<7d", ">=7d"])
+
+        let (snapshot, _) = makeFixture()
+        XCTAssertEqual(snapshot.usageSummary.map(\.lastUsedBucket), [.underOneHour, .underOneWeek, .underOneDay])
+    }
+
+    func test_usageSummary_isCappedAtThirtyEntries() {
+        let records = (1...45).map { index in
+            record("com.example.app\(index)", name: "App \(index)", activations: index, ageSeconds: 60)
+        }
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: records,
+            settings: settings,
+            now: now
+        )
+        XCTAssertEqual(snapshot.usageSummary.count, DebugSessionSnapshot.usageEntryLimit)
+        XCTAssertEqual(snapshot.usageSummary.first?.activations7d, 45)
+        XCTAssertEqual(snapshot.usageSummary.last?.activations7d, 16)
+        XCTAssertEqual(snapshot.usageSummary.first?.appToken, "app-01")
+        XCTAssertEqual(snapshot.usageSummary.last?.appToken, "app-30")
+        XCTAssertEqual(snapshot.activeProfileIndex, 0)
+    }
+
+    @MainActor
+    func test_makeFromPreferences_capturesActiveProfileAndSettings() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.summonPosition = .center
+        prefs.hapticFeedbackEnabled = false
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+
+        let snapshot = DebugSessionSnapshot.make(preferences: prefs, usageRecords: [], now: now)
+
+        XCTAssertEqual(snapshot.profiles.count, prefs.profiles.count)
+        XCTAssertEqual(snapshot.activeProfileIndex, prefs.profiles.firstIndex { $0.id == prefs.activeProfileID })
+        XCTAssertEqual(snapshot.settings.summonPosition, .center)
+        XCTAssertFalse(snapshot.settings.hapticFeedbackEnabled)
+        XCTAssertEqual(snapshot.settings.hudDiameter, Double(prefs.haloDiameter))
+        XCTAssertTrue(snapshot.profiles[snapshot.activeProfileIndex].pinnedSlots.contains("app-01"))
+    }
+}

@@ -716,3 +716,18 @@
 /* Action Arc window capsule */
 "Window: %@" = "Window: %@";
 "Minimized window: %@" = "Minimized window: %@";
+
+/* Debug snapshot export (DiagnosticViewerSheet) */
+"Export Debug Snapshot…" = "Export Debug Snapshot…";
+"Export Debug Snapshot" = "Export Debug Snapshot";
+"Anonymized: app IDs and profile names are replaced, and action paths, links, and scripts are left out." = "Anonymized: app IDs and profile names are replaced, and action paths, links, and scripts are left out.";
+"Could not export debug snapshot" = "Could not export debug snapshot";
+
+/* Config Doctor broken action payloads (ConfigDoctorSheet) */
+"Broken action folders & links" = "Broken action folders & links";
+"%@ · Missing folder" = "%@ · Missing folder";
+"%@ · Invalid link" = "%@ · Invalid link";
+
+/* Presenter mode */
+"Presenter mode" = "Presenter mode";
+"Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings." = "Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings.";

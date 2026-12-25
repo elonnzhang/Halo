@@ -7,6 +7,7 @@ public enum ConfigDoctorCategory: String, CaseIterable, Hashable, Sendable {
     case staleOverflowPins
     case missingActionTargets
     case missingWhitelistApps
+    case brokenActionPayloads
 }
 
 /// Individual configuration issue discovered by `ConfigDoctor.diagnose`.
@@ -16,6 +17,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
     case staleOverflowPin(profileID: UUID, profileName: String, bundleID: String)
     case missingActionTarget(bundleID: String)
     case missingWhitelistApp(bundleID: String)
+    case brokenActionPayload(bundleID: String, actionID: UUID, actionLabel: String, kind: HaloActionKind)
 
     public var id: String {
         switch self {
@@ -30,6 +32,8 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
             return "missingAction:\(bundleID)"
         case .missingWhitelistApp(let bundleID):
             return "missingWhitelist:\(bundleID)"
+        case .brokenActionPayload(let bundleID, let actionID, _, _):
+            return "brokenAction:\(bundleID):\(actionID.uuidString)"
         }
     }
 
@@ -40,6 +44,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .staleOverflowPin:    return .staleOverflowPins
         case .missingActionTarget: return .missingActionTargets
         case .missingWhitelistApp: return .missingWhitelistApps
+        case .brokenActionPayload: return .brokenActionPayloads
         }
     }
 
@@ -50,6 +55,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .staleOverflowPin(_, _, let bundleID):    return bundleID
         case .missingActionTarget(let bundleID):       return bundleID
         case .missingWhitelistApp(let bundleID):       return bundleID
+        case .brokenActionPayload(let bundleID, _, _, _): return bundleID
         }
     }
 }
@@ -83,6 +89,23 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
     public let removedOverflowPins: Int
     public let removedActionTargets: Int
     public let removedWhitelistEntries: Int
+    public let removedBrokenActions: Int
+
+    public init(
+        clearedMissingPins: Int,
+        deduplicatedPins: Int,
+        removedOverflowPins: Int,
+        removedActionTargets: Int,
+        removedWhitelistEntries: Int,
+        removedBrokenActions: Int = 0
+    ) {
+        self.clearedMissingPins = clearedMissingPins
+        self.deduplicatedPins = deduplicatedPins
+        self.removedOverflowPins = removedOverflowPins
+        self.removedActionTargets = removedActionTargets
+        self.removedWhitelistEntries = removedWhitelistEntries
+        self.removedBrokenActions = removedBrokenActions
+    }
 
     public var totalFixed: Int {
         clearedMissingPins
@@ -90,19 +113,21 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
             + removedOverflowPins
             + removedActionTargets
             + removedWhitelistEntries
+            + removedBrokenActions
     }
 }
 
 /// Pure, offline configuration auditor and safe cleanup engine.
-/// Inspects profiles, per-app actions, and whitelist entries against an
-/// injectable `isAppInstalled` predicate so it remains completely UI-free
-/// and deterministically testable.
+/// Inspects profiles, per-app actions, and whitelist entries against
+/// injectable `isAppInstalled` / `doesPathExist` predicates so it remains
+/// completely UI-free and deterministically testable.
 public enum ConfigDoctor {
     public static func diagnose(
         profiles: [BindingProfile],
         actions: [String: [HaloAction]],
         whitelist: [String],
-        isAppInstalled: (String) -> Bool
+        isAppInstalled: (String) -> Bool,
+        doesPathExist: (String) -> Bool = { _ in true }
     ) -> ConfigDoctorReport {
         var findings: [ConfigDoctorFinding] = []
 
@@ -155,11 +180,21 @@ public enum ConfigDoctor {
             }
         }
 
-        // 4. Orphaned Action Arc bindings (deterministic alphabetical order)
+        // 4. Orphaned Action Arc bindings, or broken folder/link payloads on
+        //    installed apps (deterministic alphabetical order)
         for bundleID in actions.keys.sorted() {
             guard let list = actions[bundleID], !list.isEmpty else { continue }
-            if !isAppInstalled(bundleID) {
+            guard isAppInstalled(bundleID) else {
                 findings.append(.missingActionTarget(bundleID: bundleID))
+                continue
+            }
+            for action in list where isBrokenPayload(action, doesPathExist: doesPathExist) {
+                findings.append(.brokenActionPayload(
+                    bundleID: bundleID,
+                    actionID: action.id,
+                    actionLabel: action.label,
+                    kind: action.kind
+                ))
             }
         }
 
@@ -174,17 +209,38 @@ public enum ConfigDoctor {
         return ConfigDoctorReport(findings: findings)
     }
 
+    /// `.openFolder` paths are resolved the same way `ActionExecutor` does
+    /// (trimmed, `~` expanded); `.openURL` payloads must parse via
+    /// `ActionExecutor.linkURL`. Other kinds are never flagged here.
+    private static func isBrokenPayload(
+        _ action: HaloAction,
+        doesPathExist: (String) -> Bool
+    ) -> Bool {
+        switch action.kind {
+        case .openFolder:
+            let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = (trimmed as NSString).expandingTildeInPath
+            return path.isEmpty || !doesPathExist(path)
+        case .openURL:
+            return ActionExecutor.linkURL(from: action.payload) == nil
+        case .keyboardShortcut, .runShortcut, .appleScript:
+            return false
+        }
+    }
+
     /// Convenience wrapper that inspects `AppPreferences` directly.
     @MainActor
     public static func diagnose(
         preferences prefs: AppPreferences,
-        isAppInstalled: (String) -> Bool
+        isAppInstalled: (String) -> Bool,
+        doesPathExist: (String) -> Bool = { _ in true }
     ) -> ConfigDoctorReport {
         diagnose(
             profiles: prefs.profiles,
             actions: prefs.allActionBindings,
             whitelist: prefs.whitelistedBundleIDs,
-            isAppInstalled: isAppInstalled
+            isAppInstalled: isAppInstalled,
+            doesPathExist: doesPathExist
         )
     }
 
@@ -204,6 +260,7 @@ public enum ConfigDoctor {
         var removedOverflowPins = 0
         var removedActionTargets = 0
         var removedWhitelistEntries = 0
+        var removedBrokenActions = 0
 
         let wantsMissingPins = categories.contains(.missingPinnedApps)
         let wantsDuplicates = categories.contains(.duplicatePins)
@@ -275,6 +332,23 @@ public enum ConfigDoctor {
             }
         }
 
+        if categories.contains(.brokenActionPayloads) {
+            var brokenByBundleID: [String: [UUID: HaloActionKind]] = [:]
+            for finding in report.findings {
+                guard case .brokenActionPayload(let bundleID, let actionID, _, let kind) = finding else { continue }
+                brokenByBundleID[bundleID, default: [:]][actionID] = kind
+            }
+            for bundleID in brokenByBundleID.keys.sorted() {
+                guard let broken = brokenByBundleID[bundleID] else { continue }
+                let before = prefs.actions(forBundleID: bundleID)
+                let after = before.filter { broken[$0.id] != $0.kind }
+                if after.count != before.count {
+                    prefs.setActions(after, forBundleID: bundleID)
+                    removedBrokenActions += before.count - after.count
+                }
+            }
+        }
+
         if categories.contains(.missingWhitelistApps) {
             let missingSet = Set(report.findings.compactMap { finding -> String? in
                 if case .missingWhitelistApp(let bundleID) = finding { return bundleID }
@@ -295,7 +369,8 @@ public enum ConfigDoctor {
             deduplicatedPins: deduplicatedPins,
             removedOverflowPins: removedOverflowPins,
             removedActionTargets: removedActionTargets,
-            removedWhitelistEntries: removedWhitelistEntries
+            removedWhitelistEntries: removedWhitelistEntries,
+            removedBrokenActions: removedBrokenActions
         )
 
         if result.totalFixed > 0 {
@@ -303,7 +378,7 @@ public enum ConfigDoctor {
                 "Config Doctor cleaned up \(result.totalFixed) issue(s) " +
                 "(missingPins: \(clearedMissingPins), duplicates: \(deduplicatedPins), " +
                 "overflow: \(removedOverflowPins), actions: \(removedActionTargets), " +
-                "whitelist: \(removedWhitelistEntries))"
+                "whitelist: \(removedWhitelistEntries), brokenActions: \(removedBrokenActions))"
             )
         }
 

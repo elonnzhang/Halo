@@ -3,6 +3,8 @@
 # Targets:
 #   make build       Compile in debug
 #   make test        Run unit tests
+#   make check       Run repo invariants (l10n parity, HaloCore import guard,
+#                    git diff --check) via scripts/check-invariants.sh
 #   make icon        Rebuild Halo.icns from CoreGraphics renderer
 #   make app         Produce dist/Halo.app (release, ad-hoc OR Developer ID)
 #   make install     Copy Halo.app into /Applications
@@ -23,7 +25,7 @@ ICONSET     := Resources/$(APP_NAME).iconset
 ICNS        := Resources/$(APP_NAME).icns
 VERSION     := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist 2>/dev/null)
 
-.PHONY: build test icon app install run smoke clean dist dmg release notarize
+.PHONY: build test check icon app install run smoke clean dist dmg release notarize
 
 # Record the SDK version in the debug binary so it gets the same system look
 # as the packaged app; scripts/build-app.sh explains why the linker needs it.
@@ -35,6 +37,9 @@ build:
 
 test:
 	$(SWIFT) test
+
+check:
+	bash scripts/check-invariants.sh
 
 icon:
 	$(SWIFT) scripts/render-icon.swift $(ICONSET)

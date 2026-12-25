@@ -332,7 +332,7 @@ extension RadialView {
                     glyph: glyph,
                     isActive: isActive,
                     accent: accent,
-                    large: prefs.largeSlotNumbers && !layout.isMultiRing,
+                    large: prefs.effectiveLargeSlotNumbers && !layout.isMultiRing,
                     highContrast: isHighContrast
                 )
                 .offset(x: hintCenter.x, y: -hintCenter.y)
@@ -383,7 +383,7 @@ extension RadialView {
     var labelOverlay: some View {
         // Action Arc up → hide the slot label overlay entirely.
         if state.activeArc == nil {
-            if prefs.alwaysShowSlotLabels {
+            if prefs.effectiveAlwaysShowSlotLabels {
                 ZStack {
                     ForEach(state.slots) { slot in
                         if slot.app != nil, !isIdentityHidden(for: slot.id) {
@@ -515,7 +515,7 @@ extension RadialView {
         let slot = hoveredSlot
         let geometry = slot.flatMap { beamGeometry(for: $0) }
         ZStack {
-            if prefs.directionalBeamEnabled,
+            if prefs.effectiveDirectionalBeamEnabled,
                !reduceMotion,
                let slot,
                slot.app != nil,
@@ -526,14 +526,15 @@ extension RadialView {
                     hubRadius: HaloUI.Geometry.deadzoneDiameter / 2,
                     tipRadius: geometry.tipRadius,
                     isDark: colorScheme == .dark,
-                    highContrast: isHighContrast
+                    highContrast: isHighContrast,
+                    presenterMode: prefs.presenterModeEnabled
                 )
                 .id(slot.id)
                 .transition(.opacity)
             }
         }
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: state.currentHoverSlot)
-        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: prefs.directionalBeamEnabled)
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: prefs.effectiveDirectionalBeamEnabled)
         .allowsHitTesting(false)
     }
 
@@ -565,6 +566,7 @@ struct DirectionalBeam: View {
     let tipRadius: CGFloat
     let isDark: Bool
     let highContrast: Bool
+    var presenterMode: Bool = false
 
     /// Half-width of the wedge. Narrow enough to read as a beam rather than a
     /// second sector fill; tightened in high contrast so it stays restrained.
@@ -574,7 +576,8 @@ struct DirectionalBeam: View {
 
     var body: some View {
         let diameter = max(tipRadius * 2, 1)
-        let peak: Double = highContrast ? 0.34 : (isDark ? 0.32 : 0.25)
+        let basePeak: Double = highContrast ? 0.34 : (isDark ? 0.32 : 0.25)
+        let peak: Double = presenterMode ? min(0.46, basePeak + 0.10) : basePeak
         let fill = RadialGradient(
             stops: [
                 .init(color: color.opacity(peak), location: 0.0),

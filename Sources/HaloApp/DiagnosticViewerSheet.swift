@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import HaloCore
 import HaloUI
 
@@ -107,6 +108,16 @@ struct DiagnosticViewerSheet: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 240)
+
+                Button {
+                    exportDebugSnapshot()
+                } label: {
+                    Label("Export Debug Snapshot…", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                }
+                .compatGlassButtonStyle()
+                .help(Text("Export Debug Snapshot…"))
+                .accessibilityLabel(Text("Export Debug Snapshot…"))
 
                 Button("Done") {
                     dismiss()
@@ -746,6 +757,54 @@ struct DiagnosticViewerSheet: View {
             alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
             alert.runModal()
         }
+    }
+
+    /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file.
+    private func exportDebugSnapshot() {
+        let data: Data
+        do {
+            let snapshot = DebugSessionSnapshot.make(
+                preferences: prefs,
+                usageRecords: UsageStore().allRecords(),
+                anonymize: true
+            )
+            data = try snapshot.encodedJSON()
+        } catch {
+            presentDebugSnapshotError(error)
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = NSLocalizedString("Export Debug Snapshot", comment: "Save panel title")
+        panel.message = NSLocalizedString(
+            "Anonymized: app IDs and profile names are replaced, and action paths, links, and scripts are left out.",
+            comment: "Save panel message for debug snapshot export"
+        )
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = DebugSessionSnapshot.defaultFileName
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try data.write(to: url, options: .atomic)
+            HaloLog.lifecycle.info("Debug snapshot exported to \(url.lastPathComponent)")
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            presentDebugSnapshotError(error)
+        }
+    }
+
+    private func presentDebugSnapshotError(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString(
+            "Could not export debug snapshot",
+            comment: "Alert title shown when debug snapshot export fails"
+        )
+        alert.informativeText = error.localizedDescription
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+        alert.runModal()
     }
 
     private func displayName(for bundleID: String, fallback: String?) -> String {

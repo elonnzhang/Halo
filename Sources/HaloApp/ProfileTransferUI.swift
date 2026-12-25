@@ -552,7 +552,8 @@ struct ConfigDoctorSheet: View {
     private func rescan() {
         report = ConfigDoctor.diagnose(
             preferences: prefs,
-            isAppInstalled: ProfileTransferUI.isAppInstalled
+            isAppInstalled: ProfileTransferUI.isAppInstalled,
+            doesPathExist: { FileManager.default.fileExists(atPath: $0) }
         )
     }
 
@@ -563,6 +564,7 @@ struct ConfigDoctorSheet: View {
         case .staleOverflowPins:    return "tray.full"
         case .missingActionTargets: return "bolt.slash"
         case .missingWhitelistApps: return "shield.slash"
+        case .brokenActionPayloads: return "bolt.trianglebadge.exclamationmark"
         }
     }
 
@@ -578,6 +580,8 @@ struct ConfigDoctorSheet: View {
             return NSLocalizedString("Orphaned action bindings", comment: "")
         case .missingWhitelistApps:
             return NSLocalizedString("Missing excluded apps", comment: "")
+        case .brokenActionPayloads:
+            return NSLocalizedString("Broken action folders & links", comment: "")
         }
     }
 
@@ -605,6 +609,9 @@ struct ConfigDoctorSheet: View {
             return NSLocalizedString("Action Arc", comment: "")
         case .missingWhitelistApp:
             return NSLocalizedString("Excluded Apps", comment: "")
+        case .brokenActionPayload(_, _, let actionLabel, let kind):
+            let key = kind == .openFolder ? "%@ · Missing folder" : "%@ · Invalid link"
+            return String(format: NSLocalizedString(key, comment: ""), actionLabel)
         }
     }
 
