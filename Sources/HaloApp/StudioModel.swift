@@ -266,6 +266,7 @@ final class StudioModel: ObservableObject {
     /// the preview itself keeps the current selection and the requested size.
     func selectPetal(_ id: String) {
         guard !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
+        endGesture()
         selectedAppID = id
         selectedApps[profileID] = id
         tab = .petal
@@ -292,9 +293,15 @@ final class StudioModel: ObservableObject {
     var hasNoApps: Bool { sourceSlots.allSatisfy { $0.app == nil } }
 
     func open(activeProfileID id: UUID) {
+        tools.resumeCancelledProbes()
         if loadedProfiles.contains(id), profileID == id, !loading {
             if let profile = prefs.profiles.first(where: { $0.id == id }) {
                 refreshSlots(profile)
+            }
+            let needsPicture = draft.theme.picture != nil && artwork.image == nil
+            let needsTexture = draft.theme.texture != nil && artwork.texture == nil
+            if needsPicture || needsTexture {
+                hydrateArtwork(for: id, theme: draft.theme)
             }
             activity.selectProfile(id)
             syncActivityForCurrentDraft()
@@ -356,6 +363,9 @@ final class StudioModel: ObservableObject {
         }
         immersive = false
         showHandles = false
+        assetTask?.cancel()
+        assetTask = nil
+        tools.cancelAllProbes()
         cancelInFlightOperations(clearMessage: true)
     }
 
@@ -558,12 +568,14 @@ final class StudioModel: ObservableObject {
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
         saving = true
         let targetTheme = theme
-        Task { [storage] in
+        Task { [weak self, storage, prefs] in
             var shouldRequestPrune = false
             defer {
-                saving = false
-                if !prefs.profiles.contains(where: { $0.id == profileID }) {
-                    selectProfile(prefs.activeProfileID)
+                if let self {
+                    self.saving = false
+                    if !prefs.profiles.contains(where: { $0.id == self.profileID }) {
+                        self.selectProfile(prefs.activeProfileID)
+                    }
                 }
                 if shouldRequestPrune {
                     Self.requestAssetPrune(storage: storage, prefs: prefs)
@@ -573,34 +585,39 @@ final class StudioModel: ObservableObject {
             }
             do {
                 await Self.waitForActiveAssetPrune()
-                guard !Task.isCancelled, prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+                guard !Task.isCancelled,
+                      self?.prefs.profiles.contains(where: { $0.id == targetProfile }) == true
+                else { return }
                 let freshArtwork = try await storage.artwork(for: targetTheme)
-                guard !Task.isCancelled, prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+                guard !Task.isCancelled,
+                      self?.prefs.profiles.contains(where: { $0.id == targetProfile }) == true
+                else { return }
                 try await storage.save(targetTheme, for: targetProfile)
                 shouldRequestPrune = true
-                let liveProfileIDs = Set(prefs.profiles.map(\.id))
+                guard let self else { return }
+                let liveProfileIDs = Set(self.prefs.profiles.map(\.id))
                 guard liveProfileIDs.contains(targetProfile) else { return }
-                guard profileID == targetProfile else { return }
-                artwork = freshArtwork
-                wheel.artwork = freshArtwork
-                let reviewTool = pendingReview[targetProfile].flatMap {
+                guard self.profileID == targetProfile else { return }
+                self.artwork = freshArtwork
+                self.wheel.artwork = freshArtwork
+                let reviewTool = self.pendingReview[targetProfile].flatMap {
                     $0.theme == targetTheme ? $0.tool : nil
                 }
-                draft.markApplied()
-                drafts[targetProfile] = draft
-                pendingReview.removeValue(forKey: targetProfile)
+                self.draft.markApplied()
+                self.drafts[targetProfile] = self.draft
+                self.pendingReview.removeValue(forKey: targetProfile)
                 if let reviewTool {
-                    appliedByTool[targetProfile] = (tool: reviewTool, theme: targetTheme)
-                    activity.report(.done, tool: reviewTool, for: targetProfile)
+                    self.appliedByTool[targetProfile] = (tool: reviewTool, theme: targetTheme)
+                    self.activity.report(.done, tool: reviewTool, for: targetProfile)
                 } else {
-                    appliedByTool.removeValue(forKey: targetProfile)
-                    activity.report(nil, tool: "", for: targetProfile)
+                    self.appliedByTool.removeValue(forKey: targetProfile)
+                    self.activity.report(nil, tool: "", for: targetProfile)
                 }
-                applied(targetProfile, freshArtwork)
-                message = NSLocalizedString("Theme applied to this profile.", comment: "")
+                self.applied(targetProfile, freshArtwork)
+                self.message = NSLocalizedString("Theme applied to this profile.", comment: "")
             } catch {
-                guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
-                message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
+                guard let self, self.prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+                self.message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
             }
         }
     }

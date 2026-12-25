@@ -292,6 +292,7 @@ struct StudioInspector: View {
                 }
                 Slider(value: $prefs.backdropOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
                     .accessibilityLabel(Text("Backdrop opacity"))
+                    .accessibilityValue(Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0))))
             }
             slider("Dimming", \.dim, 0...0.85)
         }
@@ -399,9 +400,9 @@ struct StudioInspector: View {
                 )
                 colorPicker("Petal color", hex: hex)
                 if theme.shape != .classic {
-                    slider("Rim length", \.[petal: id].length, 0.84...1.02)
+                    slider("Rim length", \.[petal: id].length, 0.84...1.02, gestureID: "slider-petal-\(id)-length")
                 }
-                slider("Icon size", \.[petal: id].iconScale, 0.74...1.10)
+                slider("Icon size", \.[petal: id].iconScale, 0.74...1.10, gestureID: "slider-petal-\(id)-iconScale")
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Icon mount")
                         .font(.caption)
@@ -514,8 +515,9 @@ struct StudioInspector: View {
     /// Two-row compact slider prevents label truncation in both English and Chinese
     /// while giving the slider full inspector width for fine adjustment.
     private func slider(_ label: LocalizedStringKey, _ key: WritableKeyPath<StudioTheme, Double>,
-                        _ range: ClosedRange<Double> = 0...1) -> some View {
-        let value = model.binding(key, gesture: "slider")
+                        _ range: ClosedRange<Double> = 0...1,
+                        gestureID: String? = nil) -> some View {
+        let value = model.binding(key, gesture: gestureID ?? "slider-\(String(describing: key))")
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(label)
@@ -528,6 +530,7 @@ struct StudioInspector: View {
             }
             Slider(value: value, in: range, onEditingChanged: { if !$0 { model.endGesture() } })
                 .accessibilityLabel(Text(label))
+                .accessibilityValue(Text(value.wrappedValue, format: .percent.precision(.fractionLength(0))))
         }
     }
 

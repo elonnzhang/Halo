@@ -44,6 +44,7 @@ final class StudioTools: ObservableObject {
     }
     @Published private(set) var detected: [StudioProvider: StudioCLIInfo] = [:]
     private var probes: [StudioProvider: Task<Void, Never>] = [:]
+    private var cancelledProbes: Set<StudioProvider> = []
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -101,6 +102,7 @@ final class StudioTools: ObservableObject {
         let key = "halo.studio.path." + tool.rawValue
         if let custom { defaults.set(custom, forKey: key) }
         let path = defaults.string(forKey: key)
+        cancelledProbes.remove(tool)
         probes[tool]?.cancel()
         detected[tool] = nil
         probes[tool] = Task { [weak self] in
@@ -108,6 +110,22 @@ final class StudioTools: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.detected[tool] = info
             self?.probes[tool] = nil
+        }
+    }
+
+    func cancelAllProbes() {
+        for (tool, task) in probes {
+            cancelledProbes.insert(tool)
+            task.cancel()
+        }
+        probes.removeAll()
+    }
+
+    func resumeCancelledProbes() {
+        let pending = cancelledProbes
+        cancelledProbes.removeAll()
+        for tool in pending where detected[tool] == nil && probes[tool] == nil {
+            detect(tool)
         }
     }
 }
@@ -200,6 +218,8 @@ struct StudioToolSettings: View {
 
     private func choose(_ action: (String) -> Void) {
         let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let file = panel.url { action(file.path) }
     }

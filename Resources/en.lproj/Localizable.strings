@@ -928,3 +928,11 @@
 /* Config Doctor conflicting auto-switch rules (ConfigDoctorSheet) */
 "Conflicting auto-switch rules" = "Conflicting auto-switch rules";
 "%@ · Owned by %@" = "%@ · Owned by %@";
+
+/* BindingWheelView VoiceOver labels & hints */
+"Slot %1$d, %2$@, %3$@" = "Slot %1$d, %2$@, %3$@";
+"Slot %1$d, %2$@" = "Slot %1$d, %2$@";
+"Opens slot options to change app, colour, or position" = "Opens slot options to change app, colour, or position";
+"Opens slot options to pin this app or change its colour" = "Opens slot options to pin this app or change its colour";
+"Opens slot options to change its identity colour" = "Opens slot options to change its identity colour";
+"Choose an app to pin to this slot" = "Choose an app to pin to this slot";

@@ -128,13 +128,15 @@ struct StudioHandles: View {
             GeometryReader { proxy in
                 let size = proxy.size
                 let geometry = StudioHandleGeometry(size: size)
-                let shape = StudioSector(index: 0, count: 5, theme: model.theme)
-                shape.fill(Color(studioHex: model.theme.color).gradient)
-                    .frame(width: geometry.diameter, height: geometry.diameter)
-                    .position(geometry.center)
-                    .allowsHitTesting(false)
-                handle(.edge, geometry: geometry)
-                handle(.shoulder, geometry: geometry)
+                if geometry.diameter > 0 {
+                    let shape = StudioSector(index: 0, count: 5, theme: model.theme)
+                    shape.fill(Color(studioHex: model.theme.color).gradient)
+                        .frame(width: geometry.diameter, height: geometry.diameter)
+                        .position(geometry.center)
+                        .allowsHitTesting(false)
+                    handle(.edge, geometry: geometry)
+                    handle(.shoulder, geometry: geometry)
+                }
             }
             .coordinateSpace(name: "petal-drawing")
             .frame(height: 152)
@@ -148,7 +150,8 @@ struct StudioHandles: View {
     }
 
     private func handle(_ kind: StudioHandleGeometry.Handle, geometry: StudioHandleGeometry) -> some View {
-        Circle()
+        let value = kind == .edge ? model.theme.curve : model.theme.shoulder
+        return Circle()
             .fill(.white)
             .overlay(Circle().strokeBorder(.black.opacity(0.4), lineWidth: 2))
             .frame(width: 16, height: 16)
@@ -162,6 +165,24 @@ struct StudioHandles: View {
                     }
                     .onEnded { _ in model.endGesture() }
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(kind == .edge ? Text("Curvature") : Text("Shoulder"))
+            .accessibilityValue(Text(value, format: .percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                let delta: Double
+                switch direction {
+                case .increment: delta = 0.05
+                case .decrement: delta = -0.05
+                @unknown default: return
+                }
+                model.edit {
+                    if kind == .edge {
+                        $0.curve = min(1, max(0, (($0.curve + delta) * 20).rounded() / 20))
+                    } else {
+                        $0.shoulder = min(1, max(0, (($0.shoulder + delta) * 20).rounded() / 20))
+                    }
+                }
+            }
             .position(geometry.point(kind, theme: model.theme))
     }
 }

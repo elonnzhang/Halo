@@ -230,4 +230,97 @@ final class StudioGeometryTests: XCTestCase {
         XCTAssertEqual(activity.status, .needsInput)
         XCTAssertEqual(activity.tool, "Codex CLI")
     }
+
+    func testHandleUpdateClampsToUnitRangeForExtremeOutOfBoundsDrags() {
+        let handles = StudioHandleGeometry(size: CGSize(width: 288, height: 152))
+        let extremeLocations = [
+            CGPoint(x: -10_000, y: -10_000),
+            CGPoint(x: 10_000, y: -10_000),
+            CGPoint(x: -10_000, y: 10_000),
+            CGPoint(x: 10_000, y: 10_000),
+            CGPoint(x: 0, y: -1_000_000),
+            handles.center,
+            .zero,
+        ]
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            var base = StudioTheme()
+            base.shape = shape
+            base.curve = 0.42
+            base.shoulder = 0.63
+
+            for location in extremeLocations {
+                let edgeResult = handles.update(.edge, location: location, theme: base)
+                XCTAssertTrue(edgeResult.curve.isFinite)
+                XCTAssertTrue((0.0...1.0).contains(edgeResult.curve), "\(shape) edge out of bounds at \(location)")
+                XCTAssertEqual(edgeResult.shoulder, base.shoulder, "Edge drag must not alter shoulder")
+                XCTAssertNoThrow(try edgeResult.validated())
+
+                let shoulderResult = handles.update(.shoulder, location: location, theme: base)
+                XCTAssertTrue(shoulderResult.shoulder.isFinite)
+                XCTAssertTrue((0.0...1.0).contains(shoulderResult.shoulder), "\(shape) shoulder out of bounds at \(location)")
+                XCTAssertEqual(shoulderResult.curve, base.curve, "Shoulder drag must not alter curve")
+                XCTAssertNoThrow(try shoulderResult.validated())
+            }
+
+            // Extreme far-out vs center drags converge to opposite ends of 0...1.
+            let farEdge = handles.update(.edge, location: CGPoint(x: 10_000, y: -10_000), theme: base)
+            let centerEdge = handles.update(.edge, location: handles.center, theme: base)
+            XCTAssertEqual(farEdge.curve, 0.0, accuracy: 0.002, "\(shape) far edge drag should approach 0")
+            XCTAssertEqual(centerEdge.curve, 1.0, accuracy: 0.002, "\(shape) center edge drag should approach 1")
+
+            let farShoulder = handles.update(.shoulder, location: CGPoint(x: 10_000, y: -10_000), theme: base)
+            let centerShoulder = handles.update(.shoulder, location: handles.center, theme: base)
+            XCTAssertEqual(farShoulder.shoulder, 1.0, accuracy: 0.002, "\(shape) far shoulder drag should approach 1")
+            XCTAssertEqual(centerShoulder.shoulder, 0.0, accuracy: 0.002, "\(shape) center shoulder drag should approach 0")
+        }
+    }
+
+    func testHandleRoundTripPointToUpdateStability() {
+        let handles = StudioHandleGeometry(size: CGSize(width: 288, height: 152))
+        let samples = [0.0, 0.25, 0.5, 0.75, 1.0]
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            for curve in samples {
+                for shoulder in samples {
+                    var theme = StudioTheme()
+                    theme.shape = shape
+                    theme.curve = curve
+                    theme.shoulder = shoulder
+
+                    for kind in [StudioHandleGeometry.Handle.edge, .shoulder] {
+                        let p1 = handles.point(kind, theme: theme)
+                        let first = handles.update(kind, location: p1, theme: theme)
+                        let p2 = handles.point(kind, theme: first)
+                        let second = handles.update(kind, location: p2, theme: first)
+
+                        XCTAssertEqual(first.curve, curve, accuracy: 0.002, "\(shape) \(kind) pass 1 curve")
+                        XCTAssertEqual(first.shoulder, shoulder, accuracy: 0.002, "\(shape) \(kind) pass 1 shoulder")
+                        XCTAssertEqual(second.curve, first.curve, accuracy: 0.002, "\(shape) \(kind) pass 2 curve stability")
+                        XCTAssertEqual(second.shoulder, first.shoulder, accuracy: 0.002, "\(shape) \(kind) pass 2 shoulder stability")
+                    }
+                }
+            }
+        }
+    }
+
+    func testHandleGeometryZeroAndTinyCanvasSafety() {
+        for size in [CGSize.zero, CGSize(width: 10, height: 10), CGSize(width: 100, height: 16)] {
+            let handles = StudioHandleGeometry(size: size)
+            for shape in [StudioTheme.Shape.leaf, .petal] {
+                var theme = StudioTheme()
+                theme.shape = shape
+                theme.curve = 0.35
+                theme.shoulder = 0.7
+                for kind in [StudioHandleGeometry.Handle.edge, .shoulder] {
+                    let pt = handles.point(kind, theme: theme)
+                    XCTAssertTrue(pt.x.isFinite && pt.y.isFinite, "Non-finite point for \(shape) \(kind) size=\(size)")
+                    for location in [CGPoint.zero, handles.center, CGPoint(x: 500, y: -500)] {
+                        let updated = handles.update(kind, location: location, theme: theme)
+                        XCTAssertTrue(updated.curve.isFinite && (0.0...1.0).contains(updated.curve))
+                        XCTAssertTrue(updated.shoulder.isFinite && (0.0...1.0).contains(updated.shoulder))
+                        XCTAssertNoThrow(try updated.validated())
+                    }
+                }
+            }
+        }
+    }
 }

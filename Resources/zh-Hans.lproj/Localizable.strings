@@ -928,3 +928,11 @@
 /* Config Doctor 冲突的自动切换规则 (ConfigDoctorSheet) */
 "Conflicting auto-switch rules" = "冲突的自动切换规则";
 "%@ · Owned by %@" = "%@ · 已被「%@」占用";
+
+/* BindingWheelView 旁白标签与提示 */
+"Slot %1$d, %2$@, %3$@" = "槽位 %1$d，%2$@，%3$@";
+"Slot %1$d, %2$@" = "槽位 %1$d，%2$@";
+"Opens slot options to change app, colour, or position" = "打开槽位选项以更换应用、颜色或位置";
+"Opens slot options to pin this app or change its colour" = "打开槽位选项以固定此应用或修改颜色";
+"Opens slot options to change its identity colour" = "打开槽位选项以修改识别色";
+"Choose an app to pin to this slot" = "选择一个应用固定到此槽位";

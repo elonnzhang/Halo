@@ -96,7 +96,8 @@ struct ControlsSettings: View {
     }
 
     private var hotkeyRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let chordLabel = prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Summon hotkey")
@@ -109,7 +110,7 @@ struct ControlsSettings: View {
                     if capturing {
                         Text("Press chord…")
                     } else {
-                        Text(verbatim: prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode))
+                        Text(verbatim: chordLabel)
                     }
                 }
                 .font(.system(.body, design: .monospaced, weight: .medium))
@@ -118,14 +119,28 @@ struct ControlsSettings: View {
                 .padding(.vertical, 6)
                 .frame(minWidth: 140, alignment: .center)
                 .modifier(KeyCapChip(active: capturing))
-                Button {
-                    capturing.toggle()
-                } label: {
-                    Text(capturing ? "Cancel" : "Rebind")
-                        .lineLimit(1)
-                        .frame(minWidth: 60)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Summon hotkey"))
+                .accessibilityValue(capturing ? Text("Press chord…") : Text(verbatim: chordLabel))
+                if capturing {
+                    Button {
+                        capturing = false
+                    } label: {
+                        Text("Cancel")
+                            .lineLimit(1)
+                            .frame(minWidth: 60)
+                    }
+                    .compatGlassButtonStyle()
+                } else {
+                    Button {
+                        capturing = true
+                    } label: {
+                        Text("Rebind")
+                            .lineLimit(1)
+                            .frame(minWidth: 60)
+                    }
+                    .compatGlassButtonStyle()
                 }
-                .compatGlassButtonStyle()
                 Button("Reset") {
                     capturing = false
                     prefs.hotkeyKeyCode = 49
@@ -390,6 +405,8 @@ final class KeyCaptureView: NSView {
 
     var onCancel: (() -> Void)?
 
+    private var didFinish = false
+
     override var acceptsFirstResponder: Bool { true }
 
     override func viewDidMoveToWindow() {
@@ -397,6 +414,20 @@ final class KeyCaptureView: NSView {
         // Claim focus only when recording starts. Repeated SwiftUI updates
         // must not take focus back from the sidebar or another control.
         window?.makeFirstResponder(self)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        guard resigned else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  !self.didFinish,
+                  self.window != nil,
+                  self.window?.firstResponder !== self else { return }
+            self.didFinish = true
+            self.onCancel?()
+        }
+        return true
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -410,8 +441,10 @@ final class KeyCaptureView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard !didFinish else { return }
         let modifiers = HotkeyModifiers(nsEventFlags: event.modifierFlags)
         if event.keyCode == 53 && modifiers.isEmpty {
+            didFinish = true
             onCancel?()
             return
         }
@@ -419,6 +452,7 @@ final class KeyCaptureView: NSView {
             NSSound.beep()
             return
         }
+        didFinish = true
         onCapture?(UInt32(event.keyCode), modifiers)
     }
 }
@@ -483,31 +517,6 @@ struct KeyCapChip: ViewModifier {
 
 enum KeyName {
     static func label(for code: UInt32) -> String {
-        switch code {
-        case 49: return "Space"
-        case 36: return "Return"
-        case 48: return "Tab"
-        case 51: return "Delete"
-        case 53: return "Escape"
-        case 123: return "←"
-        case 124: return "→"
-        case 125: return "↓"
-        case 126: return "↑"
-        default:
-            if let key = mapAlphaNumeric(code) { return key }
-            return "key:\(code)"
-        }
-    }
-
-    private static func mapAlphaNumeric(_ code: UInt32) -> String? {
-        let table: [UInt32: String] = [
-            0: "A", 11: "B", 8: "C", 2: "D", 14: "E", 3: "F", 5: "G", 4: "H",
-            34: "I", 38: "J", 40: "K", 37: "L", 46: "M", 45: "N", 31: "O",
-            35: "P", 12: "Q", 15: "R", 1: "S", 17: "T", 32: "U", 9: "V",
-            13: "W", 7: "X", 16: "Y", 6: "Z",
-            29: "0", 18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6",
-            26: "7", 28: "8", 25: "9",
-        ]
-        return table[code]
+        KeyboardShortcut.displayKeyName(for: code)
     }
 }

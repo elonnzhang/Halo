@@ -199,4 +199,80 @@ final class KeyboardShortcutTests: XCTestCase {
             "Real Shortcut"
         )
     }
+
+    // MARK: - displayKeyName
+
+    func test_displayKeyName_lettersAndDigits() {
+        let letters: [(UInt32, String)] = [
+            (0, "A"), (11, "B"), (8, "C"), (2, "D"), (14, "E"), (3, "F"), (5, "G"), (4, "H"),
+            (34, "I"), (38, "J"), (40, "K"), (37, "L"), (46, "M"), (45, "N"), (31, "O"), (35, "P"),
+            (12, "Q"), (15, "R"), (1, "S"), (17, "T"), (32, "U"), (9, "V"), (13, "W"), (7, "X"),
+            (16, "Y"), (6, "Z"),
+        ]
+        for (code, expected) in letters {
+            XCTAssertEqual(KeyboardShortcut.displayKeyName(for: code), expected, "keyCode \(code)")
+        }
+
+        let digits: [(UInt32, String)] = [
+            (29, "0"), (18, "1"), (19, "2"), (20, "3"), (21, "4"),
+            (23, "5"), (22, "6"), (26, "7"), (28, "8"), (25, "9"),
+        ]
+        for (code, expected) in digits {
+            XCTAssertEqual(KeyboardShortcut.displayKeyName(for: code), expected, "keyCode \(code)")
+        }
+    }
+
+    func test_displayKeyName_specialArrowsNavigationAndPunctuation() {
+        let cases: [(UInt32, String)] = [
+            // Special keys
+            (49, "Space"),
+            (36, "Return"),
+            (48, "Tab"),
+            (51, "Delete"),
+            (117, "Forward Delete"),
+            (53, "Escape"),
+            // Arrows
+            (123, "←"),
+            (124, "→"),
+            (125, "↓"),
+            (126, "↑"),
+            // Navigation
+            (115, "Home"),
+            (119, "End"),
+            (116, "Page Up"),
+            (121, "Page Down"),
+            // ANSI punctuation
+            (27, "-"),
+            (24, "="),
+            (33, "["),
+            (30, "]"),
+            (42, "\\"),
+            (41, ";"),
+            (39, "'"),
+            (43, ","),
+            (47, "."),
+            (44, "/"),
+            (50, "`"),
+        ]
+        for (code, expected) in cases {
+            XCTAssertEqual(KeyboardShortcut.displayKeyName(for: code), expected, "keyCode \(code)")
+        }
+    }
+
+    func test_displayKeyName_functionKeysF1ThroughF20AndUnknownFallback() {
+        let functionKeys: [(UInt32, String)] = [
+            (122, "F1"), (120, "F2"), (99, "F3"), (118, "F4"),
+            (96, "F5"), (97, "F6"), (98, "F7"), (100, "F8"),
+            (101, "F9"), (109, "F10"), (103, "F11"), (111, "F12"),
+            (105, "F13"), (107, "F14"), (113, "F15"), (106, "F16"),
+            (64, "F17"), (79, "F18"), (80, "F19"), (90, "F20"),
+        ]
+        for (code, expected) in functionKeys {
+            XCTAssertEqual(KeyboardShortcut.displayKeyName(for: code), expected, "keyCode \(code)")
+        }
+
+        XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 200), "key:200")
+        XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 999), "key:999")
+        XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 65535), "key:65535")
+    }
 }

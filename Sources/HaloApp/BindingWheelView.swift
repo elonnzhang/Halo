@@ -112,15 +112,18 @@ struct BindingWheelView: View {
         )
         // Reset edit state if the user changes slot count under us.
         .compatOnChange(of: prefs.slotCount) { _ in
-            editingSlot = nil
-            pickerForSlot = nil
-            draggedSlot = nil
-            hoverSlot = nil
+            resetInteractionState()
+        }
+        // Reset edit state if the fill source switches between usage and open apps.
+        .compatOnChange(of: prefs.slotSource) { _ in
+            resetInteractionState()
         }
         // Profile switch wipes drag state so a half-finished drag from
         // the old profile doesn't carry into the new one.
         .compatOnChange(of: prefs.activeProfileID) { _ in
-            editingSlot = nil
+            resetInteractionState()
+        }
+        .onDisappear {
             draggedSlot = nil
             hoverSlot = nil
         }
@@ -288,7 +291,13 @@ struct BindingWheelView: View {
         let isDragSource = draggedSlot == slot
         let isDropTarget = canPin && hoverSlot == slot && draggedSlot != nil && draggedSlot != slot
 
+        let resolvedColor: Color? = resolved.flatMap {
+            $0.hasChromaticColor ? $0.identityColor.swiftUIColor : nil
+        }
+
         Button {
+            draggedSlot = nil
+            hoverSlot = nil
             if isPinned || autoApp != nil {
                 editingSlot = slot
             } else if canPin {
@@ -311,6 +320,7 @@ struct BindingWheelView: View {
             SlotEditorPopover(
                 slot: slot,
                 autoApp: autoApp,
+                resolvedColor: resolvedColor,
                 canPin: canPin,
                 prefs: prefs,
                 onChangeApp: {
@@ -321,6 +331,17 @@ struct BindingWheelView: View {
             )
         }
         .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, canPin: canPin))
+        .accessibilityLabel(Text(verbatim: slotAccessibilityLabel(
+            slot: slot,
+            pinnedID: pinnedID,
+            autoApp: autoApp,
+            resolved: resolved
+        )))
+        .accessibilityHint(Text(verbatim: slotAccessibilityHint(
+            isPinned: isPinned,
+            autoApp: autoApp,
+            canPin: canPin
+        )))
         .modifier(SlotReorderAccessibilityActions(slot: slot, enabled: canReorder, prefs: prefs))
         // Only pinned slots can be drag sources — dragging an empty
         // slot would surprise users by clearing an unrelated pin via
@@ -362,6 +383,7 @@ struct BindingWheelView: View {
                     .scaledToFit()
                     .frame(width: visualSize, height: visualSize)
                     .opacity(isPinned ? 1.0 : 0.84)
+                    .accessibilityHidden(true)
                     .overlay {
                         if !isPinned {
                             RoundedRectangle(cornerRadius: corner, style: .continuous)
@@ -382,6 +404,7 @@ struct BindingWheelView: View {
                         .background(Circle().fill(Color.accentColor))
                         .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .offset(x: 3, y: -3)
+                        .accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -400,6 +423,7 @@ struct BindingWheelView: View {
                                 .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
                         )
                         .offset(y: 6)
+                        .accessibilityHidden(true)
                 }
             }
         } else {
@@ -412,6 +436,7 @@ struct BindingWheelView: View {
                 Image(systemName: "plus")
                     .font(.system(size: max(10, round(visualSize * 0.36)), weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.55))
+                    .accessibilityHidden(true)
             }
             .frame(width: visualSize, height: visualSize)
         }
@@ -457,6 +482,13 @@ struct BindingWheelView: View {
         )
     }
 
+    private func resetInteractionState() {
+        editingSlot = nil
+        pickerForSlot = nil
+        draggedSlot = nil
+        hoverSlot = nil
+    }
+
     private func helpText(slot: Int, pinnedID: String?, autoApp: AppRef?, canPin: Bool) -> String {
         if let id = pinnedID,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
@@ -478,6 +510,74 @@ struct BindingWheelView: View {
         }
         return NSLocalizedString("Empty · click to pin an app",
                                  comment: "Slot tooltip when empty")
+    }
+
+    private func slotAccessibilityLabel(
+        slot: Int,
+        pinnedID: String?,
+        autoApp: AppRef?,
+        resolved: WheelResolvedSlot?
+    ) -> String {
+        let slotNumber = slot + 1
+        if let id = pinnedID {
+            let name: String
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                name = (url.lastPathComponent as NSString).deletingPathExtension
+            } else {
+                name = resolved?.app?.name ?? id
+            }
+            return String(
+                format: NSLocalizedString("Slot %1$d, %2$@, %3$@", comment: "VoiceOver label for populated wheel slot"),
+                slotNumber,
+                name,
+                NSLocalizedString("Pinned", comment: "Slot badge")
+            )
+        }
+        if let autoApp {
+            let state = NSLocalizedString(
+                prefs.slotSource == .runningDockApps ? "Open in Dock" : "Auto-filled",
+                comment: "Slot badge"
+            )
+            return String(
+                format: NSLocalizedString("Slot %1$d, %2$@, %3$@", comment: "VoiceOver label for populated wheel slot"),
+                slotNumber,
+                autoApp.name,
+                state
+            )
+        }
+        return String(
+            format: NSLocalizedString("Slot %1$d, %2$@", comment: "VoiceOver label for empty wheel slot"),
+            slotNumber,
+            NSLocalizedString("Empty", comment: "Empty slot status")
+        )
+    }
+
+    private func slotAccessibilityHint(isPinned: Bool, autoApp: AppRef?, canPin: Bool) -> String {
+        if isPinned {
+            return NSLocalizedString(
+                "Opens slot options to change app, colour, or position",
+                comment: "VoiceOver hint for pinned wheel slot"
+            )
+        }
+        if autoApp != nil {
+            if canPin {
+                return NSLocalizedString(
+                    "Opens slot options to pin this app or change its colour",
+                    comment: "VoiceOver hint for pinnable auto-filled wheel slot"
+                )
+            }
+            return NSLocalizedString(
+                "Opens slot options to change its identity colour",
+                comment: "VoiceOver hint for dynamic open-in-Dock wheel slot"
+            )
+        }
+        if canPin {
+            return NSLocalizedString(
+                "Choose an app to pin to this slot",
+                comment: "VoiceOver hint for empty wheel slot"
+            )
+        }
+        return ""
     }
 }
 
@@ -590,12 +690,11 @@ private struct WheelSlotID: Identifiable {
 private struct SlotEditorPopover: View {
     let slot: Int
     let autoApp: AppRef?
+    let resolvedColor: Color?
     let canPin: Bool
     @ObservedObject var prefs: AppPreferences
     let onChangeApp: () -> Void
     let onClose: () -> Void
-
-    @State private var swatch: Color = .gray
 
     private var pinnedBundleID: String? {
         canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
@@ -683,18 +782,11 @@ private struct SlotEditorPopover: View {
                 Text("Identity colour")
                     .font(.callout)
                 Spacer()
-                ColorPicker("", selection: $swatch, supportsOpacity: false)
+                ColorPicker("Identity colour", selection: swatchBinding, supportsOpacity: false)
                     .labelsHidden()
-                    .compatOnChange(of: swatch) { new in
-                        if let id = bundleID,
-                           let identity = IdentityColor.fromSwiftUI(new) {
-                            prefs.setIdentityOverride(identity, for: id)
-                        }
-                    }
                 Button("Reset") {
                     if let id = bundleID {
                         prefs.setIdentityOverride(nil, for: id)
-                        loadSwatch()
                     }
                 }
                 .buttonStyle(.borderless)
@@ -763,7 +855,35 @@ private struct SlotEditorPopover: View {
         }
         .padding(16)
         .frame(width: 296)
-        .onAppear(perform: loadSwatch)
+    }
+
+    private var currentDisplayColor: Color {
+        if let id = bundleID, let override = prefs.identityOverride(for: id) {
+            return override.swiftUIColor
+        }
+        return resolvedColor ?? .gray
+    }
+
+    private var swatchBinding: Binding<Color> {
+        Binding(
+            get: { currentDisplayColor },
+            set: { new in
+                guard !Self.sameSRGBBytes(new, currentDisplayColor) else { return }
+                if let id = bundleID,
+                   let identity = IdentityColor.fromSwiftUI(new) {
+                    prefs.setIdentityOverride(identity, for: id)
+                }
+            }
+        )
+    }
+
+    private static func sameSRGBBytes(_ lhs: Color, _ rhs: Color) -> Bool {
+        guard let a = NSColor(lhs).usingColorSpace(.sRGB),
+              let b = NSColor(rhs).usingColorSpace(.sRGB) else { return false }
+        let quantize: (CGFloat) -> Int = { Int((max(0, min(1, $0)) * 255).rounded()) }
+        return quantize(a.redComponent) == quantize(b.redComponent)
+            && quantize(a.greenComponent) == quantize(b.greenComponent)
+            && quantize(a.blueComponent) == quantize(b.blueComponent)
     }
 
     private var slotLabel: String {
@@ -778,15 +898,6 @@ private struct SlotEditorPopover: View {
         ) else { return }
         prefs.swapPins(at: slot, and: target)
         onClose()
-    }
-
-    private func loadSwatch() {
-        guard let id = bundleID else { swatch = .gray; return }
-        if let override = prefs.identityOverride(for: id) {
-            swatch = override.swiftUIColor
-        } else {
-            swatch = .gray
-        }
     }
 }
 
