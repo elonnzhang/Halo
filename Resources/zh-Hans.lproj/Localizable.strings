@@ -900,7 +900,8 @@
 "Clear search query" = "清空搜索内容";
 "Settings & Practice" = "设置与练习";
 "Jump between Settings tabs" = "切换设置标签页";
-"Replay or copy Practice summary" = "重玩或复制练习摘要";
+"Switch Practice mode" = "切换练习模式";
+"Restart drill or copy Practice summary" = "重开训练或复制练习摘要";
 
 /* 自定义操作一键复制后缀 */
 "%@ Copy" = "%@ 副本";

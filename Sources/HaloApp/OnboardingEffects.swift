@@ -148,7 +148,7 @@ struct IconConstellation: View {
                     LinearGradient(colors: [Color.primary, Color.primary.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                 )
                 .shadow(color: (colors.first ?? .accentColor).opacity(0.9), radius: 14)
-                .scaleEffect(ringDrawn ? 1 : 0.6)
+                .scaleEffect(ringDrawn || reduceMotion ? 1 : 0.6)
                 .opacity(ringDrawn ? 1 : 0)
 
             if shown.isEmpty {
@@ -156,11 +156,12 @@ struct IconConstellation: View {
                                 scatter: OnboardingGeometry.scatterOffsets(count: 8, radius: radius))
             } else {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                    let inPlace = assembled || reduceMotion
                     iconTile(item)
-                        .offset(x: assembled ? ring[index].x : scatter[index].x,
-                                y: assembled ? ring[index].y : scatter[index].y)
-                        .scaleEffect(assembled ? 1 : 0.35)
-                        .rotationEffect(.degrees(assembled ? 0 : (index.isMultiple(of: 2) ? -40 : 40)))
+                        .offset(x: inPlace ? ring[index].x : scatter[index].x,
+                                y: inPlace ? ring[index].y : scatter[index].y)
+                        .scaleEffect(inPlace ? 1 : 0.35)
+                        .rotationEffect(.degrees(inPlace ? 0 : (index.isMultiple(of: 2) ? -40 : 40)))
                         .opacity(assembled ? 1 : 0)
                         .animation(OnboardingMotion.assemble(index: index, reduceMotion: reduceMotion), value: assembled)
                 }
@@ -200,12 +201,13 @@ struct IconConstellation: View {
     }
 
     private func placeholderDots(ring: [CGPoint], scatter: [CGPoint]) -> some View {
-        ForEach(0..<ring.count, id: \.self) { i in
+        let inPlace = assembled || reduceMotion
+        return ForEach(0..<ring.count, id: \.self) { i in
             Circle()
                 .fill(colors.isEmpty ? Color.accentColor : colors[i % colors.count])
                 .frame(width: iconSize * 0.45, height: iconSize * 0.45)
                 .shadow(color: (colors.isEmpty ? Color.accentColor : colors[i % colors.count]).opacity(0.8), radius: 8)
-                .offset(x: assembled ? ring[i].x : scatter[i].x, y: assembled ? ring[i].y : scatter[i].y)
+                .offset(x: inPlace ? ring[i].x : scatter[i].x, y: inPlace ? ring[i].y : scatter[i].y)
                 .opacity(assembled ? 1 : 0)
                 .animation(OnboardingMotion.assemble(index: i, reduceMotion: reduceMotion), value: assembled)
         }
@@ -234,11 +236,13 @@ struct OnboardingRipple: View {
     }
 
     private func ring(delay: Double, width: CGFloat) -> some View {
-        Circle()
+        let size = reduceMotion
+            ? maxDiameter * 0.45
+            : (expanded ? maxDiameter : maxDiameter * 0.30)
+        return Circle()
             .stroke(color.opacity(expanded ? 0 : 0.75), lineWidth: expanded ? 1 : width)
-            .blur(radius: expanded ? 14 : 3)
-            .frame(width: expanded ? maxDiameter : maxDiameter * 0.30,
-                   height: expanded ? maxDiameter : maxDiameter * 0.30)
+            .blur(radius: reduceMotion ? 3 : (expanded ? 14 : 3))
+            .frame(width: size, height: size)
             .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.7).delay(reduceMotion ? 0 : delay), value: expanded)
     }
 }

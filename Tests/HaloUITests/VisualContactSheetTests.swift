@@ -8,10 +8,12 @@ import XCTest
 
 /// Automated, headless-safe visual regression contact-sheet harness for Halo.
 ///
-/// - Normal `swift test` (when `HALO_VISUAL_SHEET_OUT` is unset):
+/// - Normal `swift test` (when `HALO_VISUAL_SHEET_OUT` / `HALO_COMPACT_ARC_OUT`
+///   are unset):
 ///   Runs a fast in-memory smoke render (Wheel Idle plus a low-resolution
-///   App Constellation) and verifies non-zero dimensions and non-empty pixel
-///   variance without writing any files.
+///   App Constellation) plus the compact-wheel (`280pt`) 6-chip Action Arc
+///   visual regression check and verifies non-zero dimensions, pixel variance,
+///   canvas bounds, and chip-region contrast deltas without writing any files.
 /// - Visual self-check (`HALO_VISUAL_SHEET_OUT=/path/to/sheet.png`):
 ///   Renders 10 critical Halo UI states across Dark and Light appearances
 ///   (10×2 = 20 tiles in a 5×4 grid: Normal and High-Contrast Action Arc,
@@ -21,12 +23,18 @@ import XCTest
 ///   plus automated Action Arc chip-region contrast deltas against bare-wheel
 ///   baselines, Presenter/Spatial/window-capsule pixel deltas, and writes a
 ///   crisp labeled contact-sheet PNG to `HALO_VISUAL_SHEET_OUT`.
+/// - Compact Action Arc visual self-check (`HALO_COMPACT_ARC_OUT=/path/to/compact.png`):
+///   Writes a side-by-side Dark + Light labeled 2-tile PNG of the `280pt`
+///   6-chip 3-o'clock Action Arc without altering the 20-tile contact sheet.
 ///
 /// Requires zero Screen Recording permissions, zero Accessibility permissions,
 /// zero network calls, and zero installed `/Applications` apps.
 @MainActor
 final class VisualContactSheetTests: XCTestCase {
     private static let outputEnvKey = "HALO_VISUAL_SHEET_OUT"
+    private static let compactArcOutputEnvKey = "HALO_COMPACT_ARC_OUT"
+    /// Minimum user-tunable wheel diameter (`AppPreferences.haloDiameter` floor).
+    private static let compactWheelDiameter: CGFloat = 280
 
     /// Rendered tile logical size matches `HaloUI.Geometry.totalDiameter` (660pt).
     private static let tileCanvasPoints: CGFloat = 660
@@ -102,6 +110,21 @@ final class VisualContactSheetTests: XCTestCase {
         p.presenterModeEnabled = presenterMode
     }
 
+    private func applyCompactWheelPreferences() {
+        let p = AppPreferences.shared
+        p.haloDiameter = Self.compactWheelDiameter
+        p.iconSize = AppPreferences.defaultIconSize
+        p.iconRadius = p.defaultIconRadius
+        p.panelScale = 1.0
+        p.slotCount = 8
+        p.numberKeyCommit = true
+        p.alwaysShowSlotLabels = false
+        p.largeSlotNumbers = false
+        p.highContrastWheel = false
+        p.directionalBeamEnabled = true
+        p.presenterModeEnabled = false
+    }
+
     private func applyPreferences(for spec: TileSpec) {
         applyCanonicalLayoutPreferences(
             highContrast: spec.highContrast,
@@ -109,14 +132,18 @@ final class VisualContactSheetTests: XCTestCase {
         )
     }
 
-    // MARK: - Test entry point
-
-    func testRenderVisualContactSheet() throws {
+    private func ensureHeadlessAppKit() {
         // Ensure AppKit is initialized without activating or stealing focus.
         let app = NSApplication.shared
         if app.activationPolicy() == .regular {
             app.setActivationPolicy(.accessory)
         }
+    }
+
+    // MARK: - Test entry point
+
+    func testRenderVisualContactSheet() throws {
+        ensureHeadlessAppKit()
 
         let snapshot = capturePreferences()
         defer { restorePreferences(snapshot) }
@@ -299,6 +326,203 @@ final class VisualContactSheetTests: XCTestCase {
         assertValidImage(reloaded, label: "reloaded-contact-sheet-png")
     }
 
+    /// Headless visual regression test for a compact (`280pt`) 8-slot wheel
+    /// with a 6-chip Action Arc open on the 3 o'clock slot (slot index 2) in
+    /// both Dark and Light appearances.
+    ///
+    /// Runs during normal `swift test` with zero disk writes. When
+    /// `HALO_COMPACT_ARC_OUT=/path/to/compact.png` is set, also writes a
+    /// side-by-side Dark + Light 2-tile PNG for visual inspection without
+    /// altering the 20-tile contact sheet.
+    func testCompactWheelSixChipActionArcRendersWithinCanvasWithDistinctChips() throws {
+        ensureHeadlessAppKit()
+
+        let snapshot = capturePreferences()
+        defer { restorePreferences(snapshot) }
+
+        applyCompactWheelPreferences()
+
+        let prefs = AppPreferences.shared
+        XCTAssertEqual(prefs.haloDiameter, Self.compactWheelDiameter, "Expected compact 280pt wheel diameter")
+        XCTAssertEqual(prefs.slotCount, 8)
+        XCTAssertTrue(prefs.numberKeyCommit)
+        XCTAssertFalse(prefs.highContrastWheel)
+
+        let slotIndex = 2 // 3 o'clock on an 8-slot wheel
+        let sectorCount = 8
+        let chipCount = 6
+        let canvasSide = HaloUI.Geometry.totalDiameter
+        let halfCanvas = canvasSide / 2
+        XCTAssertEqual(canvasSide, Self.compactWheelDiameter + 280, "Compact 280pt wheel canvas should be 560pt")
+
+        // Confirm the compact 280pt 6-chip arc actually widens past the nominal
+        // 102° span and keeps every chip footprint (disc + pill label + digit
+        // badge) strictly inside the rendered canvas with positive margin.
+        let arcRadius = ActionArcGeometry.arcRadius
+        XCTAssertGreaterThan(
+            ActionArcGeometry.arcSpanDegrees(forChipCount: chipCount, radius: arcRadius),
+            ActionArcGeometry.arcSpanDegrees(forChipCount: chipCount),
+            "280pt 6-chip arc should widen past the nominal span for vertical/chord clearance"
+        )
+
+        let chipD = ActionArcGeometry.chipDiameter
+        let labelOffsetFromCenter = chipD / 2 + 11 // matches ActionArcView.chipForegroundItem
+        let labelHalfHeight: CGFloat = 10          // conservative 20pt tall pill
+        let badgeOffset = chipD * 0.36
+        let badgeRadius: CGFloat = 6.5             // 13×13pt digit badge
+
+        let chipCenters = (0..<chipCount).map {
+            ActionArcGeometry.chipCenter(
+                chipIndex: $0,
+                slotIndex: slotIndex,
+                sectorCount: sectorCount,
+                chipCount: chipCount
+            )
+        }
+        for (idx, center) in chipCenters.enumerated() {
+            let footprint = ArcWindowShelfLayout.chipFootprint(center: center)
+            let conservativeLabelBottom = center.y - (labelOffsetFromCenter + labelHalfHeight)
+            let digitBadgeLeft = center.x - badgeOffset - badgeRadius
+            let digitBadgeTop = center.y + badgeOffset + badgeRadius
+
+            XCTAssertGreaterThan(footprint.minX, -halfCanvas, "chip \(idx) left edge must stay inside canvas with positive margin")
+            XCTAssertLessThan(footprint.maxX, halfCanvas, "chip \(idx) right edge must stay inside canvas with positive margin")
+            XCTAssertGreaterThan(footprint.minY, -halfCanvas, "chip \(idx) bottom edge must stay inside canvas with positive margin")
+            XCTAssertGreaterThan(conservativeLabelBottom, -halfCanvas, "chip \(idx) label pill bottom must stay inside canvas with positive margin")
+            XCTAssertLessThan(footprint.maxY, halfCanvas, "chip \(idx) top edge must stay inside canvas with positive margin")
+            XCTAssertGreaterThan(digitBadgeLeft, -halfCanvas, "chip \(idx) digit badge left must stay inside canvas with positive margin")
+            XCTAssertLessThan(digitBadgeTop, halfCanvas, "chip \(idx) digit badge top must stay inside canvas with positive margin")
+
+            if idx > 0 {
+                let prev = chipCenters[idx - 1]
+                XCTAssertGreaterThanOrEqual(
+                    prev.y - center.y,
+                    ActionArcGeometry.minVerticalChipSpacing,
+                    "280pt 3-o'clock chips \(idx - 1)->\(idx) must keep vertical label/badge clearance"
+                )
+            }
+        }
+
+        let envPath = ProcessInfo.processInfo.environment[Self.compactArcOutputEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldWritePNG = (envPath?.isEmpty == false)
+        let renderScale: CGFloat = shouldWritePNG ? 2.0 : 1.0
+
+        let modes: [(suffix: String, title: String, isDark: Bool, backdrop: BackdropStyle)] = [
+            ("dark", "Compact 280pt · 6-Chip Arc (3 o'clock)", true, .darkDesktop),
+            ("light", "Compact 280pt · 6-Chip Arc (3 o'clock)", false, .lightDesktop),
+        ]
+
+        var renderedArcTiles: [(spec: TileSpec, image: CGImage)] = []
+        renderedArcTiles.reserveCapacity(modes.count)
+
+        for mode in modes {
+            let arcSpec = TileSpec(
+                id: "compact-arc6-\(mode.suffix)",
+                title: mode.title,
+                subtitle: "\(mode.isDark ? "Dark" : "Light") · \(mode.backdrop.rawValue) · 280pt / 560pt canvas",
+                isDark: mode.isDark,
+                highContrast: false,
+                backdrop: mode.backdrop,
+                scenario: .actionArcSixChips
+            )
+            let bareSpec = TileSpec(
+                id: "compact-bare-\(mode.suffix)",
+                title: "Compact 280pt Bare Wheel Baseline",
+                subtitle: "\(mode.isDark ? "Dark" : "Light") · \(mode.backdrop.rawValue)",
+                isDark: mode.isDark,
+                highContrast: false,
+                backdrop: mode.backdrop,
+                scenario: .actionArcBaseline
+            )
+
+            let arcImage = try renderTile(arcSpec, renderScale: renderScale, canvasSide: canvasSide)
+            let bareImage = try renderTile(bareSpec, renderScale: renderScale, canvasSide: canvasSide)
+            assertValidImage(arcImage, label: arcSpec.id)
+            assertValidImage(bareImage, label: bareSpec.id)
+
+            let wholeDiff = Self.meanAbsoluteDifference(arcImage, bareImage)
+            XCTAssertGreaterThan(
+                wholeDiff,
+                1.5,
+                "Compact 280pt 6-chip Action Arc (\(mode.suffix)) should visibly differ from bare wheel baseline (mean pixel diff=\(wholeDiff))"
+            )
+
+            let chipMetrics = Self.measureActionArcChipRegionDeltas(
+                arcImage: arcImage,
+                bareWheelImage: bareImage,
+                slotIndex: slotIndex,
+                sectorCount: sectorCount,
+                chipCount: chipCount,
+                canvasPoints: canvasSide
+            )
+            XCTAssertEqual(chipMetrics.count, chipCount, "Compact 280pt (\(mode.suffix)): expected 6 chip regions")
+
+            let summary = chipMetrics.map {
+                String(format: "chip%d(mean=%.2f,p95=%.2f)", $0.chipIndex, $0.meanRGBDelta, $0.p95RGBDelta)
+            }.joined(separator: ", ")
+
+            for chip in chipMetrics {
+                XCTAssertGreaterThan(
+                    chip.pixelCount,
+                    200,
+                    "Compact 280pt (\(mode.suffix)) chip \(chip.chipIndex) region unexpectedly tiny (\(chip.pixelCount) px)"
+                )
+                XCTAssertGreaterThan(
+                    chip.meanRGBDelta,
+                    6.0,
+                    "Compact 280pt (\(mode.suffix)) chip \(chip.chipIndex) missing or washed out at widened position (meanDelta=\(String(format: "%.2f", chip.meanRGBDelta)); \(summary))"
+                )
+                XCTAssertGreaterThan(
+                    chip.p95RGBDelta,
+                    25.0,
+                    "Compact 280pt (\(mode.suffix)) chip \(chip.chipIndex) lacks rim/glyph contrast (p95Delta=\(String(format: "%.2f", chip.p95RGBDelta)); \(summary))"
+                )
+
+                let chipStdDev = Self.regionLuminanceStdDev(
+                    arcImage,
+                    centerMath: chipCenters[chip.chipIndex],
+                    halfSidePoints: chipD / 2,
+                    canvasPoints: canvasSide
+                )
+                XCTAssertGreaterThan(
+                    chipStdDev,
+                    4.0,
+                    "Compact 280pt (\(mode.suffix)) chip \(chip.chipIndex) lacks non-zero pixel variance (stdDev=\(String(format: "%.2f", chipStdDev)))"
+                )
+            }
+
+            renderedArcTiles.append((spec: arcSpec, image: arcImage))
+        }
+
+        guard let outputPath = envPath, !outputPath.isEmpty else {
+            return
+        }
+
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let osLabel = "macOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
+        let sheet = try Self.compositeContactSheet(
+            tiles: renderedArcTiles,
+            columns: 2,
+            rows: 1,
+            headerTitle: "Halo Compact Wheel (280pt) · 6-Chip Action Arc",
+            headerSubtitle: "2 tiles (2×1 · Dark / Light)  ·  \(osLabel)  ·  Slot 2 (3 o'clock) · 560pt Canvas"
+        )
+        assertValidImage(sheet, label: "composited-compact-arc-sheet")
+
+        let outputURL = URL(fileURLWithPath: outputPath)
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Self.writePNG(sheet, to: outputURL)
+
+        let reloaded = try Self.loadPNG(from: outputURL)
+        XCTAssertEqual(reloaded.width, sheet.width, "Written compact arc PNG width mismatch")
+        XCTAssertEqual(reloaded.height, sheet.height, "Written compact arc PNG height mismatch")
+        assertValidImage(reloaded, label: "reloaded-compact-arc-png")
+    }
+
     // MARK: - v1.4 surface regression checks
 
     /// Pixel-level guards for the Action Arc 2.0, Presenter Mode, Spatial
@@ -420,16 +644,17 @@ final class VisualContactSheetTests: XCTestCase {
     private static func regionLuminanceStdDev(
         _ image: CGImage,
         centerMath: CGPoint,
-        halfSidePoints: CGFloat
+        halfSidePoints: CGFloat,
+        canvasPoints: CGFloat = VisualContactSheetTests.tileCanvasPoints
     ) -> Double {
         let w = image.width
         let h = image.height
         let bytes = extractRGBA(image)
         guard w > 0, h > 0, bytes.count == w * h * 4 else { return 0 }
 
-        let scale = CGFloat(w) / tileCanvasPoints
-        let cx = (tileCanvasPoints / 2 + centerMath.x) * scale
-        let cy = (tileCanvasPoints / 2 - centerMath.y) * scale
+        let scale = CGFloat(w) / canvasPoints
+        let cx = (canvasPoints / 2 + centerMath.x) * scale
+        let cy = (canvasPoints / 2 - centerMath.y) * scale
         let half = halfSidePoints * scale
         let minX = max(0, Int(floor(cx - half)))
         let maxX = min(w - 1, Int(ceil(cx + half)))
@@ -466,6 +691,7 @@ final class VisualContactSheetTests: XCTestCase {
         case hoveredWithLabel
         case highContrastHovered
         case actionArc
+        case actionArcSixChips
         case actionArcBaseline
         case multiProfile
         /// Action Arc 2.0: 3 built-ins + 3 custom chips and same-app window
@@ -490,7 +716,7 @@ final class VisualContactSheetTests: XCTestCase {
 
         var settleInterval: TimeInterval {
             switch scenario {
-            case .actionArc, .actionArcWindows:
+            case .actionArc, .actionArcSixChips, .actionArcWindows:
                 // Allow ActionArcView's ChipEntryAnimation spring + stagger to finish.
                 return 0.65
             case .presenterBeam:
@@ -822,6 +1048,33 @@ final class VisualContactSheetTests: XCTestCase {
         ]
     }
 
+    private static func makeSixArcChips() -> [ArcChip] {
+        [
+            .builtin(.quit),
+            .builtin(.fullscreenToggle),
+            .builtin(.hide),
+            .custom(HaloAction(
+                id: Self.folderActionID,
+                label: "Projects",
+                kind: .openFolder,
+                payload: "~/Projects"
+            )),
+            .custom(HaloAction(
+                id: Self.urlActionID,
+                label: "Docs",
+                kind: .openURL,
+                payload: "https://example.com/docs"
+            )),
+            .custom(HaloAction(
+                id: Self.shortcutActionID,
+                label: "New Tab",
+                kind: .keyboardShortcut,
+                payload: "⌘T",
+                sfSymbol: "plus.square"
+            )),
+        ]
+    }
+
     private func makeState(for scenario: WheelScenario) -> HaloState {
         let state = HaloState()
         state.slotCount = 8
@@ -883,36 +1136,25 @@ final class VisualContactSheetTests: XCTestCase {
             state.activeProfileID = Self.workProfileID
             state.profileTint = workTint
 
+        case .actionArcSixChips:
+            state.phase = .hovering(2)
+            state.activeArc = ActiveArc(
+                slotIndex: 2,
+                bundleID: "com.halo.visual.mock.code",
+                appName: "Code Studio",
+                chips: Self.makeSixArcChips(),
+                appIsFullscreen: false,
+                axGranted: true
+            )
+            state.arcHoverChip = nil
+
         case .actionArcWindows(let selectedWindow):
             state.phase = .hovering(2)
             var arc = ActiveArc(
                 slotIndex: 2,
                 bundleID: "com.halo.visual.mock.code",
                 appName: "Code Studio",
-                chips: [
-                    .builtin(.quit),
-                    .builtin(.fullscreenToggle),
-                    .builtin(.hide),
-                    .custom(HaloAction(
-                        id: Self.folderActionID,
-                        label: "Projects",
-                        kind: .openFolder,
-                        payload: "~/Projects"
-                    )),
-                    .custom(HaloAction(
-                        id: Self.urlActionID,
-                        label: "Docs",
-                        kind: .openURL,
-                        payload: "https://example.com/docs"
-                    )),
-                    .custom(HaloAction(
-                        id: Self.shortcutActionID,
-                        label: "New Tab",
-                        kind: .keyboardShortcut,
-                        payload: "⌘T",
-                        sfSymbol: "plus.square"
-                    )),
-                ],
+                chips: Self.makeSixArcChips(),
                 appIsFullscreen: false,
                 axGranted: true
             )
@@ -946,9 +1188,13 @@ final class VisualContactSheetTests: XCTestCase {
     /// (`NSVisualEffectView`, `.ultraThinMaterial`, macOS 26 `.glassEffect`)
     /// and `.onAppear` entry animations (`ActionArcView`) render faithfully
     /// without requiring Screen Recording or Accessibility permissions.
-    private func renderTile(_ spec: TileSpec, renderScale: CGFloat) throws -> CGImage {
+    private func renderTile(
+        _ spec: TileSpec,
+        renderScale: CGFloat,
+        canvasSide: CGFloat = VisualContactSheetTests.tileCanvasPoints
+    ) throws -> CGImage {
         let state = makeState(for: spec.scenario)
-        let side = Self.tileCanvasPoints
+        let side = canvasSide
         let appearance = NSAppearance(named: spec.isDark ? .darkAqua : .aqua)
 
         // Pin NSApp.appearance for the duration of this tile render so macOS 26+
@@ -1041,7 +1287,9 @@ final class VisualContactSheetTests: XCTestCase {
     private static func compositeContactSheet(
         tiles: [(spec: TileSpec, image: CGImage)],
         columns: Int,
-        rows: Int
+        rows: Int,
+        headerTitle: String = "Halo Visual Contact Sheet",
+        headerSubtitle: String? = nil
     ) throws -> CGImage {
         let tileW = sheetTilePixels
         let tileH = sheetTilePixels
@@ -1099,8 +1347,8 @@ final class VisualContactSheetTests: XCTestCase {
 
         let osVersion = ProcessInfo.processInfo.operatingSystemVersion
         let osLabel = "macOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
-        let headerTitle = "Halo Visual Contact Sheet"
-        let headerMeta = "\(tiles.count) states (\(columns)×\(rows) · Dark / Light)  ·  \(osLabel)  ·  Deterministic Synthetic Fixtures"
+        let headerMeta = headerSubtitle
+            ?? "\(tiles.count) states (\(columns)×\(rows) · Dark / Light)  ·  \(osLabel)  ·  Deterministic Synthetic Fixtures"
 
         drawText(
             headerTitle,
@@ -1388,7 +1636,8 @@ final class VisualContactSheetTests: XCTestCase {
         bareWheelImage: CGImage,
         slotIndex: Int,
         sectorCount: Int,
-        chipCount: Int
+        chipCount: Int,
+        canvasPoints: CGFloat = VisualContactSheetTests.tileCanvasPoints
     ) -> [ChipRegionMetrics] {
         let w = arcImage.width
         let h = arcImage.height
@@ -1402,8 +1651,8 @@ final class VisualContactSheetTests: XCTestCase {
             return []
         }
 
-        let scaleX = CGFloat(w) / tileCanvasPoints
-        let scaleY = CGFloat(h) / tileCanvasPoints
+        let scaleX = CGFloat(w) / canvasPoints
+        let scaleY = CGFloat(h) / canvasPoints
         // Sample the full chip disc plus a 2pt rim margin to capture both
         // glyph interior and rim stroke contrast without bleeding into neighbors.
         let radiusPt = ActionArcGeometry.chipDiameter / 2 + 2
@@ -1422,8 +1671,8 @@ final class VisualContactSheetTests: XCTestCase {
             )
             // Convert math-convention y-up wheel-centered points to top-left-origin
             // RGBA buffer pixel coordinates.
-            let cx = (tileCanvasPoints / 2 + centerMath.x) * scaleX
-            let cy = (tileCanvasPoints / 2 - centerMath.y) * scaleY
+            let cx = (canvasPoints / 2 + centerMath.x) * scaleX
+            let cy = (canvasPoints / 2 - centerMath.y) * scaleY
 
             let minX = max(0, Int(floor(cx - radiusPx)))
             let maxX = min(w - 1, Int(ceil(cx + radiusPx)))

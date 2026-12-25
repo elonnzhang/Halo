@@ -23,18 +23,20 @@ struct OnboardingRootView: View {
                 reduceMotion: reduceMotion
             )
             .opacity(appear ? 1 : 0)
+            .accessibilityHidden(true)
 
-            if let burst = model.burst, model.step == .summon || model.step == .aim {
+            if !reduceMotion, let burst = model.burst, model.step == .summon || model.step == .aim {
                 OnboardingRipple(
                     color: (burst.color?.swiftUIColor ?? model.paletteColors[0]),
                     maxDiameter: 1100,
                     reduceMotion: reduceMotion
                 )
                 .id(burst.id)
+                .accessibilityHidden(true)
             }
 
             card
-                .scaleEffect(appear ? 1 : 0.94)
+                .scaleEffect(appear || reduceMotion ? 1 : 0.94)
                 .opacity(appear ? 1 : 0)
         }
         .ignoresSafeArea()
@@ -92,7 +94,12 @@ struct OnboardingRootView: View {
 
     private var topBar: some View {
         HStack {
-            StepDots(count: model.flow.stepCount, index: model.flow.index, tint: model.paletteColors[0])
+            StepDots(
+                count: model.flow.stepCount,
+                index: model.flow.index,
+                tint: model.paletteColors[0],
+                reduceMotion: reduceMotion
+            )
             Spacer()
             if !model.flow.isLast {
                 Button(action: model.skipAll) {
@@ -121,8 +128,10 @@ struct OnboardingRootView: View {
                                       stroke: Color.primary.opacity(0.12), action: model.back) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 13, weight: .semibold))
+                        .accessibilityHidden(true)
                 }
                 .foregroundStyle(.primary.opacity(0.8))
+                .accessibilityLabel(Text("Back"))
                 .help(Text("Back"))
             }
             Spacer()
@@ -139,6 +148,7 @@ struct OnboardingRootView: View {
                 tint: model.paletteColors[0],
                 isDark: isDark,
                 muted: model.flow.isCurrentStepPending,
+                reduceMotion: reduceMotion,
                 action: model.next
             )
         }
@@ -196,6 +206,7 @@ private struct StepDots: View {
     let count: Int
     let index: Int
     let tint: Color
+    let reduceMotion: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -206,7 +217,7 @@ private struct StepDots: View {
                     .shadow(color: i == index ? tint.opacity(0.7) : .clear, radius: 4)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: index)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.35, dampingFraction: 0.8), value: index)
         .accessibilityElement()
         .accessibilityLabel(Text(String(
             format: NSLocalizedString("Step %d of %d", comment: "Onboarding progress"),
@@ -220,12 +231,15 @@ private struct PrimaryPill: View {
     let tint: Color
     let isDark: Bool
     let muted: Bool
+    let reduceMotion: Bool
     let action: () -> Void
 
     private var label: some View {
         HStack(spacing: 7) {
             Text(title).font(.system(size: 14, weight: .semibold))
-            Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold))
+            Image(systemName: "arrow.right")
+                .font(.system(size: 11, weight: .bold))
+                .accessibilityHidden(true)
         }
     }
 
@@ -245,7 +259,7 @@ private struct PrimaryPill: View {
             }
             .buttonBorderShape(.capsule)
             .controlSize(.extraLarge)
-            .animation(.easeOut(duration: 0.2), value: muted)
+            .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
         } else {
             legacyBody
         }
@@ -271,7 +285,7 @@ private struct PrimaryPill: View {
             .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.2), value: muted)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
     }
 }
 
@@ -358,13 +372,14 @@ private struct IntroStep: View {
         VStack(spacing: 22) {
             IconConstellation(icons: model.icons, colors: model.paletteColors, diameter: 270, reduceMotion: reduceMotion)
                 .padding(.top, 8)
+                .accessibilityHidden(true)
             StepHeader(
                 eyebrow: nil,
                 title: "Welcome to Halo",
                 subtitle: Text("Your apps, one flick away. Summon a ring at the cursor, point, release — you're there.")
             )
             .opacity(textIn ? 1 : 0)
-            .offset(y: textIn ? 0 : 12)
+            .offset(y: textIn || reduceMotion ? 0 : 12)
         }
         .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -402,7 +417,8 @@ private struct TriggerStep: View {
                     TriggerCard(
                         trigger: trigger,
                         selected: prefs.doubleTapTrigger == trigger,
-                        tint: model.paletteColors[0]
+                        tint: model.paletteColors[0],
+                        reduceMotion: reduceMotion
                     ) {
                         withAnimation(OnboardingMotion.pop(reduceMotion: reduceMotion)) {
                             model.setTrigger(trigger)
@@ -432,6 +448,7 @@ private struct TriggerCard: View {
     let trigger: DoubleTapTrigger
     let selected: Bool
     let tint: Color
+    let reduceMotion: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -439,18 +456,24 @@ private struct TriggerCard: View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
         Button(action: action) {
             VStack(spacing: 10) {
-                if trigger == .middleMouse {
-                    Keycap(label: "", systemImage: "computermouse.fill", width: 56, height: 46, lit: selected, tint: tint)
-                } else {
-                    Keycap(label: trigger.keycapGlyph, width: 56, height: 46, lit: selected, tint: tint)
+                Group {
+                    if trigger == .middleMouse {
+                        Keycap(label: "", systemImage: "computermouse.fill", width: 56, height: 46, lit: selected, tint: tint)
+                    } else {
+                        Keycap(label: trigger.keycapGlyph, width: 56, height: 46, lit: selected, tint: tint)
+                    }
                 }
+                .accessibilityHidden(true)
                 VStack(spacing: 2) {
                     Text(verbatim: trigger.shortKeyName)
                         .font(HaloFont.bodyMedium)
                     if let side = trigger.keycapSide {
-                        Text(verbatim: side).font(HaloFont.micro).foregroundStyle(.secondary)
+                        Text(verbatim: side)
+                            .font(HaloFont.micro)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                     } else {
-                        Text(verbatim: " ").font(HaloFont.micro)
+                        Text(verbatim: " ").font(HaloFont.micro).accessibilityHidden(true)
                     }
                 }
             }
@@ -468,15 +491,16 @@ private struct TriggerCard: View {
                         .font(.system(size: 15))
                         .foregroundStyle(tint)
                         .padding(8)
-                        .transition(.scale.combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                        .accessibilityHidden(true)
                 }
             }
-            .scaleEffect(hovering && !selected ? 1.015 : 1)
+            .scaleEffect(hovering && !selected && !reduceMotion ? 1.015 : 1)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.15), value: hovering)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -509,25 +533,26 @@ private struct SummonStep: View {
                 subtitle: Text(verbatim: subtitle)
             )
             .padding(.top, 22)
-            .animation(.easeOut(duration: 0.2), value: model.summonPhase)
+            .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: model.summonPhase)
 
             ZStack {
                 if model.summonPhase == .waiting {
-                    keyDemo.transition(.scale(scale: 0.8).combined(with: .opacity))
+                    keyDemo.transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
                 } else {
                     RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: Self.wheelDiameter, interactive: false))
                         .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
                         .allowsHitTesting(false)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
                 }
             }
             .frame(width: Self.wheelArea.width, height: Self.wheelArea.height)
+            .accessibilityHidden(true)
 
             statusPill
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.summonPhase)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.45, dampingFraction: 0.75), value: model.summonPhase)
     }
 
     private var headline: LocalizedStringKey {
@@ -576,7 +601,7 @@ private struct SummonStep: View {
                     .foregroundStyle(demoPress >= 3 ? tint : Color.secondary)
             }
         }
-        .animation(.easeOut(duration: 0.25), value: demoPress)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: demoPress)
         // 0 idle → 1 first press → 2 released → 3,4 held → loop.
         .demoLoop(every: 0.32, enabled: !reduceMotion && model.summonPhase == .waiting) {
             demoPress = demoPress >= 5 ? 0 : demoPress + 1
@@ -597,6 +622,7 @@ private struct SummonStep: View {
             Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
                 .foregroundStyle(done ? Color.green : tint)
                 .symbolEffectPulseIfAvailable(active: !done && !reduceMotion)
+                .accessibilityHidden(true)
             Text(verbatim: done
                  ? NSLocalizedString("Gesture detected", comment: "Onboarding summon status")
                  : String(format: NSLocalizedString("Listening… or press %@", comment: "Onboarding summon status"), model.hotkeyDisplay))
@@ -605,6 +631,7 @@ private struct SummonStep: View {
         .padding(.horizontal, 14).padding(.vertical, 7)
         .background(Capsule(style: .circular).fill(Color.primary.opacity(0.07)))
         .overlay(Capsule(style: .circular).strokeBorder((done ? Color.green : tint).opacity(0.4), lineWidth: 0.7))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -626,6 +653,7 @@ private extension View {
 private struct AimStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var wheel: HaloState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: OnboardingModel) {
         self.model = model
@@ -650,7 +678,7 @@ private struct AimStep: View {
             ZStack {
                 RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: Self.wheelDiameter, interactive: true))
                     .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
-                    .modifier(OnboardingShake(shakes: CGFloat(model.missCount)))
+                    .modifier(OnboardingShake(shakes: reduceMotion ? 0 : CGFloat(model.missCount)))
             }
             .frame(width: Self.wheelArea.width, height: Self.wheelArea.height)
 
@@ -659,7 +687,8 @@ private struct AimStep: View {
                     Image(systemName: i < model.flow.aimHits ? "star.fill" : "star")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(i < model.flow.aimHits ? Color.yellow : Color.secondary.opacity(0.5))
-                        .scaleEffect(i < model.flow.aimHits ? 1.15 : 1)
+                        .scaleEffect(i < model.flow.aimHits && !reduceMotion ? 1.15 : 1)
+                        .accessibilityHidden(true)
                 }
                 Text("Click, drag from the centre, press its number, or hold your trigger and release on it.")
                     .font(.system(size: 11))
@@ -680,11 +709,12 @@ private struct AimStep: View {
                 .foregroundStyle(Color.green)
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(Capsule(style: .circular).fill(Color.green.opacity(0.14)))
-                .transition(.scale.combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
         } else if let target = model.aimTarget {
             HStack(spacing: 8) {
                 if let bundleID = target.bundleID, let icon = AppIconResolver.icon(for: bundleID) {
                     Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
                 }
                 Text(verbatim: target.appName).font(HaloFont.sectionTitle)
                 if let key = model.aimTargetKeyLabel {
@@ -699,7 +729,8 @@ private struct AimStep: View {
             .background(Capsule(style: .circular).fill((target.color?.swiftUIColor ?? .accentColor).opacity(0.18)))
             .overlay(Capsule(style: .circular).strokeBorder((target.color?.swiftUIColor ?? .accentColor).opacity(0.5), lineWidth: 0.8))
             .id(target.slotIndex)
-            .transition(.scale(scale: 0.85).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .accessibilityElement(children: .combine)
         } else {
             Text("Your wheel fills up as you switch apps.")
                 .font(.system(size: 12))
@@ -756,7 +787,9 @@ private struct TourStep: View {
 
     private func tourPanel<Content: View>(title: LocalizedStringKey, body: LocalizedStringKey, content: Content) -> some View {
         VStack(spacing: 12) {
-            content.frame(height: 236)
+            content
+                .frame(height: 236)
+                .accessibilityHidden(true)
             VStack(spacing: 4) {
                 Text(title).font(HaloFont.sectionTitle)
                 Text(body)
@@ -777,6 +810,7 @@ private struct TourStep: View {
 
 private struct PermissionStep: View {
     @ObservedObject var model: OnboardingModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let granted = model.accessibilityGranted
@@ -800,6 +834,7 @@ private struct PermissionStep: View {
                     .contentTransition(.opacity)
             }
             .frame(height: 170)
+            .accessibilityHidden(true)
 
             SettingsGroupedCard {
                 row(icon: "checkmark.circle.fill", color: .green, text: "Wheel, ALL, Tab, digits, menu bar: no permission")
@@ -821,17 +856,22 @@ private struct PermissionStep: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(response: 0.42, dampingFraction: 0.72), value: granted)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.42, dampingFraction: 0.72), value: granted)
     }
 
     private func row(icon: String, color: Color, text: LocalizedStringKey) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(color).frame(width: 18)
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 18)
+                .accessibilityHidden(true)
             Text(text).font(HaloFont.caption)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -861,11 +901,12 @@ private struct FinishStep: View {
                     .font(.system(size: 72, weight: .light))
                     .foregroundStyle(Color.primary)
                     .shadow(color: model.paletteColors[0].opacity(0.9), radius: 16)
-                    .scaleEffect(shown ? 1 : 0.5)
-                    .rotationEffect(.degrees(shown ? 0 : -90))
+                    .scaleEffect(shown || reduceMotion ? 1 : 0.5)
+                    .rotationEffect(.degrees(shown || reduceMotion ? 0 : -90))
             }
             .frame(height: 190)
             .padding(.top, 26)
+            .accessibilityHidden(true)
 
             StepHeader(eyebrow: nil, title: "You're all set", subtitle: Text("Halo lives in the menu bar. Click its icon any time for Settings."))
 
@@ -875,7 +916,7 @@ private struct FinishStep: View {
                 recap(icon: "square.grid.3x3.fill", text: NSLocalizedString("Tab for ALL · ⇧ for actions · Esc to cancel", comment: "Onboarding recap moves"))
             }
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 10)
+            .offset(y: shown || reduceMotion ? 0 : 10)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -888,11 +929,16 @@ private struct FinishStep: View {
 
     private func recap(icon: String, text: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(model.paletteColors[0]).frame(width: 18)
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(model.paletteColors[0])
+                .frame(width: 18)
+                .accessibilityHidden(true)
             Text(verbatim: text).font(HaloFont.captionMedium)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .frame(width: 390, alignment: .leading)
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
+        .accessibilityElement(children: .combine)
     }
 }

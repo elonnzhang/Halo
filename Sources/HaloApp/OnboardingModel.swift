@@ -53,6 +53,10 @@ final class OnboardingModel: ObservableObject {
     /// System Settings and the PermissionFlow panel can sit above it.
     var onLowerForExternalFlow: (() -> Void)?
     var onRestoreLevel: (() -> Void)?
+    /// Host panel wired by `WelcomeWindowController.present()`. When set,
+    /// local `keyDown` events are only handled for this window while no
+    /// interactive child popover covers it.
+    weak var hostWindow: NSWindow?
 
     private var targets: [PracticeTarget] = []
     private var tapMonitor: DoubleTapMonitor?
@@ -114,7 +118,7 @@ final class OnboardingModel: ObservableObject {
         tapMonitor = monitor
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+            guard let self, self.shouldHandleKeyEvent(event) else { return event }
             return self.handleKey(event) ? nil : event
         }
         enter(flow.step)
@@ -172,8 +176,12 @@ final class OnboardingModel: ObservableObject {
             if !flow.isCompleted(.aim) { pickTarget() }
         case .permission:
             accessibilityGranted = AXPermissionGate.isTrusted
-            if accessibilityGranted { flow.markCompleted(.permission) }
-            startAXPolling()
+            if accessibilityGranted {
+                flow.markCompleted(.permission)
+                stopAXPolling()
+            } else {
+                startAXPolling()
+            }
         case .finish:
             fireBurst(color: focusColor)
         case .intro, .trigger, .tour:
@@ -212,7 +220,7 @@ final class OnboardingModel: ObservableObject {
     private func gestureHeld() {
         switch flow.step {
         case .summon:
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+            withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
                 summonPhase = .holding
             }
             celebrateSummon()
@@ -224,7 +232,7 @@ final class OnboardingModel: ObservableObject {
     private func gestureReleased() {
         switch flow.step {
         case .summon where summonPhase == .holding:
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+            withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
                 summonPhase = .done
             }
         case .aim:
@@ -238,7 +246,7 @@ final class OnboardingModel: ObservableObject {
     private func chordPressed() {
         guard flow.step == .summon else { return }
         celebrateSummon()
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+        withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
             summonPhase = .done
         }
     }
@@ -249,7 +257,7 @@ final class OnboardingModel: ObservableObject {
         bloomWheel()
         if first { SoundEffectPlayer.shared.play(.summon) }
         let color = icons.first?.color
-        withAnimation(.easeOut(duration: 0.6)) { focusColor = color }
+        withAnimation(motion(.easeOut(duration: 0.6))) { focusColor = color }
         fireBurst(color: color)
     }
 
@@ -271,16 +279,20 @@ final class OnboardingModel: ObservableObject {
         if slot == target.slotIndex {
             SoundEffectPlayer.shared.play(.commit)
             wheelState.phase = .committing(slot)
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+            withAnimation(motion(.spring(response: 0.36, dampingFraction: 0.78))) {
                 flow.recordAimHit()
             }
             let color = wheelState.slots.first { $0.id == slot }?.identityColor
-            withAnimation(.easeOut(duration: 0.6)) { focusColor = color }
+            withAnimation(motion(.easeOut(duration: 0.6))) { focusColor = color }
             fireBurst(color: color)
             scheduleAimReset(after: 0.42, pickNext: !flow.isCompleted(.aim))
         } else {
             wheelState.phase = .idle
-            withAnimation(.linear(duration: 0.42)) { missCount += 1 }
+            if reduceMotion {
+                missCount += 1
+            } else {
+                withAnimation(.linear(duration: 0.42)) { missCount += 1 }
+            }
         }
     }
 
@@ -295,7 +307,7 @@ final class OnboardingModel: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(self.motion(.easeInOut(duration: 0.2))) {
                 self.wheelState.phase = .idle
                 if pickNext { self.pickTarget() } else { self.aimTarget = nil }
             }
@@ -356,10 +368,11 @@ final class OnboardingModel: ObservableObject {
     private func pollAX() {
         let trusted = AXPermissionGate.isTrusted
         guard trusted != accessibilityGranted else { return }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+        withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
             accessibilityGranted = trusted
         }
         if trusted {
+            stopAXPolling()
             flow.markCompleted(.permission)
             SoundEffectPlayer.shared.play(.commit)
             onRestoreLevel?()
@@ -367,6 +380,16 @@ final class OnboardingModel: ObservableObject {
     }
 
     // MARK: Keys
+
+    private func shouldHandleKeyEvent(_ event: NSEvent) -> Bool {
+        guard let hostWindow else { return true }
+        guard event.window === hostWindow, hostWindow.isKeyWindow else { return false }
+        guard hostWindow.attachedSheet == nil, hostWindow.sheets.isEmpty else { return false }
+        let hasInteractiveChild = (hostWindow.childWindows ?? []).contains {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
+        }
+        return !hasInteractiveChild
+    }
 
     /// Returns true when the key was consumed.
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -412,7 +435,12 @@ final class OnboardingModel: ObservableObject {
 
     // MARK: Helpers
 
+    private func motion(_ standard: Animation) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.05) : standard
+    }
+
     private func fireBurst(color: IdentityColor?) {
+        guard !reduceMotion else { return }
         burstCounter &+= 1
         burst = Burst(id: burstCounter, color: color)
     }

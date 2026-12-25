@@ -179,9 +179,14 @@ struct KeyboardShortcutsSheet: View {
                         action: "Jump between Settings tabs"
                     ),
                     ShortcutItem(
+                        id: "practice.modes",
+                        keyCaps: ["⌘1–⌘3"],
+                        action: "Switch Practice mode"
+                    ),
+                    ShortcutItem(
                         id: "practice.actions",
                         keyCaps: ["⌘R", "⌘C"],
-                        action: "Replay or copy Practice summary"
+                        action: "Restart drill or copy Practice summary"
                     ),
                 ]
             ),

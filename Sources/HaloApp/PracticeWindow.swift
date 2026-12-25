@@ -81,29 +81,98 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func hasBlockingChildWindow(on window: NSWindow) -> Bool {
+        if window.attachedSheet != nil || !window.sheets.isEmpty {
+            return true
+        }
+        return (window.childWindows ?? []).contains {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
+        }
+    }
+
+    private static func modeShortcut(for event: NSEvent) -> PracticeMode? {
+        if let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "1": return .guided
+            case "2": return .speedDrill
+            case "3": return .colorMemory
+            default: break
+            }
+        }
+        switch Int(event.keyCode) {
+        case 18: return .guided
+        case 19: return .speedDrill
+        case 20: return .colorMemory
+        default: return nil
+        }
+    }
+
     private func installMonitors(prefs: AppPreferences) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            // Only this window's key events; Settings and other windows
+            // Only this window's key events, and never behind an open sheet,
+            // confirmation dialog, or menu popover; Settings and other windows
             // keep their arrow / digit keys.
-            guard let self, let window = self.window, event.window === window else { return event }
-            if Int(event.keyCode) == 53 { // Esc
+            guard let self,
+                  let window = self.window,
+                  event.window === window,
+                  window.isKeyWindow,
+                  !self.hasBlockingChildWindow(on: window)
+            else { return event }
+
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+            if Int(event.keyCode) == 53, mods.isEmpty { // Esc
                 window.performClose(nil)
                 return nil
             }
-            // Leave ⌘-shortcuts (⌘W, ⌘Q, ⌘M, and summary ⌘R / ⌘C) to the responder/menu chain.
-            if event.modifierFlags.contains(.command) { return event }
+
+            if mods == .command {
+                if let targetMode = Self.modeShortcut(for: event) {
+                    if !event.isARepeat, let model = self.model, model.mode != targetMode {
+                        self.scrollAccumDelta = 0
+                        model.start(mode: targetMode)
+                    }
+                    return nil
+                }
+                if event.charactersIgnoringModifiers?.lowercased() == "r",
+                   let model = self.model,
+                   !model.showsSummary,
+                   !model.session.isUnavailable {
+                    if !event.isARepeat {
+                        self.scrollAccumDelta = 0
+                        model.playAgain()
+                    }
+                    return nil
+                }
+                // Leave other ⌘-shortcuts (⌘W, ⌘Q, ⌘M, and summary ⌘R / ⌘C) to the responder/menu chain.
+                return event
+            }
+
+            if mods.contains(.command) { return event }
             return self.model?.handleKey(keyCode: Int(event.keyCode)) == true ? nil : event
         }
 
         // Scroll wheel slot cycling — mirrors `InputMonitorCoordinator`'s exact
         // ±32 threshold and honors `prefs.scrollToSwitch`.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, let window = self.window, event.window === window,
-                  let model = self.model,
+            guard let self, let window = self.window, event.window === window else { return event }
+            if self.hasBlockingChildWindow(on: window) {
+                self.scrollAccumDelta = 0
+                return event
+            }
+            guard let model = self.model,
                   prefs.scrollToSwitch,
                   !model.showsSummary,
                   !model.session.isUnavailable
-            else { return event }
+            else {
+                self.scrollAccumDelta = 0
+                return event
+            }
+
+            if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                self.scrollAccumDelta = 0
+                return nil
+            }
 
             let stepDelta = event.hasPreciseScrollingDeltas
                 ? event.scrollingDeltaY
@@ -349,26 +418,40 @@ final class PracticeArenaModel: ObservableObject {
         lastReactionMs = attempt.reactionTimeMs
         recordCompletionIfNeeded()
 
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if attempt.isCorrect {
             SoundEffectPlayer.shared.play(.commit)
             wheelState.phase = .committing(slot)
-            if let color = wheelState.slots.first(where: { $0.id == slot })?.identityColor {
+            if !reduceMotion, let color = wheelState.slots.first(where: { $0.id == slot })?.identityColor {
                 rippleCounter &+= 1
                 rippleBurst = PracticeRippleBurst(id: rippleCounter, color: color)
             }
         } else {
             wheelState.phase = .idle
-            withAnimation(.linear(duration: 0.42)) { missCount += 1 }
+            if !reduceMotion {
+                withAnimation(.linear(duration: 0.42)) { missCount += 1 }
+            }
         }
-        withAnimation(.easeOut(duration: 0.18)) { feedback = PracticeFeedback(attempt: attempt) }
+        if reduceMotion {
+            feedback = PracticeFeedback(attempt: attempt)
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { feedback = PracticeFeedback(attempt: attempt) }
+        }
 
         let delay: UInt64 = attempt.isCorrect ? 380_000_000 : 850_000_000
         feedbackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard let self, !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 self.feedback = nil
+                self.rippleBurst = nil
                 self.wheelState.phase = .idle
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    self.feedback = nil
+                    self.rippleBurst = nil
+                    self.wheelState.phase = .idle
+                }
             }
             self.roundStartedAt = ProcessInfo.processInfo.systemUptime
         }
@@ -558,6 +641,7 @@ final class PracticeArenaModel: ObservableObject {
 
 private struct PracticeArenaView: View {
     @ObservedObject var model: PracticeArenaModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 14) {
@@ -602,6 +686,7 @@ private struct PracticeArenaView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .help(Text(verbatim: "\(NSLocalizedString("Guided", comment: "Practice mode Guided")) (⌘1) · \(NSLocalizedString("Speed Drill", comment: "Practice mode Speed Drill")) (⌘2) · \(NSLocalizedString("Color Memory", comment: "Practice mode Color Memory")) (⌘3)"))
             Text(model.mode.blurb)
                 .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
@@ -624,7 +709,7 @@ private struct PracticeArenaView: View {
         HStack(spacing: 16) {
             ProgressView(value: model.session.progress)
                 .progressViewStyle(.linear)
-                .animation(.easeOut(duration: 0.25), value: model.session.progress)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: model.session.progress)
             hudChip(
                 systemImage: "number",
                 text: String(format: NSLocalizedString("Round %d/%d", comment: "Practice HUD progress"),
@@ -679,6 +764,7 @@ private struct PracticeArenaView: View {
 private struct PracticeWheelStage: View {
     @ObservedObject var model: PracticeArenaModel
     let interactive: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -695,7 +781,7 @@ private struct PracticeWheelStage: View {
                     cornerRadius: SettingsRadius.secondaryCard
                 )
 
-                if let burst = model.rippleBurst {
+                if !reduceMotion, let burst = model.rippleBurst {
                     PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fitDiameter * 0.92)
                         .id(burst.id)
                         .allowsHitTesting(false)
@@ -706,7 +792,7 @@ private struct PracticeWheelStage: View {
                     practice: model.practiceOverlay(fitDiameter: fitDiameter, interactive: interactive)
                 )
                 .frame(width: fitDiameter, height: fitDiameter)
-                .modifier(ShakeEffect(shakes: CGFloat(model.missCount)))
+                .modifier(ShakeEffect(shakes: reduceMotion ? 0 : CGFloat(model.missCount)))
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
@@ -724,11 +810,13 @@ private struct PracticeCommitRipple: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let diameter = reduceMotion
+            ? maxDiameter * 0.78
+            : (expanded ? maxDiameter : maxDiameter * 0.36)
         Circle()
-            .stroke(color.opacity(expanded ? 0 : 0.65), lineWidth: expanded ? 2 : 16)
-            .blur(radius: expanded ? 12 : 4)
-            .frame(width: expanded ? maxDiameter : maxDiameter * 0.36,
-                   height: expanded ? maxDiameter : maxDiameter * 0.36)
+            .stroke(color.opacity(expanded ? 0 : 0.65), lineWidth: reduceMotion ? 6 : (expanded ? 2 : 16))
+            .blur(radius: reduceMotion ? 4 : (expanded ? 12 : 4))
+            .frame(width: diameter, height: diameter)
             .onAppear {
                 let duration = reduceMotion ? 0.12 : 0.36
                 withAnimation(.easeOut(duration: duration)) {

@@ -48,8 +48,9 @@ final class WelcomeWindowController {
                 // Replayed mid-fade: the model was stopped in `dismiss()`,
                 // so re-arm its monitors (start/stop are idempotent).
                 model?.start()
+                let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.08
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.08
+                    context.duration = duration
                     existing.animator().alphaValue = 1
                 }
             }
@@ -83,6 +84,7 @@ final class WelcomeWindowController {
         // flips with the user's theme. Pre-fix this was pinned to .darkAqua.
 
         let model = OnboardingModel(prefs: AppPreferences.shared)
+        model.hostWindow = panel
         // Practice opens before the overlay dismisses (OnboardingModel.
         // openPractice) so `.regular` activation never bounces mid-handoff.
         model.onFinish = { [weak self] in self?.dismiss() }

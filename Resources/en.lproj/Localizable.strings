@@ -900,7 +900,8 @@
 "Clear search query" = "Clear search query";
 "Settings & Practice" = "Settings & Practice";
 "Jump between Settings tabs" = "Jump between Settings tabs";
-"Replay or copy Practice summary" = "Replay or copy Practice summary";
+"Switch Practice mode" = "Switch Practice mode";
+"Restart drill or copy Practice summary" = "Restart drill or copy Practice summary";
 
 /* Action editor: one-click duplicate label suffix */
 "%@ Copy" = "%@ Copy";
