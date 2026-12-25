@@ -55,7 +55,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 ## Halo Studio
 
-Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory. PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
+Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory, and orphaned PNGs not referenced by any saved profile theme or active Studio draft/undo history are pruned automatically after saving (fail-closed if any theme file cannot be read). PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
 
 ## `.haloprofile` transfers
 

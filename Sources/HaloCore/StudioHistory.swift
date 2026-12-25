@@ -21,6 +21,12 @@ public struct StudioHistory<Value: Equatable & Sendable>: Equatable, Sendable {
     public var undoCount: Int { past.count }
     public var redoCount: Int { future.count }
 
+    /// All snapshots currently retained across the undo and redo stacks
+    /// (in chronological order, excluding the caller-owned current value).
+    public var allSnapshots: [Value] {
+        past + future.reversed()
+    }
+
     /// Records the snapshot captured before applying a new edit.
     /// Always truncates any redo branch and skips consecutive duplicate snapshots.
     public mutating func record(_ snapshot: Value) {

@@ -106,6 +106,15 @@ final class StudioModel: ObservableObject {
             endGesture()
             history.clear()
         }
+
+        var referencedAssetIDs: Set<UUID> {
+            var ids = theme.referencedAssetIDs
+            ids.formUnion(applied.referencedAssetIDs)
+            for snapshot in history.allSnapshots {
+                ids.formUnion(snapshot.referencedAssetIDs)
+            }
+            return ids
+        }
     }
 
     let prefs: AppPreferences
@@ -500,10 +509,21 @@ final class StudioModel: ObservableObject {
                 }
                 applied(targetProfile, freshArtwork)
                 message = NSLocalizedString("Theme applied to this profile.", comment: "")
+                let extraReferenced = inMemoryReferencedAssetIDs()
+                _ = await storage.pruneOrphanAssets(keeping: extraReferenced)
             } catch {
                 message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
             }
         }
+    }
+
+    private func inMemoryReferencedAssetIDs() -> Set<UUID> {
+        var ids = draft.referencedAssetIDs
+        ids.formUnion(artwork.theme.referencedAssetIDs)
+        for sessionDraft in drafts.values {
+            ids.formUnion(sessionDraft.referencedAssetIDs)
+        }
+        return ids
     }
 
     func importFile(_ kind: ImportKind) {

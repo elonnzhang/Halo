@@ -34,8 +34,18 @@ public enum MenuBarFocusPresentation {
         return String(format: format, state.appName)
     }
 
-    public static func toolTip(for state: MenuBarFocusState?) -> String {
-        guard let state, state.isSuppressed else {
+    public static func toolTip(for state: MenuBarFocusState?, presenterModeEnabled: Bool = false) -> String {
+        let isSuppressed = state?.isSuppressed == true
+        if presenterModeEnabled {
+            if let state, isSuppressed {
+                let format = NSLocalizedString("Halo — Presenter mode · Suppressed in %@", bundle: .main,
+                                               comment: "Menu bar icon tooltip while presenter mode is active and the frontmost app is whitelisted")
+                return String(format: format, state.appName)
+            }
+            return NSLocalizedString("Halo — Presenter mode", bundle: .main,
+                                     comment: "Menu bar icon tooltip while presenter mode is active")
+        }
+        guard let state, isSuppressed else {
             return NSLocalizedString("Halo", bundle: .main, comment: "Menu bar icon tooltip")
         }
         let format = NSLocalizedString("Halo — Suppressed in %@", bundle: .main,
@@ -71,8 +81,11 @@ public final class MenuBarController {
     let profileItem: NSMenuItem
     let launchSceneItem: NSMenuItem
     let presenterModeItem: NSMenuItem
+    let studioItem: NSMenuItem
+    let practiceItem: NSMenuItem
     let focusToggleItem: NSMenuItem
     private let menuBox: MenuBox
+    private var presenterModeEnabled = false
     public private(set) var focusState: MenuBarFocusState?
 
     public init(onSummon: @escaping () -> Void,
@@ -81,6 +94,8 @@ public final class MenuBarController {
                 onToggleSuppressFocusApp: @escaping (String) -> Void,
                 onLaunchActiveScene: (() -> Void)? = nil,
                 onTogglePresenterMode: (() -> Void)? = nil,
+                onOpenStudio: (() -> Void)? = nil,
+                onOpenPractice: (() -> Void)? = nil,
                 onQuit: @escaping () -> Void)
     {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -98,6 +113,8 @@ public final class MenuBarController {
             onToggleSuppressFocusApp: onToggleSuppressFocusApp,
             onLaunchActiveScene: onLaunchActiveScene,
             onTogglePresenterMode: onTogglePresenterMode,
+            onOpenStudio: onOpenStudio,
+            onOpenPractice: onOpenPractice,
             onQuit: onQuit
         )
         menuBox = box
@@ -142,6 +159,24 @@ public final class MenuBarController {
         presenterModeItem.state = .off
         presenterModeItem.isHidden = onTogglePresenterMode == nil
 
+        studioItem = NSMenuItem(
+            title: NSLocalizedString("Halo Studio…", bundle: .main, comment: "Menu bar item: open Halo Studio"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: ""
+        )
+        studioItem.target = box
+        studioItem.representedObject = HaloMenuAction.openStudio
+        studioItem.isHidden = onOpenStudio == nil
+
+        practiceItem = NSMenuItem(
+            title: NSLocalizedString("Practice Mode…", bundle: .main, comment: "Menu bar item: open Practice Arena"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: ""
+        )
+        practiceItem.target = box
+        practiceItem.representedObject = HaloMenuAction.openPractice
+        practiceItem.isHidden = onOpenPractice == nil
+
         let settings = NSMenuItem(
             title: NSLocalizedString("Settings…", bundle: .main, comment: "Menu bar item"),
             action: #selector(MenuBox.fire(_:)),
@@ -165,6 +200,8 @@ public final class MenuBarController {
         menu.addItem(launchSceneItem)
         menu.addItem(presenterModeItem)
         menu.addItem(.separator())
+        menu.addItem(studioItem)
+        menu.addItem(practiceItem)
         menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(quit)
@@ -204,9 +241,14 @@ public final class MenuBarController {
         }
     }
 
-    /// Sync the Presenter Mode item's check mark with preferences.
+    /// Sync the Presenter Mode item's check mark and tooltip with preferences.
     public func setPresenterMode(_ enabled: Bool) {
+        presenterModeEnabled = enabled
         presenterModeItem.state = enabled ? .on : .off
+        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(
+            for: focusState,
+            presenterModeEnabled: presenterModeEnabled
+        )
     }
 
     /// Sync the focus-app toggle and the status icon's suppressed look.
@@ -229,12 +271,15 @@ public final class MenuBarController {
             focusToggleItem.representedObject = nil
         }
         statusItem.button?.alphaValue = MenuBarFocusPresentation.iconAlpha(for: state)
-        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(for: state)
+        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(
+            for: state,
+            presenterModeEnabled: presenterModeEnabled
+        )
     }
 }
 
 private enum HaloMenuAction {
-    case summon, launchScene, presenterMode, settings, quit
+    case summon, launchScene, presenterMode, openStudio, openPractice, settings, quit
 }
 
 @MainActor
@@ -245,6 +290,8 @@ private final class MenuBox: NSObject {
     let onToggleSuppressFocusApp: (String) -> Void
     let onLaunchActiveScene: (() -> Void)?
     let onTogglePresenterMode: (() -> Void)?
+    let onOpenStudio: (() -> Void)?
+    let onOpenPractice: (() -> Void)?
     let onQuit: () -> Void
 
     init(onSummon: @escaping () -> Void,
@@ -253,6 +300,8 @@ private final class MenuBox: NSObject {
          onToggleSuppressFocusApp: @escaping (String) -> Void,
          onLaunchActiveScene: (() -> Void)?,
          onTogglePresenterMode: (() -> Void)?,
+         onOpenStudio: (() -> Void)?,
+         onOpenPractice: (() -> Void)?,
          onQuit: @escaping () -> Void)
     {
         self.onSummon = onSummon
@@ -261,6 +310,8 @@ private final class MenuBox: NSObject {
         self.onToggleSuppressFocusApp = onToggleSuppressFocusApp
         self.onLaunchActiveScene = onLaunchActiveScene
         self.onTogglePresenterMode = onTogglePresenterMode
+        self.onOpenStudio = onOpenStudio
+        self.onOpenPractice = onOpenPractice
         self.onQuit = onQuit
     }
 
@@ -270,6 +321,8 @@ private final class MenuBox: NSObject {
         case .summon: onSummon()
         case .launchScene: onLaunchActiveScene?()
         case .presenterMode: onTogglePresenterMode?()
+        case .openStudio: onOpenStudio?()
+        case .openPractice: onOpenPractice?()
         case .settings: onSettings()
         case .quit: onQuit()
         }

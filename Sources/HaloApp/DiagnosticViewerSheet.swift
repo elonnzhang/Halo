@@ -39,6 +39,7 @@ struct DiagnosticViewerSheet: View {
     // Insights state
     @State private var report: UsageInsightsReport?
     @State private var runnerUpsExpanded = false
+    @State private var confirmingClearUsage = false
     @State private var appNameCache: [String: String] = [:]
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
@@ -98,12 +99,20 @@ struct DiagnosticViewerSheet: View {
             constellationColorTask?.cancel()
             constellationColorTask = nil
         }
-        .onChange(of: prefs.activeProfileID) { _ in refreshInsights() }
-        .onChange(of: prefs.slotCount) { _ in refreshInsights() }
-        .onChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
-        .onChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
-        .onChange(of: prefs.spatialMemoryMode) { _ in refreshInsights() }
-        .onChange(of: prefs.slotSource) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.activeProfileID) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.slotCount) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.spatialMemoryMode) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.slotSource) { _ in refreshInsights() }
+        .alert("Clear 7-day usage history?", isPresented: $confirmingClearUsage) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) {
+                clearUsageHistory()
+            }
+        } message: {
+            Text("This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected.")
+        }
     }
 
     // MARK: - Header
@@ -218,14 +227,28 @@ struct DiagnosticViewerSheet: View {
                 value: "\(report.trackedAppCount)"
             )
 
-            Button {
-                refreshInsights()
-            } label: {
-                Image(systemName: "arrow.clockwise")
+            HStack(spacing: 6) {
+                Button {
+                    refreshInsights()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+                .help("Refresh")
+
+                if report.trackedAppCount > 0 {
+                    Button {
+                        confirmingClearUsage = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .compatGlassButtonStyle()
+                    .controlSize(.small)
+                    .help("Clear 7-day usage…")
+                    .accessibilityLabel(Text("Clear 7-day usage…"))
+                }
             }
-            .compatGlassButtonStyle()
-            .controlSize(.small)
-            .help("Refresh")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -627,15 +650,16 @@ struct DiagnosticViewerSheet: View {
                     .foregroundStyle(.tertiary)
                 Text(logEntries.isEmpty ? "No log entries yet." : "No matching log entries.")
                     .font(.system(size: 13, weight: .medium))
-                if hasActiveLogFilters {
+                if !logEntries.isEmpty && hasActiveLogFilters {
                     Text("Try clearing your category, level, or search filters.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    Button("Clear filters") {
+                    Button("Reset filters") {
                         selectedCategory = ""
                         levelFilter = .all
                         searchText = ""
                     }
+                    .compatGlassButtonStyle()
                     .controlSize(.small)
                     .padding(.top, 2)
                 }
@@ -661,7 +685,7 @@ struct DiagnosticViewerSheet: View {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
                 }
-                .onChange(of: logRefreshToken) { _ in
+                .compatOnChange(of: logRefreshToken) { _ in
                     if let lastID = filtered.last?.id {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
@@ -745,14 +769,26 @@ struct DiagnosticViewerSheet: View {
 
     // MARK: - Actions & helpers
 
+    private var resolvedUsageStore: UsageStore {
+        usageStore ?? (NSApp.delegate as? AppDelegate)?.sharedUsageStore ?? UsageStore()
+    }
+
     private func refreshInsights() {
         let now = Date()
-        let store = usageStore ?? UsageStore()
-        let rawRecords = store.allRecords().filter {
+        let rawRecords = resolvedUsageStore.allRecords().filter {
             !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
         }
         report = buildInsightsReport(rawRecords: rawRecords, now: now)
         refreshConstellation()
+    }
+
+    private func clearUsageHistory() {
+        let store = resolvedUsageStore
+        store.reset()
+        store.flush()
+        (NSApp.delegate as? AppDelegate)?.refreshSlotsAfterUsageReset()
+        refreshInsights()
+        HaloLog.lifecycle.info("Cleared 7-day usage history")
     }
 
     private func buildInsightsReport(rawRecords: [UsageRecord], now: Date) -> UsageInsightsReport {
@@ -905,10 +941,9 @@ struct DiagnosticViewerSheet: View {
     private func exportDebugSnapshot() {
         let data: Data
         do {
-            let store = usageStore ?? UsageStore()
             let snapshot = DebugSessionSnapshot.make(
                 preferences: prefs,
-                usageRecords: store.allRecords(),
+                usageRecords: resolvedUsageStore.allRecords(),
                 anonymize: true
             )
             data = try snapshot.encodedJSON()

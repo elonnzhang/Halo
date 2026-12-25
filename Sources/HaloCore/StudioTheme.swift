@@ -71,7 +71,18 @@ public struct StudioTheme: Codable, Equatable, Sendable {
         backdrop != .transparent || clock.visible || agents.visible
     }
 
-    public var assets: Set<UUID> { Set([picture, texture].compactMap { $0 }) }
+    public var assets: Set<UUID> { referencedAssetIDs }
+
+    /// Asset UUIDs directly referenced by this theme (`picture` and `texture`).
+    public var referencedAssetIDs: Set<UUID> {
+        Set([picture, texture].compactMap { $0 })
+    }
+
+    /// Computes on-disk asset UUIDs that are no longer referenced by any saved
+    /// theme or active in-memory session state.
+    public static func orphanAssetIDs(onDisk: Set<UUID>, referenced: Set<UUID>) -> Set<UUID> {
+        onDisk.subtracting(referenced)
+    }
 
     public func validated() throws -> Self {
         guard Self.validColor(color), Self.validColor(backgroundColor),

@@ -70,4 +70,42 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertTrue(store.allRecords().isEmpty)
         XCTAssertTrue(UsageStore(defaults: defaults, clock: { now }).allRecords().isEmpty)
     }
+
+    func test_resetThenFlush_clearsMemoryAndDefaults_andAllowsCleanSubsequentRecording() {
+        let initialTime = Date(timeIntervalSince1970: 1_000_000)
+        var current = initialTime
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: safari)
+        store.recordActivation(of: safari)
+        store.recordActivation(of: slack)
+        store.flush()
+        XCTAssertNotNil(defaults.data(forKey: UsageStore.storageKey))
+        XCTAssertEqual(store.allRecords().count, 2)
+
+        store.reset()
+        store.flush()
+
+        XCTAssertTrue(store.allRecords().isEmpty)
+        XCTAssertNil(defaults.data(forKey: UsageStore.storageKey))
+        XCTAssertTrue(UsageStore(defaults: defaults, clock: { current }).allRecords().isEmpty)
+
+        let laterTime = initialTime.addingTimeInterval(60)
+        current = laterTime
+        store.recordActivation(of: slack)
+        store.flush()
+
+        let inMemory = store.allRecords()
+        XCTAssertEqual(inMemory.count, 1)
+        XCTAssertEqual(inMemory.first?.app, slack)
+        XCTAssertEqual(inMemory.first?.activations, 1)
+        XCTAssertEqual(inMemory.first?.lastUsed, laterTime)
+
+        let reloaded = UsageStore(defaults: defaults, clock: { current }).allRecords()
+        XCTAssertEqual(reloaded.count, 1)
+        XCTAssertEqual(reloaded.first?.app, slack)
+        XCTAssertEqual(reloaded.first?.activations, 1)
+        XCTAssertEqual(reloaded.first?.lastUsed, laterTime)
+    }
 }

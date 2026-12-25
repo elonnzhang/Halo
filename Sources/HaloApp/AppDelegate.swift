@@ -190,6 +190,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onTogglePresenterMode: { [weak self] in
                 self?.togglePresenterMode()
             },
+            onOpenStudio: { [weak self] in
+                self?.openStudio()
+            },
+            onOpenPractice: { [weak self] in
+                self?.openPractice()
+            },
             onQuit: { NSApp.terminate(nil) }
         )
 
@@ -879,6 +885,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageInsights.systemBundleBlocklist
     }
 
+    /// Refresh the wheel slots after usage history is cleared from Settings
+    /// or Diagnostics so auto-filled slots update immediately.
+    func refreshSlotsAfterUsageReset() {
+        refreshSlots()
+    }
+
     private func refreshSlots() {
         PerfSignpost.measure("refreshSlots") { refreshSlotsBody() }
     }
@@ -1099,6 +1111,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 })
         }
         studioWindow?.show()
+    }
+
+    func openPractice() {
+        PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {

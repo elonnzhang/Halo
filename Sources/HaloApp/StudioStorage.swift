@@ -46,6 +46,10 @@ actor StudioStorage {
     func load(_ profile: UUID) throws -> StudioTheme {
         let url = themeURL(for: profile)
         guard FileManager.default.fileExists(atPath: url.path) else { return StudioTheme() }
+        return try loadTheme(at: url)
+    }
+
+    private func loadTheme(at url: URL) throws -> StudioTheme {
         let data = try readBounded(url, maxBytes: 1024 * 1024, error: .invalidTheme)
         let root = try parseVersionedRoot(data, allowedKeys: ["version", "theme"])
         guard let themeObj = root["theme"] as? [String: Any] else { throw StudioError.invalidTheme }
@@ -79,6 +83,83 @@ actor StudioStorage {
         else { throw StudioError.invalidImage }
         remember(cg, for: id)
         return cg
+    }
+
+    /// Removes `.png` files in `assetsDir` that are neither referenced by any
+    /// saved profile theme on disk nor listed in `extraReferenced`.
+    /// Fails closed (returns `0` without deleting anything) if any theme file
+    /// in `themesDir` cannot be read or decoded.
+    @discardableResult
+    func pruneOrphanAssets(keeping extraReferenced: Set<UUID> = []) -> Int {
+        let fm = FileManager.default
+        var assetsIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: assetsDir.path, isDirectory: &assetsIsDir), assetsIsDir.boolValue else {
+            return 0
+        }
+
+        var referenced = extraReferenced
+        var themesIsDir: ObjCBool = false
+        if fm.fileExists(atPath: themesDir.path, isDirectory: &themesIsDir) {
+            guard themesIsDir.boolValue,
+                  let themeFiles = try? fm.contentsOfDirectory(
+                      at: themesDir,
+                      includingPropertiesForKeys: nil,
+                      options: [.skipsHiddenFiles]
+                  )
+            else {
+                HaloLog.settings.debug("Skipped Studio orphan asset pruning: themes directory unreadable")
+                return 0
+            }
+
+            for fileURL in themeFiles where fileURL.pathExtension.lowercased() == "json" {
+                let stem = fileURL.deletingPathExtension().lastPathComponent
+                guard UUID(uuidString: stem) != nil else { continue }
+                do {
+                    let theme = try loadTheme(at: fileURL)
+                    referenced.formUnion(theme.referencedAssetIDs)
+                } catch {
+                    HaloLog.settings.debug("Skipped Studio orphan asset pruning: failed to decode theme \(fileURL.lastPathComponent)")
+                    return 0
+                }
+            }
+        }
+
+        guard let assetFiles = try? fm.contentsOfDirectory(
+            at: assetsDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+
+        var onDiskByID: [UUID: URL] = [:]
+        for fileURL in assetFiles where fileURL.pathExtension.lowercased() == "png" {
+            guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                continue
+            }
+            let stem = fileURL.deletingPathExtension().lastPathComponent
+            guard let id = UUID(uuidString: stem) else { continue }
+            onDiskByID[id] = fileURL
+        }
+
+        let orphans = StudioTheme.orphanAssetIDs(onDisk: Set(onDiskByID.keys), referenced: referenced)
+        var removed = 0
+        for id in orphans {
+            let url = onDiskByID[id] ?? assetURL(for: id)
+            do {
+                try fm.removeItem(at: url)
+                cache.removeValue(forKey: id)
+                cacheOrder.removeAll { $0 == id }
+                removed += 1
+            } catch {
+                continue
+            }
+        }
+
+        if removed > 0 {
+            HaloLog.settings.info("Pruned \(removed) orphaned Studio image asset(s)")
+        }
+        return removed
     }
 
     // MARK: - Anonymous `.halotheme` Export & Import

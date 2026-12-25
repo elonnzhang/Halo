@@ -136,4 +136,83 @@ final class StudioThemeTests: XCTestCase {
         draft.edit(StudioTheme())
         XCTAssertFalse(draft.canRedo)
     }
+
+    func testReferencedAssetIDsCoversAllCombinations() {
+        var theme = StudioTheme()
+        XCTAssertTrue(theme.referencedAssetIDs.isEmpty)
+        XCTAssertEqual(theme.assets, theme.referencedAssetIDs)
+
+        let picID = UUID()
+        let texID = UUID()
+
+        theme.picture = picID
+        XCTAssertEqual(theme.referencedAssetIDs, [picID])
+
+        theme.picture = nil
+        theme.texture = texID
+        XCTAssertEqual(theme.referencedAssetIDs, [texID])
+
+        theme.picture = picID
+        XCTAssertEqual(theme.referencedAssetIDs, [picID, texID])
+
+        theme.texture = picID
+        XCTAssertEqual(theme.referencedAssetIDs, [picID])
+        XCTAssertEqual(theme.referencedAssetIDs.count, 1)
+    }
+
+    func testOrphanAssetIDsPlanning() {
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+        let d = UUID()
+
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [], referenced: []), [])
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [], referenced: [a]), [])
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [a, b], referenced: [a, b]), [])
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [a, b, c], referenced: [b]), [a, c])
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [a, b], referenced: [b, c, d]), [a])
+        XCTAssertEqual(StudioTheme.orphanAssetIDs(onDisk: [a, b], referenced: []), [a, b])
+    }
+
+    func testStudioHistoryAllSnapshotsAcrossPushUndoRedoClear() {
+        var history = StudioHistory<StudioTheme>()
+        XCTAssertTrue(history.allSnapshots.isEmpty)
+
+        let pic0 = UUID()
+        let pic1 = UUID()
+        let pic2 = UUID()
+
+        var s0 = StudioTheme()
+        s0.picture = pic0
+        var s1 = StudioTheme()
+        s1.picture = pic1
+        var s2 = StudioTheme()
+        s2.picture = pic2
+
+        history.record(s0)
+        history.record(s1)
+        XCTAssertEqual(history.allSnapshots, [s0, s1])
+
+        // Undo s2 -> s1 moves s2 onto redo stack; both undo and redo snapshots stay reachable.
+        XCTAssertEqual(history.undo(current: s2), s1)
+        XCTAssertEqual(history.allSnapshots, [s0, s2])
+        let reachableAfterOneUndo = Set(history.allSnapshots.flatMap(\.referencedAssetIDs))
+        XCTAssertEqual(reachableAfterOneUndo, [pic0, pic2])
+
+        // Undo s1 -> s0 moves s1 onto redo stack; chronological order is preserved.
+        XCTAssertEqual(history.undo(current: s1), s0)
+        XCTAssertEqual(history.allSnapshots, [s1, s2])
+
+        // Redo s0 -> s1 restores s0 to undo stack while keeping s2 on redo stack.
+        XCTAssertEqual(history.redo(current: s0), s1)
+        XCTAssertEqual(history.allSnapshots, [s0, s2])
+
+        // Recording a new edit drops the redo stack (s2).
+        history.record(s1)
+        XCTAssertEqual(history.allSnapshots, [s0, s1])
+
+        // Clearing empties all retained snapshots.
+        history.clear()
+        XCTAssertTrue(history.allSnapshots.isEmpty)
+    }
 }

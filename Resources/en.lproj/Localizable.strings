@@ -262,7 +262,7 @@
 "Refresh" = "Refresh";
 "Copy" = "Copy";
 "Copied" = "Copied";
-"Clear filters" = "Clear filters";
+"Reset filters" = "Reset filters";
 "No log entries yet." = "No log entries yet.";
 "No matching log entries." = "No matching log entries.";
 "Try clearing your category, level, or search filters." = "Try clearing your category, level, or search filters.";
@@ -856,3 +856,14 @@
 "Position" = "Position";
 "Move slot counter-clockwise" = "Move slot counter-clockwise";
 "Move slot clockwise" = "Move slot clockwise";
+
+/* Menu bar quick-launch items & Presenter Mode tooltip */
+"Halo — Presenter mode" = "Halo — Presenter mode";
+"Halo — Presenter mode · Suppressed in %@" = "Halo — Presenter mode · Suppressed in %@";
+"Halo Studio…" = "Halo Studio…";
+"Practice Mode…" = "Practice Mode…";
+
+/* Diagnostics & Insights: clear 7-day usage history */
+"Clear 7-day usage…" = "Clear 7-day usage…";
+"Clear 7-day usage history?" = "Clear 7-day usage history?";
+"This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected." = "This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected.";

@@ -262,7 +262,7 @@
 "Refresh" = "刷新";
 "Copy" = "复制";
 "Copied" = "已复制";
-"Clear filters" = "清除筛选";
+"Reset filters" = "重置筛选";
 "No log entries yet." = "暂无日志记录。";
 "No matching log entries." = "没有匹配的日志记录。";
 "Try clearing your category, level, or search filters." = "请尝试清除分类、级别或搜索筛选条件。";
@@ -856,3 +856,14 @@
 "Position" = "位置";
 "Move slot counter-clockwise" = "逆时针移动槽位";
 "Move slot clockwise" = "顺时针移动槽位";
+
+/* 菜单栏快捷入口与演示模式状态栏提示 */
+"Halo — Presenter mode" = "Halo — 演示模式";
+"Halo — Presenter mode · Suppressed in %@" = "Halo — 演示模式 · 已在「%@」中屏蔽";
+"Halo Studio…" = "Halo Studio…";
+"Practice Mode…" = "练习模式…";
+
+/* 诊断与洞察：清空 7 天使用记录 */
+"Clear 7-day usage…" = "清空 7 天使用记录…";
+"Clear 7-day usage history?" = "清空 7 天使用记录？";
+"This removes all recorded app activations from the last 7 days on this Mac. Pinned apps and profiles are not affected." = "这会移除本机过去 7 天内记录的所有应用激活历史。已固定的应用和场景不受影响。";

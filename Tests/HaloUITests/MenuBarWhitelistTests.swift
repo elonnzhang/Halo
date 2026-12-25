@@ -16,17 +16,23 @@ final class MenuBarWhitelistTests: XCTestCase {
 
     private var toggled: [String] = []
     private var presenterToggles = 0
+    private var studioOpens = 0
+    private var practiceOpens = 0
     private var controller: MenuBarController!
 
     override func setUp() async throws {
         toggled = []
         presenterToggles = 0
+        studioOpens = 0
+        practiceOpens = 0
         controller = MenuBarController(
             onSummon: {},
             onSettings: {},
             onProfileSelect: { _ in },
             onToggleSuppressFocusApp: { [weak self] in self?.toggled.append($0) },
             onTogglePresenterMode: { [weak self] in self?.presenterToggles += 1 },
+            onOpenStudio: { [weak self] in self?.studioOpens += 1 },
+            onOpenPractice: { [weak self] in self?.practiceOpens += 1 },
             onQuit: {}
         )
     }
@@ -59,6 +65,39 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertEqual(MenuBarFocusPresentation.toggleTitle(for: state), "Resume Halo in Figma")
         XCTAssertEqual(MenuBarFocusPresentation.iconAlpha(for: state), 0.45, accuracy: 0.0001)
         XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: state), "Halo — Suppressed in Figma")
+    }
+
+    func testToolTipFourCombinationsAndDefaultArgCompatibility() {
+        // 1. normal (presenter off, not suppressed)
+        XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: nil, presenterModeEnabled: false), "Halo")
+        XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: figma, presenterModeEnabled: false), "Halo")
+
+        // 2. suppressed (presenter off, suppressed)
+        XCTAssertEqual(
+            MenuBarFocusPresentation.toolTip(for: figmaSuppressed, presenterModeEnabled: false),
+            "Halo — Suppressed in Figma"
+        )
+
+        // 3. presenterOnly (presenter on, not suppressed)
+        XCTAssertEqual(
+            MenuBarFocusPresentation.toolTip(for: nil, presenterModeEnabled: true),
+            "Halo — Presenter mode"
+        )
+        XCTAssertEqual(
+            MenuBarFocusPresentation.toolTip(for: figma, presenterModeEnabled: true),
+            "Halo — Presenter mode"
+        )
+
+        // 4. presenterAndSuppressed (presenter on, suppressed)
+        XCTAssertEqual(
+            MenuBarFocusPresentation.toolTip(for: figmaSuppressed, presenterModeEnabled: true),
+            "Halo — Presenter mode · Suppressed in Figma"
+        )
+
+        // Default-argument backward compatibility
+        XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: nil), "Halo")
+        XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: figma), "Halo")
+        XCTAssertEqual(MenuBarFocusPresentation.toolTip(for: figmaSuppressed), "Halo — Suppressed in Figma")
     }
 
     // MARK: - Controller wiring
@@ -223,6 +262,59 @@ final class MenuBarWhitelistTests: XCTestCase {
         )
         defer { NSStatusBar.system.removeStatusItem(bare.statusItem) }
         XCTAssertTrue(bare.presenterModeItem.isHidden)
+        XCTAssertTrue(bare.studioItem.isHidden)
+        XCTAssertTrue(bare.practiceItem.isHidden)
+    }
+
+    func testPresenterModeUpdatesToolTipWithAndWithoutSuppression() {
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+
+        controller.setFocusApp(figma)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+
+        controller.setFocusApp(figmaSuppressed)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode · Suppressed in Figma")
+
+        controller.setPresenterMode(false)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Suppressed in Figma")
+
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode · Suppressed in Figma")
+
+        controller.setFocusApp(nil)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+
+        controller.setPresenterMode(false)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo")
+    }
+
+    // MARK: - Studio & Practice quick-launch
+
+    func testStudioAndPracticeItemsSitAboveSettingsAndFireHandlers() throws {
+        let items = controller.menu.items
+        let presenter = try XCTUnwrap(items.firstIndex { $0 === controller.presenterModeItem })
+        let studio = try XCTUnwrap(items.firstIndex { $0 === controller.studioItem })
+        let practice = try XCTUnwrap(items.firstIndex { $0 === controller.practiceItem })
+        let settings = try XCTUnwrap(items.firstIndex { $0.title == "Settings…" })
+
+        XCTAssertLessThan(presenter, studio)
+        XCTAssertLessThan(studio, practice)
+        XCTAssertLessThan(practice, settings)
+        XCTAssertEqual(controller.studioItem.title, "Halo Studio…")
+        XCTAssertEqual(controller.practiceItem.title, "Practice Mode…")
+        XCTAssertFalse(controller.studioItem.isHidden)
+        XCTAssertFalse(controller.practiceItem.isHidden)
+
+        let studioTarget = try XCTUnwrap(controller.studioItem.target as? NSObject)
+        let studioAction = try XCTUnwrap(controller.studioItem.action)
+        studioTarget.perform(studioAction, with: controller.studioItem)
+        XCTAssertEqual(studioOpens, 1)
+
+        let practiceTarget = try XCTUnwrap(controller.practiceItem.target as? NSObject)
+        let practiceAction = try XCTUnwrap(controller.practiceItem.action)
+        practiceTarget.perform(practiceAction, with: controller.practiceItem)
+        XCTAssertEqual(practiceOpens, 1)
     }
 
     // MARK: - Profiles
