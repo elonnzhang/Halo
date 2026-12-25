@@ -584,4 +584,148 @@ final class StudioThemePackageTests: XCTestCase {
         let parsed = try StudioThemePackage.parseImportPackage(multiPkg, apps: ["com.target.Dup", "com.target.Dup"])
         XCTAssertEqual(parsed.theme.petals["com.target.Dup"]?.color, "#445566")
     }
+
+    func testImportRejectsInvalidPetalHiddenInOutOfRangeOrNilSlot() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        let invalidPetals: [(label: String, payload: [String: Any])] = [
+            ("invalid color", ["color": "not-a-color", "length": 1.0, "iconScale": 1.0, "mount": "none"]),
+            ("out-of-range length", ["color": "#ABCDEF", "length": 1.5, "iconScale": 1.0, "mount": "none"]),
+            ("out-of-range iconScale", ["color": "#ABCDEF", "length": 1.0, "iconScale": 0.5, "mount": "none"]),
+        ]
+
+        for (label, payload) in invalidPetals {
+            let outOfRangePkg = try mutateJSON(basePkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                theme["petals"] = ["slot-99": payload]
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(outOfRangePkg, apps: ["com.target.OnlyOne"]),
+                "out-of-range slot-99 (\(label))"
+            )
+
+            let nilSlotPkg = try mutateJSON(basePkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                theme["petals"] = ["slot-0": payload]
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(nilSlotPkg, apps: [nil]),
+                "nil slot-0 (\(label))"
+            )
+        }
+    }
+
+    func testImportRejectsMoreThan512PetalsBeforeRemapping() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        let validPetal: [String: Any] = ["color": "#112233", "length": 1.0, "iconScale": 1.0, "mount": "none"]
+
+        let maxAllowedPkg = try mutateJSON(basePkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            var petals: [String: Any] = [:]
+            for idx in 0..<512 {
+                petals["slot-\(idx)"] = validPetal
+            }
+            theme["petals"] = petals
+            root["theme"] = theme
+        }
+        let parsedMax = try StudioThemePackage.parseImportPackage(maxAllowedPkg, apps: ["com.target.App"])
+        XCTAssertEqual(parsedMax.theme.petals.count, 1)
+
+        let oversizedPkg = try mutateJSON(basePkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            var petals: [String: Any] = [:]
+            for idx in 0..<513 {
+                petals["slot-\(idx)"] = validPetal
+            }
+            theme["petals"] = petals
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(
+            .invalidTheme,
+            try StudioThemePackage.parseImportPackage(oversizedPkg, apps: ["com.target.App"])
+        )
+    }
+
+    func testExportRejectsEmptyBase64StringsWhenIncludeImagesIsTrue() throws {
+        var pondTheme = StudioTheme()
+        pondTheme.backdrop = .pond
+
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.encodeExportPackage(
+                theme: pondTheme,
+                apps: [],
+                pictureBase64: "",
+                textureBase64: nil,
+                includeImages: true
+            ),
+            "empty pictureBase64 on non-image backdrop"
+        )
+
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.encodeExportPackage(
+                theme: pondTheme,
+                apps: [],
+                pictureBase64: nil,
+                textureBase64: "",
+                includeImages: true
+            ),
+            "empty textureBase64"
+        )
+
+        var imageTheme = StudioTheme()
+        imageTheme.backdrop = .image
+        imageTheme.picture = UUID()
+        let validB64 = Data([1, 2, 3]).base64EncodedString()
+
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.encodeExportPackage(
+                theme: imageTheme,
+                apps: [],
+                pictureBase64: "",
+                textureBase64: validB64,
+                includeImages: true
+            ),
+            "empty pictureBase64 on .image backdrop"
+        )
+
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.encodeExportPackage(
+                theme: imageTheme,
+                apps: [],
+                pictureBase64: validB64,
+                textureBase64: "",
+                includeImages: true
+            ),
+            "empty textureBase64 on .image backdrop"
+        )
+
+        assertThrowsStudioError(
+            .missingAsset,
+            try StudioThemePackage.encodeExportPackage(
+                theme: imageTheme,
+                apps: [],
+                pictureBase64: nil,
+                textureBase64: nil,
+                includeImages: true
+            ),
+            "nil pictureBase64 on .image backdrop still throws .missingAsset"
+        )
+    }
 }

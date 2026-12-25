@@ -201,6 +201,66 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.first?.lastUsed, t2)
     }
 
+    func test_renamedAppWithEmptyNamesMap_tieBreaksDeterministicallyByNewestTimestamp() throws {
+        struct RawEntry: Encodable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Encodable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(300)
+        let now = t2.addingTimeInterval(60)
+        let bundleID = "com.example.legacy-renamed"
+        let olderApp = AppRef(bundleID: bundleID, name: "Legacy Name")
+        let newerApp = AppRef(bundleID: bundleID, name: "Current Name")
+
+        // Verify both entry orders across repeated reloads to rule out Dictionary iteration order.
+        let orderings: [[RawEntry]] = [
+            [RawEntry(app: olderApp, stamps: [t1]), RawEntry(app: newerApp, stamps: [t2])],
+            [RawEntry(app: newerApp, stamps: [t2]), RawEntry(app: olderApp, stamps: [t1])],
+        ]
+
+        for entries in orderings {
+            let defaults = makeIsolatedDefaults()
+            let data = try JSONEncoder().encode(RawBlob(entries: entries, names: [:]))
+            defaults.set(data, forKey: UsageStore.storageKey)
+
+            for _ in 0..<20 {
+                let records = UsageStore(defaults: defaults, clock: { now })
+                    .allRecords()
+                    .filter { $0.app.bundleID == bundleID }
+                XCTAssertEqual(records.count, 1)
+                XCTAssertEqual(records.first?.app.name, "Current Name")
+                XCTAssertEqual(records.first?.activations, 2)
+                XCTAssertEqual(records.first?.lastUsed, t2)
+            }
+        }
+
+        // Equal timestamps tie-break deterministically by lexicographical name regardless of entry order.
+        let equalOrderings: [[RawEntry]] = [
+            [RawEntry(app: olderApp, stamps: [t1]), RawEntry(app: newerApp, stamps: [t1])],
+            [RawEntry(app: newerApp, stamps: [t1]), RawEntry(app: olderApp, stamps: [t1])],
+        ]
+        for entries in equalOrderings {
+            let defaults = makeIsolatedDefaults()
+            let data = try JSONEncoder().encode(RawBlob(entries: entries, names: [:]))
+            defaults.set(data, forKey: UsageStore.storageKey)
+            for _ in 0..<20 {
+                let records = UsageStore(defaults: defaults, clock: { now })
+                    .allRecords()
+                    .filter { $0.app.bundleID == bundleID }
+                XCTAssertEqual(records.count, 1)
+                XCTAssertEqual(records.first?.app.name, max(olderApp.name, newerApp.name))
+                XCTAssertEqual(records.first?.activations, 2)
+                XCTAssertEqual(records.first?.lastUsed, t1)
+            }
+        }
+    }
+
     func test_concurrentActivationsAndFlush_persistsAllRecordsWithoutDeadlock() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let defaults = makeIsolatedDefaults()

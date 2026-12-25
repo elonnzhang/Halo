@@ -81,7 +81,7 @@ struct AuroraBackdrop: View {
                 )
             }
             .animation(OnboardingMotion.aurora(reduceMotion: reduceMotion), value: stepIndex)
-            .animation(.easeOut(duration: 0.8), value: focus)
+            .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.8), value: focus)
         }
         .drawingGroup()
         .allowsHitTesting(false)
@@ -291,9 +291,11 @@ struct Keycap: View {
     var pressed = false
     var lit = false
     var tint: Color = .accentColor
+    var reduceMotion: Bool = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let pressOffset: CGFloat = (pressed && !reduceMotion) ? 2.5 : 0
         ZStack {
             // Key skirt (visible "depth" under the cap).
             shape
@@ -313,7 +315,7 @@ struct Keycap: View {
                         lineWidth: 0.8
                     )
                 )
-                .offset(y: pressed ? 2.5 : 0)
+                .offset(y: pressOffset)
                 .shadow(color: lit ? tint.opacity(0.7) : .clear, radius: 12)
             Group {
                 if let systemImage {
@@ -323,11 +325,11 @@ struct Keycap: View {
                 }
             }
             .foregroundStyle(Color.primary.opacity(lit ? 1 : 0.88))
-            .offset(y: pressed ? 2.5 : 0)
+            .offset(y: pressOffset)
         }
         .frame(width: width, height: height)
-        .animation(.spring(response: 0.18, dampingFraction: 0.6), value: pressed)
-        .animation(.easeOut(duration: 0.2), value: lit)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.18, dampingFraction: 0.6), value: pressed)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: lit)
     }
 }
 
@@ -403,7 +405,7 @@ struct AllGridDemo: View {
             }
             .frame(height: 170)
             HStack(spacing: 10) {
-                Keycap(label: "Tab", width: 70, height: 38, pressed: tabDown, lit: expanded, tint: colors.first ?? .accentColor)
+                Keycap(label: "Tab", width: 70, height: 38, pressed: tabDown, lit: expanded, tint: colors.first ?? .accentColor, reduceMotion: reduceMotion)
                 Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.primary.opacity(0.5))
                 Text(verbatim: NSLocalizedString("ALL", comment: "Onboarding tour: name of the built-in ALL profile"))
                     .font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
@@ -505,7 +507,7 @@ struct ActionArcDemo: View {
             }
             .frame(height: 170)
             HStack(spacing: 10) {
-                Keycap(label: "⇧", width: 70, height: 38, pressed: shiftDown, lit: open, tint: tint)
+                Keycap(label: "⇧", width: 70, height: 38, pressed: shiftDown, lit: open, tint: tint, reduceMotion: reduceMotion)
                 Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.primary.opacity(0.5))
                 Text("Action Arc").font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
             }

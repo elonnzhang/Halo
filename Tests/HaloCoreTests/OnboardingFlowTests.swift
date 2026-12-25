@@ -118,12 +118,61 @@ final class OnboardingFlowTests: XCTestCase {
             XCTAssertEqual(
                 flow.routeKey(OnboardingKeyInput(keyCode: 53)),
                 .skipAll,
-                "Esc should skip on \(step)"
+                "Unmodified Esc should skip on \(step)"
             )
             XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 53, hasCommand: true)),
+                .ignore,
+                "Modified Esc (e.g. ⌘Esc) should pass through on \(step)"
+            )
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 53, hasCommand: true, hasOtherModifiers: true)),
+                .ignore,
+                "Modified Esc (e.g. ⌘⌥Esc Force Quit) should pass through on \(step)"
+            )
+            let expectedChord: OnboardingKeyAction = (step == .summon) ? .chordPressed : .ignore
+            XCTAssertEqual(
                 flow.routeKey(OnboardingKeyInput(keyCode: 53, hasCommand: true, matchesSummonChord: true)),
-                .skipAll,
-                "Esc takes precedence over Command and summon chord on \(step)"
+                expectedChord,
+                "Summon chord takes precedence on .summon and passes through elsewhere (\(step))"
+            )
+        }
+    }
+
+    func testOtherModifiersPassThroughUnlessSummonChord() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        let keys = [53, 123, 124, 125, 126, 49, 36, 76, 18]
+
+        for step in OnboardingStep.allCases {
+            XCTAssertTrue(flow.go(to: step))
+            for keyCode in keys {
+                let input = OnboardingKeyInput(
+                    keyCode: keyCode,
+                    hasCommand: false,
+                    hasOtherModifiers: true,
+                    matchesSummonChord: false,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    currentHoverSlot: 2,
+                    digitSlot: keyCode == 18 ? 0 : nil
+                )
+                XCTAssertEqual(
+                    flow.routeKey(input),
+                    .ignore,
+                    "⌃/⌥/⇧ + keyCode(\(keyCode)) should pass through on \(step)"
+                )
+            }
+
+            let expectedChord: OnboardingKeyAction = (step == .summon) ? .chordPressed : .ignore
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 49, hasCommand: false, hasOtherModifiers: true, matchesSummonChord: true)),
+                expectedChord,
+                "⌃Space / ⌥Space summon chord should still trigger on .summon (\(step))"
+            )
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 49, hasCommand: true, hasOtherModifiers: true, matchesSummonChord: true)),
+                expectedChord,
+                "⇧⌘… summon chord should still trigger on .summon (\(step))"
             )
         }
     }

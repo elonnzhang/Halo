@@ -114,10 +114,9 @@ public struct AXWindowRuntime: WindowRuntime {
     }
 
     private static func applicationElement(bundleID: String, timeout: TimeInterval) -> AXUIElement? {
-        guard let pid = NSRunningApplication
-            .runningApplications(withBundleIdentifier: bundleID)
-            .first?.processIdentifier
-        else { return nil }
+        guard let pid = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier else {
+            return nil
+        }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Float(timeout))
         return app

@@ -65,8 +65,8 @@ final class WelcomeWindowController {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) }
             ?? NSScreen.main
-            ?? NSScreen.screens.first!
-        let frame = screen.frame
+            ?? NSScreen.screens.first
+        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let panel = WelcomeOverlayPanel(
             contentRect: frame,

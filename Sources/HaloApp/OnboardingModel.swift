@@ -398,6 +398,7 @@ final class OnboardingModel: ObservableObject {
         let input = OnboardingKeyInput(
             keyCode: code,
             hasCommand: event.modifierFlags.contains(.command),
+            hasOtherModifiers: !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty,
             matchesSummonChord: UInt32(code) == prefs.hotkeyKeyCode && mods == prefs.hotkeyModifiers,
             numberKeyCommitEnabled: prefs.numberKeyCommit,
             slotCount: wheelState.slotCount,

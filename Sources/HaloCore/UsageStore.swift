@@ -56,8 +56,15 @@ public final class UsageStore: @unchecked Sendable {
                 let recent = stamps.filter { $0 >= cutoff }
                 guard !recent.isEmpty else { continue }
                 let latest = recent.max() ?? now
-                let resolvedName = blob.names[app.bundleID] ?? app.name
                 if let existing = merged[app.bundleID] {
+                    let resolvedName: String
+                    if let canonical = blob.names[app.bundleID] {
+                        resolvedName = canonical
+                    } else if latest != existing.lastUsed {
+                        resolvedName = latest > existing.lastUsed ? app.name : existing.name
+                    } else {
+                        resolvedName = max(existing.name, app.name)
+                    }
                     merged[app.bundleID] = (
                         name: resolvedName,
                         activations: existing.activations + recent.count,
@@ -65,7 +72,7 @@ public final class UsageStore: @unchecked Sendable {
                     )
                 } else {
                     merged[app.bundleID] = (
-                        name: resolvedName,
+                        name: blob.names[app.bundleID] ?? app.name,
                         activations: recent.count,
                         lastUsed: latest
                     )

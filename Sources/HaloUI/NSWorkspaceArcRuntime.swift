@@ -37,7 +37,19 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     }
 
     private func runningApp(bundleID: String) -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        NSRunningApplication.haloLiveInstance(forBundleID: bundleID)
+    }
+}
+
+extension NSRunningApplication {
+    /// Picks the live `.regular` process with a valid BSD PID for `bundleID`
+    /// when available, falling back to any non-terminated process with a valid
+    /// PID so background helper processes or exiting instances never hijack
+    /// Action Arc fullscreen queries, toggles, or window lists.
+    public static func haloLiveInstance(forBundleID bundleID: String) -> NSRunningApplication? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        return running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy == .regular })
+            ?? running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 })
     }
 }
 

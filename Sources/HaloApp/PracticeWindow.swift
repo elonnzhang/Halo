@@ -121,11 +121,6 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-            if Int(event.keyCode) == 53, mods.isEmpty { // Esc
-                window.performClose(nil)
-                return nil
-            }
-
             if mods == .command {
                 if let targetMode = Self.modeShortcut(for: event) {
                     if !event.isARepeat, let model = self.model, model.mode != targetMode {
@@ -134,7 +129,10 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                     }
                     return nil
                 }
-                if event.charactersIgnoringModifiers?.lowercased() == "r",
+                let chars = event.charactersIgnoringModifiers?.lowercased()
+                let isNonASCIIChars = chars.map { $0.isEmpty || !$0.allSatisfy(\.isASCII) } ?? true
+                let isRestartKey = chars == "r" || (isNonASCIIChars && Int(event.keyCode) == 15)
+                if isRestartKey,
                    let model = self.model,
                    !model.showsSummary,
                    !model.session.isUnavailable {
@@ -148,7 +146,15 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 return event
             }
 
-            if mods.contains(.command) { return event }
+            // Never swallow ⌃ / ⌥ / ⇧ / multi-modifier system shortcuts
+            // (⌃Space, ⌃←/→, ⌥←/→, ⌥1, ⇧Space, etc.).
+            guard mods.isEmpty else { return event }
+
+            if Int(event.keyCode) == 53 { // Esc
+                window.performClose(nil)
+                return nil
+            }
+
             return self.model?.handleKey(keyCode: Int(event.keyCode)) == true ? nil : event
         }
 

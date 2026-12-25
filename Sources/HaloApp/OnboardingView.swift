@@ -458,9 +458,9 @@ private struct TriggerCard: View {
             VStack(spacing: 10) {
                 Group {
                     if trigger == .middleMouse {
-                        Keycap(label: "", systemImage: "computermouse.fill", width: 56, height: 46, lit: selected, tint: tint)
+                        Keycap(label: "", systemImage: "computermouse.fill", width: 56, height: 46, lit: selected, tint: tint, reduceMotion: reduceMotion)
                     } else {
-                        Keycap(label: trigger.keycapGlyph, width: 56, height: 46, lit: selected, tint: tint)
+                        Keycap(label: trigger.keycapGlyph, width: 56, height: 46, lit: selected, tint: tint, reduceMotion: reduceMotion)
                     }
                 }
                 .accessibilityHidden(true)
@@ -587,10 +587,10 @@ private struct SummonStep: View {
                 }
                 if trigger == .middleMouse {
                     Keycap(label: "", systemImage: "computermouse.fill", width: 96, height: 86,
-                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint)
+                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint, reduceMotion: reduceMotion)
                 } else {
                     Keycap(label: trigger.keycapGlyph, width: 96, height: 86,
-                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint)
+                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint, reduceMotion: reduceMotion)
                 }
             }
             HStack(spacing: 8) {

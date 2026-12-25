@@ -145,10 +145,7 @@ final class ActionArcController {
     /// processes (`.prohibited` / `.accessory`) or exiting instances do not
     /// hijack the fullscreen AX query.
     private static func liveProcessIdentifier(forBundleID bundleID: String) -> pid_t? {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-        let target = running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy == .regular })
-            ?? running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 })
-        return target?.processIdentifier
+        NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier
     }
 
     /// Builds an `ActiveArc` snapshot — chip list and AX trust — for a

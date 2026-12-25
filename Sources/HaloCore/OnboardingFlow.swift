@@ -34,6 +34,7 @@ public enum OnboardingStep: Int, CaseIterable, Sendable {
 public struct OnboardingKeyInput: Equatable, Sendable {
     public var keyCode: Int
     public var hasCommand: Bool
+    public var hasOtherModifiers: Bool
     public var matchesSummonChord: Bool
     public var numberKeyCommitEnabled: Bool
     public var slotCount: Int
@@ -43,6 +44,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
     public init(
         keyCode: Int,
         hasCommand: Bool = false,
+        hasOtherModifiers: Bool = false,
         matchesSummonChord: Bool = false,
         numberKeyCommitEnabled: Bool = false,
         slotCount: Int = 0,
@@ -51,6 +53,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
     ) {
         self.keyCode = keyCode
         self.hasCommand = hasCommand
+        self.hasOtherModifiers = hasOtherModifiers
         self.matchesSummonChord = matchesSummonChord
         self.numberKeyCommitEnabled = numberKeyCommitEnabled
         self.slotCount = slotCount
@@ -153,16 +156,17 @@ public struct OnboardingFlow: Equatable, Sendable {
 
     /// Route a key event for the current onboarding step without touching UI state.
     public func routeKey(_ input: OnboardingKeyInput) -> OnboardingKeyAction {
-        if input.keyCode == 53 { // Esc
-            return .skipAll
-        }
-        // The chord only means something on the summon step; elsewhere let
-        // it through instead of swallowing it.
+        // The chord only means something on the summon step; check it first
+        // so chords with ⌃/⌥/⇧/⌘ (e.g. ⌃Space, ⌥Space, ⇧⌘…) still complete
+        // the Summon step, while letting them through elsewhere.
         if step == .summon, input.matchesSummonChord {
             return .chordPressed
         }
-        if input.hasCommand {
+        guard !input.hasCommand && !input.hasOtherModifiers else {
             return .ignore
+        }
+        if input.keyCode == 53 { // Esc
+            return .skipAll
         }
 
         if step == .aim {

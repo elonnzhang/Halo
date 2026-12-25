@@ -84,8 +84,14 @@ public enum StudioThemePackage {
             if exported.backdrop == .image, pictureBase64 == nil {
                 throw StudioError.missingAsset
             }
-            if let pictureBase64 { images["picture"] = pictureBase64 }
-            if let textureBase64 { images["texture"] = textureBase64 }
+            if let pictureBase64 {
+                guard !pictureBase64.isEmpty else { throw StudioError.invalidImage }
+                images["picture"] = pictureBase64
+            }
+            if let textureBase64 {
+                guard !textureBase64.isEmpty else { throw StudioError.invalidImage }
+                images["texture"] = textureBase64
+            }
         } else if exported.backdrop == .image {
             exported.backdrop = .gradient
         }
@@ -124,6 +130,10 @@ public enum StudioThemePackage {
         var draft = try decodeTheme(themeObj)
         draft.picture = nil
         draft.texture = nil
+
+        guard draft.petals.count <= 512, draft.petals.values.allSatisfy(\.valid) else {
+            throw StudioError.invalidTheme
+        }
 
         var indexedPetals: [(Int, StudioTheme.Petal)] = []
         indexedPetals.reserveCapacity(draft.petals.count)

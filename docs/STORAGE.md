@@ -137,7 +137,7 @@ tail -F ~/Library/Logs/Halo/halo.log
 log stream --predicate 'subsystem == "com.halo.launcher"' --level debug
 ```
 
-**Settings → System → Diagnostics → Export…** bundles `halo.log` + `halo.log.1` plus a header (Halo version, macOS version, hardware model) into `~/Downloads/Halo-diagnostic-<timestamp>.log` for sharing on a bug report.
+**Settings → System → Diagnostics → Export…** bundles `halo.log` + `halo.log.1` plus a header (Halo version, macOS version, hardware model, and log path) into `~/Downloads/Halo-diagnostic-<timestamp>.log` for sharing on a bug report. The exported header redacts the local home directory prefix to `~` via `DiagnosticLog.redactedPath` so `/Users/<username>/…` is never exposed, and Halo records only the exported filename in its own activity log rather than the full destination path.
 
 ## Perf instrumentation
 
