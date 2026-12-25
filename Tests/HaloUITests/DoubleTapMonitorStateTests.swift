@@ -236,6 +236,34 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(log.value.triggers, 0)
     }
 
+    func test_resetState_clearsTransientStatesAndSuppressesRelease() {
+        let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
+
+        // From .firstDown
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.00))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.00)))
+        monitor.resetState()
+        XCTAssertEqual(monitor.state, .idle)
+
+        // From .firstReleased
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(1.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(1.08))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(1.08)))
+        monitor.resetState()
+        XCTAssertEqual(monitor.state, .idle)
+
+        // From .secondDown: releasing after resetState must NOT fire onReleased.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.08))
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.16))
+        XCTAssertEqual(log.value.triggers, 1)
+        XCTAssertEqual(monitor.state, .secondDown)
+        monitor.resetState()
+        XCTAssertEqual(monitor.state, .idle)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.24))
+        XCTAssertEqual(log.value.releases, 0)
+    }
+
     func test_middleMouse_firstHeldTooLong_resetsToIdle() {
         let (monitor, log) = makeMonitor(trigger: .middleMouse, gap: 0.30)
 

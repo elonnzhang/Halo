@@ -86,6 +86,12 @@ public final class DoubleTapMonitor {
         state = .idle
     }
 
+    /// Resets transient double-tap state (e.g. on system sleep/wake) without
+    /// stopping or restarting the polling timer.
+    public func resetState() {
+        state = .idle
+    }
+
     private func tick() {
         let now = Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime)
         switch trigger {

@@ -3,6 +3,9 @@ import SwiftUI
 import HaloCore
 
 struct AboutTab: View {
+    private static let githubURL = URL(string: "https://github.com/elonnzhang/Halo")
+    private static let licenseURL = URL(string: "https://github.com/elonnzhang/Halo/blob/main/LICENSE")
+
     @ObservedObject var prefs: AppPreferences
     @State private var showingDiagnostics = false
     @State private var showingShortcuts = false
@@ -25,8 +28,12 @@ struct AboutTab: View {
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 12) {
-                        Link("GitHub", destination: URL(string: "https://github.com/elonnzhang/Halo")!)
-                        Link("License (MIT)", destination: URL(string: "https://github.com/elonnzhang/Halo/blob/main/LICENSE")!)
+                        if let githubURL = Self.githubURL {
+                            Link("GitHub", destination: githubURL)
+                        }
+                        if let licenseURL = Self.licenseURL {
+                            Link("License (MIT)", destination: licenseURL)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity)

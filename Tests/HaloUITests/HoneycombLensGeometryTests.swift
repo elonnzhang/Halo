@@ -515,4 +515,348 @@ final class HoneycombLensGeometryTests: XCTestCase {
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         XCTAssertLessThan(elapsed, 1.0, "200-app honeycomb projection + hit-test stress exceeded 1.0s (\(elapsed)s)")
     }
+
+    // MARK: - HoneycombLensModel Reduce Motion, lifecycle & edge cases
+
+    func testReduceMotionSyncCentreZoomAndTransitionsSnapWithoutDisplayTick() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = true
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // sync(animated: true) snaps displayCells and pan immediately with no tick.
+        lens.sync(ids: ["app.8", "app.12", "app.15"], metrics: m, animated: true)
+        XCTAssertEqual(lens.displayCells, lens.cells)
+        XCTAssertEqual(lens.at, lens.cells[0])
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // centre(on:) jumps immediately to target cell without gliding.
+        lens.centre(on: "app.15")
+        XCTAssertEqual(lens.at, lens.cells[2])
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // zoomBy / resetZoom snap immediately and clamp to zoom bounds.
+        lens.zoomBy(factor: 1.4)
+        XCTAssertEqual(lens.zoom, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(lens.zoomBadgePercent, 140)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        lens.resetZoom()
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, lens.cells[0])
+        XCTAssertEqual(lens.zoomBadgePercent, 100)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // magnify release past maxZoom snaps back without spring animation.
+        lens.magnify(by: 0.9, phase: .began)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+        lens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // Entry bloom & commit animation respect reduceMotionOverride even when
+        // the caller passes reduceMotion: false.
+        lens.startEntryBloom(reduceMotion: false)
+        XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+        XCTAssertEqual(lens.commitProgress, 0, accuracy: 0.0001)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        lens.startCommitAnimation(reduceMotion: false)
+        XCTAssertEqual(lens.commitProgress, 1, accuracy: 0.0001)
+        XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // Hover blend snaps instantaneously and clears lastHoveredID on exit.
+        state.hoveredBundleID = "app.8"
+        lens.notifyHoverChanged()
+        XCTAssertEqual(lens.hoverBlend, 1, accuracy: 0.0001)
+        XCTAssertEqual(lens.lastHoveredID, "app.8")
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        state.hoveredBundleID = nil
+        lens.notifyHoverChanged()
+        XCTAssertEqual(lens.hoverBlend, 0, accuracy: 0.0001)
+        XCTAssertNil(lens.lastHoveredID)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        lens.stop()
+    }
+
+    func testReduceMotionDragEndSkipsInertiaAndClampsBounds() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = true
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        // Rapid drag well past bounds; release must clamp immediately without coasting.
+        lens.drag(to: CGPoint(x: 700, y: 450))
+        lens.drag(to: CGPoint(x: -4000, y: 450))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+
+        let wasClick = lens.endDrag()
+        XCTAssertFalse(wasClick)
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertEqual(lens.at.x, bounds.maxX, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, 0, accuracy: 0.001)
+    }
+
+    func testReduceMotionToggledMidFlightSettlesInAdvance() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        lens.centre(on: "app.10")
+        lens.zoomBy(factor: 1.35)
+        lens.startEntryBloom(reduceMotion: false)
+        XCTAssertTrue(lens.hasActiveAnimation)
+        XCTAssertTrue(lens.needsDisplayTick)
+
+        lens.reduceMotionOverride = true
+        lens.stepDisplay(at: Date(timeIntervalSinceReferenceDate: 100.0))
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertEqual(lens.zoom, 1.35, accuracy: 0.001)
+        XCTAssertEqual(lens.at, lens.cells[10])
+        XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+
+        // Allow pauseTask to turn off needsDisplayTick on the next main-actor turn.
+        await Task.yield()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(lens.needsDisplayTick)
+        lens.stop()
+    }
+
+    func testStopCancelsActiveMotionAndTasksCleanly() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // Activate every motion & task source: reflow, glide, zoom+badge,
+        // entry bloom, scroll idle task, and hover transition.
+        lens.sync(ids: ["app.5", "app.9", "app.14"], metrics: m, animated: true)
+        lens.centre(on: "app.14")
+        lens.zoomBy(factor: 1.35)
+        lens.startEntryBloom(reduceMotion: false)
+        lens.scroll(by: CGSize(width: -40, height: -20), phase: .changed)
+        state.hoveredBundleID = "app.5"
+        lens.notifyHoverChanged()
+
+        XCTAssertTrue(lens.needsDisplayTick)
+        XCTAssertTrue(lens.hasActiveAnimation)
+        XCTAssertTrue(lens.isMoving)
+        XCTAssertNotNil(lens.zoomBadgePercent)
+        XCTAssertTrue(lens.showZoomBadge)
+
+        lens.stop()
+
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertNil(lens.zoomBadgePercent)
+        XCTAssertFalse(lens.showZoomBadge)
+        XCTAssertEqual(lens.displayCells, lens.cells)
+        XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+        XCTAssertEqual(lens.hoverBlend, 0, accuracy: 0.0001)
+        XCTAssertNil(state.hoveredBundleID)
+
+        // SwiftUI's onChange(of: hoveredBundleID) fires notifyHoverChanged() after
+        // stop() clears hoveredBundleID; this must NOT re-wake needsDisplayTick.
+        lens.notifyHoverChanged()
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertFalse(lens.hasActiveAnimation)
+
+        // Mid-drag interrupted by stop() also clears dragging state cleanly.
+        lens.drag(to: CGPoint(x: 100, y: 100))
+        XCTAssertTrue(lens.isDragging)
+        lens.stop()
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertFalse(lens.isMoving)
+
+        // Wait past the cancelled scrollIdleTask grace window and verify no
+        // stale callback re-wakes display or mutates badge state.
+        try await Task.sleep(nanoseconds: 170_000_000)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertNil(lens.zoomBadgePercent)
+    }
+
+    func testHitTestEdgeCasesEmptyZeroSizeCenterAndOffBezel() {
+        let state = GridState()
+        let lens = state.lens
+        let topInset: CGFloat = 52
+        let centerPt = CGPoint(x: view.width / 2, y: topInset + (view.height - topInset) / 2)
+
+        // Empty list returns nil.
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: view, topSafeInset: topInset))
+
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // Zero, negative, and non-finite viewport sizes return nil.
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: .zero, topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: CGSize(width: 0, height: 900), topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: CGSize(width: -100, height: 900), topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: CGSize(width: CGFloat.nan, height: 900), topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: CGSize(width: CGFloat.infinity, height: 900), topSafeInset: topInset))
+
+        // Non-finite pointer / inset inputs return nil.
+        XCTAssertNil(lens.hitTest(viewPoint: CGPoint(x: CGFloat.nan, y: 100), viewSize: view, topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: CGPoint(x: CGFloat.infinity, y: 100), viewSize: view, topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: centerPt, viewSize: view, topSafeInset: .nan))
+
+        // Center icon hits app.0.
+        XCTAssertEqual(lens.hitTest(viewPoint: centerPt, viewSize: view, topSafeInset: topInset), "app.0")
+
+        // Off-bezel / far outside coordinates miss cleanly.
+        XCTAssertNil(lens.hitTest(viewPoint: CGPoint(x: -500, y: -500), viewSize: view, topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: CGPoint(x: 2, y: 2), viewSize: view, topSafeInset: topInset))
+        XCTAssertNil(lens.hitTest(viewPoint: CGPoint(x: view.width - 2, y: view.height - 2), viewSize: view, topSafeInset: topInset))
+    }
+
+    func testStepDisplayAndAdvanceClampNegativeHugeAndNonFiniteDt() {
+        let ids = (0..<19).map { "app.\($0)" }
+
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        lens.sync(ids: ids, metrics: m)
+        lens.centre(on: "app.12")
+        lens.zoomBy(factor: 1.45)
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 1_000.0)
+        lens.stepDisplay(at: t0)
+        lens.stepDisplay(at: t0.addingTimeInterval(1.0 / 120.0))
+
+        let atAfterInit = lens.at
+        let zoomAfterInit = lens.zoom
+        XCTAssertTrue(atAfterInit.x.isFinite && atAfterInit.y.isFinite)
+        XCTAssertTrue(zoomAfterInit.isFinite)
+
+        // Negative, duplicate, and non-finite timestamps must NOT advance
+        // physics backwards or corrupt simulation state.
+        lens.stepDisplay(at: t0.addingTimeInterval(-5.0))
+        XCTAssertEqual(lens.at, atAfterInit)
+        XCTAssertEqual(lens.zoom, zoomAfterInit)
+
+        lens.stepDisplay(at: t0.addingTimeInterval(-5.0))
+        XCTAssertEqual(lens.at, atAfterInit)
+        XCTAssertEqual(lens.zoom, zoomAfterInit)
+
+        lens.stepDisplay(at: Date(timeIntervalSinceReferenceDate: .nan))
+        lens.stepDisplay(at: Date(timeIntervalSinceReferenceDate: .infinity))
+        XCTAssertEqual(lens.at, atAfterInit)
+        XCTAssertEqual(lens.zoom, zoomAfterInit)
+
+        // Direct advance(dt:) rejects <= 0 and non-finite deltas cleanly.
+        XCTAssertTrue(lens.advance(dt: -0.5))
+        XCTAssertTrue(lens.advance(dt: 0))
+        XCTAssertTrue(lens.advance(dt: .nan))
+        XCTAssertTrue(lens.advance(dt: .infinity))
+        XCTAssertEqual(lens.at, atAfterInit)
+        XCTAssertEqual(lens.zoom, zoomAfterInit)
+
+        // Reference model stepped identically up to this point, then advanced
+        // by the 1/24s max clamp, must match a huge +100s display jump.
+        let refState = GridState()
+        let refLens = refState.lens
+        refLens.reduceMotionOverride = false
+        refLens.sync(ids: ids, metrics: m)
+        refLens.centre(on: "app.12")
+        refLens.zoomBy(factor: 1.45)
+        refLens.stepDisplay(at: t0)
+        refLens.stepDisplay(at: t0.addingTimeInterval(1.0 / 120.0))
+        _ = refLens.advance(dt: 1.0 / 24.0)
+
+        lens.stepDisplay(at: t0.addingTimeInterval(100.0))
+        XCTAssertTrue(lens.at.x.isFinite && lens.at.y.isFinite)
+        XCTAssertTrue(lens.zoom.isFinite)
+        XCTAssertEqual(lens.at.x, refLens.at.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, refLens.at.y, accuracy: 0.001)
+        XCTAssertEqual(lens.zoom, refLens.zoom, accuracy: 0.0001)
+
+        // Huge finite dt passed directly to advance(dt:) also clamps to 1/24s.
+        _ = refLens.advance(dt: 1.0 / 24.0)
+        _ = lens.advance(dt: 50.0)
+        XCTAssertEqual(lens.at.x, refLens.at.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, refLens.at.y, accuracy: 0.001)
+        XCTAssertEqual(lens.zoom, refLens.zoom, accuracy: 0.0001)
+
+        lens.stop()
+        refLens.stop()
+    }
+
+    func testNonFiniteInputsAndEmptySyncAreHandledSafely() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = true
+
+        // Sync with empty list and non-finite metrics must not crash.
+        let badMetrics = HoneycombLensGeometry.Metrics(
+            iconSize: .nan,
+            spacing: .infinity,
+            stretch: CGSize(width: CGFloat.nan, height: CGFloat.infinity),
+            maxTilt: .nan,
+            rimFade: .infinity,
+            topInset: .nan
+        )
+        lens.sync(ids: [], metrics: badMetrics)
+        XCTAssertTrue(lens.cells.isEmpty)
+        XCTAssertEqual(lens.at, .zero)
+        XCTAssertNil(lens.centredID)
+
+        // Drag/scroll/magnify/zoom on empty list are no-ops.
+        lens.drag(to: CGPoint(x: 10, y: 10))
+        XCTAssertFalse(lens.isDragging)
+        lens.scroll(by: CGSize(width: 20, height: 20), phase: .changed)
+        lens.zoomBy(factor: 1.5)
+        XCTAssertEqual(lens.at, .zero)
+        XCTAssertEqual(lens.zoom, 1.0)
+
+        // Non-finite metrics with real IDs sanitize cleanly instead of trapping.
+        lens.sync(ids: ["a", "b", "c"], metrics: badMetrics)
+        XCTAssertEqual(lens.cells.count, 3)
+        XCTAssertTrue(lens.cells.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+
+        // Non-finite gesture inputs never poison at or zoom.
+        lens.drag(to: CGPoint(x: CGFloat.nan, y: 10))
+        lens.drag(to: CGPoint(x: CGFloat.infinity, y: 10))
+        XCTAssertFalse(lens.isDragging)
+        lens.scroll(by: CGSize(width: CGFloat.nan, height: 0), phase: .changed)
+        lens.scroll(by: CGSize(width: CGFloat.infinity, height: -CGFloat.infinity), phase: .changed)
+        lens.magnify(by: .nan, phase: .began)
+        lens.magnify(by: .infinity, phase: .changed)
+        lens.magnify(by: 0.2, phase: .changed, anchorOffset: CGSize(width: CGFloat.nan, height: 0))
+        lens.zoomBy(factor: .nan)
+        lens.zoomBy(factor: .infinity)
+        lens.zoomBy(factor: 0)
+        lens.zoomBy(factor: -1.5)
+        lens.zoomBy(factor: 1.2, anchorOffset: CGSize(width: CGFloat.infinity, height: 0))
+
+        XCTAssertTrue(lens.at.x.isFinite && lens.at.y.isFinite)
+        XCTAssertTrue(lens.zoom.isFinite)
+        XCTAssertEqual(lens.at, .zero)
+        XCTAssertEqual(lens.zoom, 1.0)
+        lens.stop()
+    }
 }

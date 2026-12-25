@@ -256,8 +256,12 @@ final class InputMonitorCoordinator {
                 return event
             }
             // Action Arc is a wheel-only affordance — silence the ⇧
-            // toggle while grid mode is up.
-            if self.state.isGridMode { return event }
+            // toggle while grid mode is up, while keeping `shiftHeld` in
+            // sync so ⇧Tab or uppercase search never leaves it stale.
+            if self.state.isGridMode {
+                self.shiftHeld = nowHeld
+                return event
+            }
             // Only react on the off→on edge; ignore the release edge and
             // ignore other modifier deltas (⌘ during double-tap, ⌥, ⌃).
             guard nowHeld, !self.shiftHeld else {
@@ -286,14 +290,15 @@ final class InputMonitorCoordinator {
             // later, and we don't want a global swallow here).
             if self.state.isGridMode { return event }
             if self.state.isProfileMenuOpen { return event }
+            // Only intercept right-clicks aimed at the wheel panel itself so
+            // open Settings / Practice / Studio windows keep normal context menus.
+            guard event.window === self.wheel.panel else { return event }
             // Right-click on the profile strip opens the pill context menu
             // (ProfileTabBar's secondary-click overlay) instead of the arc.
             // The strip is hit-test-disabled while the arc is up, so this
             // only applies with no arc showing.
-            if self.state.activeArc == nil,
-               event.window === self.wheel.panel {
-                let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
-                    ?? NSEvent.mouseLocation
+            if self.state.activeArc == nil {
+                let screenPoint = self.wheel.panel.convertPoint(toScreen: event.locationInWindow)
                 if self.isInProfileStrip(screenPoint: screenPoint) {
                     return event
                 }
@@ -340,7 +345,9 @@ final class InputMonitorCoordinator {
             // Grid mode: the grid pans / zooms its honeycomb and consumes
             // the scroll regardless of `scrollToSwitch`.
             if self.state.isGridMode {
-                self.lastGridScrollTimestamp = event.timestamp
+                if event.timestamp > 0 {
+                    self.lastGridScrollTimestamp = event.timestamp
+                }
                 self.grid.handleScroll(event)
                 return nil
             }
@@ -362,6 +369,10 @@ final class InputMonitorCoordinator {
                 self.scrollAccumDelta += step
                 self.state.advanceSelection(by: 1)   // down → clockwise
             }
+            if event.phase == .ended || event.phase == .cancelled
+                || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                self.scrollAccumDelta = 0
+            }
             return nil   // Halo is overlay-focused; no one else needs this
         }
     }
@@ -372,7 +383,9 @@ final class InputMonitorCoordinator {
                   self.state.isGridMode,
                   !self.state.gridState.isContextMenuOpen
             else { return event }
-            self.lastGridMagnifyTimestamp = event.timestamp
+            if event.timestamp > 0 {
+                self.lastGridMagnifyTimestamp = event.timestamp
+            }
             self.grid.handleMagnify(event)
             return nil
         }
@@ -389,16 +402,20 @@ final class InputMonitorCoordinator {
         ) { [weak self] event in
             let type = event.type
             let timestamp = event.timestamp
-            Task { @MainActor [weak self] in
+            Task { @MainActor in
                 guard let self, self.state.isGridMode, !self.state.gridState.isContextMenuOpen else { return }
                 switch type {
                 case .scrollWheel:
-                    guard timestamp != self.lastGridScrollTimestamp else { return }
-                    self.lastGridScrollTimestamp = timestamp
+                    if timestamp > 0 {
+                        guard timestamp != self.lastGridScrollTimestamp else { return }
+                        self.lastGridScrollTimestamp = timestamp
+                    }
                     self.grid.handleScroll(event)
                 case .magnify:
-                    guard timestamp != self.lastGridMagnifyTimestamp else { return }
-                    self.lastGridMagnifyTimestamp = timestamp
+                    if timestamp > 0 {
+                        guard timestamp != self.lastGridMagnifyTimestamp else { return }
+                        self.lastGridMagnifyTimestamp = timestamp
+                    }
                     self.grid.handleMagnify(event)
                 default:
                     break

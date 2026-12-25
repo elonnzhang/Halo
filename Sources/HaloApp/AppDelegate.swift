@@ -274,8 +274,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        artworkLoad?.cancel()
+        artworkLoad = nil
+        prefsObserver?.cancel()
+        prefsObserver = nil
         phaseObserver?.cancel()
         phaseObserver = nil
+        input?.uninstall()
+        doubleTapMonitor?.stop()
+        hotkey?.unregister()
         HaloLog.flush()
         usageStore.flush()
     }
@@ -763,6 +770,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         workspaceObservers.append(terminateToken)
+
+        let willSleepToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.state.phase != .hidden || self.state.isGridMode {
+                    self.cancel()
+                }
+                self.doubleTapMonitor?.resetState()
+            }
+        }
+        workspaceObservers.append(willSleepToken)
+
+        let didWakeToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.doubleTapMonitor?.resetState()
+                self.input?.syncShiftState()
+            }
+        }
+        workspaceObservers.append(didWakeToken)
     }
 
     private func handleRunningAppsChanged() {
