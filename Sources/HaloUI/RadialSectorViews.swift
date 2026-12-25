@@ -205,7 +205,7 @@ extension RadialView {
         // rather than the dissolving disc. 1.18 is loud enough to
         // read at the 180ms dismiss duration without clipping the
         // chip label that was sitting next to it.
-        .scaleEffect(isCommitting ? 1.18 : 1.0)
+        .scaleEffect(isCommitting && !reduceMotion ? 1.18 : 1.0)
         // Hover transitions standardised at `snap` (100ms easeOut). The
         // earlier 140ms `echo` here ran longer than the 100ms used by
         // halo glow + key hint + the chipPop spring on isCommitting, so
@@ -298,7 +298,7 @@ extension RadialView {
                 Text(verbatim: directionLabel)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(isActive ? chrome.keyHintActive : chrome.emptyMarkTextActive)
-                    .scaleEffect(isActive ? 1.12 : 1.0)
+                    .scaleEffect(isActive && !reduceMotion ? 1.12 : 1.0)
                     .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
                     .frame(width: effectiveIconSize,
                            height: effectiveIconSize)
@@ -502,7 +502,7 @@ extension RadialView {
         .frame(maxWidth: HaloUI.Geometry.labelMaxWidth)
         .fixedSize(horizontal: false, vertical: true)
         .offset(x: center.x, y: -center.y)
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion), value: slot.id)
     }
 }
@@ -636,7 +636,7 @@ private struct SlotContent: View {
 
     var body: some View {
         iconCanvas
-            .scaleEffect(isActive ? 1.08 : 1.0)
+            .scaleEffect(isActive && !reduceMotion ? 1.08 : 1.0)
             .overlay {
                 // Always laid out; opacity-driven so the stroke fades
                 // in/out under the surrounding `.animation(value:isActive)`
@@ -765,7 +765,7 @@ private struct KeyHint: View {
                 color: isActive ? accent.opacity(0.75) : .clear,
                 radius: 5
             )
-            .scaleEffect(isActive ? 1.16 : 1.0)
+            .scaleEffect(isActive && !reduceMotion ? 1.16 : 1.0)
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
             .allowsHitTesting(false)
     }
@@ -834,25 +834,31 @@ private struct EmptySlotMark: View {
 
     var body: some View {
         let chrome = WheelChrome(isDark: colorScheme == .dark)
+        let highlighted = reduceMotion ? active : animating
         return ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
-                    animating ? chrome.emptyMarkStrokeActive : chrome.emptyMarkStroke,
+                    highlighted ? chrome.emptyMarkStrokeActive : chrome.emptyMarkStroke,
                     style: StrokeStyle(lineWidth: 1, dash: [3, 3])
                 )
             Text("+")
                 .font(.system(size: 20, weight: .light, design: .rounded))
-                .foregroundStyle(animating ? chrome.emptyMarkTextActive : chrome.emptyMarkText)
+                .foregroundStyle(highlighted ? chrome.emptyMarkTextActive : chrome.emptyMarkText)
         }
+        .id(reduceMotion)
         .onAppear { syncBreathing(to: active) }
         .compatOnChange(of: active) { syncBreathing(to: $0) }
+        .compatOnChange(of: reduceMotion) { _ in syncBreathing(to: active) }
     }
 
     private func syncBreathing(to shouldBreathe: Bool) {
         guard !reduceMotion else {
-            // Reduce Motion: never animate. Show the brighter "active"
-            // state while the wheel is hovered as a static cue.
-            animating = shouldBreathe
+            // Reduce Motion: never animate. Reset `animating` to `false` so
+            // returning to normal motion can restart the breathing loop; the
+            // static active cue is carried by `highlighted = reduceMotion ? active : animating`.
+            withAnimation(.linear(duration: 0)) {
+                animating = false
+            }
             return
         }
         if shouldBreathe {
@@ -895,15 +901,24 @@ private struct PracticeGuidedPulse: View {
                     .stroke(Color.accentColor, lineWidth: 3)
             }
         }
-        .shadow(color: Color.accentColor.opacity(0.8), radius: pulse ? 14 : 4)
+        .shadow(color: Color.accentColor.opacity(0.8), radius: reduceMotion ? 10 : (pulse ? 14 : 4))
         .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
-        .onAppear {
-            guard !reduceMotion else { return }
+        .onAppear { syncPulse() }
+        .compatOnChange(of: reduceMotion) { _ in syncPulse() }
+        .id("\(index)-\(reduceMotion)")
+    }
+
+    private func syncPulse() {
+        if reduceMotion {
+            withAnimation(.linear(duration: 0)) {
+                pulse = false
+            }
+        } else {
+            pulse = false
             withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
                 pulse = true
             }
         }
-        .id(index)
     }
 }
 

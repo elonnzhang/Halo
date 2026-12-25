@@ -257,4 +257,202 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(state.summonProgress, 0)
         XCTAssertEqual(state.dismissProgress, 0)
     }
+
+    // MARK: - RadialView transformScale Reduce Motion
+
+    func test_radialView_resolvedTransformScale_normalCurveAndReduceMotionFlat() {
+        // Normal motion preserves exact 0.40 → 1.00 → 1.55 summon/rest/dismiss curve.
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 0, dismissProgress: 0, reduceMotion: false),
+            0.40,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 0.5, dismissProgress: 0, reduceMotion: false),
+            0.70,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 1, dismissProgress: 0, reduceMotion: false),
+            1.00,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 1, dismissProgress: 0.5, reduceMotion: false),
+            1.275,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 1, dismissProgress: 1, reduceMotion: false),
+            1.55,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RadialView.resolvedTransformScale(summonProgress: 0.5, dismissProgress: 1, reduceMotion: false),
+            1.25,
+            accuracy: 0.0001
+        )
+
+        // Reduce Motion pins scale to 1.0 across all summon/dismiss progress values.
+        for (summon, dismiss) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.25, 0.75)] {
+            XCTAssertEqual(
+                RadialView.resolvedTransformScale(
+                    summonProgress: summon,
+                    dismissProgress: dismiss,
+                    reduceMotion: true
+                ),
+                1.0,
+                accuracy: 0.0001,
+                "Reduce Motion must keep scale at 1.0 for summon=\(summon), dismiss=\(dismiss)"
+            )
+        }
+    }
+
+    // MARK: - OnboardingOverlay chipFrame geometry
+
+    func test_onboardingOverlay_chipFrame_defaultBelowHaloPlacement() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let halo = NSRect(x: 560, y: 400, width: 320, height: 320)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let frame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+
+        XCTAssertEqual(frame.size, panelSize)
+        XCTAssertEqual(frame.midX, halo.midX, accuracy: 0.001)
+        let expectedChipCenterY = halo.minY - chipSize.height / 2 - 18
+        XCTAssertEqual(frame.midY, expectedChipCenterY, accuracy: 0.001)
+    }
+
+    func test_onboardingOverlay_chipFrame_flipsAboveNearBottomEdge() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let halo = NSRect(x: 560, y: 50, width: 320, height: 320)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let frame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+
+        XCTAssertEqual(frame.midX, halo.midX, accuracy: 0.001)
+        let expectedChipCenterY = halo.maxY + chipSize.height / 2 + 18
+        XCTAssertEqual(frame.midY, expectedChipCenterY, accuracy: 0.001)
+    }
+
+    func test_onboardingOverlay_chipFrame_clampsVerticallyAtTopEdge() {
+        // Short visible screen where a tall halo sits close to both bottom and top:
+        // below overflows bottom -> flips above -> would overflow top -> must clamp to top - 8.
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 420)
+        let halo = NSRect(x: 560, y: 40, width: 320, height: 350)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let frame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+
+        let chipTop = frame.midY + chipSize.height / 2
+        let chipBottom = frame.midY - chipSize.height / 2
+        XCTAssertEqual(chipTop, screen.maxY - 8, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(chipBottom, screen.minY + 8)
+    }
+
+    func test_onboardingOverlay_chipFrame_clampsHorizontallyLeftAndRight() {
+        let screen = NSRect(x: 100, y: 50, width: 1200, height: 800)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let leftHalo = NSRect(x: 110, y: 350, width: 120, height: 120)
+        let leftFrame = OnboardingOverlay.chipFrame(
+            forHalo: leftHalo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(leftFrame.midX - chipSize.width / 2, screen.minX + 8, accuracy: 0.001)
+
+        let rightHalo = NSRect(x: 1180, y: 350, width: 120, height: 120)
+        let rightFrame = OnboardingOverlay.chipFrame(
+            forHalo: rightHalo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(rightFrame.midX + chipSize.width / 2, screen.maxX - 8, accuracy: 0.001)
+    }
+
+    func test_onboardingOverlay_chipFrame_tinyScreenCentersChipOnScreen() {
+        // Screen narrower and shorter than chipSize + 16pt inset on both axes.
+        let tinyScreen = NSRect(x: 200, y: 150, width: 240, height: 70)
+        let halo = NSRect(x: 220, y: 160, width: 100, height: 50)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let frame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: tinyScreen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+
+        XCTAssertEqual(frame.midX, tinyScreen.midX, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, tinyScreen.midY, accuracy: 0.001)
+    }
+
+    func test_onboardingOverlay_chipFrame_zeroScreenSkipsClamping() {
+        let halo = NSRect(x: 560, y: 400, width: 320, height: 320)
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        let frame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: .zero,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+
+        XCTAssertEqual(frame.size, panelSize)
+        XCTAssertEqual(frame.midX, halo.midX, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, halo.minY - chipSize.height / 2 - 18, accuracy: 0.001)
+    }
+
+    func test_onboardingOverlay_chipFrame_bottomClampAndSingleAxisNarrowScreen() {
+        let chipSize = NSSize(width: 368, height: 86)
+        let panelSize = NSSize(width: 468, height: 186)
+
+        // Halo far below the visible screen: flips above, then clamps to minY + 8.
+        let screen = NSRect(x: 0, y: 100, width: 1440, height: 800)
+        let offBottomHalo = NSRect(x: 560, y: -200, width: 320, height: 220)
+        let clampedBottom = OnboardingOverlay.chipFrame(
+            forHalo: offBottomHalo,
+            in: screen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(clampedBottom.midY, screen.minY + chipSize.height / 2 + 8, accuracy: 0.001)
+
+        // Single-axis narrow screen (narrower than chip, tall enough vertically):
+        // X centers on screen.midX while Y still positions normally below halo.
+        let narrowTallScreen = NSRect(x: 100, y: 0, width: 240, height: 900)
+        let halo = NSRect(x: 150, y: 500, width: 120, height: 120)
+        let narrowFrame = OnboardingOverlay.chipFrame(
+            forHalo: halo,
+            in: narrowTallScreen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(narrowFrame.midX, narrowTallScreen.midX, accuracy: 0.001)
+        XCTAssertEqual(narrowFrame.midY, halo.minY - chipSize.height / 2 - 18, accuracy: 0.001)
+    }
 }

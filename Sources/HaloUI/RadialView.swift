@@ -201,13 +201,29 @@ public struct RadialView: View {
         .gesture(hoverGesture)
     }
 
-    /// Visual scale combining the summon "explode" curve (0.40 → 1.00)
-    /// and the dismiss "launch" curve (1.00 → 1.55). Stays at 1.00
-    /// once the wheel is idle on screen.
-    private var transformScale: CGFloat {
-        let summon = 0.40 + 0.60 * state.summonProgress
-        let dismiss = 0.55 * state.dismissProgress
+    /// Pure helper for the wheel's summon/dismiss scale curve so tests can
+    /// verify both normal motion (`0.40 → 1.00 → 1.55`) and Reduce Motion
+    /// (`1.00` throughout for a pure opacity fade).
+    internal static func resolvedTransformScale(
+        summonProgress: CGFloat,
+        dismissProgress: CGFloat,
+        reduceMotion: Bool
+    ) -> CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        let summon = 0.40 + 0.60 * summonProgress
+        let dismiss = 0.55 * dismissProgress
         return summon + dismiss
+    }
+
+    /// Visual scale combining the summon "explode" curve (0.40 → 1.00)
+    /// and the dismiss "launch" curve (1.00 → 1.55). Under Reduce Motion
+    /// stays pinned at 1.00 so summon/dismiss is a pure opacity fade.
+    private var transformScale: CGFloat {
+        Self.resolvedTransformScale(
+            summonProgress: state.summonProgress,
+            dismissProgress: state.dismissProgress,
+            reduceMotion: reduceMotion
+        )
     }
 
     /// Visual opacity. summonProgress fades in; dismissProgress fades

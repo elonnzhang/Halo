@@ -314,6 +314,96 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(emptyOpen.runnerUps.count, 10)
     }
 
+    func test_analyze_duplicateBundleIDsWithEqualTimestamps_isPermutationInvariant() {
+        let sameTime = now.addingTimeInterval(-300)
+        let dupA = UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "Calendar"), activations: 4, lastUsed: sameTime)
+        let dupB = UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "日历"), activations: 6, lastUsed: sameTime)
+        let runnerDupA = UsageRecord(app: AppRef(bundleID: "com.example.runner", name: "Runner A"), activations: 1, lastUsed: sameTime)
+        let runnerDupB = UsageRecord(app: AppRef(bundleID: "com.example.runner", name: "Runner Z"), activations: 2, lastUsed: sameTime)
+        let tiedPeerA = UsageRecord(app: AppRef(bundleID: "com.example.alpha", name: "Alpha"), activations: 10, lastUsed: sameTime)
+        let tiedPeerB = UsageRecord(app: AppRef(bundleID: "com.example.omega", name: "Omega"), activations: 10, lastUsed: sameTime)
+        let extraA = UsageRecord(app: AppRef(bundleID: "com.example.mid1", name: "Mid1"), activations: 5, lastUsed: sameTime)
+        let extraB = UsageRecord(app: AppRef(bundleID: "com.example.mid2", name: "Mid2"), activations: 5, lastUsed: sameTime)
+
+        let order1 = [dupA, dupB, tiedPeerB, extraB, runnerDupA, runnerDupB, tiedPeerA, extraA]
+        let order2 = [runnerDupB, extraA, dupB, tiedPeerA, dupA, extraB, runnerDupA, tiedPeerB]
+
+        for profile in FrequencyProfile.allCases {
+            let report1 = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: profile,
+                pinnedBundleIDs: [],
+                records: order1,
+                now: now
+            )
+            let report2 = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: profile,
+                pinnedBundleIDs: [],
+                records: order2,
+                now: now
+            )
+
+            XCTAssertEqual(report1, report2, "Report must be permutation-invariant for profile=\(profile)")
+            XCTAssertEqual(report1.trackedAppCount, 6)
+            XCTAssertEqual(report1.totalActivations7d, 43)
+
+            let calSlot = report1.slots.first { $0.bundleID == "com.apple.iCal" }
+            XCTAssertEqual(calSlot?.appName, max(dupA.app.name, dupB.app.name))
+            XCTAssertEqual(calSlot?.activations7d, 10)
+
+            let runner = report1.runnerUps.first { $0.bundleID == "com.example.runner" }
+            XCTAssertEqual(runner?.appName, "Runner Z")
+            XCTAssertEqual(runner?.activations7d, 3)
+
+            // Verify HaloEngine parity with canonicalised duplicate records.
+            let engineTop = HaloEngine(profile: profile).top(n: 4, from: order1)
+            XCTAssertEqual(report1.slots.compactMap(\.bundleID), engineTop.map(\.bundleID))
+            XCTAssertEqual(report1.slots.compactMap(\.appName), engineTop.map(\.name))
+        }
+
+        // Also verify spatialMemoryMode and runningDockApps are permutation-invariant.
+        let spatial1 = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.apple.iCal", nil, nil, nil],
+            records: order1,
+            now: now,
+            spatialMemoryMode: true
+        )
+        let spatial2 = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.apple.iCal", nil, nil, nil],
+            records: order2,
+            now: now,
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(spatial1, spatial2)
+        XCTAssertEqual(spatial1.slots[0].appName, max(dupA.app.name, dupB.app.name))
+
+        let open1 = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: order1,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.iCal"]
+        )
+        let open2 = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: order2,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.iCal"]
+        )
+        XCTAssertEqual(open1, open2)
+        XCTAssertEqual(open1.slots[0].appName, max(dupA.app.name, dupB.app.name))
+    }
+
     // MARK: - DiagnosticLogParser
 
     func test_parser_normalAndMultiWordMessages() {

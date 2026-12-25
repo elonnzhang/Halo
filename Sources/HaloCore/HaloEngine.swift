@@ -35,10 +35,9 @@ public struct HaloEngine: Sendable {
         if result.count == n { return result }
 
         // Roll duplicate-bundle-id records up into a single canonical
-        // entry: activations sum, lastUsed takes the most recent. The
-        // canonical AppRef is the one with the most recent activation —
-        // that's the freshest name string from the OS.
-        let canonicalRecords = canonicalise(records)
+        // entry: activations sum, lastUsed takes the most recent, and
+        // equal-timestamp ties break deterministically by app name.
+        let canonicalRecords = Self.canonicalise(records)
 
         // 2. Split remaining slots per profile.
         let remaining = n - result.count
@@ -88,24 +87,31 @@ public struct HaloEngine: Sendable {
 
     /// Collapse `UsageRecord`s that share a bundleID into one. Activations
     /// sum across the duplicates; `lastUsed` keeps the most recent; the
-    /// canonical `AppRef` is the one belonging to the freshest record so
-    /// the user-facing display name is the latest one the OS reported.
-    private func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
+    /// canonical `AppRef` is chosen deterministically (matching
+    /// `UsageStore.allRecords()`): strictly newer `lastUsed` wins, and
+    /// equal-timestamp ties break by lexicographically greater `app.name`.
+    /// Returned records are sorted by `bundleID`.
+    public static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
         var byID: [String: UsageRecord] = [:]
         for record in records {
             let id = record.app.bundleID
             if let existing = byID[id] {
-                let merged = UsageRecord(
-                    app: record.lastUsed >= existing.lastUsed ? record.app : existing.app,
+                let preferredApp: AppRef
+                if record.lastUsed != existing.lastUsed {
+                    preferredApp = record.lastUsed > existing.lastUsed ? record.app : existing.app
+                } else {
+                    preferredApp = record.app.name > existing.app.name ? record.app : existing.app
+                }
+                byID[id] = UsageRecord(
+                    app: preferredApp,
                     activations: existing.activations + record.activations,
                     lastUsed: max(existing.lastUsed, record.lastUsed)
                 )
-                byID[id] = merged
             } else {
                 byID[id] = record
             }
         }
-        return Array(byID.values)
+        return byID.keys.sorted().compactMap { byID[$0] }
     }
 
     private func quotas(for remaining: Int) -> (mfu: Int, mru: Int) {

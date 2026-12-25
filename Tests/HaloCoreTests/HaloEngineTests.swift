@@ -149,4 +149,71 @@ final class HaloEngineTests: XCTestCase {
 
         XCTAssertEqual(result.map(\.bundleID), ["com.example.a", "com.example.m", "com.example.z"])
     }
+
+    func test_canonicalise_equalTimestamps_isPermutationInvariantAndMatchesUsageStoreTieBreak() {
+        let instant = Date(timeIntervalSince1970: 10_000)
+        let older = instant.addingTimeInterval(-600)
+        let recA = UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "Calendar"), activations: 3, lastUsed: instant)
+        let recB = UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "日历"), activations: 5, lastUsed: instant)
+        let recOlder = UsageRecord(app: AppRef(bundleID: "com.apple.iCal", name: "ZZZ Oldest"), activations: 2, lastUsed: older)
+
+        let ab = HaloEngine.canonicalise([recA, recB])
+        let ba = HaloEngine.canonicalise([recB, recA])
+        XCTAssertEqual(ab, ba)
+        XCTAssertEqual(ab.count, 1)
+        XCTAssertEqual(ab.first?.app, AppRef(bundleID: "com.apple.iCal", name: max(recA.app.name, recB.app.name)))
+        XCTAssertEqual(ab.first?.activations, 8)
+        XCTAssertEqual(ab.first?.lastUsed, instant)
+
+        // With a third older record whose name sorts higher, strictly newer timestamp still wins.
+        let permutations: [[UsageRecord]] = [
+            [recA, recB, recOlder],
+            [recB, recOlder, recA],
+            [recOlder, recA, recB],
+            [recOlder, recB, recA],
+        ]
+        for perm in permutations {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical.first?.app, AppRef(bundleID: "com.apple.iCal", name: max(recA.app.name, recB.app.name)))
+            XCTAssertEqual(canonical.first?.activations, 10)
+            XCTAssertEqual(canonical.first?.lastUsed, instant)
+        }
+
+        // Ranking output via HaloEngine.top is also permutation-invariant across all profiles.
+        let other = UsageRecord(app: safari, activations: 4, lastUsed: instant)
+        for profile in FrequencyProfile.allCases {
+            let engine = HaloEngine(profile: profile)
+            XCTAssertEqual(
+                engine.top(n: 4, from: [recA, recB, other]),
+                engine.top(n: 4, from: [recB, other, recA])
+            )
+        }
+    }
+
+    func test_canonicalise_returnsDeterministicSortedOrderAcrossReversedInputs() {
+        let t1 = Date(timeIntervalSince1970: 10_000)
+        let t2 = Date(timeIntervalSince1970: 20_000)
+        let forward: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.example.z", name: "Zeta"), activations: 1, lastUsed: t1),
+            UsageRecord(app: AppRef(bundleID: "com.example.a", name: "Alpha"), activations: 2, lastUsed: t1),
+            UsageRecord(app: AppRef(bundleID: "com.example.m", name: "Mu Old"), activations: 3, lastUsed: t1),
+            UsageRecord(app: AppRef(bundleID: "com.example.m", name: "Mu New"), activations: 4, lastUsed: t2),
+            UsageRecord(app: AppRef(bundleID: "com.example.b", name: "Beta A"), activations: 5, lastUsed: t2),
+            UsageRecord(app: AppRef(bundleID: "com.example.b", name: "Beta Z"), activations: 6, lastUsed: t2),
+        ]
+        let reversed = Array(forward.reversed())
+
+        let expectedBundleIDs = ["com.example.a", "com.example.b", "com.example.m", "com.example.z"]
+        for _ in 0..<20 {
+            let outForward = HaloEngine.canonicalise(forward)
+            let outReversed = HaloEngine.canonicalise(reversed)
+            XCTAssertEqual(outForward, outReversed)
+            XCTAssertEqual(outForward.map(\.app.bundleID), expectedBundleIDs)
+            XCTAssertEqual(outForward[1].app.name, "Beta Z")
+            XCTAssertEqual(outForward[1].activations, 11)
+            XCTAssertEqual(outForward[2].app.name, "Mu New")
+            XCTAssertEqual(outForward[2].activations, 7)
+        }
+    }
 }

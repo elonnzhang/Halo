@@ -58,9 +58,9 @@ public final class OnboardingOverlay {
             ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+        }, completionHandler: { [weak self, weak panel] in
             Task { @MainActor in
-                panel.orderOut(nil)
+                panel?.orderOut(nil)
                 guard let self, self.presentationGeneration == generation else { return }
                 if self.window === panel {
                     self.window = nil
@@ -76,7 +76,13 @@ public final class OnboardingOverlay {
         // new presentation.
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
-        window?.orderOut(nil)
+        if let prior = window {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                prior.animator().alphaValue = 0
+            }
+            prior.orderOut(nil)
+        }
         window = nil
         isDismissing = false
         presentationGeneration &+= 1
@@ -88,10 +94,12 @@ public final class OnboardingOverlay {
             width: chipSize.width + 2 * panelMargin,
             height: chipSize.height + 2 * panelMargin
         )
-        let frame = chipFrame(forHalo: halo.frame,
-                              on: halo.screen ?? NSScreen.main,
-                              chipSize: chipSize,
-                              panelSize: panelSize)
+        let frame = Self.chipFrame(
+            forHalo: halo.frame,
+            in: (halo.screen ?? NSScreen.main)?.visibleFrame ?? .zero,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
 
         let w = NSPanel(
             contentRect: frame,
@@ -129,32 +137,51 @@ public final class OnboardingOverlay {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.displaySeconds, execute: workItem)
     }
 
-    /// Position the chip just below Halo by default; flip above when
-    /// Halo is near the bottom of the screen. Math is done in *chip*
-    /// coordinates and converted to panel coordinates at the end so the
-    /// chip's visible centre sits at the same place regardless of how
-    /// much padding the panel carries for its shadow.
-    private func chipFrame(
+    /// Position the chip `18pt` below Halo by default, centered horizontally on
+    /// `haloFrame.midX`; flip `18pt` above when Halo is near the bottom of the
+    /// screen, and clamp both axes into `screenFrame` (with `8pt` inset) so the
+    /// chip never overflows horizontally or past the top edge. Math is done in
+    /// *chip* coordinates and converted to panel coordinates at the end so the
+    /// chip's visible centre sits at the same place regardless of how much
+    /// padding the panel carries for its shadow. When `screenFrame` is empty
+    /// (`screen == nil`), skip screen clamping so coordinates stay anchored
+    /// cleanly below `haloFrame`.
+    internal static func chipFrame(
         forHalo haloFrame: NSRect,
-        on screen: NSScreen?,
+        in screenFrame: NSRect,
         chipSize: NSSize,
         panelSize: NSSize
     ) -> NSRect {
-        let screenFrame = screen?.visibleFrame ?? .zero
         let gap: CGFloat = 18
+        let edgeInset: CGFloat = 8
 
         // Where the chip's centre should land.
         var chipCenterX = haloFrame.midX
         var chipCenterY = haloFrame.minY - chipSize.height / 2 - gap
 
-        // Flip above if the chip wouldn't fit below.
-        if chipCenterY - chipSize.height / 2 < screenFrame.minY + 8 {
-            chipCenterY = haloFrame.maxY + chipSize.height / 2 + gap
+        if screenFrame.width > 0 && screenFrame.height > 0 {
+            // Flip above if the chip wouldn't fit below.
+            if chipCenterY - chipSize.height / 2 < screenFrame.minY + edgeInset {
+                chipCenterY = haloFrame.maxY + chipSize.height / 2 + gap
+            }
+            // Clamp the chip horizontally to the visible screen.
+            let minCenterX = screenFrame.minX + chipSize.width / 2 + edgeInset
+            let maxCenterX = screenFrame.maxX - chipSize.width / 2 - edgeInset
+            if minCenterX <= maxCenterX {
+                chipCenterX = max(minCenterX, min(maxCenterX, chipCenterX))
+            } else {
+                chipCenterX = screenFrame.midX
+            }
+            // Clamp vertically too so flipping above a high halo never
+            // overflows past the top of the visible screen.
+            let minCenterY = screenFrame.minY + chipSize.height / 2 + edgeInset
+            let maxCenterY = screenFrame.maxY - chipSize.height / 2 - edgeInset
+            if minCenterY <= maxCenterY {
+                chipCenterY = max(minCenterY, min(maxCenterY, chipCenterY))
+            } else {
+                chipCenterY = screenFrame.midY
+            }
         }
-        // Clamp the chip itself to the visible screen.
-        let chipMinCenterX = screenFrame.minX + chipSize.width / 2 + 8
-        let chipMaxCenterX = screenFrame.maxX - chipSize.width / 2 - 8
-        chipCenterX = max(chipMinCenterX, min(chipMaxCenterX, chipCenterX))
 
         // Convert centre to panel origin (chip is centred inside the panel).
         let panelOrigin = NSPoint(

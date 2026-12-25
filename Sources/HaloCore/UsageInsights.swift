@@ -145,9 +145,9 @@ public enum UsageInsights {
         let cutoff = now.addingTimeInterval(-UsageStore.windowSeconds)
 
         // Keep only active records inside the rolling 7-day window and collapse
-        // duplicate bundleIDs identically to `HaloEngine.canonicalise`.
+        // duplicate bundleIDs via `HaloEngine.canonicalise`.
         let windowRecords = records.filter { $0.activations > 0 && $0.lastUsed >= cutoff }
-        let canonicalRecords = canonicalise(windowRecords)
+        let canonicalRecords = HaloEngine.canonicalise(windowRecords)
         let recordByID = Dictionary(uniqueKeysWithValues: canonicalRecords.map { ($0.app.bundleID, $0) })
 
         let totalActivations7d = canonicalRecords.reduce(0) { $0 + $1.activations }
@@ -444,23 +444,6 @@ public enum UsageInsights {
             mfuQuota: mfuQuota,
             mruQuota: mruQuota
         )
-    }
-
-    private static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
-        var byID: [String: UsageRecord] = [:]
-        for record in records {
-            let id = record.app.bundleID
-            if let existing = byID[id] {
-                byID[id] = UsageRecord(
-                    app: record.lastUsed >= existing.lastUsed ? record.app : existing.app,
-                    activations: existing.activations + record.activations,
-                    lastUsed: max(existing.lastUsed, record.lastUsed)
-                )
-            } else {
-                byID[id] = record
-            }
-        }
-        return Array(byID.values)
     }
 
     private static func quotas(for remaining: Int, profile: FrequencyProfile) -> (mfu: Int, mru: Int) {
