@@ -24,6 +24,19 @@ internal enum StudioBackdropTransitionPolicy {
         reduceMotion ? 1.0 : normalEnterInitialScale
     }
 
+    /// Never apply a scale transform to `.blur` (`NSVisualEffectView` with
+    /// `.behindWindow` blending) or `.dim`: rescaling a live vibrancy backdrop
+    /// forces CoreAnimation to rebuild the blur shader mid-fade and flashes.
+    static func enterInitialScale(reduceMotion: Bool, backdrop: StudioTheme.Backdrop) -> CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        switch backdrop {
+        case .blur, .dim, .transparent:
+            return 1.0
+        case .gradient, .pond, .dawn, .night, .image:
+            return normalEnterInitialScale
+        }
+    }
+
     static var enterTimingFunction: CAMediaTimingFunction {
         CAMediaTimingFunction(name: .easeOut)
     }
@@ -126,13 +139,16 @@ final class StudioBackdropPanel {
 
         let rm = reduceMotion
         let enterDuration = StudioBackdropTransitionPolicy.enterDuration(reduceMotion: rm)
-        let initialScale = StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: rm)
+        let initialScale = StudioBackdropTransitionPolicy.enterInitialScale(
+            reduceMotion: rm,
+            backdrop: state.artwork.theme.backdrop
+        )
 
         if !wasVisible {
             model.enterScale = initialScale
-            host?.layoutSubtreeIfNeeded()
-
             window.alphaValue = 0
+            host?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
             window.order(.below, relativeTo: wheel.windowNumber)
 
             NSAnimationContext.runAnimationGroup { ctx in

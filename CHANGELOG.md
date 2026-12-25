@@ -4,6 +4,27 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Settings
+
+- **Golden Gate native design system**: Unified Settings, sheets, Halo Studio, Onboarding, and Practice Arena around one shared token and surface layer (`HaloFont`, `SettingsRadius`, `SettingsLayout`, `SettingsGroupedCard`, `HaloSheetHeader`/`HaloSheetFooter`). Replaced rainbow sidebar tiles with monochrome SF Symbols, paired the Apps & Profiles wheel editor with a dark smoked preview stage and grouped settings card, and added a **Backdrop opacity** slider (`20%–100%`, default `78%`) under Appearance and Halo Studio.
+- **Page header stays readable while you scroll**: Each page's title, description and actions are pinned at the top without a border or background. Content scrolling beneath them blurs and fades, and the header's controls stay clickable. On macOS 13–25 the header sits above the content.
+- **Builds record the SDK version**: `make build` and `make app` now tell the linker which SDK was used. SwiftPM's default build engine left the deployment target in its place, which made macOS 26 and later keep Halo in the pre-Liquid-Glass look.
+
+### Wheel, Action Arc & ALL Launchpad
+
+- **Motionless profile strip & uniform icon size across rings**: Switching between single-ring profiles and multi-ring open-Dock-app wheels now holds one fixed panel envelope so the profile tab bar never jumps or shifts horizontally, and every live ring keeps the exact configured `iconSize` (default `48 pt`) without shrinking on multi-ring wheels.
+- **Full-screen ALL coverage & translucent backdrops**: ALL Launchpad now covers the full screen including the macOS menu bar while offsetting top chrome cleanly below the menu-bar/notch band. Theme and ALL backdrops default to `78%` opacity and follow the new **Backdrop opacity** setting; fixed blur-backdrop flicker on profile switch by using native `NSVisualEffectView.alphaValue` without scale transforms or offscreen SwiftUI opacity groups.
+- **Crisp Action Arc chips & pill-backed labels**: Separated Action Arc glyphs and labels from `GlassEffectContainer` so Liquid Glass no longer frosts icons, strengthened chip backing contrast with semantic icon colours, and gave every chip label a legible adaptive pill plate over busy Docks and desktops.
+
+### Halo Studio
+
+- The app you are editing stays outlined as you adjust its petal. Use ⌘[ and ⌘] to move between apps, or Esc to return to the wheel. Trying another app in full-screen preview preserves your selection.
+- Preview Pond, Spring and Starry sky as thumbnails, change the background independently, and drag contour handles in the inspector while the entire wheel stays visible. The controls below the canvas now include 18- and 36-slot previews and a collapsible agent editor.
+
+### Onboarding
+
+- **Multi-step first-launch onboarding**: The welcome card is now a full-screen guided flow on an aurora backdrop tinted by your own wheel colours. Your real app icons swirl in and assemble into the ring. Next you pick a double-tap trigger, and the flow detects the summon gesture (or the hotkey chord) live, with a bloom and ripple. You then hit three targets on a real interactive wheel, watch animated demos of Tab → ALL and ⇧ → Action Arc, and can optionally grant Accessibility (the step is skipped when it is already granted). The flow ends with a recap. Esc skips it from any step, ←/→/Return navigate, and clicking the scrim no longer dismisses it. Reduce Motion collapses every animation.
+
 ## [1.3.0] — 2026-12-24
 
 ### watchOS Launchpad ALL grid

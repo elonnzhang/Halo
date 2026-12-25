@@ -96,29 +96,25 @@ struct DiagnosticViewerSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            Text("Diagnostics & Insights")
-                .font(.system(size: 14, weight: .semibold))
+        HaloSheetHeader("Diagnostics & Insights") {
+            EmptyView()
+        } trailing: {
+            HStack(spacing: 12) {
+                Picker("", selection: $selectedTab) {
+                    Text("Ranking Insights").tag(Tab.insights)
+                    Text("Activity Log").tag(Tab.log)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 240)
 
-            Spacer(minLength: 8)
-
-            Picker("", selection: $selectedTab) {
-                Text("Ranking Insights").tag(Tab.insights)
-                Text("Activity Log").tag(Tab.log)
+                Button("Done") {
+                    dismiss()
+                }
+                .compatGlassButtonStyle()
+                .keyboardShortcut(.cancelAction)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 260)
-
-            Spacer(minLength: 8)
-
-            Button("Done") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     // MARK: - Ranking Insights tab
@@ -201,20 +197,13 @@ struct DiagnosticViewerSheet: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(.bordered)
+            .compatGlassButtonStyle()
             .controlSize(.small)
             .help("Refresh")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
     }
 
     private func metricBadge(title: LocalizedStringKey, value: String) -> some View {
@@ -240,11 +229,8 @@ struct DiagnosticViewerSheet: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
-        )
+        .padding(12)
+        .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
     private func slotsSection(_ report: UsageInsightsReport) -> some View {
@@ -263,19 +249,12 @@ struct DiagnosticViewerSheet: View {
                 ForEach(Array(report.slots.enumerated()), id: \.element.id) { idx, slot in
                     slotRow(slot, referenceDate: report.generatedAt)
                     if idx < report.slots.count - 1 {
-                        Divider()
-                            .padding(.leading, 42)
+                        SettingsRowDivider(inset: 42)
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.regularMaterial)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
-            )
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+            .settingsCardSurface()
         }
     }
 
@@ -331,19 +310,12 @@ struct DiagnosticViewerSheet: View {
                 ForEach(Array(report.runnerUps.enumerated()), id: \.element.id) { idx, app in
                     runnerUpRow(rank: idx + 1, app: app, referenceDate: report.generatedAt)
                     if idx < report.runnerUps.count - 1 {
-                        Divider()
-                            .padding(.leading, 40)
+                        SettingsRowDivider(inset: 40)
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.regularMaterial)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.6)
-            )
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+            .settingsCardSurface()
             .padding(.top, 6)
         } label: {
             HStack(spacing: 8) {

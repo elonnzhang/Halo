@@ -27,18 +27,22 @@ public struct StudioBackground: View {
     let center: UnitPoint
     let live: Bool
     let animateTransitions: Bool
+    let opacityOverride: Double?
+    @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         artwork: StudioArtwork,
         center: UnitPoint = .center,
         live: Bool = false,
-        animateTransitions: Bool = true
+        animateTransitions: Bool = true,
+        opacityOverride: Double? = nil
     ) {
         self.artwork = artwork
         self.center = center
         self.live = live
         self.animateTransitions = animateTransitions
+        self.opacityOverride = opacityOverride
     }
 
     internal var backdropTransitionKey: BackdropTransitionKey {
@@ -60,16 +64,18 @@ public struct StudioBackground: View {
             reduceMotion: reduceMotion
         )
 
+        let effectiveOpacity = opacityOverride ?? prefs.backdropOpacity
+
         ZStack {
             ZStack {
-                backdropLayer(for: theme)
+                backdropLayer(for: theme, opacity: effectiveOpacity)
                     .id(backdropKey)
-                    .transition(.opacity)
+                    .transition(theme.backdrop == .blur ? .identity : .opacity)
             }
-            .animation(transitionAnimation, value: backdropKey)
+            .animation(theme.backdrop == .blur ? nil : transitionAnimation, value: backdropKey)
 
             Color.black
-                .opacity(theme.backdrop == .transparent ? 0 : theme.dim)
+                .opacity(theme.backdrop == .transparent ? 0 : theme.dim * effectiveOpacity)
                 .animation(transitionAnimation, value: theme.backdrop)
         }
         .allowsHitTesting(false)
@@ -77,12 +83,16 @@ public struct StudioBackground: View {
     }
 
     @ViewBuilder
-    private func backdropLayer(for theme: StudioTheme) -> some View {
+    private func backdropLayer(for theme: StudioTheme, opacity: Double) -> some View {
         switch theme.backdrop {
         case .transparent, .dim:
             Color.clear
         case .blur:
-            VisualEffectBackground(material: .hudWindow, blendingMode: live ? .behindWindow : .withinWindow)
+            VisualEffectBackground(
+                material: .hudWindow,
+                blendingMode: live ? .behindWindow : .withinWindow,
+                alpha: CGFloat(opacity)
+            )
         case .image:
             if let image = artwork.image {
                 GeometryReader { proxy in
@@ -91,13 +101,16 @@ public struct StudioBackground: View {
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
-                }.clipped()
+                }
+                .clipped()
+                .opacity(opacity)
             } else {
                 Color.clear
             }
         case .gradient:
             LinearGradient(colors: [Color(studioHex: theme.backgroundColor), Color(studioHex: theme.color)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(opacity)
         case .pond, .night, .dawn:
             let pond = theme.backdrop == .pond
             let night = theme.backdrop == .night
@@ -117,6 +130,7 @@ public struct StudioBackground: View {
                         }
                     }
             }
+            .opacity(opacity)
         }
     }
 

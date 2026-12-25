@@ -105,7 +105,7 @@ struct AppListPicker: View {
                             search = ""
                             searchFocused = true
                         }
-                        .buttonStyle(.bordered)
+                        .compatGlassButtonStyle()
                         .controlSize(.small)
                         .padding(.top, 4)
                     }
@@ -170,11 +170,11 @@ struct AppListPicker: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(HaloFont.sectionTitle)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text("\(apps.count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(HaloFont.monoCaption)
                     .foregroundStyle(.tertiary)
             }
             LazyVGrid(
@@ -196,6 +196,7 @@ struct AppListPicker: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search apps", text: $search)
                 .textFieldStyle(.plain)
+                .font(HaloFont.body)
                 .focused($searchFocused)
                 // Return commits the first filtered match — fast keyboard pin.
                 .onSubmit { if let first = displayedApps.first { onPick(first.bundleID) } }
@@ -210,8 +211,11 @@ struct AppListPicker: View {
                 .accessibilityLabel(Text(NSLocalizedString("Clear search", comment: "App picker clear search")))
             }
             Button("Cancel") { onPick(nil) }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
         }
-        .padding(12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private var filtered: [GridState.GridApp] {
@@ -232,10 +236,10 @@ struct AppListPicker: View {
 }
 
 private enum AppGridMetrics {
-    /// Outer tile corner radius; inner icon clip steps down concentrically
-    /// across the 5pt horizontal padding (14 - 4..5 ≈ 10pt continuous).
-    static let tileCornerRadius: CGFloat = 14
-    static let iconCornerRadius: CGFloat = 10
+    /// Outer tile corner radius aligned to `SettingsRadius.secondaryCard`;
+    /// inner icon clip steps down concentrically to `SettingsRadius.control`.
+    static let tileCornerRadius: CGFloat = SettingsRadius.secondaryCard
+    static let iconCornerRadius: CGFloat = SettingsRadius.control
     static let iconSize: CGFloat = 48
     static let tileMinHeight: CGFloat = 101
     static let verticalPadding: CGFloat = 9
@@ -352,7 +356,7 @@ private struct AppGridTile: View {
                 }
             }
             Text(name)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(HaloFont.captionMedium)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .truncationMode(.tail)

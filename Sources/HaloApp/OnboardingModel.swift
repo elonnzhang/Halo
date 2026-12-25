@@ -1,0 +1,429 @@
+import AppKit
+import SwiftUI
+import HaloCore
+import HaloUI
+
+/// Drives the multi-step first-launch onboarding hosted by
+/// `WelcomeWindowController`. Owns its own `HaloState` (never the live
+/// wheel's) and its own `DoubleTapMonitor`, because the app's global
+/// hotkey and double-tap monitor are paused while the overlay is up.
+@MainActor
+final class OnboardingModel: ObservableObject {
+    /// One app from the live wheel, used by the intro constellation, the
+    /// ALL demo, and the aurora tint.
+    struct IconItem: Identifiable {
+        let id: Int
+        let name: String
+        let icon: NSImage?
+        let color: IdentityColor
+    }
+
+    enum SummonPhase: Equatable {
+        case waiting
+        /// Second tap held down: the wheel is "up".
+        case holding
+        /// Gesture finished (released, or the chord was pressed).
+        case done
+    }
+
+    /// One-shot identity-colour ripple; `id` restarts the animation.
+    struct Burst: Equatable {
+        let id: Int
+        let color: IdentityColor?
+    }
+
+    @Published private(set) var flow: OnboardingFlow
+    /// +1 when moving forward, -1 when going back; drives the page slide.
+    @Published private(set) var travel: Int = 1
+    @Published private(set) var icons: [IconItem] = []
+    @Published private(set) var summonPhase: SummonPhase = .waiting
+    @Published private(set) var burst: Burst?
+    @Published private(set) var aimTarget: PracticeTarget?
+    @Published private(set) var missCount = 0
+    @Published private(set) var accessibilityGranted: Bool
+    /// Identity colour the backdrop leans toward (last hit / summon).
+    @Published private(set) var focusColor: IdentityColor?
+
+    let wheelState = HaloState()
+    let prefs: AppPreferences
+
+    /// Set by the controller: close the overlay.
+    var onFinish: (() -> Void)?
+    /// Set by the controller: drop / restore the overlay's window level so
+    /// System Settings and the PermissionFlow panel can sit above it.
+    var onLowerForExternalFlow: (() -> Void)?
+    var onRestoreLevel: (() -> Void)?
+
+    private var targets: [PracticeTarget] = []
+    private var tapMonitor: DoubleTapMonitor?
+    private var keyMonitor: Any?
+    private var axPoll: Timer?
+    private var burstCounter = 0
+    private var aimResetTask: Task<Void, Never>?
+    private var isRunning = false
+
+    init(prefs: AppPreferences) {
+        self.prefs = prefs
+        let trusted = AXPermissionGate.isTrusted
+        self.accessibilityGranted = trusted
+        self.flow = OnboardingFlow(accessibilityTrusted: trusted)
+        wheelState.onCommit = { [weak self] in
+            guard let self, let slot = self.wheelState.currentHoverSlot else { return }
+            self.choose(slot: slot)
+        }
+        loadWheel()
+    }
+
+    var step: OnboardingStep { flow.step }
+
+    var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// Aurora palette: the wheel's chromatic identity colours, falling
+    /// back to a calm blue/violet/teal trio on an empty wheel.
+    var paletteColors: [Color] {
+        let chromatic = icons.map(\.color).filter { $0.chroma > 0.04 }
+        if chromatic.count >= 3 {
+            return chromatic.prefix(4).map(\.swiftUIColor)
+        }
+        return [
+            Color(red: 0.36, green: 0.42, blue: 1.00),
+            Color(red: 0.70, green: 0.36, blue: 0.98),
+            Color(red: 0.18, green: 0.80, blue: 0.86),
+            Color(red: 1.00, green: 0.45, blue: 0.62),
+        ]
+    }
+
+    var hotkeyDisplay: String {
+        "\(prefs.hotkeyModifiers.symbols)\(KeyName.label(for: prefs.hotkeyKeyCode))"
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard !isRunning else { return }
+        isRunning = true
+        (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
+
+        let monitor = DoubleTapMonitor(trigger: prefs.doubleTapTrigger, gap: prefs.cmdDoubleTapGap)
+        monitor.onTriggered = { [weak self] in self?.gestureHeld() }
+        monitor.onReleased = { [weak self] in self?.gestureReleased() }
+        monitor.start()
+        tapMonitor = monitor
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleKey(event) ? nil : event
+        }
+        enter(flow.step)
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        tapMonitor?.stop()
+        tapMonitor = nil
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        stopAXPolling()
+        aimResetTask?.cancel()
+        (NSApp.delegate as? AppDelegate)?.resumeHotkey()
+    }
+
+    // MARK: Navigation
+
+    func next() {
+        leave(flow.step)
+        travel = 1
+        if flow.next() {
+            enter(flow.step)
+        } else {
+            onFinish?()
+        }
+    }
+
+    func back() {
+        guard !flow.isFirst else { return }
+        leave(flow.step)
+        travel = -1
+        flow.back()
+        enter(flow.step)
+    }
+
+    func skipAll() { onFinish?() }
+
+    func openPractice() {
+        PracticeWindowController.shared.show(prefs: prefs)
+        onFinish?()
+    }
+
+    private func enter(_ step: OnboardingStep) {
+        switch step {
+        case .summon:
+            summonPhase = flow.isCompleted(.summon) ? .done : .waiting
+            wheelState.phase = .idle
+            wheelState.summonProgress = flow.isCompleted(.summon) ? 1 : 0.55
+        case .aim:
+            wheelState.phase = .idle
+            bloomWheel()
+            if !flow.isCompleted(.aim) { pickTarget() }
+        case .permission:
+            accessibilityGranted = AXPermissionGate.isTrusted
+            if accessibilityGranted { flow.markCompleted(.permission) }
+            startAXPolling()
+        case .finish:
+            fireBurst(color: focusColor)
+        case .intro, .trigger, .tour:
+            break
+        }
+    }
+
+    private func leave(_ step: OnboardingStep) {
+        switch step {
+        case .aim:
+            aimResetTask?.cancel()
+            wheelState.phase = .idle
+        case .permission:
+            stopAXPolling()
+            onRestoreLevel?()
+        default:
+            break
+        }
+    }
+
+    // MARK: Trigger choice
+
+    func setTrigger(_ trigger: DoubleTapTrigger) {
+        guard prefs.doubleTapTrigger != trigger else { return }
+        prefs.doubleTapTrigger = trigger
+        tapMonitor?.trigger = trigger
+        // A new trigger means the user should prove it again.
+        flow.resetCompletion(.summon)
+    }
+
+    // MARK: Summon detection
+
+    private func gestureHeld() {
+        switch flow.step {
+        case .summon:
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                summonPhase = .holding
+            }
+            celebrateSummon()
+        default:
+            break
+        }
+    }
+
+    private func gestureReleased() {
+        switch flow.step {
+        case .summon where summonPhase == .holding:
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                summonPhase = .done
+            }
+        case .aim:
+            // The real gesture: hold, point, release to commit.
+            if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
+        default:
+            break
+        }
+    }
+
+    private func chordPressed() {
+        guard flow.step == .summon else { return }
+        celebrateSummon()
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+            summonPhase = .done
+        }
+    }
+
+    private func celebrateSummon() {
+        let first = !flow.isCompleted(.summon)
+        flow.markCompleted(.summon)
+        bloomWheel()
+        if first { SoundEffectPlayer.shared.play(.summon) }
+        let color = icons.first?.color
+        withAnimation(.easeOut(duration: 0.6)) { focusColor = color }
+        fireBurst(color: color)
+    }
+
+    private func bloomWheel() {
+        if reduceMotion {
+            wheelState.summonProgress = 1
+            return
+        }
+        wheelState.summonProgress = 0.55
+        withAnimation(.timingCurve(0.2, 0.7, 0.2, 1.05, duration: 0.42)) {
+            wheelState.summonProgress = 1
+        }
+    }
+
+    // MARK: Aim step
+
+    func choose(slot: Int) {
+        guard flow.step == .aim, let target = aimTarget, aimResetTask == nil else { return }
+        if slot == target.slotIndex {
+            SoundEffectPlayer.shared.play(.commit)
+            wheelState.phase = .committing(slot)
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                flow.recordAimHit()
+            }
+            let color = wheelState.slots.first { $0.id == slot }?.identityColor
+            withAnimation(.easeOut(duration: 0.6)) { focusColor = color }
+            fireBurst(color: color)
+            scheduleAimReset(after: 0.42, pickNext: !flow.isCompleted(.aim))
+        } else {
+            wheelState.phase = .idle
+            withAnimation(.linear(duration: 0.42)) { missCount += 1 }
+        }
+    }
+
+    private func scheduleAimReset(after seconds: Double, pickNext: Bool) {
+        aimResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.aimResetTask = nil
+            withAnimation(.easeInOut(duration: 0.2)) {
+                self.wheelState.phase = .idle
+                if pickNext { self.pickTarget() } else { self.aimTarget = nil }
+            }
+        }
+    }
+
+    private func pickTarget() {
+        let apps = targets.filter(\.isApp)
+        let pool = apps.isEmpty ? targets : apps
+        guard !pool.isEmpty else { aimTarget = nil; return }
+        let previous = aimTarget?.slotIndex
+        let candidates = pool.count > 1 ? pool.filter { $0.slotIndex != previous } : pool
+        aimTarget = candidates.randomElement()
+    }
+
+    /// Practice overlay for the embedded real `RadialView`.
+    func wheelOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
+        RadialPracticeOverlay(
+            fitDiameter: fitDiameter,
+            // `choose(slot:)` ignores input while a hit is settling.
+            interactive: interactive,
+            pulsingTargetSlot: interactive ? aimTarget?.slotIndex : nil
+        )
+    }
+
+    /// 1-based digit (or `0`/`-`/`=`) that commits the current target.
+    var aimTargetKeyLabel: String? {
+        guard let slot = aimTarget?.slotIndex else { return nil }
+        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
+        return labels.indices.contains(slot) ? labels[slot] : nil
+    }
+
+    // MARK: Accessibility step
+
+    func requestAccessibility() {
+        onLowerForExternalFlow?()
+        (NSApp.delegate as? AppDelegate)?.requestAccessibility()
+    }
+
+    private func startAXPolling() {
+        stopAXPolling()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollAX() }
+        }
+        timer.tolerance = 0.2
+        axPoll = timer
+    }
+
+    private func stopAXPolling() {
+        axPoll?.invalidate()
+        axPoll = nil
+    }
+
+    private func pollAX() {
+        let trusted = AXPermissionGate.isTrusted
+        guard trusted != accessibilityGranted else { return }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+            accessibilityGranted = trusted
+        }
+        if trusted {
+            flow.markCompleted(.permission)
+            SoundEffectPlayer.shared.play(.commit)
+            onRestoreLevel?()
+        }
+    }
+
+    // MARK: Keys
+
+    /// Returns true when the key was consumed.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        let code = Int(event.keyCode)
+        if code == 53 { // Esc
+            skipAll()
+            return true
+        }
+        let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
+        if UInt32(code) == prefs.hotkeyKeyCode, mods == prefs.hotkeyModifiers {
+            chordPressed()
+            return true
+        }
+        if event.modifierFlags.contains(.command) { return false }
+
+        if flow.step == .aim {
+            switch code {
+            case 123, 126: wheelState.advanceSelection(by: -1); SoundEffectPlayer.shared.play(.slide); return true
+            case 124, 125: wheelState.advanceSelection(by: 1); SoundEffectPlayer.shared.play(.slide); return true
+            case 49:
+                if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
+                return true
+            case 36, 76:
+                next(); return true
+            default:
+                if prefs.numberKeyCommit,
+                   let slot = PracticeArenaModel.digitSlot(forKeyCode: code),
+                   slot < wheelState.slotCount {
+                    wheelState.updateHover(slot: slot)
+                    choose(slot: slot)
+                    return true
+                }
+                return false
+            }
+        }
+
+        switch code {
+        case 36, 76, 124: next(); return true      // Return, Enter, →
+        case 123: back(); return true              // ←
+        default: return false
+        }
+    }
+
+    // MARK: Helpers
+
+    private func fireBurst(color: IdentityColor?) {
+        burstCounter &+= 1
+        burst = Burst(id: burstCounter, color: color)
+    }
+
+    private func loadWheel() {
+        let snapshot: WheelSlotSnapshot
+        if let delegate = NSApp.delegate as? AppDelegate {
+            snapshot = delegate.wheelSnapshot()
+            wheelState.artwork = delegate.activeArtwork
+        } else {
+            snapshot = WheelSlotSnapshot(configuredSlotCount: prefs.slotCount, slots: [])
+        }
+        let built = PracticeArenaModel.buildVisuals(from: snapshot)
+        targets = built.targets
+        wheelState.slotCount = snapshot.displaySlotCount
+        wheelState.profileTint = prefs.activeProfile.tint
+        wheelState.slots = built.haloSlots
+        wheelState.scrollAnchor = nil
+        wheelState.phase = .idle
+        wheelState.summonProgress = 0.55
+
+        icons = built.visuals.compactMap { visual in
+            guard visual.target.isApp else { return nil }
+            let color = snapshot.slots.first { $0.index == visual.target.slotIndex }?.identityColor
+                ?? IdentityColor(lightness: 0.7, chroma: 0, hue: 0)
+            return IconItem(id: visual.target.slotIndex, name: visual.target.appName, icon: visual.icon, color: color)
+        }
+    }
+}

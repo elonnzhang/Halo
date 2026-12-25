@@ -41,27 +41,44 @@ public struct StudioSector: Shape {
 
     private var halfAngle: Double { .pi / Double(count) }
 
-    func sculptedFraction(at fraction: Double) -> Double {
-        switch shape {
-        case .leaf:
-            return 1 - (0.04 + curve * 0.22) * pow(abs(fraction), 2 + shoulder * 4)
-        case .petal:
-            return 1 - (0.25 + curve * 0.5) * (1 - sqrt(max(0, 1 - pow(abs(fraction), 1.4 + shoulder * 2))))
-        default:
-            return 1
-        }
+    init(slot: Int, ring: RadialRing, layout: RadialRingLayout, theme: StudioTheme, length: Double) {
+        let radius = layout.discDiameter / 2
+        self.init(
+            index: slot - ring.startIndex, count: ring.count, theme: theme, length: length,
+            iconRadius: ring.iconRadius / radius,
+            innerRadiusFraction: layout.isMultiRing ? ring.innerRadius / radius : 0,
+            outerRadiusFraction: layout.isMultiRing ? ring.outerRadius / radius : 1,
+            gapDegrees: layout.isMultiRing ? ring.gapDegrees : nil
+        )
     }
 
+    /// Profile on a ray from the midrib (0) to either shoulder (±1).
+    /// Keep the single-ring reach at 0.88R and apply length inside each band.
     func outerFraction(at fraction: Double) -> Double {
-        // Native `.classic` is opaque to `0.80R` and feathers smoothly to `1.0R`
-        // (perceived rim around `0.88R`). Matching `.leaf` and `.petal` crisp rims
-        // to `0.88R` keeps themed wheels visually identical in diameter to `.classic`.
+        let side = min(1, abs(fraction))
+        let falloff: Double
         switch shape {
-        case .leaf, .petal:
-            return 0.88 * sculptedFraction(at: fraction)
+        case .petal:
+            // A soft point rolls into broad shoulders, then returns steeply to the root.
+            let arch = pow(side, 0.78 + 0.57 * shoulder)
+            let roll = 1 - sqrt(max(0, 1 - side * side))
+            let depth = (isAnnular ? 0.72 : 0.48) + 0.24 * curve
+            let curl = 0.18 * sin(Double(index) * 2.4 + 0.7) * fraction * (1 - side)
+            falloff = depth * (0.68 * arch + 0.32 * roll + curl)
+        case .leaf:
+            // A broad blade with a folded, gently undulating margin between ribs.
+            let bearing = halfAngle * (2 * Double(index) + fraction)
+            let wave = sin(5 * bearing) * sin(3 * bearing)
+            let fold = sin(.pi * fraction + 0.6 * sin(7 * bearing))
+            falloff = (0.05 + curve * 0.15) * pow(side, 1.8 + shoulder * 3)
+                + (0.034 * fold * fold + 0.024 * wave * wave) * (0.6 + curve)
         default:
-            return 1
+            return length
         }
+        let limit = isAnnular ? outerRadiusFraction : 0.88
+        let span = limit - innerRadiusFraction
+        let reach = length * (1 - falloff)
+        return innerRadiusFraction + span * (isAnnular ? min(1, reach) : reach)
     }
 
     /// Exact center and radius of a `.bubble` sector in `rect`, shared by
@@ -99,6 +116,11 @@ public struct StudioSector: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
+        if shape.isBotanical {
+            let blade = StudioBladeGeometry(sector: self, radius: min(rect.width, rect.height) / 2)
+            let placement = CGAffineTransform(translationX: rect.midX, y: rect.midY).rotated(by: blade.angle)
+            return blade.outline(underlapping: false).applying(placement)
+        }
         if innerRadiusFraction > 0 {
             return annularPath(in: rect)
         }
@@ -125,15 +147,13 @@ public struct StudioSector: Shape {
         path.move(to: center)
         for sample in -32...32 {
             let fraction = Double(sample) / 32
-            let distance = outerFraction(at: fraction)
-            path.addLine(to: point(width * fraction, length * distance))
+            path.addLine(to: point(width * fraction, length))
         }
         path.closeSubpath()
         return path
     }
 
     private func annularPath(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = min(rect.width, rect.height) / 2
         guard radius > 0 else { return Path() }
 
@@ -142,73 +162,15 @@ public struct StudioSector: Shape {
         let band = rOut - rIn
         guard band > 0 else { return Path() }
 
-        if shape == .classic || shape == .glass {
-            let resolvedGap = gapDegrees ?? (count == 1 ? 0 : max(0.55, min(1.0, 12.0 / Double(count))))
-            return AnnularSectorShape(
-                index: index,
-                sectorCount: count,
-                innerRadius: rIn,
-                outerRadius: rOut,
-                gapDegrees: resolvedGap
-            ).path(in: rect)
-        }
-
         if shape == .bubble {
             let bubble = bubbleGeometry(in: rect)
-            guard bubble.radius > 0 else { return Path() }
-            return Path(ellipseIn: CGRect(
-                x: bubble.center.x - bubble.radius,
-                y: bubble.center.y - bubble.radius,
-                width: 2 * bubble.radius,
-                height: 2 * bubble.radius
-            ))
+            let r = bubble.radius
+            return Path(ellipseIn: CGRect(x: bubble.center.x - r, y: bubble.center.y - r, width: 2 * r, height: 2 * r))
         }
-
-        if count == 1 {
-            return AnnularSectorShape(
-                index: 0,
-                sectorCount: 1,
-                innerRadius: rIn,
-                outerRadius: rOut,
-                gapDegrees: 0
-            ).path(in: rect)
-        }
-
-        let angle = 2 * halfAngle * Double(index)
-        let halfGapRad: Double
-        if let gapDegrees {
-            halfGapRad = min(max(0, gapDegrees) * .pi / 360.0, halfAngle * 0.25)
-        } else {
-            halfGapRad = min(0.008, halfAngle * 0.15)
-        }
-        let width = max(0.004, halfAngle - halfGapRad)
-        let minOuterR = min(rOut, rIn + min(6.0, band * 0.5))
-
-        func point(_ offset: Double, _ r: Double) -> CGPoint {
-            let a = angle + offset
-            return CGPoint(x: center.x + sin(a) * r, y: center.y - cos(a) * r)
-        }
-
-        var path = Path()
-        path.move(to: point(-width, rIn))
-        for sample in -32...32 {
-            let fraction = Double(sample) / 32.0
-            let rawR = rIn + band * sculptedFraction(at: fraction) * length
-            let clampedR = min(rOut, max(minOuterR, rawR))
-            path.addLine(to: point(width * fraction, clampedR))
-        }
-        path.addLine(to: point(width, rIn))
-        let innerArcStart = Angle(radians: angle + width - .pi / 2)
-        let innerArcEnd = Angle(radians: angle - width - .pi / 2)
-        path.addArc(
-            center: center,
-            radius: rIn,
-            startAngle: innerArcStart,
-            endAngle: innerArcEnd,
-            clockwise: true
-        )
-        path.closeSubpath()
-        return path
+        return AnnularSectorShape(
+            index: index, sectorCount: count, innerRadius: rIn, outerRadius: rOut,
+            gapDegrees: gapDegrees ?? (count == 1 ? 0 : max(0.55, min(1, 12.0 / Double(count))))
+        ).path(in: rect)
     }
 }
 
@@ -279,74 +241,38 @@ public enum StudioGeometry {
     ) -> [StudioDewdrop] {
         let count = max(1, sectorCount)
         let halfAngle = Double.pi / Double(count)
-        let sideSign: Double = sectorIndex.isMultiple(of: 2) ? 1 : -1
+        let annular = innerRadius > 0
+        let limit = annular ? (outerRadius ?? wheelRadius) : wheelRadius * 0.88
+        let span = (limit - innerRadius) * min(1, length)
+        guard span >= 28 else { return [] }
 
-        if innerRadius > 0 {
-            let rOut = outerRadius ?? wheelRadius
-            let band = rOut - innerRadius
-            guard band >= 28, count <= 16 else { return [] }
-            let effOuter = min(rOut, innerRadius + band * CGFloat(max(0, length)))
-            let effBand = effOuter - innerRadius
-            guard effBand >= 24 else { return [] }
+        // A stable distribution keeps beads in the same hollows while editing.
+        // A second, smaller bead only forms where a large one has collected.
+        let phase = Double(sectorIndex) * 2.4 + Double(count) * 0.7
+        let wetness = 0.5 + 0.5 * cos(phase)
+        guard wetness > 0.35 else { return [] }
+        let side = sin(phase) < 0 ? -1.0 : 1.0
+        let size = min(6.0, span * 0.09) * (0.48 + wetness * 0.52)
+        let position = innerRadius + span * (0.71 + 0.10 * sin(phase))
+        let angle = halfAngle * side * (0.54 + 0.15 * wetness)
+        let iconClearance = iconSize / 2 + (annular ? 6 : 8)
+        let hintClearance: CGFloat = annular ? 11 : 15
 
-            let drop1R = max(1.8, min(3.2, effBand * 0.052))
-            let drop2R = max(1.4, min(2.3, effBand * 0.038))
-            let candidates: [(angleFrac: Double, bandFrac: CGFloat, radius: CGFloat)] = [
-                (sideSign * 0.62, 0.72, drop1R),
-                (-sideSign * 0.56, 0.34, drop2R),
-            ]
-
-            let iconY = -iconRadius
-            let iconClearance = iconSize / 2 + 6
-            let hintY = -hintRadius
-            let hintClearance: CGFloat = 11
-
-            return candidates.compactMap { item in
-                let theta = halfAngle * item.angleFrac
-                let dist = innerRadius + effBand * item.bandFrac
-                guard dist - item.radius >= innerRadius + 3.5,
-                      dist + item.radius <= effOuter - 3.5 else { return nil }
-                let edgeClearance = CGFloat(sin(halfAngle * (1.0 - abs(item.angleFrac)))) * dist
-                guard edgeClearance >= item.radius + 3.0 else { return nil }
-
-                let p = CGPoint(x: CGFloat(sin(theta)) * dist, y: -CGFloat(cos(theta)) * dist)
-                let dIcon = hypot(p.x, p.y - iconY)
-                let dHint = hypot(p.x, p.y - hintY)
-                guard dIcon >= iconClearance + item.radius,
-                      dHint >= hintClearance + item.radius
-                else { return nil }
-                return StudioDewdrop(center: p, radius: item.radius)
-            }
+        func bead(angle: Double, distance: CGFloat, radius: CGFloat) -> StudioDewdrop? {
+            let point = CGPoint(x: sin(angle) * distance, y: -cos(angle) * distance)
+            let flank = distance * sin(min(.pi / 2, halfAngle - abs(angle)))
+            guard flank >= radius + 2,
+                  distance - radius >= innerRadius + 3.5,
+                  distance + radius <= innerRadius + span - 3.5,
+                  hypot(point.x, point.y + iconRadius) >= iconClearance + radius,
+                  hypot(point.x, point.y + hintRadius) >= hintClearance + radius else { return nil }
+            return StudioDewdrop(center: point, radius: radius)
         }
-
-        // Narrow sectors (> 10 slots) have little flank room; keep them clean.
-        guard count <= 10 else { return [] }
-        let effectiveRadius = wheelRadius * CGFloat(length)
-
-        // Place two subtle drops on opposite flanks well off the center ray (where
-        // the icon and the outer-rim digit hint sit) and inside the safe outer band.
-        let candidates: [(angleFrac: Double, radialFrac: CGFloat, radius: CGFloat)] = [
-            (sideSign * 0.62, 0.72, 3.6),
-            (-sideSign * 0.56, 0.50, 2.5),
-        ]
-
-        // Exclude zones around icon center and outer-rim digit key hint on the center ray.
-        let iconY = -iconRadius
-        let iconClearance = iconSize / 2 + 8
-        let hintY = -hintRadius
-        let hintClearance: CGFloat = 15
-
-        return candidates.compactMap { item in
-            let theta = halfAngle * item.angleFrac
-            let dist = effectiveRadius * item.radialFrac
-            let p = CGPoint(x: CGFloat(sin(theta)) * dist, y: -CGFloat(cos(theta)) * dist)
-            let dIcon = hypot(p.x, p.y - iconY)
-            let dHint = hypot(p.x, p.y - hintY)
-            guard dIcon >= iconClearance + item.radius,
-                  dHint >= hintClearance + item.radius
-            else { return nil }
-            return StudioDewdrop(center: p, radius: item.radius)
+        guard let first = bead(angle: angle, distance: position, radius: size) else { return [] }
+        if wetness > 0.86, let second = bead(angle: angle * 0.90, distance: position - 1.85 * size, radius: size * 0.43) {
+            return [first, second]
         }
+        return [first]
     }
 
     /// Normalized coordinates refer to available travel, so edge placement

@@ -25,8 +25,13 @@ VERSION     := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionSt
 
 .PHONY: build test icon app install run smoke clean dist dmg release notarize
 
+# Record the SDK version in the debug binary so it gets the same system look
+# as the packaged app; scripts/build-app.sh explains why the linker needs it.
+SDK_VERSION := $(shell xcrun --show-sdk-version 2>/dev/null || echo 13.0)
+SDK_LINK_FLAGS := -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker $(SDK_VERSION)
+
 build:
-	$(SWIFT) build
+	$(SWIFT) build $(SDK_LINK_FLAGS)
 
 test:
 	$(SWIFT) test

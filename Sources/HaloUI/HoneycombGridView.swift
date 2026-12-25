@@ -13,6 +13,7 @@ import HaloCore
 public struct HoneycombGridView: View {
     @ObservedObject var state: HaloState
     @ObservedObject var gridState: GridState
+    @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var entryTask: Task<Void, Never>?
@@ -28,7 +29,7 @@ public struct HoneycombGridView: View {
     }
 
     private var topSafeInset: CGFloat {
-        state.profilePills.count > 1 ? 86 : 52
+        (state.profilePills.count > 1 ? 86 : 52) + gridState.menuBarInset
     }
 
     public var body: some View {
@@ -69,19 +70,20 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private var backdrop: some View {
+        let opacity = prefs.backdropOpacity
         ZStack {
             VisualEffectBackground(
                 material: .hudWindow,
                 blendingMode: .behindWindow,
                 state: .active,
-                emphasized: true
+                emphasized: true,
+                alpha: CGFloat(opacity)
             )
-            .opacity(0.84)
             RadialGradient(
                 colors: [
-                    Color.black.opacity(0.28),
-                    Color.black.opacity(0.42),
-                    Color.black.opacity(0.58),
+                    Color.black.opacity(0.28 * opacity),
+                    Color.black.opacity(0.42 * opacity),
+                    Color.black.opacity(0.58 * opacity),
                 ],
                 center: .center,
                 startRadius: 180,
@@ -147,7 +149,7 @@ public struct HoneycombGridView: View {
             }
             searchPill
         }
-        .padding(.top, 18)
+        .padding(.top, max(18, gridState.menuBarInset + 10))
         .frame(maxWidth: .infinity, alignment: .top)
     }
 

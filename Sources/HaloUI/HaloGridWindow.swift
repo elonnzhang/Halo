@@ -36,7 +36,7 @@ public final class HaloGridWindow {
 
     public init(state: HaloState) {
         self.state = state
-        let initialFrame = NSScreen.main?.visibleFrame
+        let initialFrame = NSScreen.main?.frame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         // `HaloOverlayPanel` forces `canBecomeKey = true` so a borderless
         // `.nonactivatingPanel` can still take key focus — the grid needs it
@@ -76,15 +76,12 @@ public final class HaloGridWindow {
 
     // MARK: - Summon / dismiss
 
-    /// Show the grid on whichever screen the cursor lives on. Activates
-    /// Halo so local NSEvent monitors fire (ESC / Tab / scroll). The
-    /// frame covers the **Dock** (extends to `frame.minY`) and the full
-    /// screen width, but stops short of the **menu bar** at the top —
-    /// menu bars on notched displays run flush with the notch hardware
-    /// in black, so a panel that ran underneath would create a visible
-    /// notch step on summon. The fade-in mirrors `HaloWindow.summon`'s
-    /// 0.16s alpha so the cross-fade between wheel and grid reads as
-    /// one motion.
+    /// Show the grid on whichever screen the cursor lives on, covering the
+    /// full display (`screen.frame`, including the menu bar and Dock) to
+    /// match `StudioBackdropPanel`. Activates Halo so local NSEvent monitors
+    /// fire (ESC / Tab / scroll). The fade-in mirrors `HaloWindow.summon`'s
+    /// 0.16s alpha so the cross-fade between wheel and grid reads as one
+    /// motion.
     public func summon() {
         let cursor = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(cursor) }
@@ -92,15 +89,8 @@ public final class HaloGridWindow {
             ?? NSScreen.screens.first!
         let frame = screen.frame
         let visible = screen.visibleFrame
-        // Cocoa y-up: extend top to visibleFrame.maxY (just below the
-        // menu bar), bottom to frame.minY (cover the Dock area).
-        let target = NSRect(
-            x: frame.minX,
-            y: frame.minY,
-            width: frame.width,
-            height: visible.maxY - frame.minY
-        )
-        panel.setFrame(target, display: true)
+        state.gridState.menuBarInset = max(0, frame.maxY - visible.maxY)
+        panel.setFrame(frame, display: true)
 
         presentation &+= 1
         panel.ignoresMouseEvents = false
@@ -176,7 +166,7 @@ public final class HaloGridWindow {
         // top-left (y-down): flip y within the panel height.
         let localX = mouse.x - f.minX
         let localY = f.maxY - mouse.y
-        let topSafeInset: CGFloat = state.profilePills.count > 1 ? 86 : 52
+        let topSafeInset: CGFloat = (state.profilePills.count > 1 ? 86 : 52) + state.gridState.menuBarInset
         state.gridState.hoverSelect(
             at: CGPoint(x: localX, y: localY),
             viewSize: f.size,

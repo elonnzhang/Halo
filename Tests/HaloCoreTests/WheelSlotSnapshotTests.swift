@@ -225,4 +225,35 @@ final class WheelSlotSnapshotTests: XCTestCase {
         XCTAssertTrue(session.isCompleted)
         XCTAssertEqual(store.allRecords(), recordsBefore, "Practice must never write to UsageStore")
     }
+
+    // MARK: - 6. Multi-profile session envelope sizing
+
+    func test_maxEnvelopeSlotCount_spansSingleAndDynamicDockProfiles() {
+        let singleRing = BindingProfile(
+            name: "Default",
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            slotCount: 8,
+            slotSource: .usageAndPins
+        )
+        let dockProfile = BindingProfile(
+            name: "Dock Apps",
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            slotCount: 8,
+            slotSource: .runningDockApps
+        )
+        let running18 = (0..<18).map { "com.example.app\($0)" }
+
+        let envelope = WheelSlotResolver.maxEnvelopeSlotCount(
+            across: [singleRing, dockProfile],
+            runningBundleIDs: running18
+        )
+        XCTAssertEqual(envelope, 18)
+
+        // When only single-ring profiles exist, envelope stays at the single-ring count.
+        let singleOnly = WheelSlotResolver.maxEnvelopeSlotCount(
+            across: [singleRing],
+            runningBundleIDs: running18
+        )
+        XCTAssertEqual(singleOnly, 8)
+    }
 }

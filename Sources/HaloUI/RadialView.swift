@@ -88,6 +88,18 @@ public struct RadialView: View {
         RadialGeometry.liveRingLayout(slotCount: state.slotCount)
     }
 
+    /// Fixed outer canvas envelope across profiles in the current summon
+    /// session. Keeps `ProfileTabBar` motionless when switching between
+    /// single-ring and multi-ring profiles while letting the wheel itself grow
+    /// or shrink around the same centre. Practice mode always fits its own
+    /// wheel tightly.
+    private var canvasDiameter: CGFloat {
+        if practice != nil {
+            return ringLayout.totalDiameter
+        }
+        return RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount).totalDiameter
+    }
+
     private var effectiveScale: CGFloat {
         if let practice {
             let total = max(ringLayout.totalDiameter, 1)
@@ -97,7 +109,7 @@ public struct RadialView: View {
     }
 
     private var effectiveOuterDiameter: CGFloat {
-        ringLayout.totalDiameter * effectiveScale
+        canvasDiameter * effectiveScale
     }
 
     var isPracticeMode: Bool { practice != nil }
@@ -112,6 +124,9 @@ public struct RadialView: View {
             haloGlow
             if state.artwork.theme.shape == .classic || state.artwork.theme.shape == .glass {
                 wheelBackground
+            } else if state.artwork.theme.shape.isBotanical {
+                StudioBotanicalWheel(artwork: state.artwork, layout: ringLayout,
+                                     slots: state.slots.filter { !isIdentityHidden(for: $0.id) })
             }
             ForEach(state.slots) { slot in
                 sectorView(slot: slot)
@@ -158,8 +173,8 @@ public struct RadialView: View {
         // not user-visible.
         .scaleEffect(transformScale)
         .opacity(transformOpacity)
-        .frame(width: ringLayout.totalDiameter,
-               height: ringLayout.totalDiameter)
+        .frame(width: canvasDiameter,
+               height: canvasDiameter)
         .scaleEffect(effectiveScale)
         .frame(width: effectiveOuterDiameter,
                height: effectiveOuterDiameter)
@@ -226,21 +241,29 @@ public struct RadialView: View {
     /// (panel in the middle of the screen) keeps the default above
     /// placement. Hidden by ProfileTabBar when there's only one
     /// profile.
+    ///
+    /// The 38pt inset leaves ~12pt between the strip and the top slot's
+    /// hover label chip. The strip fades out while the Action Arc is up
+    /// because the top slot's arc chips reach into the same band.
     private var profileTabStrip: some View {
         let placeBelow = state.edgeAnchor == .top
+        let arcActive = state.activeArc != nil
         return ProfileTabBar(
             pills: state.profilePills,
             activeID: state.activeProfileID,
             onSwitch: { id in state.onSwitchProfile?(id) }
         )
-        .padding(.top, placeBelow ? 0 : 18)
-        .padding(.bottom, placeBelow ? 18 : 0)
-        .frame(width: ringLayout.totalDiameter,
-               height: ringLayout.totalDiameter,
+        .padding(.top, placeBelow ? 0 : 38)
+        .padding(.bottom, placeBelow ? 38 : 0)
+        .frame(width: canvasDiameter,
+               height: canvasDiameter,
                alignment: placeBelow ? .bottom : .top)
-        .allowsHitTesting(state.profilePills.count > 1)
+        .opacity(arcActive ? 0 : 1)
+        .allowsHitTesting(state.profilePills.count > 1 && !arcActive)
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion),
                    value: state.edgeAnchor)
+        .animation(Animation.Halo.echo(reduceMotion: reduceMotion),
+                   value: arcActive)
     }
 
     // MARK: - Phase helpers
@@ -299,7 +322,8 @@ public struct RadialView: View {
             panelScale: effectiveScale,
             outerReachRadius: practice != nil
                 ? layout.discDiameter / 2 + 24
-                : layout.reachRadius
+                : layout.reachRadius,
+            canvasDiameter: canvasDiameter
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a
         // click landing in the corridor between the visible disc rim
@@ -309,7 +333,7 @@ public struct RadialView: View {
         // wheel's gesture.
         if practice == nil, idx != nil, state.profilePills.count > 1 {
             let scale = effectiveScale
-            let size = layout.totalDiameter
+            let size = canvasDiameter
             let centeredY = (location.y / scale) - size / 2
             // SwiftUI gesture coords are y-down (origin top-left of
             // the view), opposite to the cursor-poll's y-up math

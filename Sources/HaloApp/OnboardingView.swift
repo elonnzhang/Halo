@@ -1,0 +1,890 @@
+import AppKit
+import SwiftUI
+import HaloCore
+import HaloUI
+
+/// Root of the onboarding overlay: aurora scrim + one glass card whose
+/// content slides between `OnboardingStep`s.
+struct OnboardingRootView: View {
+    @ObservedObject var model: OnboardingModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appear = false
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        ZStack {
+            AuroraBackdrop(
+                colors: model.paletteColors,
+                focus: model.focusColor?.swiftUIColor,
+                stepIndex: model.flow.index,
+                isDark: isDark,
+                reduceMotion: reduceMotion
+            )
+            .opacity(appear ? 1 : 0)
+
+            if let burst = model.burst, model.step == .summon || model.step == .aim {
+                OnboardingRipple(
+                    color: (burst.color?.swiftUIColor ?? model.paletteColors[0]),
+                    maxDiameter: 1100,
+                    reduceMotion: reduceMotion
+                )
+                .id(burst.id)
+            }
+
+            card
+                .scaleEffect(appear ? 1 : 0.94)
+                .opacity(appear ? 1 : 0)
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.55, dampingFraction: 0.84)) {
+                appear = true
+            }
+        }
+    }
+
+    // MARK: Card
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            topBar
+            ZStack {
+                stepContent
+                    .id(model.step)
+                    .transition(pageTransition)
+            }
+            .frame(height: 500)
+            .clipped()
+            footer
+        }
+        .frame(width: 600)
+        .background(OnboardingCardBackground(isDark: isDark))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.38), radius: 42, x: 0, y: 20)
+        .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 4)
+        .animation(OnboardingMotion.page(reduceMotion: reduceMotion), value: model.step)
+    }
+
+    private var pageTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let edgeIn: Edge = model.travel >= 0 ? .trailing : .leading
+        let edgeOut: Edge = model.travel >= 0 ? .leading : .trailing
+        return .asymmetric(
+            insertion: .move(edge: edgeIn).combined(with: .opacity),
+            removal: .move(edge: edgeOut).combined(with: .opacity)
+        )
+    }
+
+    @ViewBuilder
+    private var stepContent: some View {
+        switch model.step {
+        case .intro:      IntroStep(model: model)
+        case .trigger:    TriggerStep(model: model)
+        case .summon:     SummonStep(model: model)
+        case .aim:        AimStep(model: model)
+        case .tour:       TourStep(model: model)
+        case .permission: PermissionStep(model: model)
+        case .finish:     FinishStep(model: model)
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            StepDots(count: model.flow.stepCount, index: model.flow.index, tint: model.paletteColors[0])
+            Spacer()
+            if !model.flow.isLast {
+                Button(action: model.skipAll) {
+                    HStack(spacing: 6) {
+                        Text("Skip intro")
+                        Text(verbatim: "ESC")
+                            .font(HaloFont.microSemibold)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule(style: .circular).fill(SettingsLayout.controlFill))
+                            .overlay(Capsule(style: .circular).strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+                    }
+                    .font(HaloFont.captionMedium)
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.top, 22)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            if !model.flow.isFirst {
+                OnboardingGlassButton(circle: true, fill: Color.primary.opacity(isDark ? 0.10 : 0.06),
+                                      stroke: Color.primary.opacity(0.12), action: model.back) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.primary.opacity(0.8))
+                .help(Text("Back"))
+            }
+            Spacer()
+            if model.flow.isLast {
+                OnboardingGlassButton(fill: Color.primary.opacity(isDark ? 0.10 : 0.06),
+                                      stroke: Color.primary.opacity(0.14), action: model.openPractice) {
+                    Label("Practice Arena", systemImage: "target")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .foregroundStyle(.primary.opacity(0.85))
+            }
+            PrimaryPill(
+                title: primaryTitle,
+                tint: model.paletteColors[0],
+                isDark: isDark,
+                muted: model.flow.isCurrentStepPending,
+                action: model.next
+            )
+        }
+        .padding(.horizontal, 26)
+        .padding(.bottom, 24)
+        .padding(.top, 6)
+    }
+
+    private var primaryTitle: LocalizedStringKey {
+        if model.flow.isLast { return "Start using Halo" }
+        if model.flow.isCurrentStepPending { return "Skip this step" }
+        if model.step == .intro { return "Let's go" }
+        return "Continue"
+    }
+}
+
+// MARK: - Shared chrome
+
+private struct OnboardingCardBackground: View {
+    let isDark: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        ZStack {
+            if #available(macOS 26.0, *) {
+                Rectangle().fill(.clear).glassEffect(in: shape)
+                (isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.46))
+            } else {
+                // `.behindWindow` blending samples the wallpaper, not the
+                // aurora scrim; lay a theme plate under the material so
+                // text keeps its contrast on any wallpaper.
+                isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.88)
+                VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow, state: .active)
+                    .opacity(0.5)
+            }
+            // Subtle top meniscus highlight.
+            LinearGradient(
+                colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
+                startPoint: .top, endPoint: .center
+            )
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(0.22), .white.opacity(0.06)]
+                        : [.black.opacity(0.12), .black.opacity(0.05)],
+                    startPoint: .top, endPoint: .bottom
+                ),
+                lineWidth: 0.9
+            )
+        }
+    }
+}
+
+private struct StepDots: View {
+    let count: Int
+    let index: Int
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<count, id: \.self) { i in
+                Capsule(style: .circular)
+                    .fill(i == index ? tint : Color.primary.opacity(i < index ? 0.35 : 0.14))
+                    .frame(width: i == index ? 22 : 6, height: 6)
+                    .shadow(color: i == index ? tint.opacity(0.7) : .clear, radius: 4)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: index)
+        .accessibilityElement()
+        .accessibilityLabel(Text(String(
+            format: NSLocalizedString("Step %d of %d", comment: "Onboarding progress"),
+            index + 1, count
+        )))
+    }
+}
+
+private struct PrimaryPill: View {
+    let title: LocalizedStringKey
+    let tint: Color
+    let isDark: Bool
+    let muted: Bool
+    let action: () -> Void
+
+    private var label: some View {
+        HStack(spacing: 7) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold))
+        }
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            // Pending steps drop to plain glass so the call to action only
+            // carries the palette tint once it can actually advance.
+            Group {
+                if muted {
+                    Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
+                        .buttonStyle(.glass)
+                } else {
+                    Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
+                        .buttonStyle(.glassProminent)
+                        .tint(tint)
+                }
+            }
+            .buttonBorderShape(.capsule)
+            .controlSize(.extraLarge)
+            .animation(.easeOut(duration: 0.2), value: muted)
+        } else {
+            legacyBody
+        }
+    }
+
+    private var legacyBody: some View {
+        Button(action: action) {
+            label
+            .foregroundStyle(muted ? Color.primary.opacity(0.75) : (isDark ? .black : .white))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(
+                Capsule(style: .circular).fill(
+                    muted
+                        ? AnyShapeStyle(Color.primary.opacity(isDark ? 0.12 : 0.07))
+                        : AnyShapeStyle(LinearGradient(
+                            colors: isDark ? [.white, .white.opacity(0.9)] : [tint, tint.opacity(0.85)],
+                            startPoint: .top, endPoint: .bottom))
+                )
+            )
+            .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(muted ? 0.14 : 0.06), lineWidth: 0.6))
+            .shadow(color: muted ? .clear : tint.opacity(0.45), radius: 12, y: 3)
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.2), value: muted)
+    }
+}
+
+/// Secondary onboarding button. macOS 26+ uses the system glass button
+/// (`tint` only for the permission call to action); macOS 13–25 keeps the
+/// hand-drawn capsule / circle chrome.
+private struct OnboardingGlassButton<Content: View>: View {
+    var circle = false
+    let fill: Color
+    let stroke: Color
+    var tint: Color? = nil
+    let action: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            Button(action: action) {
+                content
+                    .frame(width: circle ? 22 : nil, height: circle ? 22 : nil)
+                    .padding(.horizontal, circle ? 0 : 6).padding(.vertical, 2)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(circle ? .circle : .capsule)
+            .controlSize(.large)
+            .tint(tint)
+        } else if circle {
+            Button(action: action) {
+                content
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(fill))
+                    .overlay(Circle().strokeBorder(stroke, lineWidth: 0.6))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button(action: action) {
+                content
+                    .padding(.horizontal, tint == nil ? 16 : 18).padding(.vertical, tint == nil ? 11 : 10)
+                    .background(Capsule(style: .circular).fill(fill))
+                    .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: tint == nil ? 0.6 : 0.8))
+                    .contentShape(Capsule(style: .circular))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Crisp Golden Gate step title + secondary subtitle used by every step.
+private struct StepHeader: View {
+    let eyebrow: LocalizedStringKey?
+    let title: LocalizedStringKey
+    let subtitle: Text
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let eyebrow {
+                Text(eyebrow)
+                    .font(HaloFont.microSemibold)
+                    .tracking(1.1)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+            }
+            Text(title)
+                .font(.system(size: 24, weight: .bold))
+                .multilineTextAlignment(.center)
+            subtitle
+                .font(HaloFont.pageSubtitle)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - ① Intro
+
+private struct IntroStep: View {
+    @ObservedObject var model: OnboardingModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var textIn = false
+
+    var body: some View {
+        VStack(spacing: 22) {
+            IconConstellation(icons: model.icons, colors: model.paletteColors, diameter: 270, reduceMotion: reduceMotion)
+                .padding(.top, 8)
+            StepHeader(
+                eyebrow: nil,
+                title: "Welcome to Halo",
+                subtitle: Text("Your apps, one flick away. Summon a ring at the cursor, point, release — you're there.")
+            )
+            .opacity(textIn ? 1 : 0)
+            .offset(y: textIn ? 0 : 12)
+        }
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.6).delay(0.9)) {
+                textIn = true
+            }
+        }
+    }
+}
+
+// MARK: - ② Trigger
+
+private struct TriggerStep: View {
+    @ObservedObject var model: OnboardingModel
+    @ObservedObject private var prefs: AppPreferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(model: OnboardingModel) {
+        self.model = model
+        self.prefs = model.prefs
+    }
+
+    var body: some View {
+        VStack(spacing: 22) {
+            StepHeader(
+                eyebrow: "Step 1 · Your trigger",
+                title: "Pick a key you can double-tap",
+                subtitle: Text("Double-tap it and keep the second press held to bring up Halo. Every option works without extra permissions.")
+            )
+            .padding(.top, 22)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                ForEach(DoubleTapTrigger.allCases, id: \.self) { trigger in
+                    TriggerCard(
+                        trigger: trigger,
+                        selected: prefs.doubleTapTrigger == trigger,
+                        tint: model.paletteColors[0]
+                    ) {
+                        withAnimation(OnboardingMotion.pop(reduceMotion: reduceMotion)) {
+                            model.setTrigger(trigger)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 36)
+
+            Label {
+                Text(String(
+                    format: NSLocalizedString("Prefer a chord? %@ always works too. Change both later in Settings.", comment: "Onboarding trigger hotkey note"),
+                    model.hotkeyDisplay
+                ))
+            } icon: {
+                Image(systemName: "keyboard")
+            }
+            .font(HaloFont.caption)
+            .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct TriggerCard: View {
+    let trigger: DoubleTapTrigger
+    let selected: Bool
+    let tint: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
+        Button(action: action) {
+            VStack(spacing: 10) {
+                if trigger == .middleMouse {
+                    Keycap(label: "", systemImage: "computermouse.fill", width: 56, height: 46, lit: selected, tint: tint)
+                } else {
+                    Keycap(label: trigger.keycapGlyph, width: 56, height: 46, lit: selected, tint: tint)
+                }
+                VStack(spacing: 2) {
+                    Text(verbatim: trigger.shortKeyName)
+                        .font(HaloFont.bodyMedium)
+                    if let side = trigger.keycapSide {
+                        Text(verbatim: side).font(HaloFont.micro).foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: " ").font(HaloFont.micro)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(
+                shape.fill(selected ? tint.opacity(0.14) : (hovering ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill))
+            )
+            .overlay(
+                shape.strokeBorder(selected ? tint.opacity(0.78) : SettingsLayout.groupStroke, lineWidth: selected ? 1.5 : 0.75)
+            )
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(tint)
+                        .padding(8)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .scaleEffect(hovering && !selected ? 1.015 : 1)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - ③ Summon
+
+private struct SummonStep: View {
+    @ObservedObject var model: OnboardingModel
+    @ObservedObject private var prefs: AppPreferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var demoPress = 0
+
+    init(model: OnboardingModel) {
+        self.model = model
+        self.prefs = model.prefs
+    }
+
+    private var trigger: DoubleTapTrigger { prefs.doubleTapTrigger }
+    private var tint: Color { model.paletteColors[0] }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            StepHeader(
+                eyebrow: "Step 2 · Summon",
+                title: headline,
+                subtitle: Text(verbatim: subtitle)
+            )
+            .padding(.top, 22)
+            .animation(.easeOut(duration: 0.2), value: model.summonPhase)
+
+            ZStack {
+                if model.summonPhase == .waiting {
+                    keyDemo.transition(.scale(scale: 0.8).combined(with: .opacity))
+                } else {
+                    RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: 420, interactive: false))
+                        .frame(width: 420, height: 280)
+                        .allowsHitTesting(false)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                }
+            }
+            .frame(height: 260)
+
+            statusPill
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.summonPhase)
+    }
+
+    private var headline: LocalizedStringKey {
+        switch model.summonPhase {
+        case .waiting: return "Try it now"
+        case .holding: return "That's Halo. Now let go."
+        case .done:    return "Nice — you summoned Halo"
+        }
+    }
+
+    private var subtitle: String {
+        switch model.summonPhase {
+        case .waiting:
+            return trigger.gestureFlowHint
+        case .holding:
+            return NSLocalizedString("For real use you'd point at an app before releasing.", comment: "Onboarding summon holding hint")
+        case .done:
+            return NSLocalizedString("Release over an app to switch to it. Release in the centre to cancel.", comment: "Onboarding summon done hint")
+        }
+    }
+
+    /// Animated keycap tapping twice and holding, looping while waiting.
+    private var keyDemo: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                ForEach(0..<2, id: \.self) { i in
+                    Circle()
+                        .stroke(tint.opacity(0.35), lineWidth: 1.2)
+                        .frame(width: 120 + CGFloat(i) * 46, height: 120 + CGFloat(i) * 46)
+                        .scaleEffect(demoPress >= 3 ? 1.08 : 0.92)
+                        .opacity(demoPress >= 3 ? 0.9 : 0.2)
+                }
+                if trigger == .middleMouse {
+                    Keycap(label: "", systemImage: "computermouse.fill", width: 96, height: 86,
+                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint)
+                } else {
+                    Keycap(label: trigger.keycapGlyph, width: 96, height: 86,
+                           pressed: demoPress == 1 || demoPress >= 3, lit: demoPress >= 3, tint: tint)
+                }
+            }
+            HStack(spacing: 8) {
+                beat("1", active: demoPress == 1)
+                beat("2", active: demoPress >= 3)
+                Text("hold")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(demoPress >= 3 ? tint : Color.secondary)
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: demoPress)
+        // 0 idle → 1 first press → 2 released → 3,4 held → loop.
+        .demoLoop(every: 0.32, enabled: !reduceMotion && model.summonPhase == .waiting) {
+            demoPress = demoPress >= 5 ? 0 : demoPress + 1
+        }
+    }
+
+    private func beat(_ label: String, active: Bool) -> some View {
+        Text(verbatim: label)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(active ? tint : Color.primary.opacity(0.10)))
+            .foregroundStyle(active ? Color.white : Color.secondary)
+    }
+
+    private var statusPill: some View {
+        let done = model.summonPhase != .waiting
+        return HStack(spacing: 8) {
+            Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
+                .foregroundStyle(done ? Color.green : tint)
+                .symbolEffectPulseIfAvailable(active: !done && !reduceMotion)
+            Text(verbatim: done
+                 ? NSLocalizedString("Gesture detected", comment: "Onboarding summon status")
+                 : String(format: NSLocalizedString("Listening… or press %@", comment: "Onboarding summon status"), model.hotkeyDisplay))
+        }
+        .font(.system(size: 12, weight: .medium, design: .rounded))
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(Capsule(style: .circular).fill(Color.primary.opacity(0.07)))
+        .overlay(Capsule(style: .circular).strokeBorder((done ? Color.green : tint).opacity(0.4), lineWidth: 0.7))
+    }
+}
+
+private extension View {
+    /// Gentle pulse on the "listening" glyph where SF Symbol effects exist
+    /// (macOS 14+); static on macOS 13.
+    @ViewBuilder
+    func symbolEffectPulseIfAvailable(active: Bool) -> some View {
+        if #available(macOS 14.0, *), active {
+            self.symbolEffect(.pulse)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - ④ Aim
+
+private struct AimStep: View {
+    @ObservedObject var model: OnboardingModel
+    @ObservedObject private var wheel: HaloState
+
+    init(model: OnboardingModel) {
+        self.model = model
+        self.wheel = model.wheelState
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            StepHeader(
+                eyebrow: "Step 3 · Aim",
+                title: "Direction is the shortcut",
+                subtitle: Text("Each app keeps its spot, so your hand learns where it lives. Hit the glowing one.")
+            )
+            .padding(.top, 22)
+
+            targetChip
+
+            ZStack {
+                RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: 430, interactive: true))
+                    .frame(width: 430, height: 286)
+                    .modifier(OnboardingShake(shakes: CGFloat(model.missCount)))
+            }
+            .frame(height: 286)
+
+            HStack(spacing: 8) {
+                ForEach(0..<OnboardingFlow.aimHitsRequired, id: \.self) { i in
+                    Image(systemName: i < model.flow.aimHits ? "star.fill" : "star")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(i < model.flow.aimHits ? Color.yellow : Color.secondary.opacity(0.5))
+                        .scaleEffect(i < model.flow.aimHits ? 1.15 : 1)
+                }
+                Text("Click, drag from the centre, press its number, or hold your trigger and release on it.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, 40)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var targetChip: some View {
+        if model.flow.isCompleted(.aim) {
+            Label("Muscle memory unlocked", systemImage: "sparkles")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.green)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(Capsule(style: .circular).fill(Color.green.opacity(0.14)))
+                .transition(.scale.combined(with: .opacity))
+        } else if let target = model.aimTarget {
+            HStack(spacing: 8) {
+                if let bundleID = target.bundleID, let icon = AppIconResolver.icon(for: bundleID) {
+                    Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                }
+                Text(verbatim: target.appName).font(HaloFont.sectionTitle)
+                if let key = model.aimTargetKeyLabel {
+                    Text(verbatim: key)
+                        .font(HaloFont.microSemibold)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous).fill(SettingsLayout.controlFill))
+                        .overlay(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous).strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(Capsule(style: .circular).fill((target.color?.swiftUIColor ?? .accentColor).opacity(0.18)))
+            .overlay(Capsule(style: .circular).strokeBorder((target.color?.swiftUIColor ?? .accentColor).opacity(0.5), lineWidth: 0.8))
+            .id(target.slotIndex)
+            .transition(.scale(scale: 0.85).combined(with: .opacity))
+        } else {
+            Text("Your wheel fills up as you switch apps.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Horizontal shake on a miss (same feel as Practice Arena).
+private struct OnboardingShake: GeometryEffect {
+    var shakes: CGFloat
+    var animatableData: CGFloat {
+        get { shakes }
+        set { shakes = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(shakes * .pi * 4), y: 0))
+    }
+}
+
+// MARK: - ⑤ Tour
+
+private struct TourStep: View {
+    @ObservedObject var model: OnboardingModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 20) {
+            StepHeader(
+                eyebrow: "Step 4 · Beyond the wheel",
+                title: "Two more moves",
+                subtitle: Text("While Halo is open:")
+            )
+            .padding(.top, 22)
+
+            HStack(spacing: 16) {
+                tourPanel(
+                    title: "Every app",
+                    body: "Tab cycles profiles, including ALL: every app as a honeycomb. Type to search.",
+                    content: AllGridDemo(icons: model.icons, colors: model.paletteColors, reduceMotion: reduceMotion)
+                )
+                tourPanel(
+                    title: "Act on an app",
+                    body: "Point at an app and press ⇧ (or right-click): quit, fullscreen, hide, or your own action.",
+                    content: ActionArcDemo(tint: model.paletteColors.count > 1 ? model.paletteColors[1] : .accentColor, reduceMotion: reduceMotion)
+                )
+            }
+            .padding(.horizontal, 28)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func tourPanel<Content: View>(title: LocalizedStringKey, body: LocalizedStringKey, content: Content) -> some View {
+        VStack(spacing: 12) {
+            content.frame(height: 236)
+            VStack(spacing: 4) {
+                Text(title).font(HaloFont.sectionTitle)
+                Text(body)
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+    }
+}
+
+// MARK: - ⑥ Permission
+
+private struct PermissionStep: View {
+    @ObservedObject var model: OnboardingModel
+
+    var body: some View {
+        let granted = model.accessibilityGranted
+        VStack(spacing: 22) {
+            StepHeader(
+                eyebrow: "Step 5 · Optional",
+                title: granted ? "Accessibility is on" : "Unlock the power chips",
+                subtitle: Text("Fullscreen and keyboard-shortcut chips in the Action Arc need Accessibility. Switching apps never does — skip this freely.")
+            )
+            .padding(.top, 22)
+
+            ZStack {
+                Circle()
+                    .fill((granted ? Color.green : model.paletteColors[0]).opacity(0.22))
+                    .frame(width: 150, height: 150)
+                    .blur(radius: 24)
+                Image(systemName: granted ? "checkmark.shield.fill" : "hand.raised.fill")
+                    .font(.system(size: 64, weight: .medium))
+                    .foregroundStyle(granted ? Color.green : model.paletteColors[0])
+                    .shadow(color: (granted ? Color.green : model.paletteColors[0]).opacity(0.6), radius: 12)
+                    .contentTransition(.opacity)
+            }
+            .frame(height: 170)
+
+            SettingsGroupedCard {
+                row(icon: "checkmark.circle.fill", color: .green, text: "Wheel, ALL, Tab, digits, menu bar: no permission")
+                SettingsRowDivider(inset: 38)
+                row(icon: "arrow.up.left.and.arrow.down.right", color: model.paletteColors[0], text: "Fullscreen chip: Accessibility")
+                SettingsRowDivider(inset: 38)
+                row(icon: "command", color: model.paletteColors[0], text: "Shortcut chips: Accessibility")
+            }
+            .frame(maxWidth: 400)
+
+            if !granted {
+                OnboardingGlassButton(fill: model.paletteColors[0].opacity(0.20),
+                                      stroke: model.paletteColors[0].opacity(0.6),
+                                      tint: model.paletteColors[0], action: model.requestAccessibility) {
+                    Label("Grant Accessibility…", systemImage: "lock.open.fill")
+                        .font(HaloFont.sectionTitle)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(response: 0.42, dampingFraction: 0.72), value: granted)
+    }
+
+    private func row(icon: String, color: Color, text: LocalizedStringKey) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(color).frame(width: 18)
+            Text(text).font(HaloFont.caption)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+}
+
+// MARK: - ⑦ Finish
+
+private struct FinishStep: View {
+    @ObservedObject var model: OnboardingModel
+    @ObservedObject private var prefs: AppPreferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    init(model: OnboardingModel) {
+        self.model = model
+        self.prefs = model.prefs
+    }
+
+    var body: some View {
+        VStack(spacing: 22) {
+            ZStack {
+                ParticleBurst(colors: model.paletteColors, radius: 190, reduceMotion: reduceMotion)
+                    .id(model.burst?.id ?? 0)
+                Circle()
+                    .fill(RadialGradient(colors: [model.paletteColors[0].opacity(0.6), .clear], center: .center, startRadius: 0, endRadius: 80))
+                    .frame(width: 160, height: 160)
+                    .blur(radius: 10)
+                Image(systemName: "circle.dashed.inset.filled")
+                    .font(.system(size: 72, weight: .light))
+                    .foregroundStyle(Color.primary)
+                    .shadow(color: model.paletteColors[0].opacity(0.9), radius: 16)
+                    .scaleEffect(shown ? 1 : 0.5)
+                    .rotationEffect(.degrees(shown ? 0 : -90))
+            }
+            .frame(height: 190)
+            .padding(.top, 26)
+
+            StepHeader(eyebrow: nil, title: "You're all set", subtitle: Text("Halo lives in the menu bar. Click its icon any time for Settings."))
+
+            VStack(spacing: 8) {
+                recap(icon: "hand.tap.fill", text: prefs.doubleTapTrigger.gestureFlowHint)
+                recap(icon: "keyboard", text: String(format: NSLocalizedString("Or press %@", comment: "Onboarding recap hotkey"), model.hotkeyDisplay))
+                recap(icon: "square.grid.3x3.fill", text: NSLocalizedString("Tab for ALL · ⇧ for actions · Esc to cancel", comment: "Onboarding recap moves"))
+            }
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 10)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.6, dampingFraction: 0.7).delay(0.1)) {
+                shown = true
+            }
+        }
+    }
+
+    private func recap(icon: String, text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(model.paletteColors[0]).frame(width: 18)
+            Text(verbatim: text).font(HaloFont.captionMedium)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .frame(width: 390, alignment: .leading)
+        .settingsCardSurface(cornerRadius: SettingsRadius.control)
+    }
+}

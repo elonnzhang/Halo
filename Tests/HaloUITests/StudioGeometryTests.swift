@@ -37,6 +37,116 @@ final class StudioGeometryTests: XCTestCase {
         }
     }
 
+    func testContourHandlesRoundTripStayApartAndInsidePreviewAcrossFullRange() {
+        let previewSizes = [CGSize(width: 250, height: 166), CGSize(width: 288, height: 152)]
+        let extremes = [0.0, 0.5, 1.0]
+        let handleDiameter: CGFloat = 16
+        for size in previewSizes {
+            let handles = StudioHandleGeometry(size: size)
+            let canvas = CGRect(origin: .zero, size: size)
+            let outsideDrags = [
+                CGPoint(x: -400, y: -400),
+                CGPoint(x: size.width * 3, y: -400),
+                handles.center,
+            ]
+            for shape in [StudioTheme.Shape.leaf, .petal] {
+                for curve in extremes {
+                    for shoulder in extremes {
+                        var theme = StudioTheme()
+                        theme.shape = shape
+                        theme.curve = curve
+                        theme.shoulder = shoulder
+                        let label = "\(shape) curve=\(curve) shoulder=\(shoulder) size=\(size)"
+
+                        let edge = handles.point(.edge, theme: theme)
+                        let shoulderPoint = handles.point(.shoulder, theme: theme)
+                        XCTAssertTrue(canvas.contains(edge), "Edge handle left preview: \(label)")
+                        XCTAssertTrue(canvas.contains(shoulderPoint), "Shoulder handle left preview: \(label)")
+                        XCTAssertGreaterThanOrEqual(
+                            hypot(edge.x - shoulderPoint.x, edge.y - shoulderPoint.y),
+                            handleDiameter,
+                            "Handles overlap: \(label)"
+                        )
+
+                        for kind in [StudioHandleGeometry.Handle.edge, .shoulder] {
+                            let result = handles.update(kind, location: handles.point(kind, theme: theme), theme: theme)
+                            XCTAssertEqual(result.curve, curve, accuracy: 0.002, "\(kind) round trip: \(label)")
+                            XCTAssertEqual(result.shoulder, shoulder, accuracy: 0.002, "\(kind) round trip: \(label)")
+                            for drag in outsideDrags {
+                                XCTAssertNoThrow(
+                                    try handles.update(kind, location: drag, theme: theme).validated(),
+                                    "\(kind) drag to \(drag): \(label)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testContourOutlinesKeepIconCentersInsideWhenShortenedOrDeformedOnEveryRingLayout() {
+        for (slotCount, ringCount) in [(12, 1), (20, 2), (36, 3)] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: slotCount,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 660,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            XCTAssertEqual(layout.rings.count, ringCount, "Unexpected ring count for \(slotCount) slots")
+            let rect = CGRect(x: 0, y: 0, width: layout.discDiameter, height: layout.discDiameter)
+            let discRadius = layout.discDiameter / 2
+
+            for shape in [StudioTheme.Shape.leaf, .petal] {
+                for curve in [0.0, 1.0] {
+                    for shoulder in [0.0, 1.0] {
+                        var theme = StudioTheme()
+                        theme.shape = shape
+                        theme.curve = curve
+                        theme.shoulder = shoulder
+                        for length in [0.84, 1.02] {
+                            for ring in layout.rings {
+                                for localIndex in 0..<ring.count {
+                                    let iconRadius = Double(ring.iconRadius / discRadius)
+                                    let sector = layout.isMultiRing
+                                        ? StudioSector(
+                                            index: localIndex,
+                                            count: ring.count,
+                                            theme: theme,
+                                            length: length,
+                                            iconRadius: iconRadius,
+                                            innerRadiusFraction: Double(ring.innerRadius / discRadius),
+                                            outerRadiusFraction: Double(ring.outerRadius / discRadius),
+                                            gapDegrees: ring.gapDegrees
+                                        )
+                                        : StudioSector(
+                                            index: localIndex,
+                                            count: ring.count,
+                                            theme: theme,
+                                            length: length,
+                                            iconRadius: iconRadius
+                                        )
+                                    let offset = RadialGeometry.center(
+                                        of: localIndex,
+                                        sectorCount: ring.count,
+                                        radius: ring.iconRadius
+                                    )
+                                    let iconCenter = CGPoint(x: rect.midX + offset.x, y: rect.midY - offset.y)
+                                    XCTAssertTrue(
+                                        sector.path(in: rect).contains(iconCenter),
+                                        "\(shape) curve=\(curve) shoulder=\(shoulder) length=\(length) N=\(slotCount) ring=\(ring.ringIndex) slot=\(localIndex)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testWidgetAvoidsWheelAndOtherWidgetsOrHides() throws {
         let frame = CGRect(x: 0, y: 0, width: 900, height: 600)
         let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)

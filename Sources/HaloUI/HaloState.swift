@@ -44,6 +44,20 @@ public final class HaloState: ObservableObject {
     @Published public var slotCount: Int = 8 {
         didSet { precondition((1...WheelSlotResolver.maxDynamicSlotCount).contains(slotCount)) }
     }
+    /// Maximum slot count across all profiles in the current summon session
+    /// (e.g. a dual-ring "Dock Apps" profile alongside single-ring profiles).
+    /// `HaloWindow` and `RadialView` anchor the panel bounds and `ProfileTabBar`
+    /// to this envelope so switching profiles mid-summon lets the wheel grow or
+    /// shrink around the same centre without ever shifting the tab bar.
+    @Published public var layoutEnvelopeSlotCount: Int = 1 {
+        didSet { precondition((1...WheelSlotResolver.maxDynamicSlotCount).contains(layoutEnvelopeSlotCount)) }
+    }
+    /// Effective envelope slot count used for panel framing and tab-bar
+    /// placement. Always at least `slotCount` so callers that only configure
+    /// `slotCount` retain exact single-profile sizing.
+    public var effectiveEnvelopeSlotCount: Int {
+        max(slotCount, layoutEnvelopeSlotCount)
+    }
     /// Halo origin on screen, in window coordinates.
     @Published public var center: CGPoint = .zero
     /// Active ripple, when any.

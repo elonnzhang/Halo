@@ -94,6 +94,7 @@ public final class AppPreferences: ObservableObject {
         static let lensEllipseAuto = "halo.prefs.allNew.ellipseAuto"
         static let lensEllipse     = "halo.prefs.allNew.ellipseRatio"
         static let lensRimFade     = "halo.prefs.allNew.rimFade"
+        static let backdropOpacity = "halo.prefs.backdropOpacity"
         // Multi-profile — owns pins / overflow / identity overrides.
         // As of v1.3.0 the three legacy keys above are only touched
         // by `migrateLegacyKeysIntoDefaultProfile()`, which exists
@@ -163,6 +164,7 @@ public final class AppPreferences: ObservableObject {
             Keys.lensEllipseAuto: true,
             Keys.lensEllipse: Double(Self.lensEllipseDefault),
             Keys.lensRimFade: Double(Self.lensRimFadeDefault),
+            Keys.backdropOpacity: Self.backdropOpacityDefault,
         ])
     }
 

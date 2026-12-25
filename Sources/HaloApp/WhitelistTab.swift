@@ -20,17 +20,17 @@ struct WhitelistTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsPageHeader(.whitelist) {
+            SettingsPageHeader(
+                .whitelist,
+                subtitle: "Halo won't summon while these apps are frontmost."
+            ) {
                 Button { pickerVisible = true } label: {
                     Label("Add app…", systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassProminentButtonStyle()
             }
-            Text("Halo won't summon while these apps are frontmost.")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 24)
 
-            GroupBox {
+            VStack(spacing: 0) {
                 if prefs.whitelistedBundleIDs.isEmpty {
                     emptyState
                 } else {
@@ -39,10 +39,14 @@ struct WhitelistTab: View {
                     footerBar
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 18)
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+            .settingsCardSurface()
+            .padding(.horizontal, SettingsLayout.pageInset)
+            .padding(.top, 16)
             .padding(.bottom, 24)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .sheet(isPresented: $pickerVisible) {
             AppPickerSheet { picked in
                 pickerVisible = false
@@ -66,22 +70,17 @@ struct WhitelistTab: View {
 
     private var recommendedButton: some View {
         Button("Apply recommended") { confirmingRecommendedReplace = true }
+            .compatGlassButtonStyle()
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "shield")
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("No excluded apps.").font(.headline)
-            Text("Add apps that use the same shortcuts as Halo, such as games or editors.")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
+        SettingsEmptyState(
+            systemImage: "shield",
+            title: "No excluded apps.",
+            message: "Add apps that use the same shortcuts as Halo, such as games or editors."
+        ) {
             recommendedButton
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var appList: some View {
@@ -92,15 +91,17 @@ struct WhitelistTab: View {
                 } else {
                     Image(systemName: "app.dashed").frame(width: 28, height: 28)
                 }
-                Text(displayName(for: id))
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Spacer()
-                Text(id)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName(for: id))
+                        .font(HaloFont.bodyMedium)
+                        .lineLimit(1)
+                    Text(id)
+                        .font(HaloFont.monoCaption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
             }
             .padding(.vertical, 4)
             .help(id)
@@ -120,18 +121,19 @@ struct WhitelistTab: View {
             } label: {
                 Label("Remove selected", systemImage: "minus")
             }
-            .buttonStyle(.bordered)
+            .compatGlassButtonStyle()
             .disabled(selectedBundleID == nil)
             Text(String.localizedStringWithFormat(
                 NSLocalizedString("%d apps", comment: "Whitelist app count"),
                 prefs.whitelistedBundleIDs.count
             ))
-            .font(.callout)
+            .font(HaloFont.caption)
             .foregroundStyle(.secondary)
             Spacer()
             recommendedButton
         }
-        .padding(10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private func displayName(for bundleID: String) -> String {

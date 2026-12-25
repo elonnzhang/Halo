@@ -3,18 +3,18 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-private struct SettingsForm<Content: View>: View {
+/// A page made of grouped `Form` sections under the shared page header.
+/// The header is a scroll-edge bar: the sections scroll beneath it.
+struct SettingsForm<Content: View>: View {
     let section: SettingsSection
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsPageHeader(section)
-            Form { content() }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-        }
-        .frame(maxWidth: 760)
+        Form { content() }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .compatScrollEdgeBar { SettingsPageHeader(section) }
+            .frame(maxWidth: SettingsLayout.pageMaxWidth)
     }
 }
 
@@ -124,6 +124,7 @@ struct ControlsSettings: View {
                     .lineLimit(1)
                     .frame(minWidth: 60)
             }
+            .compatGlassButtonStyle()
             Button("Reset") {
                 capturing = false
                 prefs.hotkeyKeyCode = 49
@@ -144,6 +145,7 @@ struct AppearanceSettings: View {
             Section {
                 LabeledContent {
                     Button("Open Halo Studio…") { (NSApp.delegate as? AppDelegate)?.openStudio() }
+                        .compatGlassButtonStyle()
                 } label: {
                     Text("Halo Studio")
                     Text("Customize this profile’s wheel, background and widgets.")
@@ -158,6 +160,9 @@ struct AppearanceSettings: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 }
+                sliderRow("Backdrop opacity", value: $prefs.backdropOpacity,
+                          range: AppPreferences.backdropOpacityRange, step: 0.05,
+                          display: "\(Int((prefs.backdropOpacity * 100).rounded()))%")
                 Toggle(isOn: $prefs.soundEffectsEnabled) {
                     Text("Enable sound effects")
                     Text("Plays on summon, slot slide, and commit. Uses system sounds.")
@@ -281,21 +286,26 @@ struct SystemSettings: View {
             Section("Getting Started") {
                 LabeledContent("Welcome guide") {
                     Button("Replay") { (NSApp.delegate as? AppDelegate)?.replayWelcome() }
+                        .compatGlassButtonStyle()
                 }
                 LabeledContent("Onboarding overlay") {
                     Button("Reset") { prefs.resetOnboarding() }
+                        .compatGlassButtonStyle()
                 }
                 LabeledContent("Gesture practice") {
                     Button("Open Practice…") { PracticeWindowController.shared.show(prefs: prefs) }
+                        .compatGlassButtonStyle()
                 }
             }
 
             Section("Diagnostics") {
                 LabeledContent("Config health") {
                     Button("Config Doctor…") { showingConfigDoctor = true }
+                        .compatGlassButtonStyle()
                 }
                 LabeledContent("Diagnostic log") {
                     Button("Export…") { SettingsDiagnostics.export() }
+                        .compatGlassButtonStyle()
                 }
             }
         }
@@ -379,10 +389,16 @@ struct KeyCapChip: ViewModifier {
                 .foregroundStyle(.primary)
                 .background {
                     Color.clear.glassEffect(
-                        active ? .regular.tint(.accentColor.opacity(0.35)) : .regular,
+                        active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
                         in: shape
                     )
                 }
+                .overlay(
+                    shape.strokeBorder(
+                        active ? Color.accentColor.opacity(0.45) : SettingsLayout.groupStroke,
+                        lineWidth: active ? 1 : 0.75
+                    )
+                )
         } else {
             legacyCap(content, shape: shape)
         }
@@ -390,9 +406,16 @@ struct KeyCapChip: ViewModifier {
 
     @ViewBuilder
     private func legacyCap(_ content: Content, shape: RoundedRectangle) -> some View {
-        content.background(
-            shape.fill(Color.gray.opacity(active ? 0.4 : 0.15))
-        )
+        content
+            .background(
+                shape.fill(active ? Color.accentColor.opacity(0.18) : SettingsLayout.controlFill)
+            )
+            .overlay(
+                shape.strokeBorder(
+                    active ? Color.accentColor.opacity(0.45) : SettingsLayout.groupStroke,
+                    lineWidth: active ? 1 : 0.75
+                )
+            )
     }
 }
 

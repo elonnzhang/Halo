@@ -25,13 +25,11 @@ struct BindingWheelView: View {
     @State private var runningAppsRevision = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // Geometry tuned for the resizable Settings detail pane. Smaller than the
-    // live Halo (which is 380 pt) so it doesn't dominate the panel, but
-    // proportionally identical.
-    private let diameter: CGFloat = 280
-    private let hubDiameter: CGFloat = 78
-    private let iconVisualSize: CGFloat = 38
-    private let iconBoxSize: CGFloat = 52      // tappable area, larger than the icon glyph
+    // Geometry tuned for the centered dark preview stage inside Settings → Apps.
+    private let diameter: CGFloat = 256
+    private let hubDiameter: CGFloat = 72
+    private let iconVisualSize: CGFloat = 34
+    private let iconBoxSize: CGFloat = 48      // tappable area, larger than the icon glyph
 
     /// Cheap stateless extractor — same one AppDelegate uses for the live
     /// wheel. Lets the Settings preview show the same icon-derived identity
@@ -104,7 +102,7 @@ struct BindingWheelView: View {
             slotButtons(liveSlots: liveSlots, layout: layout)
             centerHub
         }
-        .frame(width: diameter + 60, height: diameter + 60)
+        .frame(width: diameter + 28, height: diameter + 28)
         .animation(
             reduceMotion
                 ? .easeOut(duration: 0.05)
@@ -142,42 +140,47 @@ struct BindingWheelView: View {
 
     @ViewBuilder
     private func wheelBackground(layout: RadialRingLayout) -> some View {
-        let maskStart: CGFloat = layout.isMultiRing
-            ? (layout.ringCount >= 3 ? 0.90 : 0.87)
-            : 0.84
         ZStack {
+            // Smoked obsidian glass disc tuned for the dark preview stage.
             Circle()
-                .fill(.ultraThinMaterial)
+                .fill(
+                    RadialGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.11), location: 0.0),
+                            .init(color: Color.white.opacity(0.05), location: 0.55),
+                            .init(color: Color.black.opacity(0.32), location: 1.0),
+                        ],
+                        center: UnitPoint(x: 0.44, y: 0.30),
+                        startRadius: 8,
+                        endRadius: diameter / 2
+                    )
+                )
+                .background(Circle().fill(Color(red: 0.12, green: 0.135, blue: 0.165).opacity(0.88)))
+            // Top-lit outer rim stroke + subtle specular arc.
             Circle()
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.30),
+                            Color.white.opacity(0.10),
+                            Color.white.opacity(0.03),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
             if layout.isMultiRing {
                 ForEach(0..<(layout.rings.count - 1), id: \.self) { i in
                     let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
                     Circle()
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
                         .frame(width: dividerRadius * 2, height: dividerRadius * 2)
                 }
             }
         }
         .frame(width: diameter, height: diameter)
-        // Same soft-edge fade as the live Halo: opaque through the active rings,
-        // then a linear alpha falloff to fully transparent at the geometric rim.
-        .mask(
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: .black, location: 0.0),
-                            .init(color: .black, location: maskStart),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: diameter / 2
-                    )
-                )
-        )
-        .shadow(color: .black.opacity(0.20), radius: 16, x: 0, y: 6)
+        .shadow(color: .black.opacity(0.42), radius: 18, x: 0, y: 8)
     }
 
     private func sectors(liveSlots: [Int: WheelResolvedSlot], layout: RadialRingLayout) -> some View {
@@ -194,7 +197,7 @@ struct BindingWheelView: View {
                 shape
                     .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
                     .overlay(
-                        shape.stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                        shape.stroke(Color.white.opacity(0.10), lineWidth: 0.6)
                     )
                     .frame(width: diameter, height: diameter)
                     .allowsHitTesting(false)
@@ -208,7 +211,7 @@ struct BindingWheelView: View {
                 .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
                 .overlay(
                     SectorShape(index: slot, sectorCount: layout.slotCount, gapDegrees: gap)
-                        .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                        .stroke(Color.white.opacity(0.09), lineWidth: 0.6)
                 )
                 .frame(width: diameter, height: diameter)
                 .allowsHitTesting(false)
@@ -236,15 +239,32 @@ struct BindingWheelView: View {
     private var centerHub: some View {
         ZStack {
             Circle()
-                .fill(Color.primary.opacity(0.06))
-                .overlay(
-                    Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.14, green: 0.155, blue: 0.185),
+                            Color(red: 0.09, green: 0.10, blue: 0.125),
+                        ],
+                        center: UnitPoint(x: 0.5, y: 0.35),
+                        startRadius: 2,
+                        endRadius: hubDiameter / 2
+                    )
                 )
-            Text("Halo")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(.tint)
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.26), Color.white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.9
+                )
+            Circle()
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                .padding(11)
         }
         .frame(width: hubDiameter, height: hubDiameter)
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
         .allowsHitTesting(false)
     }
 
@@ -317,7 +337,7 @@ struct BindingWheelView: View {
     @ViewBuilder
     private func dropTargetOverlay(isHighlighted: Bool) -> some View {
         if isHighlighted {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: 2)
                 .padding(2)
         }
@@ -338,12 +358,12 @@ struct BindingWheelView: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: visualSize, height: visualSize)
-                    .opacity(isPinned ? 1.0 : 0.82)
+                    .opacity(isPinned ? 1.0 : 0.84)
                     .overlay {
                         if !isPinned {
                             RoundedRectangle(cornerRadius: corner, style: .continuous)
                                 .strokeBorder(
-                                    Color.primary.opacity(0.30),
+                                    Color.white.opacity(0.32),
                                     style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
                                 )
                                 .padding(-1.5)
@@ -357,7 +377,7 @@ struct BindingWheelView: View {
                         .foregroundStyle(.white)
                         .padding(visualSize < 26 ? 2 : 3)
                         .background(Circle().fill(Color.accentColor))
-                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .offset(x: 3, y: -3)
                 }
             }
@@ -365,16 +385,16 @@ struct BindingWheelView: View {
                 if !isPinned && showAutoBadge {
                     Text(prefs.slotSource == .runningDockApps ? "Open" : "Auto")
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary.opacity(0.88))
-                        .padding(.horizontal, 4)
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(
-                            Capsule(style: .continuous)
-                                .fill(.regularMaterial)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
-                                )
+                            Capsule(style: .circular)
+                                .fill(Color.black.opacity(0.62))
+                        )
+                        .overlay(
+                            Capsule(style: .circular)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
                         )
                         .offset(y: 6)
                 }
@@ -383,12 +403,12 @@ struct BindingWheelView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(
-                        Color.primary.opacity(0.30),
+                        Color.white.opacity(0.26),
                         style: StrokeStyle(lineWidth: 1, dash: [3, 3])
                     )
                 Image(systemName: "plus")
                     .font(.system(size: max(10, round(visualSize * 0.36)), weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.55))
             }
             .frame(width: visualSize, height: visualSize)
         }
@@ -398,19 +418,19 @@ struct BindingWheelView: View {
 
     private func sectorFill(for slot: Int, resolved: WheelResolvedSlot?) -> Color {
         if let resolved, resolved.hasChromaticColor {
-            return resolved.identityColor.swiftUIColor.opacity(resolved.isPinned ? 0.12 : 0.06)
+            return resolved.identityColor.swiftUIColor.opacity(resolved.isPinned ? 0.16 : 0.08)
         }
         guard let id = prefs.pinnedBundleIDs[safe: slot] ?? nil else {
-            return Color.primary.opacity(0.03)
+            return Color.white.opacity(0.03)
         }
         if let override = prefs.identityOverride(for: id) {
-            return override.swiftUIColor.opacity(0.12)
+            return override.swiftUIColor.opacity(0.16)
         }
         if let icon = AppIconResolver.icon(for: id),
            let extracted = extractor.extract(from: icon) {
-            return extracted.swiftUIColor.opacity(0.12)
+            return extracted.swiftUIColor.opacity(0.16)
         }
-        return Color.primary.opacity(0.04)
+        return Color.white.opacity(0.05)
     }
 
     private func slotOffset(slot: Int, layout: RadialRingLayout) -> CGSize {
@@ -578,7 +598,7 @@ private struct SlotEditorPopover: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(slotLabel)
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .font(HaloFont.micro)
                             .foregroundStyle(.secondary)
                             .textCase(.uppercase)
                         Text(isPinned
@@ -587,17 +607,17 @@ private struct SlotEditorPopover: View {
                                 prefs.slotSource == .runningDockApps ? "Open in Dock" : "Auto-filled",
                                 comment: "Slot badge"
                              ))
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .font(HaloFont.microSemibold)
                             .foregroundStyle(isPinned ? Color.accentColor : .secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(
-                                Capsule(style: .continuous)
-                                    .fill(isPinned ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.08))
+                                Capsule(style: .circular)
+                                    .fill(isPinned ? Color.accentColor.opacity(0.14) : SettingsLayout.controlFill)
                             )
                     }
                     Text(displayName)
-                        .font(.headline)
+                        .font(HaloFont.sectionTitle)
                 }
                 Spacer(minLength: 0)
             }
@@ -651,7 +671,7 @@ private struct SlotEditorPopover: View {
                         } label: {
                             Label("Pin to this slot", systemImage: "pin.fill")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .compatGlassProminentButtonStyle()
                         Spacer()
                         Button("Change…") { onChangeApp() }
                     } else {

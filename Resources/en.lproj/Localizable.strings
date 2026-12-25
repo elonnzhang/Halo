@@ -136,6 +136,7 @@
 "Replay" = "Replay";
 "Onboarding overlay" = "Onboarding overlay";
 "Diagnostic log" = "Diagnostic log";
+"Logs & Insights" = "Logs & Insights";
 "Export…" = "Export…";
 
 /* DoubleTapTrigger labels */
@@ -454,7 +455,17 @@
 "Switch Mode" = "Switch Mode";
 
 /* Halo Studio */
-"Actual" = "Actual";
+"Choose the app whose petal you want to style" = "Choose the app whose petal you want to style";
+"Previous app" = "Previous app";
+"Next app" = "Next app";
+"Previous app (⌘[)" = "Previous app (⌘[)";
+"Next app (⌘])" = "Next app (⌘])";
+"Only one app in this profile" = "Only one app in this profile";
+"This app is outside the preview." = "This app is outside the preview.";
+"Show all slots" = "Show all slots";
+"Show every app slot in the preview" = "Show every app slot in the preview";
+"Actual (%d)" = "Actual (%d)";
+"Preview different slot counts without changing your profile." = "Preview different slot counts without changing your profile.";
 "Agent status" = "Agent status";
 "Agent status shows generation tasks started in Halo Studio." = "Agent status shows generation tasks started in Halo Studio.";
 "App" = "App";
@@ -487,6 +498,7 @@
 "Dewdrop" = "Dewdrop";
 "Dim" = "Dim";
 "Dimming" = "Dimming";
+"Backdrop opacity" = "Backdrop opacity";
 "Drag the rim and shoulder to reshape all petals." = "Drag the rim and shoulder to reshape all petals.";
 "Drag widgets or use arrow keys to move them. Pause at the wheel center to see them when using Halo." = "Drag widgets or use arrow keys to move them. Pause at the wheel center to see them when using Halo.";
 "Edit contour…" = "Edit contour…";
@@ -509,6 +521,7 @@
 "Image ready for review." = "Image ready for review.";
 "Import background…" = "Import background…";
 "Import texture…" = "Import texture…";
+"Remove texture" = "Remove texture";
 "Import theme…" = "Import theme…";
 "Imported into preview. Apply when ready." = "Imported into preview. Apply when ready.";
 "Installed model name" = "Installed model name";
@@ -566,7 +579,8 @@
 "Widgets" = "Widgets";
 "sd-cli" = "sd-cli";
 "Petals" = "Petals";
-"Try a style" = "Try a style";
+"Theme presets" = "Theme presets";
+"Wheel shape" = "Wheel shape";
 "Spring" = "Spring";
 "Refresh preview" = "Refresh preview";
 "studio.cli.detail.agyOfflineUnverified" = "agy detected. Offline inference is unverified. Choose Codex with a local Ollama model.";
@@ -678,3 +692,54 @@
 "%d pinned · %d open · dynamic" = "%d pinned · %d open · dynamic";
 "%d pinned · %d open · %d rings" = "%d pinned · %d open · %d rings";
 "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here." = "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here.";
+
+/* Onboarding */
+"Skip intro" = "Skip intro";
+"Back" = "Back";
+"Practice Arena" = "Practice Arena";
+"Start using Halo" = "Start using Halo";
+"Skip this step" = "Skip this step";
+"Let's go" = "Let's go";
+"Continue" = "Continue";
+"Step %d of %d" = "Step %1$d of %2$d";
+"Your apps, one flick away. Summon a ring at the cursor, point, release — you're there." = "Your apps, one flick away. Summon a ring at the cursor, point, release — you're there.";
+"Step 1 · Your trigger" = "Step 1 · Your trigger";
+"Pick a key you can double-tap" = "Pick a key you can double-tap";
+"Double-tap it and keep the second press held to bring up Halo. Every option works without extra permissions." = "Double-tap it and keep the second press held to bring up Halo. Every option works without extra permissions.";
+"Left" = "Left";
+"Right" = "Right";
+"Prefer a chord? %@ always works too. Change both later in Settings." = "Prefer a chord? %@ always works too. Change both later in Settings.";
+"Step 2 · Summon" = "Step 2 · Summon";
+"Try it now" = "Try it now";
+"That's Halo. Now let go." = "That's Halo. Now let go.";
+"Nice — you summoned Halo" = "Nice — you summoned Halo";
+"For real use you'd point at an app before releasing." = "For real use you'd point at an app before releasing.";
+"Release over an app to switch to it. Release in the centre to cancel." = "Release over an app to switch to it. Release in the centre to cancel.";
+"hold" = "hold";
+"Gesture detected" = "Gesture detected";
+"Listening… or press %@" = "Listening… or press %@";
+"Step 3 · Aim" = "Step 3 · Aim";
+"Direction is the shortcut" = "Direction is the shortcut";
+"Each app keeps its spot, so your hand learns where it lives. Hit the glowing one." = "Each app keeps its spot, so your hand learns where it lives. Hit the glowing one.";
+"Click, drag from the centre, press its number, or hold your trigger and release on it." = "Click, drag from the centre, press its number, or hold your trigger and release on it.";
+"Muscle memory unlocked" = "Muscle memory unlocked";
+"Your wheel fills up as you switch apps." = "Your wheel fills up as you switch apps.";
+"Step 4 · Beyond the wheel" = "Step 4 · Beyond the wheel";
+"Two more moves" = "Two more moves";
+"While Halo is open:" = "While Halo is open:";
+"Every app" = "Every app";
+"Tab cycles profiles, including ALL: every app as a honeycomb. Type to search." = "Tab cycles profiles, including ALL: every app as a honeycomb. Type to search.";
+"Act on an app" = "Act on an app";
+"Point at an app and press ⇧ (or right-click): quit, fullscreen, hide, or your own action." = "Point at an app and press ⇧ (or right-click): quit, fullscreen, hide, or your own action.";
+"Step 5 · Optional" = "Step 5 · Optional";
+"Accessibility is on" = "Accessibility is on";
+"Unlock the power chips" = "Unlock the power chips";
+"Fullscreen and keyboard-shortcut chips in the Action Arc need Accessibility. Switching apps never does — skip this freely." = "Fullscreen and keyboard-shortcut chips in the Action Arc need Accessibility. Switching apps never does — skip this freely.";
+"Wheel, ALL, Tab, digits, menu bar: no permission" = "Wheel, ALL, Tab, digits, menu bar: no permission";
+"Fullscreen chip: Accessibility" = "Fullscreen chip: Accessibility";
+"Shortcut chips: Accessibility" = "Shortcut chips: Accessibility";
+"Grant Accessibility…" = "Grant Accessibility…";
+"You're all set" = "You're all set";
+"Halo lives in the menu bar. Click its icon any time for Settings." = "Halo lives in the menu bar. Click its icon any time for Settings.";
+"Or press %@" = "Or press %@";
+"Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab for ALL · ⇧ for actions · Esc to cancel";

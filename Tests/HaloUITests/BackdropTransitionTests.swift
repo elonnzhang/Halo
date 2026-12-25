@@ -350,4 +350,59 @@ final class BackdropTransitionTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func test_gridWindow_summonCoversFullScreenIncludingMenuBar() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+
+        gridWindow.summon()
+
+        let expectedScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? screen
+        XCTAssertEqual(gridWindow.panel.frame.minX, expectedScreen.frame.minX, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.minY, expectedScreen.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.width, expectedScreen.frame.width, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.height, expectedScreen.frame.height, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(gridWindow.panel.frame.maxY, expectedScreen.frame.maxY - 0.5)
+        XCTAssertEqual(
+            state.gridState.menuBarInset,
+            max(0, expectedScreen.frame.maxY - expectedScreen.visibleFrame.maxY),
+            accuracy: 0.5
+        )
+    }
+
+    @MainActor
+    func test_blurBackdrop_skipsEnterScaleAndAvoidsTransformOnVisualEffectView() throws {
+        XCTAssertEqual(
+            StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: false, backdrop: .blur),
+            1.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            StudioBackdropTransitionPolicy.enterInitialScale(reduceMotion: false, backdrop: .pond),
+            StudioBackdropTransitionPolicy.normalEnterInitialScale,
+            accuracy: 0.0001
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+        var blur = StudioTheme()
+        blur.backdrop = .blur
+        state.artwork = StudioArtwork(theme: blur)
+
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+    }
 }

@@ -22,15 +22,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Clean, lightweight monochrome SF Symbols matching macOS 27 Golden Gate.
     var systemImage: String {
         switch self {
-        case .controls:   "command"
+        case .controls:   "slider.horizontal.3"
         case .appearance: "circle.lefthalf.filled"
-        case .apps:       "square.grid.2x2.fill"
-        case .actions:    "bolt.fill"
-        case .whitelist:  "shield.fill"
-        case .system:     "gearshape.fill"
-        case .about:      "info.circle.fill"
+        case .apps:       "square.grid.2x2"
+        case .actions:    "sparkles"
+        case .whitelist:  "nosign"
+        case .system:     "gearshape"
+        case .about:      "info.circle"
         }
     }
 
@@ -45,106 +46,129 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .about:      "Version, diagnostics, and links"
         }
     }
-
-    var iconColor: Color {
-        switch self {
-        case .controls:   .blue
-        case .appearance: .indigo
-        case .apps:       .purple
-        case .actions:    .orange
-        case .whitelist:  .green
-        case .system:     .gray
-        case .about:      .secondary
-        }
-    }
 }
 
 struct SettingsSidebar: View {
     @Binding var selection: SettingsSection
+    /// macOS 26+: the sidebar column of a `NavigationSplitView`, which
+    /// supplies the native system sidebar surface, traffic-light inset, and
+    /// selection highlight. Otherwise a hand-laid full-height material column.
+    var systemColumn = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 40, height: 40)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Halo").font(.title3.bold())
-                    Text(verbatim: "v" + Halo.version)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        if systemColumn {
+            sectionList
+                .listStyle(.sidebar)
+                .frame(minWidth: 200)
+                .safeAreaInset(edge: .top, spacing: 6) {
+                    brand.frame(maxWidth: .infinity, alignment: .leading)
                 }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                brand
+                sectionList
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
             }
-            .padding(.horizontal, 16)
-
-            List(selection: Binding<SettingsSection?>(
-                get: { selection },
-                set: { if let section = $0 { selection = section } }
-            )) {
-                Section {
-                    row(.controls)
-                    row(.appearance)
-                    row(.apps)
-                }
-                Section {
-                    row(.actions)
-                    row(.whitelist)
-                }
-                Section {
-                    row(.system)
-                    row(.about)
-                }
-            }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
+            // Leave the traffic lights and their drag region clear.
+            .padding(.top, 40)
+            .background(.regularMaterial)
         }
-        // Leave the traffic lights and their drag region clear.
-        .padding(.top, 40)
-        .background(.regularMaterial)
+    }
+
+    private var brand: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 34, height: 34)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Halo")
+                    .font(.system(size: 18, weight: .bold))
+                Text(verbatim: "v" + Halo.version)
+                    .font(HaloFont.micro)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+    }
+
+    private var sectionList: some View {
+        List(selection: Binding<SettingsSection?>(
+            get: { selection },
+            set: { if let section = $0 { selection = section } }
+        )) {
+            Section {
+                row(.controls)
+                row(.appearance)
+                row(.apps)
+            }
+            Section {
+                row(.actions)
+                row(.whitelist)
+            }
+            Section {
+                row(.system)
+                row(.about)
+            }
+        }
     }
 
     private func row(_ section: SettingsSection) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: section.systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(
-                    section.iconColor.gradient,
-                    in: RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
-                )
-                .accessibilityHidden(true)
+        let isSelected = selection == section
+        return HStack(spacing: 9) {
+            SettingsSectionBadge(section: section, isSelected: isSelected)
             Text(section.localizedTitle)
+                .font(isSelected ? HaloFont.bodyMedium : HaloFont.body)
                 .lineLimit(1)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .listRowSeparator(.hidden)
         .tag(section)
         .accessibilityHint(Text(section.hint))
     }
 }
 
-/// Shared alignment for the page heading and its primary actions.
+/// Golden Gate page header: authoritative title + concise subtitle on the left,
+/// refined action controls on the right, aligned cleanly to the grouped-section
+/// inset. On scrolling pages it pins as a scroll-edge bar (`compatScrollEdgeBar`).
 struct SettingsPageHeader<Actions: View>: View {
     let section: SettingsSection
+    let subtitle: LocalizedStringKey?
     let actions: Actions
 
-    init(_ section: SettingsSection, @ViewBuilder actions: () -> Actions = { EmptyView() }) {
+    init(
+        _ section: SettingsSection,
+        subtitle: LocalizedStringKey? = nil,
+        @ViewBuilder actions: () -> Actions = { EmptyView() }
+    ) {
         self.section = section
+        self.subtitle = subtitle
         self.actions = actions()
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(section.localizedTitle)
-                .font(.system(size: 22, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            actions
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(section.localizedTitle)
+                    .font(HaloFont.pageTitle)
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle ?? section.hint)
+                    .font(HaloFont.pageSubtitle)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                actions
+            }
         }
-        .frame(minHeight: 30)
-        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SettingsLayout.pageInset)
         .padding(.top, 22)
         .padding(.bottom, 8)
     }

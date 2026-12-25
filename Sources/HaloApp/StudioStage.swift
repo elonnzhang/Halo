@@ -14,14 +14,11 @@ struct StudioStage: View {
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
-            let disc = HaloUI.Geometry.haloDiameter
-            let total = HaloUI.Geometry.totalDiameter
-            // Fit the wheel comfortably with margin even at 900x600; theme never resizes wheel.
-            let targetDisc = min(disc, max(160, side * 0.68))
-            let fitDiameter = targetDisc * (total / disc)
-            let clampedFit = min(total, fitDiameter)
-            let overflowScale = fitDiameter > total ? fitDiameter / total : 1.0
-            let effectiveScale = (clampedFit / total) * overflowScale
+            let layout = RadialGeometry.liveRingLayout(slotCount: model.wheel.slotCount)
+            let targetDisc = min(layout.discDiameter, max(160, side * 0.68))
+            let scale = targetDisc / layout.discDiameter
+            let fitDiameter = layout.totalDiameter * scale
+            let editingID = model.tab == .petal && !model.immersive ? model.selectedID : nil
             let radius = targetDisc / 2
             let safeArea = CGRect(
                 x: proxy.size.width / 2 - radius,
@@ -40,12 +37,17 @@ struct StudioStage: View {
                         .allowsHitTesting(false)
                 }
 
-                // Native RadialView receives hover, center deadzone cancel, and outward drag gestures
-                // directly; keyboard/VoiceOver app buttons sit behind it so they never steal drags.
-                RadialView(state: model.wheel, practice: RadialPracticeOverlay(fitDiameter: clampedFit))
-                    .scaleEffect(overflowScale)
-                    .contentShape(Circle().inset(by: max(0, (clampedFit - targetDisc) / 2 - 10)))
-                    .background { appButtons(scale: effectiveScale) }
+                // Studio's buttons describe selection, while the live wheel announces launches.
+                appButtons(layout: layout, scale: scale, editingID: editingID)
+                RadialView(state: model.wheel, practice: RadialPracticeOverlay(fitDiameter: fitDiameter))
+                    .contentShape(Circle().inset(by: max(0, (fitDiameter - targetDisc) / 2 - 10)))
+                    .accessibilityHidden(true)
+                    .overlay {
+                        if let editingID {
+                            selectionOutline(for: editingID, layout: layout, scale: scale)
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
 
                 // Widgets render above the wheel's outer padding rectangle so they remain directly
                 // clickable and draggable even in compact windows.
@@ -59,28 +61,37 @@ struct StudioStage: View {
                     onMove: mover
                 )
                 .allowsHitTesting(!model.immersive)
-
-                if model.showHandles, model.tab == .appearance, !model.immersive,
-                   model.theme.shape == .leaf || model.theme.shape == .petal {
-                    StudioHandles(model: model)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .padding(14)
-                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
         }
     }
 
-    /// Direct icon buttons give keyboard and VoiceOver users the same app selection as
-    /// dragging through a sector, without intercepting mouse drags on `RadialView`.
-    private func appButtons(scale: CGFloat) -> some View {
+    /// Mark every occurrence of the edited app independently of pointer hover.
+    private func selectionOutline(for id: String, layout: RadialRingLayout, scale: CGFloat) -> some View {
+        ZStack {
+            ForEach(model.wheel.slots.filter { $0.app?.bundleID == id }) { slot in
+                if let ring = layout.ring(forSlot: slot.id) {
+                    let center = layout.iconCenter(forSlot: slot.id)
+                    let size = ring.iconSize * scale * (model.theme.petals[id]?.iconScale ?? 1)
+                    let outline = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    outline.stroke(.black.opacity(0.55), lineWidth: 3)
+                        .overlay(outline.stroke(.white, lineWidth: 1.75))
+                        .frame(width: size, height: size)
+                        .offset(x: center.x * scale, y: -center.y * scale)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func appButtons(layout: RadialRingLayout, scale: CGFloat, editingID: String?) -> some View {
         ZStack {
             ForEach(model.wheel.slots) { slot in
-                if let app = slot.app {
-                    let center = RadialGeometry.center(of: slot.id, sectorCount: model.wheel.slotCount,
-                                                       radius: HaloUI.Geometry.iconRadius * scale)
-                    let size = HaloUI.Geometry.iconSize * scale
+                if let app = slot.app, let ring = layout.ring(forSlot: slot.id) {
+                    let center = layout.iconCenter(forSlot: slot.id)
+                    let size = ring.iconSize * scale
                     Button {
                         model.wheel.phase = .previewing(slot.id)
                         model.wheel.onCommit?()
@@ -89,7 +100,8 @@ struct StudioStage: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(app.name))
-                    .offset(x: center.x, y: -center.y)
+                    .accessibilityAddTraits(app.bundleID == editingID ? .isSelected : [])
+                    .offset(x: center.x * scale, y: -center.y * scale)
                 }
             }
         }
@@ -103,18 +115,15 @@ struct StudioStage: View {
     }
 }
 
-/// Magnified single-petal contour editor anchored off-center so the live wheel
-/// remains visible while dragging the rim and shoulder handles.
-private struct StudioHandles: View {
+struct StudioHandles: View {
     @ObservedObject var model: StudioModel
 
     var body: some View {
-        let card = VStack(spacing: 8) {
+        VStack(spacing: 8) {
             HStack {
                 Text("Shape one petal").font(.headline)
                 Spacer()
-                Button("Done") { model.showHandles = false }
-                    .controlSize(.small)
+                StudioPetalDoneButton(model: model)
             }
             GeometryReader { proxy in
                 let size = proxy.size
@@ -123,30 +132,18 @@ private struct StudioHandles: View {
                 shape.fill(Color(studioHex: model.theme.color).gradient)
                     .frame(width: geometry.diameter, height: geometry.diameter)
                     .position(geometry.center)
+                    .allowsHitTesting(false)
                 handle(.edge, geometry: geometry)
                 handle(.shoulder, geometry: geometry)
             }
             .coordinateSpace(name: "petal-drawing")
             .frame(height: 152)
-            .clipped()
+            .background(.black.opacity(0.1))
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous))
             Text("Drag the rim and shoulder to reshape all petals.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(width: 268)
-
-        if #available(macOS 26.0, *) {
-            card
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
-        } else {
-            card
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.8))
-                .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
         }
     }
 
@@ -157,8 +154,7 @@ private struct StudioHandles: View {
             .frame(width: 16, height: 16)
             .padding(5)
             .contentShape(Rectangle())
-            .position(geometry.point(kind, theme: model.theme))
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("petal-drawing"))
                     .onChanged { drag in
                         let next = geometry.update(kind, location: drag.location, theme: model.theme)
@@ -166,5 +162,6 @@ private struct StudioHandles: View {
                     }
                     .onEnded { _ in model.endGesture() }
             )
+            .position(geometry.point(kind, theme: model.theme))
     }
 }

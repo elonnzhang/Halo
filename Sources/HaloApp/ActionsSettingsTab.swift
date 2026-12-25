@@ -30,30 +30,33 @@ struct ActionsTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsPageHeader(.actions) {
+            SettingsPageHeader(
+                .actions,
+                subtitle: "Press Shift on the wheel to open the Action Arc for the highlighted app."
+            ) {
                 Button { sheet = .picker } label: {
                     Label("Add app…", systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassProminentButtonStyle()
             }
-            Text("Press Shift on the wheel to open the Action Arc for the highlighted app.")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 24)
-            GroupBox {
+            Group {
                 let apps = sortedBundleIDs
                 if apps.isEmpty {
                     VStack(spacing: 16) {
-                        Text("Choose an app to set up its custom action.")
-                            .font(.headline)
+                        SettingsEmptyState(
+                            systemImage: "bolt.circle",
+                            title: "Choose an app to set up its custom action."
+                        )
                         chipExplainer
                         Button {
                             sheet = .picker
                         } label: {
                             Label("Add app…", systemImage: "plus")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .compatGlassButtonStyle()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity)
                 } else {
                     HStack(spacing: 0) {
                         appList(apps)
@@ -64,10 +67,14 @@ struct ActionsTab: View {
                     }
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 18)
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+            .settingsCardSurface()
+            .padding(.horizontal, SettingsLayout.pageInset)
+            .padding(.top, 16)
             .padding(.bottom, 24)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .onAppear {
             selectedBundleID = focusBundleID ?? sortedBundleIDs.first
             focusBundleID = nil
@@ -139,14 +146,11 @@ struct ActionsTab: View {
                     .padding(.horizontal, 16)
                 }
             } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "bolt.circle")
-                        .font(.system(size: 36, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text("Pick an app on the left, or add one")
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                SettingsEmptyState(
+                    systemImage: "bolt.circle",
+                    title: "Pick an app on the left, or add one"
+                )
+                .frame(maxHeight: .infinity)
             }
         }
     }
@@ -209,7 +213,7 @@ struct ActionsTab: View {
     private var chipExplainer: some View {
         VStack(spacing: 12) {
             Text("Arc chips")
-                .font(.system(size: 11, weight: .semibold))
+                .font(HaloFont.microSemibold)
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
             HStack(spacing: 24) {
@@ -220,11 +224,20 @@ struct ActionsTab: View {
             }
             Text("Three system chips are fixed across every app. The fourth is yours.")
                 .multilineTextAlignment(.center)
-                .font(.caption)
+                .font(HaloFont.caption)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .fill(SettingsLayout.controlFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
+        )
     }
 
     private func chipPreview(
@@ -234,27 +247,27 @@ struct ActionsTab: View {
         builtin: Bool,
         isCustomSlot: Bool = false
     ) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             ZStack {
                 Circle()
-                    .fill(Color.black.opacity(0.55))
-                    .overlay(Circle().strokeBorder(isCustomSlot ? color : color.opacity(0.3), lineWidth: isCustomSlot ? 1.4 : 0.8))
+                    .fill(Color(red: 0.14, green: 0.16, blue: 0.19))
+                    .overlay(Circle().strokeBorder(isCustomSlot ? color : color.opacity(0.35), lineWidth: isCustomSlot ? 1.4 : 0.8))
                     .frame(width: 36, height: 36)
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(color)
             }
             Text(label)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(HaloFont.microSemibold)
                 .foregroundStyle(builtin ? .secondary : .primary)
         }
     }
 
     private func currentCustomRow(for id: String) -> some View {
         let current = prefs.actions(forBundleID: id).first
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Your custom chip")
-                .font(.system(size: 11, weight: .semibold))
+                .font(HaloFont.microSemibold)
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
             if let action = current {
@@ -262,36 +275,46 @@ struct ActionsTab: View {
                     Image(systemName: action.effectiveSFSymbol)
                         .frame(width: 22, height: 22)
                         .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(action.label)
-                            .font(.headline)
+                            .font(HaloFont.sectionTitle)
                             .lineLimit(1)
                         Text(payloadPreview(action))
-                            .font(.system(.caption, design: .monospaced))
+                            .font(HaloFont.monoCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     Spacer()
                     Button("Edit") { editAction(for: id) }
+                        .compatGlassButtonStyle()
                 }
-                .padding(10)
+                .padding(12)
                 .background(
                     RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .fill(Color.secondary.opacity(0.08))
+                        .fill(SettingsLayout.controlFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                        .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
                 )
             } else {
                 Button {
                     editAction(for: id)
                 } label: {
                     Label("Add custom action…", systemImage: "plus.circle.fill")
-                        .padding(8)
+                        .font(HaloFont.bodyMedium)
+                        .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderless)
                 .background(
                     RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .fill(Color.secondary.opacity(0.06))
+                        .fill(SettingsLayout.controlFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                        .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
                 )
             }
         }
@@ -357,53 +380,55 @@ struct ActionEditorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader(
+                target.existing == nil
+                    ? LocalizedStringKey("Add custom action")
+                    : LocalizedStringKey("Edit custom action"),
+                subtitle: ProfileTransferUI.displayName(for: target.bundleID)
+            ) {
                 if let icon = AppIconResolver.icon(for: target.bundleID) {
-                    Image(nsImage: icon).resizable().frame(width: 40, height: 40)
+                    Image(nsImage: icon).resizable().frame(width: 32, height: 32)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(target.existing == nil
-                         ? LocalizedStringKey("Add custom action")
-                         : LocalizedStringKey("Edit custom action"))
-                        .font(.title3.bold())
-                    Text(ProfileTransferUI.displayName(for: target.bundleID))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(target.bundleID)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Label").font(.headline)
-                TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
-                    .labelsHidden()
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("Kind", selection: $kind) {
-                    Text("Keyboard shortcut").tag(HaloActionKind.keyboardShortcut)
-                    Text("Run Shortcut").tag(HaloActionKind.runShortcut)
-                    Text("AppleScript").tag(HaloActionKind.appleScript)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                payloadEditor
-            }
-
-            HStack(spacing: 10) {
-                Text("SF Symbol (optional)")
-                TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
-                    .labelsHidden()
-                Image(systemName: trimmedSymbol.isEmpty ? kind.defaultSFSymbol : trimmedSymbol)
-                    .frame(width: 24)
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
             }
 
             Divider()
-            HStack {
-                Spacer()
+
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Label").font(HaloFont.sectionTitle)
+                    TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
+                        .labelsHidden()
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Kind", selection: $kind) {
+                        Text("Keyboard shortcut").tag(HaloActionKind.keyboardShortcut)
+                        Text("Run Shortcut").tag(HaloActionKind.runShortcut)
+                        Text("AppleScript").tag(HaloActionKind.appleScript)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    payloadEditor
+                }
+
+                HStack(spacing: 10) {
+                    Text("SF Symbol (optional)")
+                        .font(HaloFont.body)
+                    TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
+                        .labelsHidden()
+                    Image(systemName: trimmedSymbol.isEmpty ? kind.defaultSFSymbol : trimmedSymbol)
+                        .frame(width: 24)
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .padding(18)
+
+            Divider()
+
+            HaloSheetFooter {
                 Button("Cancel") { onFinish(nil) }
                     .keyboardShortcut(.cancelAction)
                 Button(target.existing == nil
@@ -411,13 +436,12 @@ struct ActionEditorSheet: View {
                        : LocalizedStringKey("Save")) {
                     onFinish(buildAction())
                 }
+                .compatGlassProminentButtonStyle()
                 .keyboardShortcut(.defaultAction)
                 .disabled(!isValid)
             }
         }
-        .textFieldStyle(.roundedBorder)
-        .padding(24)
-        .frame(width: 540)
+        .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
     }
 

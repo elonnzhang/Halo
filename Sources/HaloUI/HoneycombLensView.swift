@@ -452,10 +452,7 @@ struct HoneycombLensView: View {
                 .foregroundStyle(Color.white.opacity(0.92))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.12))
-                )
+                .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)

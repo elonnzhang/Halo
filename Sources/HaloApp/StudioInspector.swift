@@ -4,94 +4,100 @@ import HaloUI
 
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
+    @ObservedObject private var prefs = AppPreferences.shared
     private var theme: StudioTheme { model.theme }
 
     var body: some View {
         VStack(spacing: 12) {
+            presets
+            Divider()
             Picker("Design layer", selection: $model.tab) {
-                Text("Appearance").tag(StudioModel.Tab.appearance)
+                Text("Wheel").tag(StudioModel.Tab.wheel)
                 Text("Petal").tag(StudioModel.Tab.petal)
+                Text("Background").tag(StudioModel.Tab.background)
                 Text("Widgets").tag(StudioModel.Tab.widgets)
             }.pickerStyle(.segmented).labelsHidden()
             ScrollView {
-                VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 10) {
                     switch model.tab {
-                    case .appearance: appearance
+                    case .wheel where model.showHandles && hasContour:
+                        StudioHandles(model: model)
+                        contourSliders
+                    case .wheel: wheel
                     case .petal: petal
+                    case .background: background
                     case .widgets: widgets
                     }
-                    Divider()
-                    Text("Locks protect layers from Agent edits. You can still adjust them here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }.padding(4)
             }
             .id(model.tab)
+            .id(model.showHandles)
         }
         .padding(14)
-        .background(
-            .regularMaterial,
-            in: RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.outerCard)
         .toggleStyle(.switch)
         .controlSize(.small)
     }
 
-    private func heading(_ layer: StudioTheme.Layer) -> some View {
+    private func heading(_ title: LocalizedStringKey, layer: StudioTheme.Layer) -> some View {
         let locked = model.draft.locks.contains(layer)
-        return HStack {
-            Text(layer.title).font(.headline)
-            Spacer()
-            Button { model.toggleLock(layer) } label: {
-                Label(locked ? "Locked" : "Lock", systemImage: locked ? "lock.fill" : "lock.open")
-                    .lineLimit(1)
-                    .frame(minWidth: 74, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(HaloFont.sectionTitle)
+                Spacer()
+                Button { model.toggleLock(layer) } label: {
+                    Label(locked ? "Locked" : "Lock", systemImage: locked ? "lock.fill" : "lock.open")
+                        .lineLimit(1)
+                        .frame(minWidth: 74, alignment: .trailing)
+                }
+                .buttonStyle(.borderless)
+                .help("Locks protect layers from Agent edits. You can still adjust them here.")
+                .accessibilityValue(locked ? Text("Locked") : Text("Unlocked"))
             }
-            .buttonStyle(.borderless)
-            .accessibilityValue(locked ? Text("Locked") : Text("Unlocked"))
+            if locked {
+                Text("Locks protect layers from Agent edits. You can still adjust them here.")
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    @ViewBuilder private var appearance: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Try a style").font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Button("Pond") { model.tryStyle(.pond) }.frame(maxWidth: .infinity)
-                Button("Spring") { model.tryStyle(.dawn) }.frame(maxWidth: .infinity)
-                Button("Starry sky") { model.tryStyle(.night) }.frame(maxWidth: .infinity)
+    private var presets: some View {
+        VStack(spacing: 9) {
+            HStack {
+                Text("Theme presets").font(HaloFont.sectionTitle)
+                Spacer()
+                Button("Restore built-in appearance") { model.set(StudioTheme()) }
+                    .buttonStyle(.link)
+                    .font(HaloFont.caption)
+                    .disabled(theme == StudioTheme())
+            }
+            HStack(spacing: 8) {
+                ForEach(StudioPreset.allCases, id: \.self) { preset in
+                    let sample = preset.theme
+                    tile(preset.name, selected: theme == sample, height: 62, action: { model.set(sample) }) {
+                        ZStack {
+                            StudioBackground(artwork: StudioArtwork(theme: sample), opacityOverride: 1.0)
+                            miniature(sample, tint: Color(studioHex: sample.color))
+                                .frame(width: 46, height: 46)
+                                .shadow(color: .black.opacity(0.28), radius: 3, y: 2)
+                        }
+                    }
+                }
             }
         }
-        Divider()
-        heading(.wheel)
+    }
+
+    @ViewBuilder private var wheel: some View {
+        heading("Wheel shape", layer: .wheel)
         HStack(spacing: 6) {
             ForEach(StudioTheme.Shape.allCases, id: \.self) { shape in
-                Button { model.edit { $0.shape = shape } } label: {
-                    VStack(spacing: 5) {
-                        thumbnail(shape)
-                            .frame(height: 40)
-                            .frame(maxWidth: .infinity)
-                            // Concentric inner control radius inside the 16pt inspector container.
-                            .background(
-                                .black.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                                    .strokeBorder(theme.shape == shape ? Color.accentColor : Color.clear, lineWidth: 2)
-                            )
-                        Text(shape.name)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(theme.shape == shape ? .isSelected : [])
+                tile(shape.name, selected: theme.shape == shape, height: 42, action: { model.edit { $0.shape = shape } }) {
+                    thumbnail(shape)
+                }
             }
         }
-        Picker("Preview slots", selection: Binding(get: { model.previewCount }, set: { model.resizePreview($0) })) {
-            Text("Actual").tag(0)
-            ForEach([4, 6, 8, 10, 12], id: \.self) { Text(String($0)).tag($0) }
-        }.pickerStyle(.menu)
         if model.hasNoApps {
             Text("Pin apps or use more apps to fill the wheel.")
                 .font(.caption)
@@ -102,43 +108,130 @@ struct StudioInspector: View {
             colorPicker("Wheel color", hex: model.binding(\.color))
             slider("Opacity", \.opacity, 0.15...1)
         }
-        if theme.shape == .leaf || theme.shape == .petal {
-            slider("Curvature", \.curve)
-            slider("Shoulder", \.shoulder)
-            Button { model.showHandles.toggle() } label: {
-                Label("Edit contour…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-            }
+        if hasContour {
+            contourSliders
         }
         HStack {
+            if hasContour {
+                Button { model.showHandles = true } label: {
+                    Label("Edit contour…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                }
+                .compatGlassButtonStyle()
+            }
             Button("Import texture…") { model.importFile(.texture) }
-            if theme.texture != nil { Button("Remove") { model.edit { $0.texture = nil } } }
+                .compatGlassButtonStyle()
+            if theme.texture != nil {
+                Button { model.edit { $0.texture = nil } } label: {
+                    Label("Remove texture", systemImage: "trash").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Remove texture")
+            }
         }
         Toggle("Selection ripple", isOn: model.binding(\.ripple))
-        Divider()
-        heading(.background)
-        Picker("Backdrop", selection: model.binding(\.backdrop)) {
+    }
+
+    private var hasContour: Bool { theme.shape == .leaf || theme.shape == .petal }
+
+    @ViewBuilder private var contourSliders: some View {
+        slider("Curvature", \.curve)
+        slider("Shoulder", \.shoulder)
+    }
+
+    @ViewBuilder private var background: some View {
+        heading("Backdrop", layer: .background)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 10) {
             ForEach(StudioTheme.Backdrop.allCases, id: \.self) { style in
-                if style != .image || theme.picture != nil { Text(style.name).tag(style) }
+                if style == .image && theme.picture == nil {
+                    tile("Import", selected: false, height: 48, action: { model.importFile(.picture) }) {
+                        Image(systemName: "photo.badge.plus").font(.title2)
+                    }
+                    .help("Import background…")
+                    .accessibilityLabel(Text("Import background…"))
+                } else {
+                    tile(style.name, selected: theme.backdrop == style, height: 48, action: { model.edit { $0.backdrop = style } }) {
+                        backdropThumbnail(style)
+                    }
+                }
             }
-        }.pickerStyle(.menu)
+        }
         if theme.backdrop == .gradient { colorPicker("Gradient start", hex: model.binding(\.backgroundColor)) }
-        if theme.backdrop != .transparent { slider("Dimming", \.dim, 0...0.85) }
+        if theme.backdrop != .transparent {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text("Backdrop opacity")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $prefs.backdropOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
+                    .accessibilityLabel(Text("Backdrop opacity"))
+            }
+            slider("Dimming", \.dim, 0...0.85)
+        }
         if theme.backdrop == .image {
             slider("Crop horizontally", \.cropX)
             slider("Crop vertically", \.cropY)
         }
-        HStack {
-            Button("Import background…") { model.importFile(.picture) }
-            if theme.picture != nil {
+        if theme.picture != nil {
+            HStack {
+                Button("Import background…") { model.importFile(.picture) }
+                    .compatGlassButtonStyle()
                 Button("Remove") {
                     model.edit {
                         $0.picture = nil
                         if $0.backdrop == .image { $0.backdrop = .transparent }
                     }
                 }
+                .compatGlassButtonStyle()
             }
         }
-        Button("Restore built-in appearance") { model.set(StudioTheme()) }
+    }
+
+    private func tile<Content: View>(_ title: LocalizedStringKey, selected: Bool, height: CGFloat,
+                                     action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        let border = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+        let preview = content()
+        return Button(action: action) {
+            VStack(spacing: 5) {
+                preview
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .background(.black.opacity(0.12))
+                    .clipShape(border)
+                    .overlay(border.strokeBorder(selected ? Color.accentColor : SettingsLayout.groupStroke, lineWidth: selected ? 2 : 0.75))
+                Text(title)
+                    .font(selected ? HaloFont.microSemibold : HaloFont.micro)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private func backdropThumbnail(_ style: StudioTheme.Backdrop) -> some View {
+        switch style {
+        case .transparent:
+            Image(systemName: "square.dashed").font(.title2)
+        case .dim:
+            Color.black.opacity(theme.dim).overlay { Image(systemName: "moon.fill").foregroundStyle(.white) }
+        case .blur:
+            Image(systemName: "drop.halffull").font(.title2)
+        default:
+            StudioBackground(artwork: backdropArtwork(style), opacityOverride: 1.0)
+        }
+    }
+
+    private func backdropArtwork(_ style: StudioTheme.Backdrop) -> StudioArtwork {
+        var sample = model.artwork
+        sample.theme.backdrop = style
+        return sample
     }
 
     private func thumbnail(_ shape: StudioTheme.Shape) -> some View {
@@ -151,30 +244,27 @@ struct StudioInspector: View {
         case .bubble: .blue
         case .classic: .gray
         }
-        return ZStack {
+        return miniature(sample, tint: tint).frame(width: 32, height: 32)
+    }
+
+    private func miniature(_ sample: StudioTheme, tint: Color) -> some View {
+        ZStack {
             ForEach(0..<8, id: \.self) { index in
                 let path = StudioSector(index: index, count: 8, theme: sample)
                 path.fill(tint.gradient).overlay(path.stroke(.white.opacity(0.4), lineWidth: 0.5))
             }
-        }.frame(width: 32, height: 32)
+        }
     }
 
     @ViewBuilder private var petal: some View {
-        heading(.wheel)
+        heading("Petal", layer: .wheel)
         if model.hasNoApps {
             Text("Pin apps or use more apps to fill the wheel.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            StudioPetalDoneButton(model: model)
         } else {
-            let selection = Binding<String>(
-                get: { model.selectedID ?? "" },
-                set: { model.selectedAppID = $0 }
-            )
-            Picker("App", selection: selection) {
-                ForEach(model.profileUniqueApps, id: \.bundleID) { app in
-                    Text(app.name).tag(app.bundleID)
-                }
-            }.pickerStyle(.menu)
+            petalAppSelector
             if let id = model.selectedID {
                 let hex = Binding<String>(
                     get: { model.theme.petals[id]?.color ?? model.theme.color },
@@ -201,17 +291,74 @@ struct StudioInspector: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                 }
-                Button("Reset this petal") { model.edit { $0.petals[id] = nil } }
+                HStack {
+                    Button("Reset this petal") { model.edit { $0.petals[id] = nil } }
+                        .compatGlassButtonStyle()
+                        .disabled(theme.petals[id] == nil)
+                    Spacer()
+                    StudioPetalDoneButton(model: model)
+                }
                 Text("Choose an app on the wheel. This style follows the app in this profile.")
-                    .font(.caption)
+                    .font(HaloFont.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
+    private var petalAppSelector: some View {
+        let selection = Binding<String>(
+            get: { model.selectedID ?? "" },
+            set: { model.selectPetal($0) }
+        )
+        let apps = model.profileUniqueApps
+        let canStep = apps.count > 1
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Picker("App", selection: selection) {
+                    ForEach(apps, id: \.bundleID) { app in
+                        Text(app.name).tag(app.bundleID)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help("Choose the app whose petal you want to style")
+                ControlGroup {
+                    Button { model.stepPetal(forward: false) } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(canStep ? Text("Previous app (⌘[)") : Text("Only one app in this profile"))
+                    .accessibilityLabel(Text("Previous app"))
+                    Button { model.stepPetal(forward: true) } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .help(canStep ? Text("Next app (⌘])") : Text("Only one app in this profile"))
+                    .accessibilityLabel(Text("Next app"))
+                }
+                .fixedSize()
+                .disabled(!canStep)
+            }
+            if !model.selectedPetalIsVisible {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label("This app is outside the preview.", systemImage: "eye.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Show all slots") { model.resizePreview(0) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Show every app slot in the preview")
+                }
+                .accessibilityElement(children: .contain)
+            }
+        }
+    }
+
     @ViewBuilder private var widgets: some View {
-        heading(.widgets)
+        heading("Widgets", layer: .widgets)
         Toggle("Clock", isOn: model.binding(\.clock.visible))
         if theme.clock.visible { slider("Clock size", \.clock.scale, 0.6...1.6) }
         Toggle("Agent status", isOn: model.binding(\.agents.visible))
@@ -223,11 +370,11 @@ struct StudioInspector: View {
             }
         }
         Text("Drag widgets or use arrow keys to move them. Pause at the wheel center to see them when using Halo.")
-            .font(.callout)
+            .font(HaloFont.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         Text("Agent status shows generation tasks started in Halo Studio.")
-            .font(.callout)
+            .font(HaloFont.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         Button("Reset positions") {
@@ -238,6 +385,7 @@ struct StudioInspector: View {
                 $0.agents.y = 0.06
             }
         }
+        .compatGlassButtonStyle()
     }
 
     /// Two-row compact slider prevents label truncation in both English and Chinese
@@ -271,10 +419,30 @@ struct StudioInspector: View {
     }
 }
 
+struct StudioPetalDoneButton: View {
+    @ObservedObject var model: StudioModel
+
+    var body: some View {
+        Button("Done", action: model.finishPetalEditing)
+            .compatGlassButtonStyle()
+            .keyboardShortcut(model.generating ? nil : .cancelAction)
+    }
+}
+
 private extension StudioTheme {
     subscript(petal id: String) -> Petal {
         get { petals[id] ?? Petal() }
         set { petals[id] = newValue }
+    }
+}
+
+private extension StudioPreset {
+    var name: LocalizedStringKey {
+        switch self {
+        case .pond: "Pond"
+        case .spring: "Spring"
+        case .night: "Starry sky"
+        }
     }
 }
 

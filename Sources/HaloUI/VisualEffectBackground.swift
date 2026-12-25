@@ -9,17 +9,20 @@ public struct VisualEffectBackground: NSViewRepresentable {
     public var blendingMode: NSVisualEffectView.BlendingMode
     public var state: NSVisualEffectView.State
     public var emphasized: Bool
+    public var alpha: CGFloat
 
     public init(
         material: NSVisualEffectView.Material = .hudWindow,
         blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
         state: NSVisualEffectView.State = .active,
-        emphasized: Bool = false
+        emphasized: Bool = false,
+        alpha: CGFloat = 1.0
     ) {
         self.material = material
         self.blendingMode = blendingMode
         self.state = state
         self.emphasized = emphasized
+        self.alpha = alpha
     }
 
     public func makeNSView(context: Context) -> NSVisualEffectView {
@@ -28,6 +31,7 @@ public struct VisualEffectBackground: NSViewRepresentable {
         view.blendingMode = blendingMode
         view.state = state
         view.isEmphasized = emphasized
+        view.alphaValue = alpha
         view.autoresizingMask = [.width, .height]
         return view
     }
@@ -37,5 +41,8 @@ public struct VisualEffectBackground: NSViewRepresentable {
         view.blendingMode = blendingMode
         view.state = state
         view.isEmphasized = emphasized
+        if abs(view.alphaValue - alpha) > 0.001 {
+            view.alphaValue = alpha
+        }
     }
 }

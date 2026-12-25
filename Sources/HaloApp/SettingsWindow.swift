@@ -37,7 +37,6 @@ final class SettingsWindowController {
         host.sizingOptions = []
         w.contentViewController = host
         w.isReleasedWhenClosed = false
-        // Leave room for the fixed sidebar, 340pt preview and profile controls.
         w.contentMinSize = NSSize(width: 900, height: 640)
         w.setContentSize(NSSize(width: 960, height: 760))
         w.isRestorable = false
@@ -48,8 +47,6 @@ final class SettingsWindowController {
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        // Keep the user's resized dimensions when reopening; only placement
-        // follows the cursor's screen, after the hosting view has laid out.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.centerOnCurrentScreen()
@@ -65,16 +62,11 @@ final class SettingsWindowController {
     }
 
     /// Focus the Actions tab and pre-select `bundleID`. Used by AppDelegate
-    /// when the user commits an empty action slot — opens Settings already
-    /// scrolled to the right app so they can configure on the spot.
+    /// when the user commits an empty action slot.
     func focusActionsTab(bundleID: String) {
         SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: bundleID)
     }
 
-    /// Centres on the screen the cursor is currently on, not on `NSScreen.main`.
-    /// On multi-display setups the user expects Settings to land where they're
-    /// looking — usually the same display as the menu-bar item they just
-    /// clicked — rather than always on the primary display.
     private func centerOnCurrentScreen() {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
@@ -109,9 +101,6 @@ private final class WindowCloseObserver {
             object: window,
             queue: .main
         ) { _ in
-            // Hop via `Task { @MainActor in ... }` so the close handler
-            // keeps strict-concurrency isolation (mirrors AppDelegate's
-            // global event monitor).
             Task { @MainActor in
                 let observer = Self.observers[id]
                 observer?.handler()
@@ -124,33 +113,29 @@ private final class WindowCloseObserver {
 
 // MARK: - SwiftUI root
 
-/// A stable manual split with native source-list navigation and grouped
-/// controls. Keeping the split explicit prevents utility-window toolbar
-/// overlays from placing content underneath the titlebar.
 struct SettingsRootView: View {
     @ObservedObject var prefs: AppPreferences
     @StateObject private var focus = SettingsFocusCoordinator.shared
     @ObservedObject private var toastCenter = SettingsToastCenter.shared
     @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
-    /// BundleID forwarded from `AppDelegate.openActionEditor` when the
-    /// user commits an empty action slot. Cleared once consumed by
-    /// `ActionsTab`.
     @State private var pendingActionsBundleID: String?
 
     var body: some View {
-        // A standalone utility window should own its split layout. Using
-        // NavigationSplitView here adds a toolbar/sidebar toggle and can
-        // place detail content under the titlebar on macOS, which creates
-        // the clipped header and the large blank band seen in Settings.
-        split
-            .ignoresSafeArea(.container, edges: .top)
-            .onAppear {
-                applyPendingFocus()
-                onSectionChange(selection)
+        Group {
+            if #available(macOS 26.0, *) {
+                systemSplit
+            } else {
+                split
+                    .ignoresSafeArea(.container, edges: .top)
             }
-            .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
-            .compatOnChange(of: selection, perform: onSectionChange)
+        }
+        .onAppear {
+            applyPendingFocus()
+            onSectionChange(selection)
+        }
+        .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
+        .compatOnChange(of: selection, perform: onSectionChange)
     }
 
     private func applyPendingFocus() {
@@ -164,22 +149,39 @@ struct SettingsRootView: View {
         }
     }
 
+    /// macOS 26+: native `NavigationSplitView` — on macOS 27 Golden Gate this
+    /// renders the unified full-height edge-to-edge sidebar automatically.
+    @available(macOS 26.0, *)
+    private var systemSplit: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            SettingsSidebar(selection: $selection, systemColumn: true)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 200, max: 200)
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
+            detail
+                .ignoresSafeArea(.container, edges: .top)
+        }
+    }
+
     private var split: some View {
         HStack(spacing: 0) {
-            // Keep the source list readable beside the fixed-size binding wheel.
             SettingsSidebar(selection: $selection)
                 .frame(width: 200)
                 .layoutPriority(1)
             Divider()
-            content
-                .frame(maxWidth: 820, maxHeight: .infinity, alignment: .top)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottomTrailing) {
-                    SettingsToastOverlay(center: toastCenter)
-                        .padding(.trailing, 24)
-                        .padding(.bottom, 20)
-                }
+            detail
         }
+    }
+
+    private var detail: some View {
+        content
+            .frame(maxWidth: SettingsLayout.pageMaxWidth, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottomTrailing) {
+                SettingsToastOverlay(center: toastCenter)
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 20)
+            }
     }
 
     @ViewBuilder
@@ -197,11 +199,7 @@ struct SettingsRootView: View {
 }
 
 /// Cross-component pipe so `AppDelegate.openActionEditor` can request the
-/// Settings window switch to a specific tab + pre-select a bundleID
-/// without us having to refactor SettingsRootView's state ownership.
-/// The tick counter exists because SwiftUI's `onChange` doesn't fire on
-/// repeated identical values — we want a re-trigger if the user commits
-/// the same empty slot twice in a row.
+/// Settings window switch to a specific tab + pre-select a bundleID.
 @MainActor
 final class SettingsFocusCoordinator: ObservableObject {
     static let shared = SettingsFocusCoordinator()
@@ -217,7 +215,7 @@ final class SettingsFocusCoordinator: ObservableObject {
     }
 }
 
-// MARK: - Apps tab
+// MARK: - Apps tab (Golden Gate layout: Wheel Stage + Unified Grouped Card)
 
 struct AppsTab: View {
     @ObservedObject var prefs: AppPreferences
@@ -226,23 +224,23 @@ struct AppsTab: View {
     @State private var runningAppsRevision = 0
 
     var body: some View {
-        // The scene switcher scrolls with the page: its chips wrap onto as
-        // many rows as the profiles need, so nothing is hidden behind a
-        // horizontal scroll and no strip has to stay pinned above the hero.
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                ProfileBar(prefs: prefs)
-                heroCard
-                    .padding(.horizontal, 24)
-                AutoSwitchRulesCard(prefs: prefs)
-                    .padding(.horizontal, 24)
-                if !prefs.overflowPinnedBundleIDs.isEmpty {
-                    hiddenPinsCard
-                        .padding(.horizontal, 24)
-                }
+        ProfileBar(prefs: prefs) {
+            wheelStageCard
+                .padding(.horizontal, SettingsLayout.pageInset)
+
+            profileSettingsCard
+                .padding(.horizontal, SettingsLayout.pageInset)
+
+            if !prefs.overflowPinnedBundleIDs.isEmpty {
+                hiddenPinsCard
+                    .padding(.horizontal, SettingsLayout.pageInset)
             }
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text("Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles.")
+                .font(HaloFont.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, SettingsLayout.pageInset + 4)
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             runningAppsRevision &+= 1
@@ -257,72 +255,76 @@ struct AppsTab: View {
         }
     }
 
-    // MARK: - Hero card (Design C)
+    // MARK: - Wheel Stage Card
 
-    /// The active profile presented as a single tinted hero: controls on
-    /// the left, the live wheel on the right. The card background is a soft
-    /// wash of the profile's ambient tint, so changing the scene or its
-    /// colour recolours the whole preview — the switcher above and the
-    /// knobs here read as one unit instead of stacked, disconnected rows.
-    private var heroCard: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                profileHeading
-                Spacer(minLength: 12)
-                Button("Clear all", role: .destructive) { confirmingClear = true }
-                    .buttonStyle(.borderless)
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 20)
-
-            HStack(spacing: 16) {
-                heroControls
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                heroWheel
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 6)
-
-            HStack(spacing: 14) {
-                Label("Pinned (locked)", systemImage: "pin.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if prefs.slotSource == .runningDockApps {
-                    Label("Open in Dock (click to pin)", systemImage: "dock.rectangle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Label("Auto-filled (click to pin)", systemImage: "sparkles")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 22)
-            .padding(.bottom, 16)
-        }
-        .background {
-            SoftMistWashView(
-                identityColor: prefs.activeProfile.tint,
-                fallbackColor: Color.accentColor,
-                cornerRadius: SettingsRadius.outerCard
+    /// Centered dark smoked preview stage so the translucent radial wheel
+    /// pops crisply against both Light and Dark Settings appearances.
+    private var wheelStageCard: some View {
+        ZStack {
+            HaloWheelStageSurface(
+                tint: prefs.activeProfile.tint?.swiftUIColor,
+                cornerRadius: SettingsRadius.secondaryCard
             )
+
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 10) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(profileColor)
+                            .frame(width: 8, height: 8)
+                        Text(prefs.activeProfile.name)
+                            .font(HaloFont.sectionTitle)
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                        Text("·")
+                            .foregroundStyle(Color.white.opacity(0.38))
+                        Text(bindingSummary)
+                            .font(HaloFont.caption)
+                            .foregroundStyle(Color.white.opacity(0.64))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 12)
+                    if hasPinnedApps {
+                        Button("Clear all") { confirmingClear = true }
+                            .buttonStyle(.borderless)
+                            .font(HaloFont.captionMedium)
+                            .foregroundStyle(Color.white.opacity(0.68))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                BindingWheelView(prefs: prefs)
+                    .padding(.vertical, 2)
+
+                HStack(spacing: 16) {
+                    Label("Pinned (locked)", systemImage: "pin.fill")
+                        .font(HaloFont.micro)
+                        .foregroundStyle(Color.white.opacity(0.62))
+                    if prefs.slotSource == .runningDockApps {
+                        Label("Open in Dock (click to pin)", systemImage: "dock.rectangle")
+                            .font(HaloFont.micro)
+                            .foregroundStyle(Color.white.opacity(0.62))
+                    } else {
+                        Label("Auto-filled (click to pin)", systemImage: "sparkles")
+                            .font(HaloFont.micro)
+                            .foregroundStyle(Color.white.opacity(0.62))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
         }
-        .settingsCardSurface(cornerRadius: SettingsRadius.outerCard)
-        .overlay(
-            RoundedRectangle(cornerRadius: SettingsRadius.outerCard, style: .continuous)
-                .strokeBorder(profileColor.opacity(0.22), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
+        .frame(maxWidth: .infinity)
     }
 
-    /// Left column of the hero: scene identity + the three per-profile
-    /// knobs, each under its own uppercase caption, and how to switch
-    /// scenes while Halo is up. Each picker keeps its caption as its
-    /// accessible name while `labelsHidden` hides the duplicate label.
-    private var heroControls: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            controlGroup("Slot count") {
+    // MARK: - Unified Profile Settings Card
+
+    /// Clean grouped card aligned directly beneath the wheel stage, matching
+    /// native macOS 27 grouped form rows across the rest of Settings.
+    private var profileSettingsCard: some View {
+        SettingsGroupedCard {
+            SettingsCardRow("Slot count") {
                 if prefs.slotSource == .runningDockApps {
                     dynamicSlotCountBadge
                 } else {
@@ -338,11 +340,9 @@ struct AppsTab: View {
                 }
             }
 
-            controlGroup("Tint") {
-                tintSwatchRow
-            }
+            SettingsRowDivider()
 
-            controlGroup("Fill source") {
+            SettingsCardRow("Fill source") {
                 Picker("Fill source", selection: Binding(
                     get: { prefs.slotSource },
                     set: { prefs.slotSource = $0 }
@@ -355,8 +355,10 @@ struct AppsTab: View {
                 .fixedSize()
             }
 
+            SettingsRowDivider()
+
             if prefs.slotSource == .usageAndPins {
-                controlGroup("Ranking") {
+                SettingsCardRow("Ranking") {
                     Picker("Ranking", selection: Binding(
                         get: { prefs.frequencyProfile },
                         set: { prefs.frequencyProfile = $0 }
@@ -369,103 +371,68 @@ struct AppsTab: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 }
+
+                SettingsRowDivider()
             } else {
                 Text("Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.")
-                    .font(.system(size: 11))
+                    .font(HaloFont.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsLayout.cardHorizontalPadding)
+                    .padding(.vertical, 10)
+
+                SettingsRowDivider()
             }
 
-            Text("Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var profileHeading: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "circle.dashed.inset.filled")
-                .font(.system(size: 18))
-                .foregroundStyle(profileColor)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(profileColor.opacity(0.18)))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(prefs.activeProfile.name)
-                    .font(.system(size: 19, weight: .semibold))
-                    .lineLimit(1)
-                Text(bindingSummary)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            SettingsCardRow("Tint") {
+                tintSwatchRow
             }
+
+            SettingsRowDivider()
+
+            AutoSwitchRulesSection(prefs: prefs)
         }
     }
 
-    /// Preview stays independent of profile-wide destructive actions.
-    private var heroWheel: some View {
-        BindingWheelView(prefs: prefs)
-    }
-
-    /// A labelled control block used across the hero's left column: an
-    /// uppercase caption stacked over its control.
-    @ViewBuilder
-    private func controlGroup<Content: View>(
-        _ titleKey: LocalizedStringKey,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(titleKey)
-                .font(.system(size: 11, weight: .semibold))
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
-            content()
-        }
-    }
-
-    /// Hidden-pin overflow, shown as its own card below the hero when the
-    /// slot count is too low to surface every pin.
+    /// Hidden-pin overflow, shown as its own grouped card when slot count is
+    /// too low to surface every pin.
     private var hiddenPinsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Hidden pins (slot count too low)")
-                .font(.system(size: 11, weight: .semibold))
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
-            ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
-                HStack {
-                    if let icon = AppIconResolver.icon(for: id) {
-                        Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+        SettingsGroupedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Hidden pins (slot count too low)")
+                    .font(HaloFont.microSemibold)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+                ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
+                    HStack(spacing: 8) {
+                        if let icon = AppIconResolver.icon(for: id) {
+                            Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                        }
+                        Text(displayName(for: id))
+                            .font(HaloFont.body)
+                        Spacer()
+                        Text(id)
+                            .font(HaloFont.monoCaption)
+                            .foregroundStyle(.secondary)
                     }
-                    Text(displayName(for: id))
-                    Spacer()
-                    Text(id)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
                 }
             }
+            .padding(SettingsLayout.cardHorizontalPadding)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsCardSurface()
     }
 
-    /// The active profile's ambient tint, or the accent colour when none is
-    /// set — mirrors the pill-dot logic in `ProfileBar` so the card and the
-    /// selected pill share one colour.
+    private var hasPinnedApps: Bool {
+        prefs.pinnedBundleIDs.contains { $0 != nil }
+    }
+
     private var profileColor: Color {
         prefs.activeProfile.tint?.swiftUIColor ?? Color.accentColor
     }
 
     // MARK: - Tint picker
 
-    /// Eight OKLCH-tuned swatches + a "no tint" cell. Selecting a
-    /// swatch writes it as the active profile's ambient `tint`; the "no
-    /// tint" cell clears it. Selection is ring-outlined; matching is by
-    /// hue within a small tolerance so the picker stays visually stable
-    /// even if a swatch was previously round-tripped through sRGB.
     private var tintSwatchRow: some View {
-        // Swatches only — the enclosing controlGroup supplies the "Tint"
-        // caption, so this row is left-aligned with no leading label.
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             ForEach(Array(Self.tintSwatches.enumerated()), id: \.offset) { _, swatch in
                 swatchButton(swatch.color, name: swatch.name)
             }
@@ -525,10 +492,6 @@ struct AppsTab: View {
             && IdentityColor.hueDistance(active.hue, color.hue) < 1.0
     }
 
-    /// Eight swatches at perceptually-matched lightness/chroma, sweeping
-    /// hue. Wide enough to give the user a recognisable "scene colour"
-    /// without offering the full OKLCH gamut here (the wheel's per-app
-    /// override popover is where finer control lives).
     private static let tintSwatches: [(name: LocalizedStringKey, color: IdentityColor)] = [
         ("Red tint", IdentityColor(lightness: 0.65, chroma: 0.18, hue: 25)),
         ("Orange tint", IdentityColor(lightness: 0.72, chroma: 0.17, hue: 55)),
@@ -589,17 +552,17 @@ struct AppsTab: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(profileColor)
             Text(label)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .font(HaloFont.captionMedium)
                 .foregroundStyle(.primary)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(
             Capsule(style: .continuous)
-                .fill(Color.primary.opacity(0.06))
+                .fill(SettingsLayout.controlFill)
                 .overlay(
                     Capsule(style: .continuous)
-                        .strokeBorder(profileColor.opacity(0.28), lineWidth: 0.8)
+                        .strokeBorder(profileColor.opacity(0.32), lineWidth: 0.75)
                 )
         )
     }
@@ -662,11 +625,6 @@ struct AppsTab: View {
 
 // MARK: - App picker sheet
 
-// Internal visibility (no `private`) so `BindingWheelView` in a sibling
-// file can host this sheet for the per-slot Pin… action.
-/// Settings → Apps empty-slot picker. Thin host around the shared
-/// `AppListPicker`; keeps its `onPick` contract so `BindingWheelView`'s
-/// `.sheet { AppPickerSheet { … } }` is unchanged.
 struct AppPickerSheet: View {
     let onPick: (String?) -> Void
 

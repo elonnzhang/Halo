@@ -4,13 +4,29 @@ import UniformTypeIdentifiers
 import HaloCore
 import HaloUI
 
-/// Scene switcher at the top of `AppsTab`. Every profile is a chip in a
-/// wrapping row, so all of them stay visible and reachable without hidden
-/// scrolling however many there are. Switching, renaming, duplicating,
-/// deleting and drag-to-reorder all flow through here, beside the
-/// "Show ALL" switch and the manage menu.
-struct ProfileBar: View {
+/// Fallback color palette used when a profile has no `tint` set.
+/// Six OKLCH-tuned hues at perceptually-matched lightness/chroma —
+/// distinguishable at 8pt without being garish. Indexed into by the
+/// profile's row position so order is stable.
+private enum ProfileDotPalette {
+    static let fallback: [Color] = [
+        IdentityColor(lightness: 0.62, chroma: 0.18, hue: 250).swiftUIColor,  // blue
+        IdentityColor(lightness: 0.60, chroma: 0.18, hue: 290).swiftUIColor,  // violet
+        IdentityColor(lightness: 0.74, chroma: 0.16, hue: 75).swiftUIColor,   // amber
+        IdentityColor(lightness: 0.66, chroma: 0.17, hue: 345).swiftUIColor,  // pink
+        IdentityColor(lightness: 0.68, chroma: 0.16, hue: 145).swiftUIColor,  // green
+        IdentityColor(lightness: 0.68, chroma: 0.14, hue: 195).swiftUIColor,  // teal
+    ]
+}
+
+/// Scene switcher at the top of `AppsTab`, and that page's scroll container:
+/// the page header is pinned as a scroll-edge bar with "Show ALL", "+ New",
+/// and the manage menu, while the profile chips and `pageContent` scroll
+/// beneath it.
+struct ProfileBar<Page: View>: View {
     @ObservedObject var prefs: AppPreferences
+    /// The page's cards, laid out below the chips.
+    @ViewBuilder let pageContent: () -> Page
 
     @State private var renamingID: UUID?
     @State private var renameDraft: String = ""
@@ -31,33 +47,17 @@ struct ProfileBar: View {
     @State private var pendingImport: PendingProfileImport?
     @State private var sharingCardProfile: BindingProfile?
 
-    /// Fallback color palette used when a profile has no `tint` set.
-    /// Six OKLCH-tuned hues at perceptually-matched lightness/chroma —
-    /// distinguishable at 8pt without being garish. Index into by
-    /// profile's row position so order is stable.
-    private static let fallbackPalette: [Color] = [
-        IdentityColor(lightness: 0.65, chroma: 0.18, hue: 25).swiftUIColor,   // red
-        IdentityColor(lightness: 0.78, chroma: 0.16, hue: 80).swiftUIColor,   // amber
-        IdentityColor(lightness: 0.70, chroma: 0.16, hue: 145).swiftUIColor,  // green
-        IdentityColor(lightness: 0.68, chroma: 0.14, hue: 190).swiftUIColor,  // teal
-        IdentityColor(lightness: 0.62, chroma: 0.18, hue: 250).swiftUIColor,  // blue
-        IdentityColor(lightness: 0.65, chroma: 0.18, hue: 325).swiftUIColor,  // magenta
-    ]
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-            FlowLayout(spacing: 8, lineSpacing: 8) {
-                ForEach(Array(prefs.profiles.enumerated()), id: \.element.id) { index, profile in
-                    chip(profile, index: index)
-                }
-                newChip
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                chips
+                pageContent()
             }
+            .padding(.top, 8)
+            .padding(.bottom, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text("Profiles"))
         }
+        .compatScrollEdgeBar { header }
         .onDisappear {
             if let id = renamingID { commitRename(for: id) }
         }
@@ -93,43 +93,102 @@ struct ProfileBar: View {
 
     // MARK: - Header
 
-    /// Keep the page actions together above the wrapping profile chips.
+    /// Pinned Golden Gate scroll-edge header with Show ALL pill, + New pill,
+    /// and the circular profile manage menu.
     private var header: some View {
         SettingsPageHeader(.apps) {
-            Text(metaText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            showAllTab
+            showAllPill
+            newHeaderButton
             manageMenu
         }
     }
 
-    /// "Show ALL" adds a built-in ALL pill to the launcher's profile strip,
-    /// which is why the switch lives with the profile controls.
-    private var showAllTab: some View {
-        Toggle(isOn: Binding(
-            get: { prefs.showAllProfile },
-            set: { prefs.showAllProfile = $0 }
-        )) {
-            Text("Show ALL")
-                .font(.system(size: 12, weight: .medium))
+    private var chips: some View {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
+            ForEach(Array(prefs.profiles.enumerated()), id: \.element.id) { index, profile in
+                chip(profile, index: index)
+            }
         }
-        .toggleStyle(.switch)
-        .controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .compatGlassEffectContainer(spacing: 8)
+        .padding(.horizontal, SettingsLayout.pageInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Profiles"))
+    }
+
+    /// Clean Golden Gate pill toggle for "Show ALL".
+    private var showAllPill: some View {
+        let isOn = prefs.showAllProfile
+        return Button {
+            prefs.showAllProfile.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Show ALL")
+                    .font(HaloFont.bodyMedium)
+            }
+            .foregroundStyle(isOn ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .compatGlassBackground(
+                isOn ? Color.accentColor.opacity(0.12) : SettingsLayout.controlFill,
+                in: Capsule(style: .circular),
+                tint: isOn ? Color.accentColor.opacity(0.18) : nil,
+                interactive: true
+            )
+            .overlay(
+                Capsule(style: .circular)
+                    .strokeBorder(
+                        isOn ? Color.accentColor.opacity(0.35) : SettingsLayout.groupStroke,
+                        lineWidth: isOn ? 1 : 0.75
+                    )
+            )
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
         .fixedSize()
         .help("Adds a built-in profile that opens a watchOS-style grid of every installed app. Tab to switch to it.")
+        .accessibilityLabel(Text("Show ALL"))
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var newHeaderButton: some View {
+        Button(action: startNewProfile) {
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("New")
+                    .font(HaloFont.bodyMedium)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .compatGlassBackground(
+                SettingsLayout.controlFill,
+                in: Capsule(style: .circular),
+                interactive: true
+            )
+            .overlay(
+                Capsule(style: .circular)
+                    .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
+            )
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("New profile")
+        .accessibilityLabel(Text("New profile"))
     }
 
     private var manageMenu: some View {
         Menu {
             pillMenu(prefs.activeProfile, isActive: true, includeExportAll: true)
         } label: {
-            // A titled icon-only label keeps "Manage profile" as the
-            // accessible name; a bare symbol falls back to "More".
             Label("Manage profile", systemImage: "ellipsis")
                 .labelStyle(.iconOnly)
         }
-        .menuStyle(.borderlessButton)
+        .modifier(ManageMenuStyle())
         .fixedSize()
         .help("Manage profile")
     }
@@ -142,9 +201,6 @@ struct ProfileBar: View {
             renameChip(profile)
         } else {
             let isActive = profile.id == prefs.activeProfileID
-            // A real button, so Full Keyboard Access can focus and press
-            // the chip. The first click of a double-click selects, as in
-            // Finder; the second opens rename.
             Button { select(profile) } label: {
                 SceneChip(
                     name: profile.name,
@@ -180,16 +236,11 @@ struct ProfileBar: View {
         }
     }
 
-    /// 8pt dot to the left of the name. Uses the profile's `tint` when
-    /// set; otherwise picks from a fallback palette by row index at 60%
-    /// opacity, so an unset tint reads as "not customised yet".
     private func dotColor(for profile: BindingProfile, index: Int) -> Color {
         if let tint = profile.tint { return tint.swiftUIColor }
-        return Self.fallbackPalette[index % Self.fallbackPalette.count].opacity(0.6)
+        return ProfileDotPalette.fallback[index % ProfileDotPalette.fallback.count]
     }
 
-    /// `reorderProfile` lands the dragged chip on the target's index, i.e.
-    /// before it when dragging left and after it when dragging right.
     private func insertionEdge(for profile: BindingProfile) -> SceneChip.Insertion? {
         guard dropTargetID == profile.id,
               let dragged = draggedID, dragged != profile.id,
@@ -199,7 +250,6 @@ struct ProfileBar: View {
         return from > to ? .leading : .trailing
     }
 
-    /// The name leads the tooltip because long names are truncated in the chip.
     private func chipHelp(_ profile: BindingProfile, isActive: Bool) -> String {
         let hint = isActive
             ? NSLocalizedString("Active profile · double-click to rename · drag to reorder", comment: "")
@@ -210,15 +260,13 @@ struct ProfileBar: View {
     private func renameChip(_ profile: BindingProfile) -> some View {
         TextField("Name", text: $renameDraft)
             .textFieldStyle(.plain)
-            .font(.system(size: 13, weight: .medium))
+            .font(HaloFont.bodyMedium)
             .focused($renameFieldFocused)
             .padding(.horizontal, 12)
             .frame(width: 148, height: 28)
             .background(Capsule(style: .circular).fill(Color(nsColor: .textBackgroundColor)))
             .overlay(Capsule(style: .circular).strokeBorder(Color.accentColor, lineWidth: 1.5))
             .onAppear {
-                // Select the existing name so the user can type to
-                // replace it (Finder-style rename UX).
                 DispatchQueue.main.async {
                     renameFieldFocused = true
                     NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
@@ -226,8 +274,6 @@ struct ProfileBar: View {
             }
             .onSubmit { commitRename(for: profile.id) }
             .onExitCommand { cancelRename() }
-            // Clicking elsewhere keeps the typed name instead of leaving
-            // the field stuck open.
             .compatOnChange(of: renameFieldFocused) { focused in
                 if !focused, renamingID == profile.id { commitRename(for: profile.id) }
             }
@@ -266,7 +312,6 @@ struct ProfileBar: View {
         .disabled(prefs.profiles.count <= 1)
     }
 
-    /// Moving to another chip mid-rename keeps what was typed.
     private func select(_ profile: BindingProfile) {
         if let id = renamingID, id != profile.id { commitRename(for: id) }
         prefs.switchToProfile(profile.id)
@@ -276,7 +321,6 @@ struct ProfileBar: View {
         if let id = renamingID, id != profile.id { commitRename(for: id) }
         renameDraft = profile.name
         renamingID = profile.id
-        // onAppear in renameChip wires focus + select-all.
     }
 
     private func commitRename(for id: UUID) {
@@ -291,8 +335,6 @@ struct ProfileBar: View {
         renameFieldFocused = false
     }
 
-    /// The copy becomes the active profile, like a freshly created one, so
-    /// the result is visible and editable straight away.
     private func duplicate(_ profile: BindingProfile) {
         let copy = prefs.addProfile(name: "\(profile.name) copy", cloning: profile.id)
         prefs.switchToProfile(copy.id)
@@ -310,72 +352,50 @@ struct ProfileBar: View {
         pendingImport = nil
     }
 
-    // MARK: - New chip
-
-    private var newChip: some View {
-        Button {
-            newName = defaultNewProfileName()
-            newStart = .cloneActive
-            showingNewSheet = true
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                Text("New")
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .overlay(
-                Capsule(style: .circular)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-                    .foregroundStyle(Color.primary.opacity(0.28))
-            )
-            .contentShape(Capsule(style: .circular))
-        }
-        .buttonStyle(.plain)
-        .help("New profile")
-        .accessibilityLabel(Text("New profile"))
+    private func startNewProfile() {
+        newName = defaultNewProfileName()
+        newStart = .cloneActive
+        showingNewSheet = true
     }
 
     // MARK: - New profile sheet
 
     private var newProfileSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New profile").font(.headline)
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader("New profile")
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("Name", text: $newName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(createIfValid)
 
-            TextField("Name", text: $newName)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(createIfValid)
-
-            Picker("Start from", selection: $newStart) {
-                Text("Open apps").tag(NewProfileStart.openApps)
-                Text("Blank").tag(NewProfileStart.blank)
-                Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
-                            prefs.activeProfile.name))
-                    .tag(NewProfileStart.cloneActive)
+                Picker("Start from", selection: $newStart) {
+                    Text("Open apps").tag(NewProfileStart.openApps)
+                    Text("Blank").tag(NewProfileStart.blank)
+                    Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
+                                prefs.activeProfile.name))
+                        .tag(NewProfileStart.cloneActive)
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-
-            HStack {
-                Spacer()
+            .padding(18)
+            Divider()
+            HaloSheetFooter {
                 Button("Cancel") { showingNewSheet = false }
+                    .keyboardShortcut(.cancelAction)
                 Button("Create", action: createIfValid)
+                    .compatGlassProminentButtonStyle()
                     .keyboardShortcut(.defaultAction)
                     .disabled(trimmedNewName.isEmpty)
             }
         }
-        .padding(18)
-        .frame(width: 380)
+        .frame(width: 400)
     }
 
     private var trimmedNewName: String {
         newName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Creating a profile selects it, so it shows up as the active chip
-    /// instead of silently appearing at the end of the row.
     private func createIfValid() {
         guard !trimmedNewName.isEmpty else { return }
         let created: BindingProfile
@@ -394,17 +414,9 @@ struct ProfileBar: View {
     private func defaultNewProfileName() -> String {
         "Profile \(prefs.profiles.count + 1)"
     }
-
-    private var metaText: String {
-        let n = prefs.profiles.count
-        let key = n == 1 ? "%d profile" : "%d profiles"
-        return String(format: NSLocalizedString(key, comment: ""), n)
-    }
 }
 
-/// Drop delegate for one chip. Dropping another chip onto it calls
-/// `reorderProfile` so the dragged profile lands at this chip's index, and
-/// `dropTargetID` drives the insertion marker while the drag hovers here.
+/// Drop delegate for one chip.
 private struct ProfileChipDropDelegate: DropDelegate {
     let targetID: UUID
     let prefs: AppPreferences
@@ -438,11 +450,22 @@ private struct ProfileChipDropDelegate: DropDelegate {
     }
 }
 
-/// One scene chip: colour dot + name in a capsule. The active chip takes
-/// the scene's tint (a neutral wash when it has none), matching the hero
-/// card below; the marker shows where a dragged chip will land. Capsules
-/// are `.circular`: hairline strokes on `.continuous` ones render stray
-/// ticks at both ends.
+/// macOS 26+: circular glass button beside header controls; before: bordered/borderless menu button.
+private struct ManageMenuStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .menuStyle(.button)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .menuIndicator(.hidden)
+        } else {
+            content.menuStyle(.borderlessButton)
+        }
+    }
+}
+
+/// One scene chip: colour dot + name in a crisp Golden Gate capsule.
 private struct SceneChip: View {
     enum Insertion { case leading, trailing }
 
@@ -459,16 +482,21 @@ private struct SceneChip: View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 8, height: 8)
             Text(name)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.78))
+                .font(HaloFont.bodyMedium)
+                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.82))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
         .frame(maxWidth: 176)
-        .background(Capsule(style: .circular).fill(fill))
-        .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: isActive ? 1 : 0.5))
+        .compatGlassBackground(
+            fill,
+            in: Capsule(style: .circular),
+            tint: isActive ? glassTint : nil,
+            interactive: true
+        )
+        .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: isActive ? 1 : 0.75))
         .overlay(alignment: insertion == .leading ? .leading : .trailing) { marker }
         .contentShape(Capsule(style: .circular))
         .onHover { hovering = $0 }
@@ -476,16 +504,18 @@ private struct SceneChip: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovering)
     }
 
-    private var wash: Color { accent ?? Color.primary }
+    private var activeTintColor: Color { accent ?? Color.accentColor }
+
+    private var glassTint: Color { activeTintColor.opacity(0.20) }
 
     private var fill: Color {
-        if isActive { return wash.opacity(accent == nil ? 0.10 : 0.16) }
-        return Color.primary.opacity(hovering ? 0.085 : 0.045)
+        if isActive { return activeTintColor.opacity(0.14) }
+        return hovering ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill
     }
 
     private var stroke: Color {
-        if isActive { return wash.opacity(accent == nil ? 0.32 : 0.60) }
-        return Color.primary.opacity(0.10)
+        if isActive { return activeTintColor.opacity(0.42) }
+        return SettingsLayout.groupStroke
     }
 
     @ViewBuilder

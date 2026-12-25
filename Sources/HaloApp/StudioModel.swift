@@ -22,9 +22,36 @@ extension StudioStorage {
     }
 }
 
+enum StudioPreset: CaseIterable {
+    case pond, spring, night
+
+    var theme: StudioTheme {
+        var value = StudioTheme()
+        value.clock.visible = true
+        value.dim = 0.14
+        switch self {
+        case .pond:
+            value.backdrop = .pond
+            value.shape = .leaf
+            value.color = "#50964D"
+            value.agents.visible = true
+        case .spring:
+            value.backdrop = .dawn
+            value.shape = .petal
+            value.color = "#F392B4"
+        case .night:
+            value.backdrop = .night
+            value.shape = .glass
+            value.color = "#78A7E4"
+            value.agents.visible = true
+        }
+        return value
+    }
+}
+
 @MainActor
 final class StudioModel: ObservableObject {
-    enum Tab: CaseIterable { case appearance, petal, widgets }
+    enum Tab: CaseIterable { case wheel, petal, background, widgets }
     enum ImportKind { case theme, texture, picture }
     enum Target { case theme, picture, texture }
 
@@ -55,13 +82,15 @@ final class StudioModel: ObservableObject {
     @Published private(set) var saving = false
     @Published private(set) var generating = false
     @Published private(set) var importing = false
-    @Published var tab: Tab = .appearance
-    @Published var selectedAppID: String?
+    @Published var tab: Tab = .wheel
+    @Published private var selectedAppID: String?
     @Published var previewCount = 0
     @Published var target: Target = .theme
     @Published var prompt = ""
     @Published var message = ""
-    @Published var immersive = false
+    @Published var immersive = false {
+        didSet { if immersive != oldValue { wheel.phase = .idle } }
+    }
     @Published var toolSheet = false
     @Published var showHandles = false
     @Published var pulse: RippleSignal?
@@ -82,17 +111,14 @@ final class StudioModel: ObservableObject {
             guard let self, let index = self.wheel.currentHoverSlot,
                   self.wheel.slots.indices.contains(index) else { return }
             let slot = self.wheel.slots[index]
-            if let app = slot.app {
-                self.selectedAppID = app.bundleID
-                self.selectedApps[self.profileID] = app.bundleID
-            }
             self.pulse = RippleSignal(color: slot.identityColor)
             self.stageFocusReset &+= 1
-            if !self.immersive, slot.app != nil { self.tab = .petal }
+            if let app = slot.app { self.selectPetal(app.bundleID) }
         }
     }
 
     var theme: StudioTheme { draft.theme }
+    var actualSlotCount: Int { max(1, sourceSlots.count) }
 
     /// Full profile slot apps, always independent of temporary `previewCount`.
     var profileApps: [AppRef?] { sourceSlots.map(\.app) }
@@ -108,6 +134,39 @@ final class StudioModel: ObservableObject {
             return id
         }
         return profileUniqueApps.first?.bundleID
+    }
+
+    /// True when the selected app occupies a slot of the current preview wheel.
+    var selectedPetalIsVisible: Bool {
+        guard let id = selectedID else { return true }
+        return wheel.slots.contains { $0.app?.bundleID == id }
+    }
+
+    /// Explicit selection reveals an app outside a shortened preview. Resizing
+    /// the preview itself keeps the current selection and the requested size.
+    func selectPetal(_ id: String) {
+        guard !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
+        selectedAppID = id
+        selectedApps[profileID] = id
+        tab = .petal
+        wheel.phase = .idle
+        if !selectedPetalIsVisible { resizePreview(0) }
+    }
+
+    /// Cycles through the profile's unique apps, wrapping at both ends.
+    func stepPetal(forward: Bool) {
+        let apps = profileUniqueApps
+        guard apps.count > 1, let selectedID,
+              let index = apps.firstIndex(where: { $0.bundleID == selectedID }) else { return }
+        let step = forward ? 1 : -1
+        selectPetal(apps[(index + step + apps.count) % apps.count].bundleID)
+    }
+
+    func finishPetalEditing() {
+        endGesture()
+        showHandles = false
+        tab = .wheel
+        wheel.phase = .idle
     }
 
     var hasNoApps: Bool { sourceSlots.allSatisfy { $0.app == nil } }
@@ -221,10 +280,10 @@ final class StudioModel: ObservableObject {
     func resizePreview(_ count: Int, cancelTasks: Bool = false) {
         if cancelTasks { invalidate() }
         previewCount = count
-        let n = count == 0 ? max(1, sourceSlots.count) : count
+        let countToDisplay = count == 0 ? actualSlotCount : count
         wheel.phase = .idle
-        wheel.slotCount = n
-        wheel.slots = (0..<n).map { index in
+        wheel.slotCount = countToDisplay
+        wheel.slots = (0..<countToDisplay).map { index in
             if index < sourceSlots.count { return sourceSlots[index] }
             return HaloSlot.emptySlot(id: index, fallback: IdentityConflictResolver.neutral)
         }
@@ -268,29 +327,6 @@ final class StudioModel: ObservableObject {
     func edit(_ body: (inout StudioTheme) -> Void) {
         var value = theme
         body(&value)
-        set(value)
-    }
-
-    func tryStyle(_ style: StudioTheme.Backdrop) {
-        var value = StudioTheme()
-        value.backdrop = style
-        value.clock.visible = true
-        value.dim = 0.14
-        switch style {
-        case .pond:
-            value.shape = .leaf
-            value.color = "#50964D"
-            value.agents.visible = true
-        case .night:
-            value.shape = .glass
-            value.color = "#78A7E4"
-            value.agents.visible = true
-        case .dawn:
-            value.shape = .petal
-            value.color = "#F392B4"
-        default:
-            return
-        }
         set(value)
     }
 

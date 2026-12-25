@@ -19,8 +19,8 @@ final class ProfileStripHitTestTests: XCTestCase {
         var last: String?
     }
 
-    /// Points from the panel top: 18pt strip padding plus half of the capsule.
-    private let stripRow: CGFloat = 35
+    /// Points from the panel top: 38pt strip padding plus half of the capsule.
+    private let stripRow: CGFloat = 55
     private let names = ["ALL", "Default", "默认", "日常", "开发", "Profile 5", "Profile 6", "Profile 7"]
 
     private func spin(_ seconds: TimeInterval) {
@@ -75,7 +75,7 @@ final class ProfileStripHitTestTests: XCTestCase {
         // gives each pill's horizontal extent.
         let bare = ProfileTabBar(pills: pills, activeID: pills[6].id,
                                  onSwitch: { recorder.last = nameByID[$0] })
-            .padding(.top, 18)
+            .padding(.top, 38)
             .frame(width: side, height: side, alignment: .top)
         let barePanel = host(AnyView(bare), side: side)
         var extents: [String: ClosedRange<CGFloat>] = [:]
@@ -106,5 +106,62 @@ final class ProfileStripHitTestTests: XCTestCase {
             if recorder.last != name { missed.append(name) }
         }
         XCTAssertTrue(missed.isEmpty, "pills that never received a tap inside RadialView: \(missed)")
+    }
+
+    func test_envelopeCanvas_keepsPanelFrameAndTabRowFixedAcrossSingleAndDualRing() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let screen = try XCTUnwrap(NSScreen.main)
+
+        let state = HaloState()
+        state.profilePills = [
+            ProfilePill(id: UUID(), name: "Dock Apps", tint: nil),
+            ProfilePill(id: UUID(), name: "Default", tint: nil),
+        ]
+        state.activeProfileID = state.profilePills[1].id
+        state.slotCount = 8
+        state.layoutEnvelopeSlotCount = 18
+
+        let window = HaloWindow(state: state)
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let anchor = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        window.summon(at: anchor)
+        spin(0.15)
+        let singleRingFrame = window.panel.frame
+
+        // Switch from 8-slot single ring to 18-slot dual ring under the same envelope.
+        state.slotCount = 18
+        spin(0.15)
+        let dualRingFrame = window.panel.frame
+
+        XCTAssertEqual(dualRingFrame.origin.x, singleRingFrame.origin.x, accuracy: 0.5)
+        XCTAssertEqual(dualRingFrame.origin.y, singleRingFrame.origin.y, accuracy: 0.5)
+        XCTAssertEqual(dualRingFrame.width, singleRingFrame.width, accuracy: 0.5)
+        XCTAssertEqual(dualRingFrame.height, singleRingFrame.height, accuracy: 0.5)
+
+        // Gesture hit-test on an 8-slot single ring centred inside an 18-slot envelope
+        // canvas must still map dead-centre to nil (deadzone) and 12 o'clock icon to slot 0.
+        let singleLayout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: 18)
+        let canvas = envelopeLayout.totalDiameter
+        let deadCenter = CGPoint(x: canvas / 2, y: canvas / 2)
+        XCTAssertNil(
+            singleLayout.sectorIndex(
+                forGestureLocation: deadCenter,
+                panelScale: 1.0,
+                outerReachRadius: singleLayout.reachRadius,
+                canvasDiameter: canvas
+            )
+        )
+        let topSlotPoint = CGPoint(x: canvas / 2, y: canvas / 2 - singleLayout.rings[0].iconRadius)
+        XCTAssertEqual(
+            singleLayout.sectorIndex(
+                forGestureLocation: topSlotPoint,
+                panelScale: 1.0,
+                outerReachRadius: singleLayout.reachRadius,
+                canvasDiameter: canvas
+            ),
+            0
+        )
     }
 }

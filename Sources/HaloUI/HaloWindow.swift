@@ -64,7 +64,7 @@ public final class HaloWindow {
 
     public init(state: HaloState) {
         self.state = state
-        let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let size = layout.totalDiameter * state.wheelScale
         let rect = NSRect(x: 0, y: 0, width: size, height: size)
         // HaloOverlayPanel forces `canBecomeKey` — a borderless
@@ -102,10 +102,13 @@ public final class HaloWindow {
 
         self.panel = panel
 
-        // Keep panel bounds in lockstep when dynamic petal count crosses ring
-        // boundaries (e.g. Tab switching profiles or a Dock app opening/quitting
-        // while the wheel is visible).
-        self.slotCountObserver = state.$slotCount
+        // Keep panel bounds in lockstep when the session envelope crosses ring
+        // boundaries (e.g. a Dock app opening/quitting while the wheel is up).
+        self.slotCountObserver = Publishers.CombineLatest(
+            state.$slotCount,
+            state.$layoutEnvelopeSlotCount
+        )
+            .map { max($0, $1) }
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
@@ -465,7 +468,7 @@ public final class HaloWindow {
         forceFrameUpdate: Bool = false
     ) -> RadialPanelPlacement {
         let scale = state.wheelScale
-        let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let placement = RadialPanelFrame.placement(
             forAnchor: anchor,
             in: screen.visibleFrame,

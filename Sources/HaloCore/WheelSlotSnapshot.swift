@@ -61,6 +61,45 @@ public enum WheelSlotResolver {
     /// into the ALL honeycomb handles unlimited apps.
     public static let maxDynamicSlotCount = 36
 
+    /// Computes the maximum displayed slot count across `profiles` so the
+    /// launcher panel and its `ProfileTabBar` can hold one fixed geometric
+    /// envelope across single-ring and multi-ring profiles during a summon.
+    public static func maxEnvelopeSlotCount(
+        across profiles: [BindingProfile],
+        runningBundleIDs: [String],
+        blocklist: Set<String> = UsageInsights.systemBundleBlocklist
+    ) -> Int {
+        var maxCount = 1
+        for profile in profiles {
+            let userMaxN = max(1, profile.slotCount)
+            switch profile.slotSource {
+            case .usageAndPins:
+                maxCount = max(maxCount, userMaxN)
+            case .runningDockApps:
+                let pinSlots = Array(profile.pinnedBundleIDs.prefix(userMaxN))
+                let pinnedSet = Set(pinSlots.compactMap { $0 })
+                var seenRunning: Set<String> = []
+                let extraRunningCount = runningBundleIDs.reduce(into: 0) { count, bundleID in
+                    if !blocklist.contains(bundleID),
+                       !pinnedSet.contains(bundleID),
+                       seenRunning.insert(bundleID).inserted {
+                        count += 1
+                    }
+                }
+                let displayN: Int
+                if !pinnedSet.isEmpty {
+                    displayN = min(maxDynamicSlotCount, max(userMaxN, pinnedSet.count + extraRunningCount))
+                } else if extraRunningCount > 0 {
+                    displayN = min(extraRunningCount, maxDynamicSlotCount)
+                } else {
+                    displayN = 1
+                }
+                maxCount = max(maxCount, displayN)
+            }
+        }
+        return min(maxDynamicSlotCount, max(1, maxCount))
+    }
+
     public static func resolve(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,

@@ -39,45 +39,66 @@ struct ProfileCardSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader(
+                "Share Profile Card",
+                subtitle: NSLocalizedString(
+                    "Privacy-safe visual card — no bundle IDs, paths, or usage stats.",
+                    comment: ""
+                )
+            ) {
+                Image(systemName: "photo.artframe")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24, height: 24)
+            } trailing: {
+                Picker("Theme", selection: $theme) {
+                    Text("Dark").tag(ProfileCardTheme.dark)
+                    Text("Light").tag(ProfileCardTheme.light)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 148)
+            }
+
+            Divider()
+
             previewStage
-            footer
+                .padding(18)
+
+            Divider()
+
+            HaloSheetFooter {
+                Text("1200×760 @2x PNG")
+                    .font(HaloFont.monoCaption)
+                    .foregroundStyle(.secondary)
+            } trailing: {
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+
+                Button {
+                    copyCardToClipboard()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
+                        Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
+                    }
+                }
+                .compatGlassButtonStyle()
+
+                Button("Save PNG…") {
+                    saveCardAsPNG()
+                }
+                .compatGlassProminentButtonStyle()
+                .keyboardShortcut(.defaultAction)
+            }
         }
-        .padding(18)
         .frame(width: previewWidth + 36)
         .onAppear { rebuildCardSnapshot() }
         .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
         .onDisappear { copiedResetTask?.cancel() }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "photo.artframe")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Share Profile Card")
-                    .font(.headline)
-                Text("Privacy-safe visual card — no bundle IDs, paths, or usage stats.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 12)
-
-            Picker("Theme", selection: $theme) {
-                Text("Dark").tag(ProfileCardTheme.dark)
-                Text("Light").tag(ProfileCardTheme.light)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 148)
-        }
     }
 
     // MARK: - Preview Stage
@@ -93,11 +114,11 @@ struct ProfileCardSheet: View {
             .scaleEffect(previewScale, anchor: .center)
             .frame(width: previewWidth, height: previewHeight)
             .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
                     .strokeBorder(
-                        theme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                        theme == .dark ? Color.white.opacity(0.14) : SettingsLayout.groupStroke,
                         lineWidth: 1
                     )
             )
@@ -106,38 +127,6 @@ struct ProfileCardSheet: View {
         .frame(width: previewWidth, height: previewHeight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Profile Card Preview"))
-    }
-
-    // MARK: - Footer
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            Text("1200×760 @2x PNG")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 0)
-
-            Button("Done") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-
-            Button {
-                copyCardToClipboard()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
-                    Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
-                }
-            }
-
-            Button("Save PNG…") {
-                saveCardAsPNG()
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-        }
     }
 
     // MARK: - Snapshot & Export

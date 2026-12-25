@@ -24,17 +24,34 @@ RESOURCES="${CONTENTS}/Resources"
 
 CONFIG="${BUILD_CONFIG:-release}"
 
-# Output layout depends on the build system (native: .build/apple/Products,
-# swiftbuild: .build/out/Products), so ask SwiftPM where it put things.
-ARCH_FLAGS=(-c "$CONFIG" --arch arm64 --arch x86_64)
-echo "==> swift build (${CONFIG}) universal: arm64 + x86_64"
+# Swift Build, SwiftPM's default engine, hands the linker only --sysroot, so the
+# linker records the deployment target as the SDK version in LC_BUILD_VERSION.
+# macOS 26+ then treats Halo as a pre-26 app and withholds the system Liquid
+# Glass design: the glass sidebar, scroll edge effects and the new control
+# styles. Name the platform so the binary records the SDK actually in use.
+# The minimum is the deployment target and must match `platforms` in Package.swift.
+DEPLOYMENT_TARGET="13.0"
+SDK_VERSION="$(xcrun --show-sdk-version 2>/dev/null || true)"
+EXPECTED_SDK="${SDK_VERSION:-$DEPLOYMENT_TARGET}"
+ARCH_FLAGS=(-c "$CONFIG" --arch arm64 --arch x86_64
+    -Xlinker -platform_version -Xlinker macos
+    -Xlinker "$DEPLOYMENT_TARGET" -Xlinker "$EXPECTED_SDK")
+echo "==> swift build (${CONFIG}) universal: arm64 + x86_64, SDK ${EXPECTED_SDK}"
 swift build "${ARCH_FLAGS[@]}"
+# The output layout depends on the build engine, so ask SwiftPM where it put things.
 BIN_DIR="$(swift build "${ARCH_FLAGS[@]}" --show-bin-path)"
 UNIVERSAL_BIN="${BIN_DIR}/${APP_NAME}"
 [[ -x "$UNIVERSAL_BIN" ]] || { echo "error: build missing at $UNIVERSAL_BIN" >&2; exit 1; }
 for arch in arm64 x86_64; do
     lipo "$UNIVERSAL_BIN" -verify_arch "$arch" \
         || { echo "error: $UNIVERSAL_BIN lacks $arch slice" >&2; exit 1; }
+    RECORDED_SDK="$(otool -arch "$arch" -l "$UNIVERSAL_BIN" \
+        | awk '/LC_BUILD_VERSION/ {seen = 1} seen && $1 == "sdk" {print $2; seen = 0}')"
+    [[ "$RECORDED_SDK" == "$EXPECTED_SDK" ]] || {
+        echo "error: $arch slice records SDK ${RECORDED_SDK:-none}, expected $EXPECTED_SDK;" \
+             "macOS 26+ would keep Halo in the pre-Liquid-Glass look" >&2
+        exit 1
+    }
 done
 
 echo "==> assemble ${APP_PATH}"

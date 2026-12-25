@@ -119,11 +119,14 @@ struct StudioToolSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Local generation tools").font(.title2.bold())
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }.padding(20)
+            HaloSheetHeader("Local generation tools") {
+                EmptyView()
+            } trailing: {
+                Button("Done") { dismiss() }
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
+            }
+            Divider()
             Form {
                 Section {
                     Picker("Provider", selection: $tools.provider) {
@@ -141,13 +144,16 @@ struct StudioToolSettings: View {
                     } else { ProgressView().controlSize(.small) }
                     HStack {
                         Button("Detect again") { tools.detect(tools.provider, custom: "") }
+                            .compatGlassButtonStyle()
                         Button("Choose executable…") {
                             choose { tools.detect(tools.provider, custom: $0) }
                         }
+                        .compatGlassButtonStyle()
                     }
                     if tools.provider == .codex {
                         TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
                         Button("Test generation") { model.generate(test: true) }
+                            .compatGlassButtonStyle()
                             .disabled(!tools.canGenerate || model.generating)
                     }
                 } header: {
@@ -159,10 +165,12 @@ struct StudioToolSettings: View {
                     LabeledContent("sd-cli") {
                         if !tools.imageTool.isEmpty { fileLabel(tools.imageTool) }
                         Button("Choose…") { choose { tools.imageTool = $0 } }
+                            .compatGlassButtonStyle()
                     }
                     LabeledContent("Model file") {
                         if !tools.modelFile.isEmpty { fileLabel(tools.modelFile) }
                         Button("Choose…") { choose { tools.modelFile = $0 } }
+                            .compatGlassButtonStyle()
                     }
                 } header: {
                     Text("Local image generation")

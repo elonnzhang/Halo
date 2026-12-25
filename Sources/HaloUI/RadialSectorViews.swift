@@ -53,31 +53,22 @@ extension RadialView {
         let layout = ringLayout
         let theme = state.artwork.theme
         let style = slot.app.flatMap { theme.petals[$0.bundleID] }
+        let paintSlot = !isHiddenIdentity && !theme.shape.isBotanical &&
+            (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil)
 
         return ZStack {
             if layout.isMultiRing, let ring = layout.ring(forSlot: slot.id) {
-                let localIndex = slot.id - ring.startIndex
                 let discRadius = layout.discDiameter / 2
-                let sector = StudioSector(
-                    index: localIndex,
-                    count: ring.count,
-                    theme: theme,
-                    length: style?.length ?? 1,
-                    iconRadius: Double(ring.iconRadius / discRadius),
-                    innerRadiusFraction: Double(ring.innerRadius / discRadius),
-                    outerRadiusFraction: Double(ring.outerRadius / discRadius),
-                    gapDegrees: ring.gapDegrees
-                )
-                if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
+                let sector = StudioSector(slot: slot.id, ring: ring, layout: layout,
+                                          theme: theme, length: style?.length ?? 1)
+                if paintSlot {
                     StudioSectorFill(
                         sector: sector,
                         artwork: state.artwork,
                         color: Color(studioHex: style?.color ?? theme.color),
                         discDiameter: layout.discDiameter,
                         innerRadius: ring.innerRadius,
-                        outerRadius: ring.outerRadius,
-                        iconRadius: ring.iconRadius,
-                        iconSize: ring.iconSize
+                        outerRadius: ring.outerRadius
                     )
                     .frame(width: layout.discDiameter, height: layout.discDiameter)
                     .opacity(theme.shape == .glass ? 0.45 : 1)
@@ -143,7 +134,7 @@ extension RadialView {
                     length: style?.length ?? 1,
                     iconRadius: HaloUI.Geometry.iconRadius * 2 / HaloUI.Geometry.haloDiameter
                 )
-                if !isHiddenIdentity && (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil) {
+                if paintSlot {
                     StudioSectorFill(sector: sector, artwork: state.artwork,
                                      color: Color(studioHex: style?.color ?? theme.color))
                         .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)

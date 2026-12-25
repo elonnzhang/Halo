@@ -134,6 +134,7 @@
 "Replay" = "重新播放";
 "Onboarding overlay" = "首次提示蒙层";
 "Diagnostic log" = "诊断日志";
+"Logs & Insights" = "日志与洞察";
 "Export…" = "导出…";
 
 /* DoubleTapTrigger labels */
@@ -453,7 +454,17 @@
 "Switch Mode" = "切换模式";
 
 /* Halo Studio */
-"Actual" = "实际槽位";
+"Choose the app whose petal you want to style" = "选择要设置单瓣样式的应用";
+"Previous app" = "上一个应用";
+"Next app" = "下一个应用";
+"Previous app (⌘[)" = "上一个应用（⌘[）";
+"Next app (⌘])" = "下一个应用（⌘]）";
+"Only one app in this profile" = "当前场景只有一个应用";
+"This app is outside the preview." = "当前预览未包含此应用。";
+"Show all slots" = "显示全部槽位";
+"Show every app slot in the preview" = "在预览中显示所有应用槽位";
+"Actual (%d)" = "实际（%d）";
+"Preview different slot counts without changing your profile." = "仅调整预览槽位数，场景仍使用实际槽位。";
 "Agent status" = "Agent 状态";
 "Agent status shows generation tasks started in Halo Studio." = "仅显示由 Halo Studio 发起的生成任务。";
 "App" = "应用";
@@ -486,6 +497,7 @@
 "Dewdrop" = "水珠";
 "Dim" = "暗幕";
 "Dimming" = "蒙版深度";
+"Backdrop opacity" = "背景不透明度";
 "Drag the rim and shoulder to reshape all petals." = "拖动外缘和肩部控制点，调整所有花瓣的轮廓。";
 "Drag widgets or use arrow keys to move them. Pause at the wheel center to see them when using Halo." = "拖动组件或用方向键微调位置。召唤 Halo 后，在轮盘中心稍作停留即可查看。";
 "Edit contour…" = "编辑轮廓…";
@@ -508,6 +520,7 @@
 "Image ready for review." = "图片已生成，请预览后应用。";
 "Import background…" = "导入背景…";
 "Import texture…" = "导入纹理…";
+"Remove texture" = "移除纹理";
 "Import theme…" = "导入主题…";
 "Imported into preview. Apply when ready." = "已导入预览，确认后可应用到场景。";
 "Installed model name" = "已安装的本机模型名称";
@@ -565,7 +578,8 @@
 "Widgets" = "小组件";
 "sd-cli" = "sd-cli";
 "Petals" = "花瓣";
-"Try a style" = "试用样式";
+"Theme presets" = "主题预设";
+"Wheel shape" = "轮盘形状";
 "Spring" = "春樱";
 "Refresh preview" = "刷新预览";
 "studio.cli.detail.agyOfflineUnverified" = "已检测到 agy。离线推理能力尚未验证，可选择 Codex 和本机 Ollama 模型。";
@@ -677,3 +691,54 @@
 "%d pinned · %d open · dynamic" = "固定 %d · 已打开 %d · 动态";
 "%d pinned · %d open · %d rings" = "固定 %d · 已打开 %d · %d 环";
 "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here." = "由当前 Dock 中打开的应用动态生成的槽位，可在此自定义它的识别色。";
+
+/* Onboarding */
+"Skip intro" = "跳过引导";
+"Back" = "返回";
+"Practice Arena" = "练习场";
+"Start using Halo" = "开始使用 Halo";
+"Skip this step" = "跳过这一步";
+"Let's go" = "开始";
+"Continue" = "继续";
+"Step %d of %d" = "第 %1$d 步，共 %2$d 步";
+"Your apps, one flick away. Summon a ring at the cursor, point, release — you're there." = "常用 App，一甩即达。在光标处召唤轮盘，指向，松开——就到了。";
+"Step 1 · Your trigger" = "第 1 步 · 触发键";
+"Pick a key you can double-tap" = "选一个顺手双击的键";
+"Double-tap it and keep the second press held to bring up Halo. Every option works without extra permissions." = "双击它，第二下按住不放，Halo 就会出现。每个选项都不需要额外权限。";
+"Left" = "左";
+"Right" = "右";
+"Prefer a chord? %@ always works too. Change both later in Settings." = "更喜欢组合键？%@ 也随时可用。两者都能在设置里修改。";
+"Step 2 · Summon" = "第 2 步 · 召唤";
+"Try it now" = "现在试试";
+"That's Halo. Now let go." = "这就是 Halo。现在松开。";
+"Nice — you summoned Halo" = "漂亮，你召唤出了 Halo";
+"For real use you'd point at an app before releasing." = "实际使用时，松开前先指向一个 App。";
+"Release over an app to switch to it. Release in the centre to cancel." = "在 App 上松开即切换过去；在中心松开则取消。";
+"hold" = "按住";
+"Gesture detected" = "已检测到手势";
+"Listening… or press %@" = "正在监听…也可以按 %@";
+"Step 3 · Aim" = "第 3 步 · 瞄准";
+"Direction is the shortcut" = "方向就是快捷键";
+"Each app keeps its spot, so your hand learns where it lives. Hit the glowing one." = "每个 App 位置固定，手会记住它在哪。点中发光的那个。";
+"Click, drag from the centre, press its number, or hold your trigger and release on it." = "点击、从中心拖过去、按它的数字键，或按住触发键在它上面松开。";
+"Muscle memory unlocked" = "肌肉记忆已解锁";
+"Your wheel fills up as you switch apps." = "切换 App 时，轮盘会自动填满。";
+"Step 4 · Beyond the wheel" = "第 4 步 · 轮盘之外";
+"Two more moves" = "再学两招";
+"While Halo is open:" = "Halo 打开时：";
+"Every app" = "全部 App";
+"Tab cycles profiles, including ALL: every app as a honeycomb. Type to search." = "Tab 在配置之间切换，其中 ALL 用蜂窝铺开全部 App，直接打字即可搜索。";
+"Act on an app" = "对 App 操作";
+"Point at an app and press ⇧ (or right-click): quit, fullscreen, hide, or your own action." = "指向一个 App 后按 ⇧（或右键）：退出、全屏、隐藏，或你自定义的操作。";
+"Step 5 · Optional" = "第 5 步 · 可选";
+"Accessibility is on" = "辅助功能已开启";
+"Unlock the power chips" = "解锁进阶操作";
+"Fullscreen and keyboard-shortcut chips in the Action Arc need Accessibility. Switching apps never does — skip this freely." = "Action Arc 里的全屏和快捷键操作需要辅助功能权限。切换 App 从不需要，可以放心跳过。";
+"Wheel, ALL, Tab, digits, menu bar: no permission" = "轮盘、ALL、Tab、数字键、菜单栏：无需权限";
+"Fullscreen chip: Accessibility" = "全屏操作：需要辅助功能";
+"Shortcut chips: Accessibility" = "快捷键操作：需要辅助功能";
+"Grant Accessibility…" = "授予辅助功能权限…";
+"You're all set" = "一切就绪";
+"Halo lives in the menu bar. Click its icon any time for Settings." = "Halo 常驻菜单栏，随时点它的图标打开设置。";
+"Or press %@" = "或按 %@";
+"Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab 切到 ALL · ⇧ 打开操作 · Esc 取消";

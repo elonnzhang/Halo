@@ -53,46 +53,89 @@ public struct ActionArcView: View {
     }
 
     public var body: some View {
-        arcChipsContainer
-            // Remount the whole arc when re-anchoring to a different slot so
-            // the chip pop-in animation replays — gives the user a visible
-            // "now we're on a different app's arc" cue rather than a
-            // silent swap that looks like nothing happened.
-            .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
-            .frame(width: ringLayout.totalDiameter,
-                   height: ringLayout.totalDiameter)
-            .allowsHitTesting(false)
+        ZStack {
+            // Layer 1: Liquid Glass circular bases inside one container so
+            // adjacent chips sample cleanly as they fan out.
+            arcChipBasesContainer
+            // Layer 2: Crisp icons, AX indicator dots, and pill-backed labels
+            // OUTSIDE `GlassEffectContainer` so Liquid Glass never pulls them
+            // into glass sampling or frosts them.
+            arcChipForegrounds
+        }
+        // Remount the whole arc when re-anchoring to a different slot so
+        // the chip pop-in animation replays — gives the user a visible
+        // "now we're on a different app's arc" cue rather than a
+        // silent swap that looks like nothing happened.
+        .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
+        .frame(width: ringLayout.totalDiameter,
+               height: ringLayout.totalDiameter)
+        .allowsHitTesting(false)
     }
 
-    /// On macOS 26+, wrap the four chips in a shared `GlassEffectContainer`
-    /// so their Liquid Glass discs sample and separate cleanly as they fan
-    /// out from `slotOrigin`. Keep `spacing: 8` so resting chips stay
-    /// visually distinct even at the minimum 280pt wheel diameter.
+    /// On macOS 26+, wrap only the four glass discs in a shared
+    /// `GlassEffectContainer` so their Liquid Glass surfaces sample and
+    /// separate cleanly as they fan out from `slotOrigin` without frosting
+    /// the icons or labels above them.
     @ViewBuilder
-    private var arcChipsContainer: some View {
+    private var arcChipBasesContainer: some View {
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 8) {
-                chipsStack
+                chipBasesStack
             }
         } else {
-            chipsStack
+            chipBasesStack
         }
     }
 
-    private var chipsStack: some View {
+    private var chipBasesStack: some View {
         ZStack {
             ForEach(0..<arc.chips.count, id: \.self) { idx in
-                chipView(at: idx)
+                chipBaseItem(at: idx)
+            }
+        }
+    }
+
+    private var arcChipForegrounds: some View {
+        ZStack {
+            ForEach(0..<arc.chips.count, id: \.self) { idx in
+                chipForegroundItem(at: idx)
             }
         }
     }
 
     // MARK: - Chip
 
-    private func chipView(at idx: Int) -> some View {
+    private func chipBaseItem(at idx: Int) -> some View {
         let chip = arc.chips[idx]
         let isHovered = hoverChip == idx
-        let accent = chipAccent(for: chip)
+        let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
+        let position = chipPosition(at: idx)
+        let gated = isGated(chip)
+        let chrome = ArcChipChrome(
+            isDark: colorScheme == .dark,
+            highContrast: effectiveHighContrast
+        )
+
+        return chipBase(
+            gated: gated,
+            isHovered: isHovered,
+            accent: accent,
+            chrome: chrome
+        )
+        .scaleEffect(isHovered && !gated ? 1.06 : 1.0)
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
+        .modifier(ChipEntryAnimation(
+            origin: slotOrigin,
+            target: position,
+            delay: Double(idx) * Animation.Halo.arcChipStagger,
+            reduceMotion: reduceMotion
+        ))
+    }
+
+    private func chipForegroundItem(at idx: Int) -> some View {
+        let chip = arc.chips[idx]
+        let isHovered = hoverChip == idx
+        let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
         let position = chipPosition(at: idx)
         let gated = isGated(chip)
         let chrome = ArcChipChrome(
@@ -104,22 +147,12 @@ public struct ActionArcView: View {
         let label = labelFor(chip)
 
         return ZStack {
-            // Dual-branch glass base: native Liquid Glass on macOS 26+,
-            // AppKit NSVisualEffectView (.hudWindow / .behindWindow) on
-            // macOS 13–25 so the chip never flattens in Halo's non-activating
-            // panel. Glyphs and labels live outside `.glassEffect` so they
-            // stay crisp.
-            chipBase(
-                gated: gated,
-                isHovered: isHovered,
-                accent: accent,
-                chrome: chrome
-            )
-
-            // Glyph
+            // Crisp glyph rendered outside GlassEffectContainer so Liquid Glass
+            // never frosts or washes it out.
             Image(systemName: glyph)
-                .font(.system(size: 17, weight: isHovered ? .semibold : .regular))
+                .font(.system(size: 17, weight: isHovered ? .bold : .semibold))
                 .foregroundStyle(glyphColor(
+                    chip: chip,
                     isHovered: isHovered,
                     gated: gated,
                     accent: accent,
@@ -127,18 +160,19 @@ public struct ActionArcView: View {
                 ))
                 .scaleEffect(isHovered && !gated ? 1.10 : 1.0)
 
-            // AX needed indicator (top-right yellow dot)
+            // AX needed indicator (top-right amber dot)
             if chip.needsAX, !arc.axGranted {
                 Circle()
                     .fill(Color(red: 0.97, green: 0.71, blue: 0))
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                     .offset(x: chipDiameter * 0.30, y: -chipDiameter * 0.30)
             }
 
-            // Label, always on (per design — no hover-reveal)
-            chipLabel(label, isHovered: isHovered, chrome: chrome)
-                .offset(y: chipDiameter / 2 + 11)
+            // Always-legible pill-backed label so text stays sharp over bright
+            // desktops, dark Docks, and colorful app icons alike.
+            chipLabel(label, isHovered: isHovered, accent: accent, chrome: chrome)
+                .offset(y: chipDiameter / 2 + 13)
         }
         .scaleEffect(isHovered && !gated ? 1.06 : 1.0)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
@@ -199,29 +233,25 @@ public struct ActionArcView: View {
     private func chipLabel(
         _ text: String,
         isHovered: Bool,
+        accent: Color,
         chrome: ArcChipChrome
     ) -> some View {
-        let label = Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
+        let strokeColor = isHovered ? accent.opacity(0.75) : chrome.labelPlateStroke
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
-            .shadow(color: chrome.labelShadow, radius: 1.6, x: 0, y: 0.5)
             .fixedSize()
-
-        if chrome.highContrast {
-            label
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(chrome.labelPlateFill)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(chrome.labelPlateStroke, lineWidth: 0.8)
-                        )
-                )
-        } else {
-            label
-        }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .circular)
+                    .fill(chrome.labelPlateFill)
+                    .overlay(
+                        Capsule(style: .circular)
+                            .strokeBorder(strokeColor, lineWidth: isHovered ? 1.0 : 0.75)
+                    )
+            )
+            .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 
     // MARK: - Geometry
@@ -252,13 +282,28 @@ public struct ActionArcView: View {
 
     // MARK: - Style helpers
 
-    private func chipAccent(for chip: ArcChip) -> Color {
+    private func chipAccent(for chip: ArcChip, isDark: Bool) -> Color {
         switch chip {
-        case .builtin(.quit):              return Color(red: 1.0, green: 0.27, blue: 0.23)   // red
-        case .builtin(.fullscreenToggle):  return Color(red: 0.97, green: 0.71, blue: 0)     // yellow
-        case .builtin(.hide):              return Color(red: 0.23, green: 0.51, blue: 0.96)  // blue
-        case .custom:                      return Color(red: 0.11, green: 0.73, blue: 0.33)  // green
-        case .emptyCustom:                 return Color.white.opacity(0.40)
+        case .builtin(.quit):
+            return isDark
+                ? Color(red: 1.0, green: 0.34, blue: 0.30)
+                : Color(red: 0.86, green: 0.16, blue: 0.14)
+        case .builtin(.fullscreenToggle):
+            return isDark
+                ? Color(red: 0.98, green: 0.74, blue: 0.10)
+                : Color(red: 0.82, green: 0.50, blue: 0.00)
+        case .builtin(.hide):
+            return isDark
+                ? Color(red: 0.32, green: 0.62, blue: 1.0)
+                : Color(red: 0.10, green: 0.42, blue: 0.90)
+        case .custom:
+            return isDark
+                ? Color(red: 0.18, green: 0.82, blue: 0.42)
+                : Color(red: 0.09, green: 0.60, blue: 0.27)
+        case .emptyCustom:
+            return isDark
+                ? Color.white.opacity(0.88)
+                : Color.black.opacity(0.76)
         }
     }
 
@@ -267,6 +312,7 @@ public struct ActionArcView: View {
     }
 
     private func glyphColor(
+        chip: ArcChip,
         isHovered: Bool,
         gated: Bool,
         accent: Color,
@@ -274,7 +320,12 @@ public struct ActionArcView: View {
     ) -> Color {
         if gated { return chrome.glyphGated }
         if isHovered { return accent }
-        return chrome.idleGlyph(accent: accent)
+        switch chip {
+        case .emptyCustom:
+            return chrome.idleGlyph(accent: accent)
+        case .builtin, .custom:
+            return accent.opacity(chrome.highContrast ? 1.0 : 0.92)
+        }
     }
 
     private func glyphFor(_ chip: ArcChip) -> String {
@@ -336,77 +387,75 @@ struct ArcChipChrome {
 
     var glassOverlayFillAlpha: Double {
         if highContrast {
-            return isDark ? 0.72 : 0.86
+            return isDark ? 0.86 : 0.95
         }
-        return isDark ? 0.18 : 0.34
+        return isDark ? 0.66 : 0.84
     }
 
     var glassOverlayFillGatedAlpha: Double {
         if highContrast {
-            return isDark ? 0.56 : 0.70
+            return isDark ? 0.72 : 0.84
         }
-        return isDark ? 0.10 : 0.24
+        return isDark ? 0.52 : 0.72
     }
 
     var legacyFillAlpha: Double {
         if highContrast {
-            return isDark ? 0.78 : 0.90
+            return isDark ? 0.88 : 0.95
         }
-        return isDark ? 0.45 : 0.68
+        return isDark ? 0.72 : 0.86
     }
 
     var legacyFillGatedAlpha: Double {
         if highContrast {
-            return isDark ? 0.60 : 0.72
+            return isDark ? 0.74 : 0.84
         }
-        return isDark ? 0.28 : 0.56
+        return isDark ? 0.56 : 0.72
     }
 
     var strokeIdleAlpha: Double {
         if highContrast {
             return isDark ? 0.68 : 0.52
         }
-        return isDark ? 0.16 : 0.20
+        return isDark ? 0.26 : 0.22
     }
 
     var dropShadowAlpha: Double {
         if highContrast {
-            return isDark ? 0.70 : 0.30
+            return isDark ? 0.72 : 0.36
         }
-        return isDark ? 0.48 : 0.22
+        return isDark ? 0.52 : 0.26
     }
 
     var glyphGatedAlpha: Double {
         if highContrast {
-            return isDark ? 0.58 : 0.58
+            return isDark ? 0.66 : 0.68
         }
-        return isDark ? 0.30 : 0.46
+        return isDark ? 0.48 : 0.50
     }
 
     var idleGlyphLightAlpha: Double {
-        highContrast ? 0.90 : 0.70
+        highContrast ? 0.96 : 0.86
     }
 
-    // Translucent tint over native macOS 26+ Liquid Glass. Subtle in
-    // standard mode so refraction shows through; strengthened in Light mode
-    // so chips separate cleanly over bright desktops, and reinforced further
-    // in High Contrast mode.
+    // Translucent elevated backing plate over native macOS 26+ Liquid Glass so
+    // chips stay unmistakably readable over busy Docks and bright/dark desktops.
     var glassOverlayFill: Color {
-        (isDark ? Color.black : Color.white).opacity(glassOverlayFillAlpha)
+        (isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color.white).opacity(glassOverlayFillAlpha)
     }
 
     var glassOverlayFillGated: Color {
-        (isDark ? Color.black : Color.white).opacity(glassOverlayFillGatedAlpha)
+        (isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color.white).opacity(glassOverlayFillGatedAlpha)
     }
 
     // Tint layered over `VisualEffectBackground(.hudWindow)` on macOS 13–25,
     // matching `ProfileTabBar` and `RadialChrome`.
     var legacyFill: Color {
-        (isDark ? Color.black : Color.white).opacity(legacyFillAlpha)
+        (isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color.white).opacity(legacyFillAlpha)
     }
 
     var legacyFillGated: Color {
-        (isDark ? Color.black : Color.white).opacity(legacyFillGatedAlpha)
+        (isDark ? Color(red: 0.11, green: 0.12, blue: 0.15) : Color.white).opacity(legacyFillGatedAlpha)
     }
 
     // Idle rim. Hovered rim uses the chip's accent in both modes
@@ -415,21 +464,20 @@ struct ArcChipChrome {
         (isDark ? Color.white : Color.black).opacity(strokeIdleAlpha)
     }
 
-    var strokeIdleWidth: CGFloat  { highContrast ? 1.4 : 0.8 }
-    var strokeHoverWidth: CGFloat { highContrast ? 2.0 : 1.6 }
+    var strokeIdleWidth: CGFloat  { highContrast ? 1.5 : 0.9 }
+    var strokeHoverWidth: CGFloat { highContrast ? 2.2 : 1.7 }
 
-    // Drop shadow under the chip. Light mode is weaker so chips don't look
-    // heavy on bright desktops, while still grounding gated chips.
+    // Drop shadow under the chip.
     var dropShadow: Color {
         Color.black.opacity(dropShadowAlpha)
     }
 
-    // Label text under the chip ("Quit" / "Fullscreen" / "Hide" / "Add").
+    // Label text inside the chip's pill backing ("Quit" / "Fullscreen" / "Hide" / "Add").
     var labelIdle: Color {
         if highContrast {
-            return isDark ? .white.opacity(0.95) : .black.opacity(0.92)
+            return isDark ? .white : .black
         }
-        return isDark ? .white.opacity(0.78) : .black.opacity(0.72)
+        return isDark ? .white.opacity(0.94) : .black.opacity(0.88)
     }
 
     var labelActive: Color { isDark ? .white : .black }
@@ -442,13 +490,20 @@ struct ArcChipChrome {
         return isDark ? .black.opacity(0.70) : .white.opacity(0.85)
     }
 
-    // Backing pill behind the chip label in High Contrast mode.
+    // Compact pill backing behind every chip label so labels stay legible over
+    // dark Docks, light windows, and colorful wallpapers alike.
     var labelPlateFill: Color {
-        isDark ? .black.opacity(0.78) : .white.opacity(0.90)
+        if highContrast {
+            return isDark ? Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.94) : Color.white.opacity(0.96)
+        }
+        return isDark ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.82) : Color.white.opacity(0.90)
     }
 
     var labelPlateStroke: Color {
-        isDark ? .white.opacity(0.45) : .black.opacity(0.32)
+        if highContrast {
+            return isDark ? .white.opacity(0.45) : .black.opacity(0.32)
+        }
+        return isDark ? .white.opacity(0.18) : .black.opacity(0.14)
     }
 
     // Idle & gated glyphs. High Contrast promotes idle glyphs to crisp

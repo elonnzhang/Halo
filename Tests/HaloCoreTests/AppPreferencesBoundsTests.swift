@@ -128,4 +128,19 @@ final class AppPreferencesBoundsTests: XCTestCase {
         XCTAssertEqual(prefs.pinnedBundleIDs[3], "b")
         XCTAssertEqual(prefs.pinnedBundleIDs[1], "c", "first empty should adopt overflowed pin")
     }
+
+    // MARK: backdropOpacity
+
+    func test_backdropOpacity_defaultsAndClamps() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        XCTAssertEqual(prefs.backdropOpacity, AppPreferences.backdropOpacityDefault, accuracy: 0.001)
+        XCTAssertLessThan(prefs.backdropOpacity, 1.0, "theme backdrop should be slightly translucent by default")
+
+        prefs.backdropOpacity = 0.0
+        XCTAssertEqual(prefs.backdropOpacity, AppPreferences.backdropOpacityRange.lowerBound, accuracy: 0.001)
+        prefs.backdropOpacity = 2.0
+        XCTAssertEqual(prefs.backdropOpacity, AppPreferences.backdropOpacityRange.upperBound, accuracy: 0.001)
+        prefs.backdropOpacity = 0.65
+        XCTAssertEqual(prefs.backdropOpacity, 0.65, accuracy: 0.001)
+    }
 }

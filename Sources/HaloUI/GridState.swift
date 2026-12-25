@@ -57,6 +57,10 @@ public final class GridState: ObservableObject {
     /// Set on commit so the view plays the watchOS zoom-to-launch transition
     /// during the panel fade, and prevents duplicate launches.
     @Published public var committingBundleID: String?
+    /// Height of the macOS menu bar / notch band on the active display so
+    /// the full-screen ALL panel covers the status bar seamlessly while
+    /// keeping the top ProfileTabBar and search pill below it.
+    @Published public var menuBarInset: CGFloat = 0
 
     /// Fluid pan & Digital Crown zoom model shared between view and monitors.
     public private(set) lazy var lens = HoneycombLensModel(state: self)

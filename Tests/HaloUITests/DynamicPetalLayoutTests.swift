@@ -218,7 +218,12 @@ final class DynamicPetalLayoutTests: XCTestCase {
                 XCTAssertLessThanOrEqual(areaRatio, 1.15, "\(config.name) n=\(n) areas=\(areas)")
 
                 // Unified icon size across all rings, with chord and radial clearance.
+                // Live wheels (`maxDisc == nil`) preserve exact `baseIconSize` across
+                // every ring count so icons never shrink on multi-ring wheels.
                 let unifiedIcon = rings[0].iconSize
+                if config.maxDisc == nil {
+                    XCTAssertEqual(unifiedIcon, config.icon, accuracy: 0.001, "\(config.name) n=\(n)")
+                }
                 for ring in rings {
                     XCTAssertEqual(ring.iconSize, unifiedIcon, accuracy: 0.001, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
                     XCTAssertGreaterThan(ring.iconChord, ring.iconSize, "\(config.name) n=\(n) ring=\(ring.ringIndex)")

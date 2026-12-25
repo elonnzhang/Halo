@@ -76,9 +76,11 @@ Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md
 
 ## Halo Studio
 
-Open **Settings → Appearance → Open Halo Studio…**. Try Pond, Spring or Starry sky, edit individual petals, import a background or texture, and drag the clock and task status into position. Preview slot counts independently of your bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
+Open **Settings → Appearance → Open Halo Studio…**. Choose a theme preset or use **Background** to change just the backdrop. Edit the contour under **Wheel**, import a texture, click an app to customize its petal, or drag the clock and task status into position. Under **Preview slots**, choose 18 or 36 to try a two- or three-ring wheel with your existing bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
 
-For optional generation, choose Codex CLI, enter an installed Ollama model with the local service running and use **Test generation**. Lock layers before describing a change. Images use a separate local stable-diffusion.cpp `sd-cli` and model file. Studio can detect Claude Code and agy, with generation gated on verified offline inference support. Saved themes work without a running model.
+In **Petal**, the outline marks the app you’re editing. Use the arrows beside the app menu or press `⌘[` and `⌘]` to cycle through apps. Press `Esc` to return to **Wheel**.
+
+For optional generation, expand **Design with an agent** below the canvas, choose Codex CLI, enter an installed Ollama model with the local service running and use **Test generation**. Lock layers before describing a change. Images use a separate local stable-diffusion.cpp `sd-cli` and model file. Studio can detect Claude Code and agy, with generation gated on verified offline inference support. Saved themes work without a running model.
 
 ## Develop
 

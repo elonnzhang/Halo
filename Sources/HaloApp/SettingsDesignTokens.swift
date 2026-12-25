@@ -1,20 +1,50 @@
 import AppKit
 import SwiftUI
 import HaloCore
+import HaloUI
+
+// MARK: - Typography scale (Golden Gate native hierarchy)
+
+/// Semantic typography tokens shared across Settings, sheets, and secondary
+/// windows. Avoids scattered magic `.system(size: ...)` declarations.
+enum HaloFont {
+    /// Page header title (e.g. "Apps & Profiles").
+    static let pageTitle: Font = .system(size: 22, weight: .bold)
+    /// One-line description directly beneath a page header title.
+    static let pageSubtitle: Font = .system(size: 13, weight: .regular)
+    /// Modal sheet header title.
+    static let sheetTitle: Font = .system(size: 15, weight: .semibold)
+    /// Card or grouped section title.
+    static let sectionTitle: Font = .system(size: 13, weight: .semibold)
+    /// Standard setting row label and body copy.
+    static let body: Font = .system(size: 13, weight: .regular)
+    /// Emphasized inline controls, profile chips, and list row titles.
+    static let bodyMedium: Font = .system(size: 13, weight: .medium)
+    /// Secondary descriptions, hints, and metadata.
+    static let caption: Font = .system(size: 12, weight: .regular)
+    /// Emphasized compact labels, pills, and sub-controls.
+    static let captionMedium: Font = .system(size: 12, weight: .medium)
+    /// Small uppercase section headers, badges, and footnotes.
+    static let micro: Font = .system(size: 11, weight: .medium)
+    /// Semibold micro header or badge text.
+    static let microSemibold: Font = .system(size: 11, weight: .semibold)
+    /// Monospaced metadata (bundle IDs, dimensions, shortcut previews).
+    static let monoCaption: Font = .system(size: 11, weight: .medium, design: .monospaced)
+}
 
 // MARK: - Corner radius tokens
 
-/// Continuous corner-radius scale shared across Settings and Halo Studio.
+/// Continuous corner-radius scale shared across Settings, sheets, and Studio.
 /// Nested elements step down concentrically (`inner = max(micro, outer - padding)`),
 /// never dropping below `micro` (4pt).
 enum SettingsRadius {
-    /// Primary outer cards and inspector containers (e.g. Apps hero card, Studio inspector).
+    /// Primary outer cards and inspector containers.
     static let outerCard: CGFloat = 16
-    /// Secondary grouped cards and floating toast banners.
+    /// Secondary grouped cards, preview stages, and floating toast banners.
     static let secondaryCard: CGFloat = 12
     /// Inner rows, chips, editors, and thumbnail tiles.
     static let control: CGFloat = 8
-    /// Compact icon tiles (e.g. Settings sidebar badges).
+    /// Compact icon tiles and status pills.
     static let badge: CGFloat = 6
     /// Floor for tightly nested inner corners.
     static let micro: CGFloat = 4
@@ -24,10 +54,69 @@ enum SettingsRadius {
     }
 }
 
-// MARK: - Shared card surface
+// MARK: - Page layout & surface tokens (macOS 27 Golden Gate native)
 
-/// Standard translucent card surface for Settings cards, with optional
-/// ambient profile tinting (used by the Apps hero card).
+/// Shared page geometry and adaptive surface tokens so custom grouped cards
+/// align cleanly with native `Form(.grouped)` sections in both Light and Dark mode.
+enum SettingsLayout {
+    /// Leading/trailing inset of grouped `Form` sections in the detail pane.
+    static let pageInset: CGFloat = 27
+    /// Widest the detail content grows on every page.
+    static let pageMaxWidth: CGFloat = 760
+    /// Standard horizontal padding inside grouped cards and rows.
+    static let cardHorizontalPadding: CGFloat = 16
+    /// Standard vertical padding inside grouped setting rows.
+    static let rowVerticalPadding: CGFloat = 11
+    /// Minimum row height for grouped setting rows.
+    static let rowMinHeight: CGFloat = 44
+
+    /// Crisp adaptive surface fill for grouped cards: bright, high-readability
+    /// elevated card on Light mode; subtle elevated slate on Dark mode.
+    static let groupFill = adaptive(
+        light: NSColor.white.withAlphaComponent(0.76),
+        dark: NSColor.white.withAlphaComponent(0.055)
+    )
+
+    /// Subtle elevated fill for neutral pills, chips, and inner sub-cards.
+    static let controlFill = adaptive(
+        light: NSColor.white.withAlphaComponent(0.68),
+        dark: NSColor.white.withAlphaComponent(0.08)
+    )
+
+    /// Hover fill for neutral pills and interactive rows.
+    static let controlHoverFill = adaptive(
+        light: NSColor.white.withAlphaComponent(0.90),
+        dark: NSColor.white.withAlphaComponent(0.13)
+    )
+
+    /// Crisp 1px structural hairline around grouped cards and pills.
+    static let groupStroke = adaptive(
+        light: NSColor.black.withAlphaComponent(0.085),
+        dark: NSColor.white.withAlphaComponent(0.12)
+    )
+
+    /// Hairline divider between rows inside a grouped card.
+    static let rowDivider = adaptive(
+        light: NSColor.black.withAlphaComponent(0.065),
+        dark: NSColor.white.withAlphaComponent(0.08)
+    )
+
+    /// Subtle grounding shadow for light cards and elevated stages.
+    static let cardShadow = adaptive(
+        light: NSColor.black.withAlphaComponent(0.045),
+        dark: NSColor.black.withAlphaComponent(0.24)
+    )
+
+    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+}
+
+// MARK: - Shared card & stage surfaces
+
+/// Standard crisp grouped card surface for Settings cards and modal sub-cards.
 private struct SettingsCardSurface: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
@@ -41,28 +130,24 @@ private struct SettingsCardSurface: ViewModifier {
                         .fill(
                             LinearGradient(
                                 gradient: Gradient(colors: [
-                                    tint.opacity(0.12),
-                                    Color(NSColor.windowBackgroundColor).opacity(0.0),
+                                    tint.opacity(0.09),
+                                    Color.clear,
                                 ]),
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-                        .background(
-                            shape.fill(Color(NSColor.windowBackgroundColor).opacity(0.5))
-                        )
+                        .background(shape.fill(SettingsLayout.groupFill))
                 )
                 .overlay(
                     shape.strokeBorder(tint.opacity(0.22), lineWidth: 1)
                 )
+                .shadow(color: SettingsLayout.cardShadow, radius: 5, y: 1)
         } else {
             content
-                .background(
-                    shape.fill(Color(NSColor.windowBackgroundColor).opacity(0.5))
-                )
-                .overlay(
-                    shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
+                .background(shape.fill(SettingsLayout.groupFill))
+                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
+                .shadow(color: SettingsLayout.cardShadow, radius: 4, y: 1)
         }
     }
 }
@@ -73,6 +158,276 @@ extension View {
         tint: Color? = nil
     ) -> some View {
         modifier(SettingsCardSurface(cornerRadius: cornerRadius, tint: tint))
+    }
+}
+
+/// Dark smoked architectural stage behind the miniature wheel preview in
+/// Settings → Apps & Profiles. Gives the translucent radial wheel consistent
+/// contrast and specular presence regardless of Light/Dark appearance or
+/// desktop wallpaper behind the Settings window.
+struct HaloWheelStageSurface: View {
+    var tint: Color? = nil
+    var cornerRadius: CGFloat = SettingsRadius.secondaryCard
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.20, green: 0.22, blue: 0.26),
+                        Color(red: 0.13, green: 0.145, blue: 0.175),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            // Soft radial top sheen mirroring overhead studio light.
+            shape.fill(
+                RadialGradient(
+                    colors: [
+                        Color.white.opacity(0.075),
+                        Color.clear,
+                    ],
+                    center: UnitPoint(x: 0.5, y: 0.12),
+                    startRadius: 12,
+                    endRadius: 280
+                )
+            )
+
+            // Whisper of the active profile's ambient tint, restrained so
+            // icons and wheel contrast stay sharp.
+            if let tint {
+                shape.fill(
+                    RadialGradient(
+                        colors: [
+                            tint.opacity(0.14),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 20,
+                        endRadius: 240
+                    )
+                )
+            }
+
+            // Crisp top-lit inner hairline rim.
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.22),
+                        Color.white.opacity(0.08),
+                        Color.black.opacity(0.22),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 1
+            )
+        }
+        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+    }
+}
+
+// MARK: - Grouped card & row primitives
+
+/// Unified grouped container matching native `Form(.grouped)` card rhythm.
+struct SettingsGroupedCard<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+        .settingsCardSurface()
+    }
+}
+
+/// Hairline separator aligned to grouped setting row insets.
+struct SettingsRowDivider: View {
+    var inset: CGFloat = SettingsLayout.cardHorizontalPadding
+
+    var body: some View {
+        Rectangle()
+            .fill(SettingsLayout.rowDivider)
+            .frame(height: 0.75)
+            .padding(.leading, inset)
+    }
+}
+
+/// Standard key-value row inside `SettingsGroupedCard`: title + optional
+/// subtitle on the left, control on the right.
+struct SettingsCardRow<Control: View>: View {
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey?
+    let control: Control
+
+    init(
+        _ title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        @ViewBuilder control: () -> Control
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(HaloFont.body)
+                    .foregroundStyle(.primary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(HaloFont.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            control
+        }
+        .padding(.horizontal, SettingsLayout.cardHorizontalPadding)
+        .padding(.vertical, SettingsLayout.rowVerticalPadding)
+        .frame(minHeight: SettingsLayout.rowMinHeight)
+    }
+}
+
+// MARK: - Unified sheet chrome
+
+/// Shared modal sheet top bar so every sheet in Halo uses one header rhythm.
+struct HaloSheetHeader<Leading: View, Trailing: View>: View {
+    let title: LocalizedStringKey
+    let subtitle: String?
+    let leading: Leading
+    let trailing: Trailing
+
+    init(
+        _ title: LocalizedStringKey,
+        subtitle: String? = nil,
+        @ViewBuilder leading: () -> Leading = { EmptyView() },
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() }
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            leading
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(HaloFont.sheetTitle)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(HaloFont.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+}
+
+/// Shared modal sheet bottom action bar.
+struct HaloSheetFooter<Leading: View, Trailing: View>: View {
+    let leading: Leading
+    let trailing: Trailing
+
+    init(
+        @ViewBuilder leading: () -> Leading = { EmptyView() },
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            leading
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+}
+
+// MARK: - Section icon & empty state
+
+/// Monochrome Golden Gate section glyph used in the Settings sidebar.
+struct SettingsSectionBadge: View {
+    let section: SettingsSection
+    var isSelected: Bool = false
+    var size: CGFloat = 15
+
+    var body: some View {
+        Image(systemName: section.systemImage)
+            .font(.system(size: size, weight: isSelected ? .semibold : .regular))
+            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .frame(width: 20, height: 20, alignment: .center)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Centered placeholder for an empty list or detail: icon, title, optional
+/// message and optional actions.
+struct SettingsEmptyState<Actions: View>: View {
+    let systemImage: String
+    let title: LocalizedStringKey
+    let message: LocalizedStringKey?
+    let actions: Actions
+
+    init(
+        systemImage: String,
+        title: LocalizedStringKey,
+        message: LocalizedStringKey? = nil,
+        @ViewBuilder actions: () -> Actions = { EmptyView() }
+    ) {
+        self.systemImage = systemImage
+        self.title = title
+        self.message = message
+        self.actions = actions()
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(HaloFont.sectionTitle)
+                .multilineTextAlignment(.center)
+            if let message {
+                Text(message)
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+            actions
+                .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -242,7 +597,7 @@ struct SettingsToastOverlay: View {
                 .accessibilityHidden(true)
 
             Text(toast.message)
-                .font(.callout)
+                .font(HaloFont.body)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -251,7 +606,7 @@ struct SettingsToastOverlay: View {
                 Button(actionTitle) {
                     center.performAction()
                 }
-                .buttonStyle(.bordered)
+                .compatGlassButtonStyle()
                 .controlSize(.small)
             }
 
@@ -278,12 +633,12 @@ struct SettingsToastOverlay: View {
                 .background {
                     Color.clear.glassEffect(.regular, in: shape)
                 }
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
+                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
         } else {
             content
                 .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 1))
                 .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
         }
     }

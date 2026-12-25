@@ -47,6 +47,8 @@ Use Xcode 26.x and Swift 6; CI runs on `macos-26`. The Swift compiler provides t
 | Performance | Compare the affected path against a baseline with `HALO_PERF_LOG=1`; inspect timings in `~/Library/Logs/Halo/halo.log` (for example `refreshSlots`, `adaptiveSpiralLayout`, or `DCE.extract`). |
 | Release | Follow `docs/RELEASE.md`; run `HALO_SIGNING_IDENTITY=… make release` and verify `spctl --assess -vv dist/Halo.app`. |
 
+SwiftPM's default build engine (Swift Build) links executables with the deployment target in place of the SDK version, and macOS 26+ then withholds the system Liquid Glass design from that binary. `make build` and `make app` pass the real SDK version to the linker, and `make app` fails if a slice lost it. A bare `swift build`, `swift run`, or throwaway package does not, so judge Liquid Glass, control styles, and scroll-edge effects only from `make build` or `make app` output.
+
 For changes spanning launcher interactions, exercise the golden path: summon Wheel → direction → release; Tab into ALL → search → Return; ⇧ to open Action Arc. After `make app`, `make smoke` drives that path on an isolated copy of `dist/Halo.app` using a temporary `CGVirtualDisplay` and an in-process virtual pointer (no permission grants and never moves the user's physical mouse; app-switch checks still briefly activate Calculator/Finder and restore prior focus on exit) and reports summon and switch latency. Changes to double-tap triggers still need a manual check. A successful build does not establish that UI behavior works.
 
 Fix failures caused by the change and rerun affected checks. Once relevant checks pass, broaden testing only for a new failure or unresolved concern.

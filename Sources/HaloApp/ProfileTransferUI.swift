@@ -153,38 +153,37 @@ struct ProfileImportPreviewSheet: View {
     private var preview: ProfileImportPreview { pending.preview }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            Divider()
-            profileList
-            if preview.hasMissingApps {
-                missingAppsToggle
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader(
+                LocalizedStringKey(preview.profiles.count == 1 ? "Import Profile" : "Import Profiles"),
+                subtitle: headerSubtitle
+            ) {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24, height: 24)
             }
             Divider()
-            footer
+            VStack(alignment: .leading, spacing: 14) {
+                profileList
+                if preview.hasMissingApps {
+                    missingAppsToggle
+                }
+            }
+            .padding(18)
+            Divider()
+            HaloSheetFooter {
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Import") {
+                    onImport(skipMissingApps)
+                }
+                .compatGlassProminentButtonStyle()
+                .keyboardShortcut(.defaultAction)
+            }
         }
-        .padding(18)
         .frame(width: 480)
         .frame(minHeight: 340, maxHeight: 560)
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "square.and.arrow.down")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(LocalizedStringKey(preview.profiles.count == 1 ? "Import Profile" : "Import Profiles"))
-                    .font(.headline)
-                Text(headerSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
-        }
     }
 
     private var headerSubtitle: String {
@@ -303,48 +302,29 @@ struct ProfileImportPreviewSheet: View {
             }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
     private var missingAppsToggle: some View {
         Toggle(isOn: $skipMissingApps) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Skip missing apps on import")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(HaloFont.captionMedium)
                 Text("Leave empty slots instead of keeping references to apps not installed on this Mac.")
-                    .font(.caption)
+                    .font(HaloFont.caption)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private var footer: some View {
-        HStack {
-            Spacer()
-            Button("Cancel", action: onCancel)
-                .keyboardShortcut(.cancelAction)
-            Button("Import") {
-                onImport(skipMissingApps)
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-        }
-    }
-
     private func metaBadge(_ text: String, tint: Color) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(HaloFont.micro)
             .foregroundStyle(tint)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(Color.primary.opacity(0.06)))
+            .background(Capsule().fill(SettingsLayout.controlFill))
+            .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
     }
 
     private func statusPill(systemImage: String, text: String, color: Color) -> some View {
@@ -352,7 +332,7 @@ struct ProfileImportPreviewSheet: View {
             Image(systemName: systemImage)
                 .font(.system(size: 10.5))
             Text(text)
-                .font(.system(size: 11, weight: .medium))
+                .font(HaloFont.micro)
         }
         .foregroundStyle(color)
     }
@@ -384,38 +364,63 @@ struct ConfigDoctorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-
-            if let fixed = lastCleanupCount, fixed > 0 {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(cleanupConfirmationText(fixed))
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.green.opacity(0.10))
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader(
+                "Config Doctor",
+                subtitle: NSLocalizedString(
+                    "Inspects profiles, actions, and excluded apps for broken references on this Mac.",
+                    comment: ""
                 )
+            ) {
+                Image(systemName: report.isHealthy ? "checkmark.seal.fill" : "stethoscope")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(report.isHealthy ? Color.green : Color.accentColor)
+                    .frame(width: 24, height: 24)
             }
 
             Divider()
 
-            if report.isHealthy {
-                healthyEmptyState
-            } else {
-                issuesSummaryBar
-                issuesList
+            VStack(alignment: .leading, spacing: 14) {
+                if let fixed = lastCleanupCount, fixed > 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(cleanupConfirmationText(fixed))
+                            .font(HaloFont.captionMedium)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                            .fill(Color.green.opacity(0.10))
+                    )
+                }
+
+                if report.isHealthy {
+                    healthyEmptyState
+                } else {
+                    issuesSummaryBar
+                    issuesList
+                }
             }
+            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-            footer
+
+            HaloSheetFooter {
+                Button("Rescan") {
+                    lastCleanupCount = nil
+                    rescan()
+                }
+                .compatGlassButtonStyle()
+            } trailing: {
+                Button("Done") { dismiss() }
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
+            }
         }
-        .padding(18)
         .frame(width: 520, height: 470)
         .onAppear { rescan() }
         .alert(
@@ -444,38 +449,12 @@ struct ConfigDoctorSheet: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: report.isHealthy ? "checkmark.seal.fill" : "stethoscope")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(report.isHealthy ? Color.green : Color.accentColor)
-                .frame(width: 28, height: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Config Doctor")
-                    .font(.headline)
-                Text("Inspects profiles, actions, and excluded apps for broken references on this Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
     private var healthyEmptyState: some View {
-        VStack(spacing: 10) {
-            Spacer(minLength: 0)
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(.green)
-            Text("All healthy")
-                .font(.title3.weight(.semibold))
-            Text("No missing apps, duplicate pins, or stale references were found.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 340)
-            Spacer(minLength: 0)
-        }
+        SettingsEmptyState(
+            systemImage: "checkmark.seal.fill",
+            title: "All healthy",
+            message: "No missing apps, duplicate pins, or stale references were found."
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -484,7 +463,7 @@ struct ConfigDoctorSheet: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             Text(issueCountLabel(report.issueCount))
-                .font(.system(size: 13, weight: .medium))
+                .font(HaloFont.bodyMedium)
             Spacer(minLength: 8)
             Button("Fix all") {
                 pendingCleanup = CleanupTarget(
@@ -493,13 +472,13 @@ struct ConfigDoctorSheet: View {
                     issueCount: report.issueCount
                 )
             }
-            .buttonStyle(.borderedProminent)
+            .compatGlassProminentButtonStyle()
             .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
                 .fill(Color.orange.opacity(0.10))
         )
     }
@@ -526,13 +505,13 @@ struct ConfigDoctorSheet: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.orange)
                 Text(categoryTitle(category))
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(HaloFont.sectionTitle)
                 Text("\(findings.count)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(HaloFont.monoCaption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    .background(Capsule().fill(SettingsLayout.controlFill))
                 Spacer(minLength: 8)
                 Button("Fix") {
                     pendingCleanup = CleanupTarget(
@@ -544,6 +523,7 @@ struct ConfigDoctorSheet: View {
                         issueCount: findings.count
                     )
                 }
+                .compatGlassButtonStyle()
                 .controlSize(.small)
             }
 
@@ -551,12 +531,12 @@ struct ConfigDoctorSheet: View {
                 ForEach(findings) { finding in
                     HStack(spacing: 8) {
                         Text(findingContext(finding))
-                            .font(.system(size: 12))
+                            .font(HaloFont.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer(minLength: 8)
                         Text(finding.bundleID)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(HaloFont.monoCaption)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -565,27 +545,8 @@ struct ConfigDoctorSheet: View {
                 }
             }
         }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
-    }
-
-    private var footer: some View {
-        HStack {
-            Button("Rescan") {
-                lastCleanupCount = nil
-                rescan()
-            }
-            Spacer()
-            Button("Done") { dismiss() }
-                .keyboardShortcut(.defaultAction)
-        }
+        .padding(12)
+        .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
     private func rescan() {

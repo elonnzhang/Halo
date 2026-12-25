@@ -117,6 +117,29 @@ extension AppPreferences {
         HaloLog.settings.info("Reset wheel layout to defaults")
     }
 
+    /// Default translucency for full-screen theme backdrops and the ALL grid
+    /// backdrop (78% lets the desktop softly breathe through while keeping
+    /// icons and widgets sharp).
+    public static let backdropOpacityDefault: Double = 0.78
+    public static let backdropOpacityRange: ClosedRange<Double> = 0.20...1.00
+
+    /// User-configurable opacity for Halo's full-screen theme backdrops and
+    /// the ALL Launchpad background (0.20...1.00, default 0.78).
+    public var backdropOpacity: Double {
+        get {
+            guard defaults.object(forKey: Keys.backdropOpacity) != nil else {
+                return Self.backdropOpacityDefault
+            }
+            let raw = defaults.double(forKey: Keys.backdropOpacity)
+            return min(max(raw, Self.backdropOpacityRange.lowerBound), Self.backdropOpacityRange.upperBound)
+        }
+        set {
+            objectWillChange.send()
+            let clamped = min(max(newValue, Self.backdropOpacityRange.lowerBound), Self.backdropOpacityRange.upperBound)
+            defaults.set(clamped, forKey: Keys.backdropOpacity)
+        }
+    }
+
     // MARK: - ALL grid lens
 
     public static let lensTiltDefault: CGFloat = 27

@@ -312,18 +312,22 @@ public struct RadialRingLayout: Equatable, Sendable {
     }
 
     /// Scaled SwiftUI gesture variant (y-down, origin top-left of view) for
-    /// hit-testing against this concentric ring layout.
+    /// hit-testing against this concentric ring layout. Pass `canvasDiameter`
+    /// when the wheel is centred inside a larger session envelope canvas so
+    /// coordinates stay relative to the wheel's centre.
     public func sectorIndex(
         forGestureLocation location: CGPoint,
         panelScale: CGFloat,
-        outerReachRadius: CGFloat
+        outerReachRadius: CGFloat,
+        canvasDiameter: CGFloat? = nil
     ) -> Int? {
         let scale = max(panelScale, 0.001)
         let x = location.x / scale
         let y = location.y / scale
+        let side = canvasDiameter ?? totalDiameter
         let centered = CGPoint(
-            x: x - totalDiameter / 2,
-            y: totalDiameter / 2 - y
+            x: x - side / 2,
+            y: side / 2 - y
         )
         return sectorIndex(for: centered, outerReachRadius: outerReachRadius)
     }
@@ -524,6 +528,7 @@ public enum RadialGeometry {
         let discDiameter: CGFloat
         let totalDiameter: CGFloat
 
+        let unifiedIconSize: CGFloat
         if let maxDisc = maxDiscDiameter {
             let outerFactor = isThreeRing ? max(visibleOuterFactor, 0.92) : max(visibleOuterFactor, 0.88)
             let outerCap = maxDisc / 2 * outerFactor
@@ -585,47 +590,88 @@ public enum RadialGeometry {
             }
             discDiameter = maxDisc
             totalDiameter = maxDisc + max(0, baseTotalDiameter - baseDiscDiameter)
-        } else {
-            let innerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
-            let minBand: CGFloat = (isThreeRing ? 40.0 : 48.0) * scale
-            let firstOuter = deadzoneRadius + innerBand
-            let areaConstant = (firstOuter * firstOuter - deadzoneRadius * deadzoneRadius) / CGFloat(counts[0])
 
-            var computed: [(inner: CGFloat, outer: CGFloat)] = [(deadzoneRadius, firstOuter)]
-            computed.reserveCapacity(counts.count)
-            var previousOuter = firstOuter
-            for count in counts.dropFirst() {
-                let inner = previousOuter + ringGap
-                let rawOuter = sqrt(inner * inner + CGFloat(count) * areaConstant)
-                let outer = max(rawOuter, inner + minBand)
-                computed.append((inner, outer))
-                previousOuter = outer
+            // Fixed-size preview containers (e.g. Settings miniature wheel) must
+            // scale icons down to stay inside the capped outer circle.
+            let iconScaleFactor: CGFloat = isThreeRing ? 0.84 : 0.96
+            let bandIconRatio: CGFloat = isThreeRing ? 0.74 : 0.76
+            let radialPadding: CGFloat = 4.0
+            let minIconFloor: CGFloat = 14.0
+            let perRingSafeIcons: [CGFloat] = zip(counts, ringRadii).map { count, bounds in
+                let band = bounds.outer - bounds.inner
+                let iconR = (bounds.inner + bounds.outer) / 2
+                let chord: CGFloat = count > 1
+                    ? 2 * iconR * CGFloat(sin(.pi / Double(count)))
+                    : .infinity
+                let preferred = min(floor(baseIconSize * iconScaleFactor), floor(band * bandIconRatio))
+                let radialMax = max(minIconFloor, floor(band - radialPadding))
+                let chordMax: CGFloat = count > 1 ? max(minIconFloor, floor(chord * 0.80)) : .infinity
+                return max(minIconFloor, min(preferred, radialMax, chordMax))
             }
+            unifiedIconSize = perRingSafeIcons.min() ?? minIconFloor
+        } else {
+            // Live multi-ring wheels keep every icon at the exact user-configured
+            // `baseIconSize` — identical to single-ring wheels — and size the
+            // equal-area concentric bands just wide enough to house `baseIconSize`
+            // with clean radial & chord clearance on every ring.
+            func equalAreaRadii(innerBand: CGFloat) -> [(inner: CGFloat, outer: CGFloat)] {
+                let firstOuter = deadzoneRadius + innerBand
+                let areaConstant = (firstOuter * firstOuter - deadzoneRadius * deadzoneRadius) / CGFloat(counts[0])
+                var result: [(inner: CGFloat, outer: CGFloat)] = [(deadzoneRadius, firstOuter)]
+                result.reserveCapacity(counts.count)
+                var previousOuter = firstOuter
+                for count in counts.dropFirst() {
+                    let inner = previousOuter + ringGap
+                    let outer = sqrt(inner * inner + CGFloat(count) * areaConstant)
+                    result.append((inner, outer))
+                    previousOuter = outer
+                }
+                return result
+            }
+
+            let requiredBand = baseIconSize + 12.0
+            let requiredChord = baseIconSize * 1.12
+            func fitsUniformIcon(innerBand: CGFloat) -> Bool {
+                let candidate = equalAreaRadii(innerBand: innerBand)
+                for (count, bounds) in zip(counts, candidate) {
+                    let band = bounds.outer - bounds.inner
+                    if band < requiredBand { return false }
+                    if count > 1 {
+                        let iconR = (bounds.inner + bounds.outer) / 2
+                        let chord = 2 * iconR * CGFloat(sin(.pi / Double(count)))
+                        if chord < requiredChord { return false }
+                    }
+                }
+                return true
+            }
+
+            var innerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
+            if !fitsUniformIcon(innerBand: innerBand) {
+                var lo = innerBand
+                var hi = max(innerBand * 2.0, baseIconSize * 3.0)
+                while !fitsUniformIcon(innerBand: hi) {
+                    hi *= 1.5
+                }
+                for _ in 0..<28 {
+                    let mid = (lo + hi) * 0.5
+                    if fitsUniformIcon(innerBand: mid) {
+                        hi = mid
+                    } else {
+                        lo = mid
+                    }
+                }
+                innerBand = hi
+            }
+
+            let computed = equalAreaRadii(innerBand: innerBand)
             ringRadii = computed
 
             let visibleOuter = computed.last?.outer ?? baseVisibleOuter
             let rawDiameter = ceil((visibleOuter / max(softEdgeStart, 0.1)) * 2)
             discDiameter = rawDiameter.truncatingRemainder(dividingBy: 2) == 0 ? rawDiameter : rawDiameter + 1
             totalDiameter = discDiameter + 200
+            unifiedIconSize = baseIconSize
         }
-
-        let iconScaleFactor: CGFloat = isThreeRing ? 0.74 : 0.86
-        let bandIconRatio: CGFloat = isThreeRing ? 0.64 : 0.62
-        let radialPadding: CGFloat = maxDiscDiameter != nil ? 4.0 : 8.0
-        let minIconFloor: CGFloat = maxDiscDiameter != nil ? 14.0 : 18.0
-
-        let perRingSafeIcons: [CGFloat] = zip(counts, ringRadii).map { count, bounds in
-            let band = bounds.outer - bounds.inner
-            let iconR = (bounds.inner + bounds.outer) / 2
-            let chord: CGFloat = count > 1
-                ? 2 * iconR * CGFloat(sin(.pi / Double(count)))
-                : .infinity
-            let preferred = min(floor(baseIconSize * iconScaleFactor), floor(band * bandIconRatio))
-            let radialMax = max(minIconFloor, floor(band - radialPadding))
-            let chordMax: CGFloat = count > 1 ? max(minIconFloor, floor(chord * 0.78)) : .infinity
-            return max(minIconFloor, min(preferred, radialMax, chordMax))
-        }
-        let unifiedIconSize = perRingSafeIcons.min() ?? minIconFloor
 
         var rings: [RadialRing] = []
         rings.reserveCapacity(counts.count)

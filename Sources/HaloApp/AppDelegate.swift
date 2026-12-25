@@ -241,6 +241,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.start()
     }
 
+    /// Onboarding's optional Accessibility step. Same PermissionFlow guide
+    /// the Action Arc opens for an untrusted process.
+    func requestAccessibility() {
+        accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
+    }
+
     // MARK: - Preferences sync
 
     private func applyPreferences() {
@@ -482,8 +488,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleRunningAppsChanged() {
-        guard prefs.slotSource == .runningDockApps else { return }
-        refreshSlots()
+        let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
+        guard hasDynamicProfile else { return }
+        if prefs.slotSource == .runningDockApps {
+            refreshSlots()
+        } else {
+            refreshLayoutEnvelope()
+        }
         NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
     }
 
@@ -622,6 +633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.slotCount != displayN {
             state.slotCount = displayN
         }
+        refreshLayoutEnvelope(activeDisplayCount: displayN)
 
         // Per-slot lookups: reading bundleIdentifier off every running app
         // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
@@ -632,6 +644,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
+        }
+    }
+
+    private func refreshLayoutEnvelope(activeDisplayCount: Int? = nil) {
+        let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
+        let runningIDs = hasDynamicProfile ? Self.orderedRunningDockBundleIDs() : []
+        let computed = WheelSlotResolver.maxEnvelopeSlotCount(
+            across: prefs.profiles,
+            runningBundleIDs: runningIDs,
+            blocklist: Self.systemBundleBlocklist
+        )
+        let envelope = max(activeDisplayCount ?? state.slotCount, computed)
+        if state.layoutEnvelopeSlotCount != envelope {
+            state.layoutEnvelopeSlotCount = envelope
         }
     }
 
@@ -669,6 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.isGridMode { leaveGridMode() }
         state.hideArc()
         input.syncShiftState()
+        refreshLayoutEnvelope()
         let position = prefs.summonPosition
         switch position {
         case .mouse:
@@ -711,6 +738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func summonFromMenu() {
+        refreshLayoutEnvelope()
         // Use the screen where the mouse currently lives so multi-display users
         // see Halo where they expect it.
         let mouse = NSEvent.mouseLocation

@@ -456,8 +456,9 @@ final class PracticeArenaModel: ObservableObject {
 
     /// Converts a resolved live-wheel snapshot into `PracticeTarget`s,
     /// `PracticeSlotVisual`s, and live `HaloSlot`s (including real running dots)
-    /// without mutating preferences or usage records.
-    private static func buildVisuals(
+    /// without mutating preferences or usage records. Also used by the
+    /// onboarding's interactive wheel step.
+    static func buildVisuals(
         from snapshot: WheelSlotSnapshot
     ) -> (targets: [PracticeTarget], visuals: [PracticeSlotVisual], haloSlots: [HaloSlot]) {
         let n = snapshot.displaySlotCount
@@ -539,7 +540,7 @@ private struct PracticeArenaView: View {
             .labelsHidden()
             .fixedSize()
             Text(model.mode.blurb)
-                .font(.callout)
+                .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
             if !model.profileName.isEmpty {
                 Text(String(
@@ -547,7 +548,7 @@ private struct PracticeArenaView: View {
                     model.profileName,
                     model.slotCount
                 ))
-                .font(.caption)
+                .font(HaloFont.caption)
                 .foregroundStyle(.tertiary)
             }
         }
@@ -584,7 +585,7 @@ private struct PracticeArenaView: View {
         } icon: {
             Image(systemName: systemImage)
         }
-        .font(.system(size: 12, weight: .medium, design: .rounded))
+        .font(HaloFont.captionMedium)
         .foregroundStyle(.secondary)
         .fixedSize()
     }
@@ -612,21 +613,15 @@ private struct PracticeArenaView: View {
 private struct PracticeWheelStage: View {
     @ObservedObject var model: PracticeArenaModel
     let interactive: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { proxy in
             let fit = min(proxy.size.width, proxy.size.height)
-            let stageFill: Color = colorScheme == .dark
-                ? Color.black.opacity(0.24)
-                : Color.black.opacity(0.035)
             ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(stageFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
-                    )
+                HaloWheelStageSurface(
+                    tint: model.wheelState.profileTint?.swiftUIColor,
+                    cornerRadius: SettingsRadius.secondaryCard
+                )
 
                 if let burst = model.rippleBurst {
                     PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fit * 0.92)
@@ -681,9 +676,9 @@ private struct PracticeUnavailableBanner: View {
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(HaloFont.sectionTitle)
                     Text(verbatim: message)
-                        .font(.system(size: 12))
+                        .font(HaloFont.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -694,19 +689,21 @@ private struct PracticeUnavailableBanner: View {
                 Button("Try Guided Mode") {
                     model.start(mode: .guided)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassProminentButtonStyle()
                 .controlSize(.small)
 
                 if model.mode == .colorMemory && model.canPlaySpeedDrill {
                     Button("Try Speed Drill") {
                         model.start(mode: .speedDrill)
                     }
+                    .compatGlassButtonStyle()
                     .controlSize(.small)
                 }
 
                 Button("Open Apps & Profiles…") {
                     model.openAppsSettings()
                 }
+                .compatGlassButtonStyle()
                 .controlSize(.small)
 
                 Spacer(minLength: 0)
@@ -714,18 +711,12 @@ private struct PracticeUnavailableBanner: View {
                 Button("Refresh") {
                     model.playAgain()
                 }
+                .compatGlassButtonStyle()
                 .controlSize(.small)
             }
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
     }
 
     private var title: LocalizedStringKey {
@@ -795,25 +786,24 @@ private struct PracticeTargetCard: View {
                 .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: headline)
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .font(HaloFont.sheetTitle)
                     .lineLimit(1)
                 Text(verbatim: subline)
-                    .font(.system(size: 12))
+                    .font(HaloFont.caption)
                     .foregroundStyle(feedbackColor ?? .secondary)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder((feedbackColor ?? Color.primary).opacity(feedbackColor == nil ? 0.08 : 0.55),
-                              lineWidth: 1)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+        .overlay {
+            if let feedbackColor {
+                RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
+                    .strokeBorder(feedbackColor.opacity(0.55), lineWidth: 1.25)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var target: PracticeTarget? { model.displayedTarget }
@@ -922,8 +912,9 @@ private struct PracticeSummaryView: View {
                 .font(.system(size: 44))
                 .foregroundStyle(PracticePalette.hit)
             Text("Practice complete")
-                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .font(HaloFont.pageTitle)
             Text(summary.mode.title)
+                .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
@@ -942,7 +933,7 @@ private struct PracticeSummaryView: View {
                     Label("Play Again", systemImage: "arrow.counterclockwise")
                         .frame(minWidth: 120)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassProminentButtonStyle()
                 .controlSize(.large)
 
                 Menu {
@@ -979,13 +970,6 @@ private struct PracticeSummaryView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-        )
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
     }
 }
