@@ -32,7 +32,8 @@ final class DebugSessionSnapshotTests: XCTestCase {
             slotCount: 4,
             frequencyProfile: .mruOnly,
             triggerBundleIDs: ["com.acme.Secret", "com.apple.dt.Xcode"],
-            displayTrigger: .externalDisplay
+            displayTrigger: .externalDisplay,
+            spatialMemoryMode: true
         )
         let home = BindingProfile(
             name: "Home of Jane Doe",
@@ -91,7 +92,10 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.profiles[1].customActionCount, 2)
         XCTAssertEqual(snapshot.profiles[0].frequencyProfile, .mruOnly)
         XCTAssertEqual(snapshot.profiles[0].displayTrigger, .externalDisplay)
+        XCTAssertTrue(snapshot.profiles[0].spatialMemoryMode)
         XCTAssertEqual(snapshot.profiles[1].slotSource, .runningDockApps)
+        XCTAssertFalse(snapshot.profiles[1].spatialMemoryMode)
+        XCTAssertFalse(snapshot.settings.presenterModeEnabled)
 
         // Records sharing a bundle ID merge before ranking.
         XCTAssertEqual(snapshot.usageSummary.map(\.activations7d), [40, 15, 12])
@@ -182,10 +186,12 @@ final class DebugSessionSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    func test_makeFromPreferences_capturesActiveProfileAndSettings() {
+    func test_makeFromPreferences_capturesActiveProfileAndSettings() throws {
         let prefs = AppPreferences(defaults: makeIsolatedDefaults())
         prefs.summonPosition = .center
         prefs.hapticFeedbackEnabled = false
+        prefs.spatialMemoryMode = true
+        prefs.presenterModeEnabled = true
         prefs.setPinnedBundleID("com.apple.Safari", at: 0)
 
         let snapshot = DebugSessionSnapshot.make(preferences: prefs, usageRecords: [], now: now)
@@ -194,7 +200,122 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.activeProfileIndex, prefs.profiles.firstIndex { $0.id == prefs.activeProfileID })
         XCTAssertEqual(snapshot.settings.summonPosition, .center)
         XCTAssertFalse(snapshot.settings.hapticFeedbackEnabled)
+        XCTAssertTrue(snapshot.settings.presenterModeEnabled)
         XCTAssertEqual(snapshot.settings.hudDiameter, Double(prefs.haloDiameter))
+        XCTAssertTrue(snapshot.profiles[snapshot.activeProfileIndex].spatialMemoryMode)
         XCTAssertTrue(snapshot.profiles[snapshot.activeProfileIndex].pinnedSlots.contains("app-01"))
+
+        let encoded = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: encoded)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertTrue(decoded.settings.presenterModeEnabled)
+        XCTAssertTrue(decoded.profiles[decoded.activeProfileIndex].spatialMemoryMode)
+
+        let json = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        XCTAssertFalse(json.contains("com.apple.Safari"), "Anonymized snapshot must not leak bundle IDs")
+    }
+
+    func test_spatialMemoryAndPresenterMode_defaultFalse_andRoundTripTrue() throws {
+        let defaultProfile = SnapshotProfile(
+            label: "Profile 1",
+            slotCount: 6,
+            slotSource: .usageAndPins,
+            frequencyProfile: .balanced,
+            displayTrigger: .any,
+            pinnedSlots: [],
+            overflowPinCount: 0,
+            triggerAppCount: 0,
+            customActionCount: 0
+        )
+        XCTAssertFalse(defaultProfile.spatialMemoryMode)
+        XCTAssertFalse(settings.presenterModeEnabled)
+
+        let presenterSettings = SnapshotSettings(
+            summonPosition: .center,
+            doubleTapTrigger: .leftOption,
+            panelScale: 1.1,
+            iconSize: 60,
+            hudDiameter: 400,
+            showAllProfile: true,
+            autoSwitchEnabled: true,
+            hapticFeedbackEnabled: false,
+            directionalBeamEnabled: true,
+            presenterModeEnabled: true
+        )
+        let profile = BindingProfile(
+            name: "Demo Stage",
+            pinnedBundleIDs: ["com.acme.Presenter", nil, nil, nil],
+            slotCount: 4,
+            spatialMemoryMode: true
+        )
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [profile],
+            activeProfileID: profile.id,
+            actions: [:],
+            usageRecords: [],
+            settings: presenterSettings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.3.0",
+            macOSVersion: "26.1.0"
+        )
+
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertTrue(decoded.profiles[0].spatialMemoryMode)
+        XCTAssertTrue(decoded.settings.presenterModeEnabled)
+
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertFalse(json.contains("Demo Stage"))
+        XCTAssertFalse(json.contains("com.acme.Presenter"))
+    }
+
+    func test_legacyV1SnapshotJSON_withoutSpatialMemoryOrPresenterMode_decodesDefaultsFalse() throws {
+        let legacyJSON = """
+        {
+          "activeProfileIndex" : 0,
+          "anonymized" : true,
+          "generatedAt" : "2027-01-15T08:00:00Z",
+          "haloVersion" : "1.2.0",
+          "macOSVersion" : "26.0.0",
+          "profiles" : [
+            {
+              "customActionCount" : 0,
+              "displayTrigger" : "any",
+              "frequencyProfile" : "balanced",
+              "label" : "Profile 1",
+              "overflowPinCount" : 0,
+              "pinnedSlots" : [
+                "app-01",
+                null,
+                null,
+                null
+              ],
+              "slotCount" : 4,
+              "slotSource" : "usageAndPins",
+              "triggerAppCount" : 0
+            }
+          ],
+          "schemaVersion" : 1,
+          "settings" : {
+            "autoSwitchEnabled" : false,
+            "directionalBeamEnabled" : false,
+            "doubleTapTrigger" : "command",
+            "hapticFeedbackEnabled" : true,
+            "hudDiameter" : 380,
+            "iconSize" : 56,
+            "panelScale" : 1,
+            "showAllProfile" : true,
+            "summonPosition" : "mouse"
+          },
+          "usageSummary" : []
+        }
+        """
+
+        let decoded = try DebugSessionSnapshot.decode(from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.profiles.count, 1)
+        XCTAssertFalse(decoded.profiles[0].spatialMemoryMode)
+        XCTAssertFalse(decoded.settings.presenterModeEnabled)
     }
 }

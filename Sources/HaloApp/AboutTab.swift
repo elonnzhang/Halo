@@ -33,7 +33,10 @@ struct AboutTab: View {
             }
 
             Section {
-                LabeledContent("Swift", value: "6.0 · macOS 13+ universal")
+                LabeledContent(
+                    "Swift",
+                    value: NSLocalizedString("6.0 · macOS 13+ universal", comment: "About tab runtime summary")
+                )
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "—")
                 LabeledContent("Subsystem", value: HaloLog.subsystem)
             }
@@ -51,7 +54,10 @@ struct AboutTab: View {
             }
         }
         .sheet(isPresented: $showingDiagnostics) {
-            DiagnosticViewerSheet(prefs: prefs)
+            DiagnosticViewerSheet(
+                prefs: prefs,
+                usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore
+            )
         }
     }
 }

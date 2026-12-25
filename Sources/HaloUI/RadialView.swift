@@ -219,9 +219,18 @@ public struct RadialView: View {
 
     private var accessibilityRootLabel: String {
         if let arc = state.activeArc {
-            return "Halo action arc for \(arc.appName)"
+            return String(
+                format: NSLocalizedString(
+                    "Halo action arc for %@",
+                    comment: "VoiceOver label when Action Arc is open"
+                ),
+                arc.appName
+            )
         }
-        return "Halo radial app launcher"
+        return NSLocalizedString(
+            "Halo radial app launcher",
+            comment: "VoiceOver label for the radial wheel"
+        )
     }
 
     /// Accent colour for the halo glow + wheel tint. Returns nil when no

@@ -113,7 +113,6 @@
 "Apply recommended" = "应用推荐";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "当前白名单会被替换为系统中已安装的推荐 App (IDE / 设计工具 / 3D 引擎 / 远程桌面)。";
 "Replace" = "替换";
-"Add app" = "添加应用";
 "Remove selected" = "移除所选";
 
 /* Welcome window */
@@ -793,3 +792,8 @@
 
 /* Profile pill context menu: open Settings for this profile */
 "Edit in Settings…" = "在设置中编辑…";
+
+/* Wave-4 无障碍与关于页 */
+"Halo action arc for %@" = "%@ 的 Halo 操作弧";
+"Halo radial app launcher" = "Halo 环形应用启动器";
+"6.0 · macOS 13+ universal" = "6.0 · macOS 13+ 通用版";

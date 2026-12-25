@@ -271,6 +271,34 @@ public final class HaloState: ObservableObject {
         arcSelectedWindowIndex = nil
     }
 
+    /// Apply an asynchronously-read fullscreen state to the arc. Ignored
+    /// when the arc has since closed or re-anchored to a different slot or
+    /// app, or when the value is unchanged.
+    public func updateActiveArcFullscreen(
+        _ isFullscreen: Bool,
+        forBundleID bundleID: String,
+        slotIndex: Int
+    ) {
+        guard let arc = activeArc,
+              arc.bundleID == bundleID,
+              arc.slotIndex == slotIndex,
+              arc.appIsFullscreen != isFullscreen
+        else { return }
+        // `ActiveArc.appIsFullscreen` is a `let`; rebuild the snapshot and
+        // carry over the mutable fields.
+        var updated = ActiveArc(
+            slotIndex: arc.slotIndex,
+            bundleID: arc.bundleID,
+            appName: arc.appName,
+            chips: arc.chips,
+            appIsFullscreen: isFullscreen,
+            axGranted: arc.axGranted
+        )
+        updated.windows = arc.windows
+        updated.onSelectWindow = arc.onSelectWindow
+        activeArc = updated
+    }
+
     /// Attach asynchronously-fetched window capsules to the arc. Ignored
     /// when the arc has since closed or re-anchored to a different slot or
     /// app, so a slow fetch can never decorate the wrong arc.

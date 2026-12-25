@@ -24,7 +24,11 @@ final class ActionArcController {
     /// Optional same-app window capsules. `AXWindowRuntime` returns `[]`
     /// without AX trust, so this never gates the arc itself.
     private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
+    private var fullscreenFetchTask: Task<Void, Never>?
     private var windowFetchTask: Task<Void, Never>?
+    /// Commit teardown shared with the slot-commit path (onboarding
+    /// dismiss, scroll reset). Runs before a window capsule raises.
+    private let onBeforeWindowCommit: (@MainActor () -> Void)?
 
     init(
         state: HaloState,
@@ -32,7 +36,8 @@ final class ActionArcController {
         wheel: HaloWindow,
         arcExecutor: ArcExecutor,
         accessibilityGuide: AccessibilityGuide,
-        openActionEditor: @escaping @MainActor (String) -> Void
+        openActionEditor: @escaping @MainActor (String) -> Void,
+        onBeforeWindowCommit: (@MainActor () -> Void)? = nil
     ) {
         self.state = state
         self.prefs = prefs
@@ -40,6 +45,7 @@ final class ActionArcController {
         self.arcExecutor = arcExecutor
         self.accessibilityGuide = accessibilityGuide
         self.openActionEditor = openActionEditor
+        self.onBeforeWindowCommit = onBeforeWindowCommit
         state.onSelectArcWindow = { [weak self] windowID, bundleID in
             self?.selectWindow(windowID, bundleID: bundleID)
         }
@@ -76,8 +82,8 @@ final class ActionArcController {
     ///   2. The slot whose app matches the pre-summon frontmost app
     ///      (so triggering ⇧/right-click from the deadzone surfaces the
     ///      current app's actions)
-    /// Snapshots the target's fullscreen + AX state so render doesn't
-    /// re-query during a redraw.
+    /// Snapshots the target's AX state; fullscreen state arrives
+    /// asynchronously so opening the arc does no AX IPC on the main thread.
     private func tryShow() {
         guard state.activeArc == nil else { return }
         guard let target = anchorSlot() else { return }
@@ -86,10 +92,13 @@ final class ActionArcController {
         HaloLog.summon.debug("show arc app=\(arc.bundleID) fs=\(arc.appIsFullscreen) ax=\(arc.axGranted) slot=\(arc.slotIndex)")
     }
 
-    /// Shows `arc`, then fetches its window capsules in the background when
-    /// AX is trusted. The fetch never delays the arc; `HaloState` drops a
-    /// result that arrives after the arc closed or re-anchored.
+    /// Shows `arc`, then resolves its fullscreen state and window capsules
+    /// independently in the background when AX is trusted so neither waits
+    /// on the other or delays the arc. `HaloState` drops any result that
+    /// arrives after the arc closed or re-anchored.
     private func present(_ arc: ActiveArc) {
+        fullscreenFetchTask?.cancel()
+        fullscreenFetchTask = nil
         windowFetchTask?.cancel()
         windowFetchTask = nil
         state.showArc(arc)
@@ -97,6 +106,14 @@ final class ActionArcController {
         let switcher = windowSwitcher
         let bundleID = arc.bundleID
         let slotIndex = arc.slotIndex
+        if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first?.processIdentifier {
+            fullscreenFetchTask = Task { [weak self] in
+                let isFullscreen = await FullScreenToggler.isFullscreenAsync(forPID: pid)
+                guard !Task.isCancelled, let self else { return }
+                self.state.updateActiveArcFullscreen(isFullscreen, forBundleID: bundleID, slotIndex: slotIndex)
+            }
+        }
         windowFetchTask = Task { [weak self] in
             let windows = await switcher.switchableWindows(forBundleID: bundleID)
             guard !Task.isCancelled, let self else { return }
@@ -105,13 +122,15 @@ final class ActionArcController {
     }
 
     private func hideArc() {
+        fullscreenFetchTask?.cancel()
+        fullscreenFetchTask = nil
         windowFetchTask?.cancel()
         windowFetchTask = nil
         state.hideArc()
     }
 
-    /// Builds an `ActiveArc` snapshot — chip list, fullscreen state, AX
-    /// trust — for a given slot. The arc is a one-shot snapshot frozen at
+    /// Builds an `ActiveArc` snapshot — chip list and AX trust — for a
+    /// given slot. Fullscreen starts `false` and is resolved by `present`. The arc is a one-shot snapshot frozen at
     /// trigger time; it only re-anchors through `toggle()`.
     private func buildArc(forSlot slotIdx: Int, slot: HaloSlot) -> ActiveArc? {
         guard let app = slot.app else { return nil }
@@ -127,17 +146,14 @@ final class ActionArcController {
         } else {
             chips.append(contentsOf: customActions.map { ArcChip.custom($0) })
         }
-        let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first
-        let isFs: Bool = {
-            guard let runningApp = runningApp else { return false }
-            return FullScreenToggler.isFullscreen(forPID: runningApp.processIdentifier)
-        }()
+        // No synchronous AX here: `present` fills in the real fullscreen
+        // state asynchronously.
         return ActiveArc(
             slotIndex: slotIdx,
             bundleID: app.bundleID,
             appName: app.name,
             chips: chips,
-            appIsFullscreen: isFs,
+            appIsFullscreen: false,
             axGranted: AXPermissionGate.isTrusted
         )
     }
@@ -213,6 +229,7 @@ final class ActionArcController {
     /// frontmost. Logs never include window titles.
     func selectWindow(_ windowID: Int, bundleID: String) {
         guard let arc = state.activeArc, arc.bundleID == bundleID else { return }
+        onBeforeWindowCommit?()
         SoundEffectPlayer.shared.play(.commit)
         state.phase = .committing(arc.slotIndex)
         wheel.fireRipple(color: slotColor(arc))

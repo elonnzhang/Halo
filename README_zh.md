@@ -49,14 +49,14 @@ Fullscreen / 键盘快捷键 chip 需要辅助功能权限，未授权时 chip �
 watchOS 风格的全屏蜂窝网格，把全部安装的应用平铺出来 —— 用于轮盘 top-N 不够时。
 
 - **进入** —— 在轮盘召唤期间按 Tab 切到 ALL profile，或直接点击轮盘顶部那个蜂窝图标 pill。
-- **搜索** —— 直接打字，按 name + bundle ID 做子串匹配；命中图标会被 fisheye 拉到中心附近。
-- **导航** —— 光标悬停原地选中；方向键在相邻 cell 间步进，并把选中的应用移到中间。
+- **搜索** —— 直接打字，支持按应用名称与 bundle ID 做模糊与首字母缩写匹配（`⌘⌫` 一键清空）；命中应用会在中央平台重排成紧凑群簇。
+- **导航** —— 光标悬停原地选中；方向键在相邻 cell 间步进，并将选中的应用平移至视野内。
 - **启动** —— `Return` / `Space` / 点击；松开召唤键后 ALL 保持打开。
 - **现场编排与快捷操作** —— 轮盘或 ALL 中按 `⌘P` 就地固定/取消固定到当前场景；ALL 中按 `⌘R` 在访达中显示、按 `⌘Q` 退出正在运行的选中应用（保持 ALL 打开），搜索胶囊会实时显示 `命中 / 总数` 计数；右键任意应用可固定/取消固定、在访达中显示、屏蔽/恢复 Halo 或退出应用。
-- **平移** —— 滚动（触控板或鼠标滚轮）或拖动。蜂窝在边界处橡皮筋回弹，松手后短促惯性滑行，再自动对齐，把最近的应用移到中间并选中。
+- **平移与缩放** —— 触控板双指滑动或直接拖拽支持带边界橡皮筋回弹的自由惯性平移；触控板捏合、鼠标滚轮或按 `⌘+` / `⌘-` / `⌘0` 支持以光标为锚点的 Digital Crown 连续缩放与重置。
 - **取消** —— `ESC`。
 
-应用按使用频率排序（最常用的在中心）。蜂窝通过一个透镜呈现，移植自 [onevra](https://github.com/oneo-me/onevra) 的 `honeycomb.go`（MIT）：图标离中心越远越小，范围是与屏幕比例一致的椭圆，像贴在球面上一样轻微倾斜，并向边缘淡出。停在 Bar 下面的应用会在蜂窝静止后让开。倾角、椭圆和边缘透明度可在「设置 → 外观 → ALL 网格」调整；ALL pill 在「设置 → 应用与场景 → 显示 ALL」开关。
+应用按使用频率排序（最常用的在中心），并通过 watchOS 风格曲面边界平台透镜呈现（演化自 [onevra](https://github.com/oneo-me/onevra) 的 `honeycomb.go`，MIT）：宽阔的中央平台保持完整尺寸与清晰度，进入四周曲面边界的图标平滑缩小、向内收拢并朝视口边缘淡出。曲面倾角、视口范围和边缘透明度可在「设置 → 外观 → ALL 网格」调整；ALL pill 在「设置 → 应用与场景 → 显示 ALL」开关。
 
 ### 菜单栏
 
@@ -103,13 +103,13 @@ Sources/HaloUI          SwiftUI 视图 + Carbon 热键 + DoubleTapMonitor + 网�
 Sources/HaloApp         AppDelegate、设置窗口、各标签、Pin 选择器、登录项（SMAppService）
 Tests/Halo{Core,UI}Tests  纯逻辑 + 视图层几何 / 状态测试
 Resources/              Info.plist、*.lproj/Localizable.strings（en + zh-Hans）、Halo.icns
-scripts/                build-app.sh、smoke.sh、notarize.sh、render-icon.swift
+scripts/                build-app.sh、smoke.sh、bench-perf.sh、check-invariants.sh、notarize.sh、render-icon.swift
 docs/                   产品 / 交互 / 视觉 / 设置规格（中文）
 ```
 
 ## 权限
 
-Halo 核心切换 **不需要辅助功能权限**。两条触发路径都是被动状态查询：Carbon `RegisterEventHotKey` 主热键；`CGEventSource.keyState` + `NSEvent.pressedMouseButtons` 轮询双击辅助键。激活追踪走 `NSWorkspace` 通知。无 event tap、不读辅助功能树、无输入监控。
+Halo 核心切换 **不需要辅助功能权限**。两条触发路径都是被动状态查询：Carbon `RegisterEventHotKey` 主热键；`CGEventSource.flagsState` + `NSEvent.pressedMouseButtons` 轮询双击辅助键。激活追踪走 `NSWorkspace` 通知。无 event tap、不读辅助功能树、无输入监控。
 
 仅当你触发了需要权限的 Action Arc chip（Fullscreen toggle、自定义键盘快捷键）时才会请求辅助功能。未授权时 chip 会变暗显示黄色提示。触发变暗的 chip 会打开「系统设置 → 隐私与安全性 → 辅助功能」，并在窗口旁浮出一个跟随窗口的小面板——把面板里的 Halo 拖进列表即可授权。该引导由 [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 提供。若系统已授予辅助功能权限且目标应用存在多个窗口，Action Arc 还会异步提供可选同应用窗口胶囊以便直达特定窗口（核心切换流程从不弹窗索要权限；窗口标题仅驻留内存，不写日志、不落盘）。
 

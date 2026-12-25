@@ -8,6 +8,7 @@ import HaloUI
 /// live-filterable view of Halo's rolling `halo.log`.
 struct DiagnosticViewerSheet: View {
     @ObservedObject var prefs: AppPreferences
+    var usageStore: UsageStore? = nil
     @Environment(\.dismiss) private var dismiss
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -101,6 +102,8 @@ struct DiagnosticViewerSheet: View {
         .onChange(of: prefs.slotCount) { _ in refreshInsights() }
         .onChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
         .onChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
+        .onChange(of: prefs.spatialMemoryMode) { _ in refreshInsights() }
+        .onChange(of: prefs.slotSource) { _ in refreshInsights() }
     }
 
     // MARK: - Header
@@ -141,12 +144,7 @@ struct DiagnosticViewerSheet: View {
 
     @ViewBuilder
     private var insightsView: some View {
-        let current = report ?? UsageInsights.analyze(
-            slotCount: prefs.slotCount,
-            frequencyProfile: prefs.frequencyProfile,
-            pinnedBundleIDs: prefs.pinnedBundleIDs,
-            records: []
-        )
+        let current = report ?? buildInsightsReport(rawRecords: [], now: Date())
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -193,12 +191,18 @@ struct DiagnosticViewerSheet: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 6) {
-                    Text(frequencyLabel(report.frequencyProfile))
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(quotaSummary(for: report))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if prefs.activeProfile.isSpatialMemoryActive {
+                        modeBadge("Spatial memory mode")
+                    } else if prefs.slotSource == .runningDockApps {
+                        modeBadge("Open apps")
+                    } else {
+                        Text(frequencyLabel(report.frequencyProfile))
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(quotaSummary(for: report))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -226,6 +230,17 @@ struct DiagnosticViewerSheet: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+    }
+
+    private func modeBadge(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.primary.opacity(0.08)))
+            .lineLimit(1)
+            .fixedSize()
     }
 
     private func metricBadge(title: LocalizedStringKey, value: String) -> some View {
@@ -730,17 +745,166 @@ struct DiagnosticViewerSheet: View {
 
     private func refreshInsights() {
         let now = Date()
-        let rawRecords = UsageStore().allRecords().filter {
+        let store = usageStore ?? UsageStore()
+        let rawRecords = store.allRecords().filter {
             !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
         }
-        report = UsageInsights.analyze(
+        report = buildInsightsReport(rawRecords: rawRecords, now: now)
+        refreshConstellation()
+    }
+
+    /// Builds the ranking report for the active profile.
+    /// - `.runningDockApps`: mirrors the live running Dock apps (same ordering
+    ///   and blocklist filtering as `WheelSlotResolver`), keeping non-displayed
+    ///   7-day apps in `runnerUps`.
+    /// - Spatial Memory mode: unpinned wheel slots stay open (no automatic
+    ///   MFU/MRU fill), while all unpinned 7-day apps remain in `runnerUps` so
+    ///   the Constellation and 7-day metrics stay complete.
+    private func buildInsightsReport(rawRecords: [UsageRecord], now: Date) -> UsageInsightsReport {
+        let base = UsageInsights.analyze(
             slotCount: prefs.slotCount,
             frequencyProfile: prefs.frequencyProfile,
             pinnedBundleIDs: prefs.pinnedBundleIDs,
             records: rawRecords,
             now: now
         )
-        refreshConstellation()
+
+        if prefs.slotSource == .runningDockApps {
+            let summariesByID: [String: AppUsageSummary] = {
+                var map: [String: AppUsageSummary] = [:]
+                for slot in base.slots {
+                    guard let id = slot.bundleID, !id.isEmpty else { continue }
+                    map[id] = AppUsageSummary(
+                        bundleID: id,
+                        appName: slot.appName ?? id,
+                        activations7d: slot.activations7d,
+                        lastUsed: slot.lastUsed ?? base.generatedAt,
+                        normalizedScore: slot.normalizedScore,
+                        activationShare: slot.activationShare
+                    )
+                }
+                for item in base.runnerUps where map[item.bundleID] == nil {
+                    map[item.bundleID] = item
+                }
+                return map
+            }()
+
+            let running = AppDelegate.orderedRunningDockBundleIDs()
+                .filter { !UsageInsights.systemBundleBlocklist.contains($0) }
+                .prefix(WheelSlotResolver.maxDynamicSlotCount)
+            let runningList = Array(running)
+            let displayedSet = Set(runningList)
+
+            let openSlots: [SlotExplanation]
+            if runningList.isEmpty {
+                openSlots = [
+                    SlotExplanation(
+                        slotIndex: 0,
+                        bundleID: nil,
+                        appName: nil,
+                        source: .empty,
+                        activations7d: 0,
+                        lastUsed: nil,
+                        normalizedScore: 0,
+                        activationShare: 0
+                    )
+                ]
+            } else {
+                openSlots = runningList.enumerated().map { index, bundleID in
+                    let summary = summariesByID[bundleID]
+                    return SlotExplanation(
+                        slotIndex: index,
+                        bundleID: bundleID,
+                        appName: summary?.appName ?? displayName(for: bundleID, fallback: nil),
+                        source: .mru,
+                        activations7d: summary?.activations7d ?? 0,
+                        lastUsed: summary?.lastUsed,
+                        normalizedScore: summary?.normalizedScore ?? 0,
+                        activationShare: summary?.activationShare ?? 0
+                    )
+                }
+            }
+
+            let runnerUps = summariesByID.values
+                .filter { !displayedSet.contains($0.bundleID) }
+                .sorted { lhs, rhs in
+                    if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
+                    if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+                    return lhs.bundleID < rhs.bundleID
+                }
+
+            return UsageInsightsReport(
+                slotCount: openSlots.count,
+                frequencyProfile: base.frequencyProfile,
+                generatedAt: base.generatedAt,
+                slots: openSlots,
+                runnerUps: runnerUps,
+                totalActivations7d: base.totalActivations7d,
+                trackedAppCount: base.trackedAppCount,
+                mfuQuota: 0,
+                mruQuota: 0
+            )
+        }
+
+        guard prefs.activeProfile.isSpatialMemoryActive else { return base }
+
+        var pinnedBySlot: [Int: SlotExplanation] = [:]
+        var demotedRunnerUps: [AppUsageSummary] = []
+        for slot in base.slots {
+            if slot.source == .pinned {
+                pinnedBySlot[slot.slotIndex] = slot
+            } else if let bundleID = slot.bundleID, !bundleID.isEmpty {
+                demotedRunnerUps.append(
+                    AppUsageSummary(
+                        bundleID: bundleID,
+                        appName: slot.appName ?? bundleID,
+                        activations7d: slot.activations7d,
+                        lastUsed: slot.lastUsed ?? base.generatedAt,
+                        normalizedScore: slot.normalizedScore,
+                        activationShare: slot.activationShare
+                    )
+                )
+            }
+        }
+
+        let spatialSlots: [SlotExplanation] = (0..<base.slotCount).map { index in
+            if let pinned = pinnedBySlot[index] {
+                return pinned
+            }
+            return SlotExplanation(
+                slotIndex: index,
+                bundleID: nil,
+                appName: nil,
+                source: .empty,
+                activations7d: 0,
+                lastUsed: nil,
+                normalizedScore: 0,
+                activationShare: 0
+            )
+        }
+
+        let mergedRunnerUps = (demotedRunnerUps + base.runnerUps).sorted { lhs, rhs in
+            if base.frequencyProfile == .mruOnly {
+                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+                if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
+            } else {
+                if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
+                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+            }
+            return lhs.bundleID < rhs.bundleID
+        }
+
+        return UsageInsightsReport(
+            slotCount: base.slotCount,
+            frequencyProfile: base.frequencyProfile,
+            generatedAt: base.generatedAt,
+            slots: spatialSlots,
+            runnerUps: mergedRunnerUps,
+            totalActivations7d: base.totalActivations7d,
+            trackedAppCount: base.trackedAppCount,
+            mfuQuota: 0,
+            mruQuota: 0
+        )
     }
 
     /// Rebuilds the App Constellation inputs from `report`: non-empty slots,
@@ -876,9 +1040,10 @@ struct DiagnosticViewerSheet: View {
     private func exportDebugSnapshot() {
         let data: Data
         do {
+            let store = usageStore ?? UsageStore()
             let snapshot = DebugSessionSnapshot.make(
                 preferences: prefs,
-                usageRecords: UsageStore().allRecords(),
+                usageRecords: store.allRecords(),
                 anonymize: true
             )
             data = try snapshot.encodedJSON()

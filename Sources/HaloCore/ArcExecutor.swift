@@ -9,10 +9,10 @@ public protocol ArcRuntime: Sendable {
     func quit(bundleID: String) -> Bool
     /// Hide the running app. False when no running instance / rejected.
     func hide(bundleID: String) -> Bool
-    /// Toggle the focused window's `AXFullScreen` attribute. Caller must
-    /// have verified AX trust first; this returns false on no-AX too,
-    /// but the AppDelegate gate already short-circuits the
-    /// permission-prompt path before getting here.
+    /// Dispatch a toggle of the focused window's `AXFullScreen` attribute.
+    /// Returns `false` immediately when AX is untrusted or no running instance
+    /// exists; on macOS the actual AX IPC runs asynchronously off-main with a
+    /// bounded timeout so hung target apps cannot stall the launcher.
     func toggleFullscreen(bundleID: String) -> Bool
     /// Execute the user's custom action through `ActionExecutor`. The
     /// bundleID is forwarded so keystroke actions can activate + target

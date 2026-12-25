@@ -31,6 +31,21 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
     public let triggerAppCount: Int
     /// Custom Action Arc chips bound to apps this profile pins (wheel + overflow).
     public let customActionCount: Int
+    /// Whether spatial memory mode is enabled on this profile.
+    public let spatialMemoryMode: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case label
+        case slotCount
+        case slotSource
+        case frequencyProfile
+        case displayTrigger
+        case pinnedSlots
+        case overflowPinCount
+        case triggerAppCount
+        case customActionCount
+        case spatialMemoryMode
+    }
 
     public init(
         label: String,
@@ -41,7 +56,8 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
         pinnedSlots: [String?],
         overflowPinCount: Int,
         triggerAppCount: Int,
-        customActionCount: Int
+        customActionCount: Int,
+        spatialMemoryMode: Bool = false
     ) {
         self.label = label
         self.slotCount = slotCount
@@ -52,6 +68,21 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
         self.overflowPinCount = overflowPinCount
         self.triggerAppCount = triggerAppCount
         self.customActionCount = customActionCount
+        self.spatialMemoryMode = spatialMemoryMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = try c.decode(String.self, forKey: .label)
+        self.slotCount = try c.decode(Int.self, forKey: .slotCount)
+        self.slotSource = try c.decode(ProfileSlotSource.self, forKey: .slotSource)
+        self.frequencyProfile = try c.decode(FrequencyProfile.self, forKey: .frequencyProfile)
+        self.displayTrigger = try c.decode(ProfileDisplayTrigger.self, forKey: .displayTrigger)
+        self.pinnedSlots = try c.decode([String?].self, forKey: .pinnedSlots)
+        self.overflowPinCount = try c.decode(Int.self, forKey: .overflowPinCount)
+        self.triggerAppCount = try c.decode(Int.self, forKey: .triggerAppCount)
+        self.customActionCount = try c.decode(Int.self, forKey: .customActionCount)
+        self.spatialMemoryMode = try c.decodeIfPresent(Bool.self, forKey: .spatialMemoryMode) ?? false
     }
 }
 
@@ -79,6 +110,20 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
     public let autoSwitchEnabled: Bool
     public let hapticFeedbackEnabled: Bool
     public let directionalBeamEnabled: Bool
+    public let presenterModeEnabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case summonPosition
+        case doubleTapTrigger
+        case panelScale
+        case iconSize
+        case hudDiameter
+        case showAllProfile
+        case autoSwitchEnabled
+        case hapticFeedbackEnabled
+        case directionalBeamEnabled
+        case presenterModeEnabled
+    }
 
     public init(
         summonPosition: SummonPosition,
@@ -89,7 +134,8 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         showAllProfile: Bool,
         autoSwitchEnabled: Bool,
         hapticFeedbackEnabled: Bool,
-        directionalBeamEnabled: Bool
+        directionalBeamEnabled: Bool,
+        presenterModeEnabled: Bool = false
     ) {
         self.summonPosition = summonPosition
         self.doubleTapTrigger = doubleTapTrigger
@@ -100,6 +146,21 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         self.autoSwitchEnabled = autoSwitchEnabled
         self.hapticFeedbackEnabled = hapticFeedbackEnabled
         self.directionalBeamEnabled = directionalBeamEnabled
+        self.presenterModeEnabled = presenterModeEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.summonPosition = try c.decode(SummonPosition.self, forKey: .summonPosition)
+        self.doubleTapTrigger = try c.decode(DoubleTapTrigger.self, forKey: .doubleTapTrigger)
+        self.panelScale = try c.decode(Double.self, forKey: .panelScale)
+        self.iconSize = try c.decode(Double.self, forKey: .iconSize)
+        self.hudDiameter = try c.decode(Double.self, forKey: .hudDiameter)
+        self.showAllProfile = try c.decode(Bool.self, forKey: .showAllProfile)
+        self.autoSwitchEnabled = try c.decode(Bool.self, forKey: .autoSwitchEnabled)
+        self.hapticFeedbackEnabled = try c.decode(Bool.self, forKey: .hapticFeedbackEnabled)
+        self.directionalBeamEnabled = try c.decode(Bool.self, forKey: .directionalBeamEnabled)
+        self.presenterModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .presenterModeEnabled) ?? false
     }
 
     @MainActor
@@ -113,7 +174,8 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
             showAllProfile: prefs.showAllProfile,
             autoSwitchEnabled: prefs.autoSwitchProfileEnabled,
             hapticFeedbackEnabled: prefs.hapticFeedbackEnabled,
-            directionalBeamEnabled: prefs.directionalBeamEnabled
+            directionalBeamEnabled: prefs.directionalBeamEnabled,
+            presenterModeEnabled: prefs.presenterModeEnabled
         )
     }
 }
@@ -194,7 +256,8 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
                 pinnedSlots: pinnedSlots,
                 overflowPinCount: profile.overflowPinnedBundleIDs.count,
                 triggerAppCount: profile.triggerBundleIDs.count,
-                customActionCount: customActionCount
+                customActionCount: customActionCount,
+                spatialMemoryMode: profile.spatialMemoryMode
             )
         }
 

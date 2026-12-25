@@ -113,7 +113,6 @@
 "Apply recommended" = "Apply recommended";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop).";
 "Replace" = "Replace";
-"Add app" = "Add app";
 "Remove selected" = "Remove selected";
 
 /* Welcome window */
@@ -793,3 +792,8 @@
 
 /* Profile pill context menu: open Settings for this profile */
 "Edit in Settings…" = "Edit in Settings…";
+
+/* Wave-4 accessibility & About tab */
+"Halo action arc for %@" = "Halo action arc for %@";
+"Halo radial app launcher" = "Halo radial app launcher";
+"6.0 · macOS 13+ universal" = "6.0 · macOS 13+ universal";

@@ -31,6 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var autoSwitcher = ProfileAutoSwitcher()
 
     private let usageStore = UsageStore()
+    /// Live in-memory usage store, so Diagnostics can read it instead of
+    /// re-decoding `UserDefaults` on the main actor.
+    var sharedUsageStore: UsageStore { usageStore }
     private let resolver = IdentityConflictResolver()
     private let extractor = DominantColorExtractor()
     private let switcher = Switcher.live()
@@ -151,6 +154,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accessibilityGuide: accessibilityGuide,
             openActionEditor: { [weak self] bundleID in
                 self?.openActionEditor(forBundleID: bundleID)
+            },
+            onBeforeWindowCommit: { [weak self] in
+                self?.onboarding.dismiss()
+                self?.input.resetScrollAccumulator()
+                self?.state.scrollAnchor = nil
             }
         )
         input = InputMonitorCoordinator(
@@ -352,8 +360,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if currentKeyCode != lastRegisteredHotkeyKeyCode
             || currentMods != lastRegisteredHotkeyMods {
             registerHotkey()
-            lastRegisteredHotkeyKeyCode = currentKeyCode
-            lastRegisteredHotkeyMods = currentMods
         }
         doubleTapMonitor?.gap = prefs.cmdDoubleTapGap
         doubleTapMonitor?.trigger = prefs.doubleTapTrigger
@@ -636,6 +642,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerHotkey() {
         let modifiers = prefs.hotkeyModifiers.carbonMask
         let keyCode = prefs.hotkeyKeyCode
+        // Seed the change-detection snapshot here so the launch-time
+        // `applyPreferences()` doesn't unregister and re-register the
+        // chord `applicationDidFinishLaunchingBody()` just claimed.
+        lastRegisteredHotkeyKeyCode = keyCode
+        lastRegisteredHotkeyMods = prefs.hotkeyModifiers
         let ok = hotkey.register(keyCode: keyCode, carbonModifiers: modifiers) { [weak self] event in
             guard let self = self else { return }
             switch event {
@@ -736,13 +747,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleRunningAppsChanged() {
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        guard hasDynamicProfile else { return }
+        guard hasDynamicProfile else {
+            refreshSlotRunStates()
+            return
+        }
         if prefs.slotSource == .runningDockApps {
             refreshSlots()
         } else {
             refreshLayoutEnvelope()
+            refreshSlotRunStates()
         }
         NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+    }
+
+    /// Re-derive each occupied slot's running dot without re-resolving the
+    /// wheel. Launch / terminate notifications don't otherwise touch
+    /// `.usageAndPins` slots, and `summon()` skips `refreshSlots()`.
+    /// `.launching` / `.failed` only advance to `.running`; they never fall
+    /// back to `.launchable` while the app isn't running yet.
+    private func refreshSlotRunStates() {
+        var updated = state.slots
+        var changed = false
+        for index in updated.indices {
+            guard let app = updated[index].app, updated[index].runState != .empty else { continue }
+            let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+            let next: HaloSlot.RunState
+            switch (updated[index].runState, isRunning) {
+            case (_, true): next = .running
+            case (.running, false): next = .launchable
+            case (let current, false): next = current
+            }
+            if next != updated[index].runState {
+                updated[index].runState = next
+                changed = true
+            }
+        }
+        if changed { state.slots = updated }
     }
 
     /// AX-free, stably ordered list of currently open regular Dock apps.
@@ -943,6 +983,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func summon() {
         HaloLog.summon.info("summon position=\(self.prefs.summonPosition.rawValue)")
+        let origin: CGPoint?
+        switch prefs.summonPosition {
+        case .mouse:
+            origin = nil  // window picks up mouse pos
+        case .center:
+            let frame = NSScreen.main?.frame ?? .zero
+            origin = CGPoint(x: frame.midX, y: frame.midY)
+        }
+        summonWheel(at: origin, source: "hotkey")
+    }
+
+    /// Shared summon path for the hotkey / double-tap and the menu bar.
+    private func summonWheel(at origin: CGPoint?, source: String) {
+        HaloLog.summon.debug("summon source=\(source)")
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -954,14 +1008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.hideArc()
         input.syncShiftState()
         refreshLayoutEnvelope()
-        let position = prefs.summonPosition
-        switch position {
-        case .mouse:
-            window.summon(at: nil)  // window picks up mouse pos
-        case .center:
-            let frame = NSScreen.main?.frame ?? .zero
-            window.summon(at: CGPoint(x: frame.midX, y: frame.midY))
-        }
+        window.summon(at: origin)
         applyFrontmostHighlight()
         if prefs.showAllProfile { prefetchRunningIDs() }
         input.resetScrollAccumulator()
@@ -996,13 +1043,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func summonFromMenu() {
-        refreshLayoutEnvelope()
         // Use the screen where the mouse currently lives so multi-display users
         // see Halo where they expect it.
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         let frame = screen?.visibleFrame ?? .zero
-        window.summon(at: CGPoint(x: frame.midX, y: frame.midY))
+        summonWheel(at: CGPoint(x: frame.midX, y: frame.midY), source: "menu")
     }
 
     private func loadArtwork(for id: UUID) {

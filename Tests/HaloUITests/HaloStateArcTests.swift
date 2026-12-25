@@ -111,6 +111,48 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertEqual(received.map(\.1), ["com.test.app"])
     }
 
+    // MARK: - Async fullscreen state
+
+    func test_updateActiveArcFullscreen_updatesMatchingArc() {
+        let state = HaloState()
+        state.phase = .idle
+        var received: [Int] = []
+        state.onSelectArcWindow = { id, _ in received.append(id) }
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        // Windows and the capsule callback survive the rebuild.
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        state.activeArc?.onSelectWindow?(2, "com.test.app")
+        XCTAssertEqual(received, [2])
+    }
+
+    func test_updateActiveArcFullscreen_ignoresMismatchedBundleID() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcFullscreen(true, forBundleID: "com.other.app", slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+    }
+
+    func test_updateActiveArcFullscreen_ignoresMismatchedSlotIndex() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 4)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+    }
+
+    func test_updateActiveArcFullscreen_ignoredWhenArcHidden() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.hideArc()
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertNil(state.activeArc)
+    }
+
     func test_activeArcEquality_ignoresSelectionCallback() {
         var withCallback = makeArc()
         withCallback.onSelectWindow = { _, _ in }

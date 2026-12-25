@@ -21,9 +21,15 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         return app.hide()
     }
 
+    /// Dispatches the AX toggle off the calling thread and reports success
+    /// optimistically: `true` once dispatched, `false` when AX is untrusted
+    /// or the app isn't running. Never blocks the main thread on AX IPC.
     public func toggleFullscreen(bundleID: String) -> Bool {
-        guard let app = runningApp(bundleID: bundleID) else { return false }
-        return FullScreenToggler.toggle(forPID: app.processIdentifier)
+        guard AXPermissionGate.isTrusted,
+              let app = runningApp(bundleID: bundleID)
+        else { return false }
+        FullScreenToggler.toggleAsync(forPID: app.processIdentifier)
+        return true
     }
 
     public func executeCustom(_ action: HaloAction, forBundleID bundleID: String) -> ActionOutcome {

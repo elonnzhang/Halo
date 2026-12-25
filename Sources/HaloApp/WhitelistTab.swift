@@ -152,7 +152,9 @@ struct WhitelistTab: View {
             .compatGlassButtonStyle()
             .disabled(selectedBundleID == nil)
             Text(String.localizedStringWithFormat(
-                NSLocalizedString("%d apps", comment: "Whitelist app count"),
+                prefs.whitelistedBundleIDs.count == 1
+                    ? NSLocalizedString("%d app", comment: "Whitelist app count (singular)")
+                    : NSLocalizedString("%d apps", comment: "Whitelist app count (plural)"),
                 prefs.whitelistedBundleIDs.count
             ))
             .font(HaloFont.caption)

@@ -48,14 +48,14 @@ Fullscreen / keyboard-shortcut chips require Accessibility; the chip dims with a
 A full-screen watchOS-style honeycomb of every installed app, for when the wheel's top-N isn't enough.
 
 - **Enter** — Tab to the ALL profile while the wheel is up, or click the honeycomb pill at the top of the wheel.
-- **Search** — start typing. Substring match against name + bundle ID; matched icons pull toward the centre via a fisheye projection.
-- **Navigate** — hover selects an app in place; arrow keys step through neighbouring cells and pan the selection to the middle.
+- **Search** — start typing. Fuzzy and acronym matching across app name and bundle ID (`⌘⌫` clears the query); matched apps reflow into a compact cluster on the central plateau.
+- **Navigate** — hover selects an app in place; arrow keys step through neighbouring cells and pan the selection into view.
 - **Launch** — `Return` / `Space` / click. Releasing the summon trigger keeps ALL open.
 - **Curate & manage in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, `⌘R` in ALL to reveal it in Finder, `⌘Q` in ALL to quit a running app while staying in ALL, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit. The search pill shows a live `matched / total` counter as you type.
-- **Pan** — scroll (trackpad or mouse wheel) or drag. The honeycomb rubber-bands at its edge, coasts briefly on release, then settles with the nearest app centred and selected.
+- **Pan & zoom** — two-finger trackpad scroll or drag for free inertial panning with rubber-band edge bounce; pinch on the trackpad, scroll a mouse wheel, or press `⌘+` / `⌘-` / `⌘0` for continuous Digital Crown zoom anchored at the cursor.
 - **Cancel** — `ESC`.
 
-Apps are ranked by usage (most-used near the centre). The honeycomb is seen through a lens adapted from [onevra](https://github.com/oneo-me/onevra)'s `honeycomb.go` (MIT): icons shrink away from the middle over an ellipse matching the screen, tilt gently as on a ball, and fade toward the edge. Apps that would rest under the profile strip move aside once the honeycomb settles. Tune the tilt, ellipse and edge fade under Settings → Appearance → ALL grid; toggle the ALL pill under Settings → Apps & Profiles → Show ALL.
+Apps are ranked by usage (most-used near the centre) and rendered through a curved-bezel watchOS plateau lens (adapted from [onevra](https://github.com/oneo-me/onevra)'s `honeycomb.go`, MIT): icons across the central plateau stay full-sized and crisp, while those entering the curved bezel scale smoothly down, tuck inward, and fade toward the viewport edge. Tune the bezel curvature, viewport bounds, and edge fade under Settings → Appearance → ALL grid; toggle the ALL pill under Settings → Apps & Profiles → Show ALL.
 
 ### Menu bar
 
@@ -102,13 +102,13 @@ Sources/HaloUI          SwiftUI views + Carbon hotkey + DoubleTapMonitor + grid 
 Sources/HaloApp         AppDelegate, Settings window, tabs, Pin picker, Login Item (SMAppService)
 Tests/Halo{Core,UI}Tests  Pure logic + view-layer geometry / state tests
 Resources/              Info.plist, *.lproj/Localizable.strings (en + zh-Hans), Halo.icns
-scripts/                build-app.sh, smoke.sh, notarize.sh, render-icon.swift
+scripts/                build-app.sh, smoke.sh, bench-perf.sh, check-invariants.sh, notarize.sh, render-icon.swift
 docs/                   Product / interaction / visual / settings specs (Chinese)
 ```
 
 ## Permissions
 
-Halo's core switching needs **no Accessibility permission**. Both trigger paths are passive state queries: Carbon `RegisterEventHotKey` for the primary chord; `CGEventSource.keyState` and `NSEvent.pressedMouseButtons` polling for the double-tap auxiliary. Activation tracking uses `NSWorkspace` notifications. No event taps, accessibility-tree reads, or input monitoring.
+Halo's core switching needs **no Accessibility permission**. Both trigger paths are passive state queries: Carbon `RegisterEventHotKey` for the primary chord; `CGEventSource.flagsState` and `NSEvent.pressedMouseButtons` polling for the double-tap auxiliary. Activation tracking uses `NSWorkspace` notifications. No event taps, accessibility-tree reads, or input monitoring.
 
 Accessibility is requested only when you commit an Action Arc chip that needs it (Fullscreen toggle, custom keyboard shortcut). The chip is dimmed with a yellow indicator until permission is granted. Committing a dimmed chip opens System Settings → Privacy & Security → Accessibility with a floating panel that follows the window — drag Halo from the panel into the list to grant access. The guidance is powered by [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow). When Accessibility is already granted and the target app has multiple windows, Action Arc also shows optional same-app window capsules beside the arc (never prompted during core switching; window titles remain transient in memory and are never logged or written to disk).
 

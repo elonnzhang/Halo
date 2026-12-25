@@ -37,7 +37,7 @@ struct AutoSwitchRulesSection: View {
                     Button {
                         showingPicker = true
                     } label: {
-                        Label("Add app", systemImage: "plus")
+                        Label("Add app…", systemImage: "plus")
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.small)
