@@ -447,7 +447,7 @@ public final class HaloWindow {
     }
 
     private func updateHoverFromCursor() {
-        guard isWheelActivelyPresented else { return }
+        guard isWheelActivelyPresented, !state.isProfileMenuOpen else { return }
         let mouse = NSEvent.mouseLocation
         // Panel frame is screen coords, y-up. The SwiftUI root inside the
         // panel is `scaleEffect(wheelScale)`-ed, so divide the cursor offset

@@ -790,3 +790,6 @@
 "Blocked %d× this session · last by double-tap" = "Blocked %d× this session · last by double-tap";
 "Resume Halo" = "Resume Halo";
 "%d suppressed" = "%d suppressed";
+
+/* Profile pill context menu: open Settings for this profile */
+"Edit in Settings…" = "Edit in Settings…";

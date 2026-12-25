@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HaloCore
 
@@ -15,6 +16,9 @@ struct ProfileTabBar: View {
     let pills: [ProfilePill]
     let activeID: UUID?
     let onSwitch: (UUID) -> Void
+    /// Right-click / two-finger tap / ⌃-click on a named (non-ALL) pill,
+    /// called with `(profileID, screenPoint)` in Cocoa screen coordinates.
+    var onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -119,6 +123,17 @@ struct ProfileTabBar: View {
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
+        .overlay {
+            // Named pills only: ALL has no per-profile actions. The
+            // catcher claims secondary clicks alone, so left clicks still
+            // reach the Button and switch profiles.
+            if !isAll, let onSecondaryClick {
+                ProfilePillSecondaryClickCatcher { screenPoint in
+                    onSecondaryClick(pill.id, screenPoint)
+                }
+                .accessibilityHidden(true)
+            }
+        }
         .accessibilityLabel(Text("Switch to \(pill.name) profile"))
         .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : [.isButton])
     }
@@ -159,5 +174,58 @@ struct ProfileTabBar: View {
         colorScheme == .dark
             ? Color.white.opacity(0.85)
             : Color.black.opacity(0.78)
+    }
+}
+
+/// Transparent AppKit overlay on a named profile pill that claims only
+/// secondary clicks (right click, two-finger tap, ⌃-click). Every other
+/// event falls through to the SwiftUI `Button` underneath, matching
+/// `SecondaryClickCatcher` in `HoneycombLensView.swift`.
+struct ProfilePillSecondaryClickCatcher: NSViewRepresentable {
+    /// Screen point (Cocoa, y-up) of the secondary click.
+    let onSecondaryClick: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.onSecondaryClick = onSecondaryClick
+        return view
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.onSecondaryClick = onSecondaryClick
+    }
+
+    final class CatcherView: NSView {
+        var onSecondaryClick: ((CGPoint) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent, Self.isSecondaryClick(event) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            deliver(event)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            // Only ⌃-click reaches here (see `hitTest`).
+            deliver(event)
+        }
+
+        private func deliver(_ event: NSEvent) {
+            let screenPoint = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            onSecondaryClick?(screenPoint)
+        }
+
+        static func isSecondaryClick(_ event: NSEvent) -> Bool {
+            switch event.type {
+            case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
+                return true
+            case .leftMouseDown:
+                return event.modifierFlags.contains(.control)
+            default:
+                return false
+            }
+        }
     }
 }

@@ -755,7 +755,7 @@ private struct KeyHint: View {
                               : Color.white.opacity(highContrast ? 0.92 : 0.68))
                         .overlay(
                             Circle().strokeBorder(
-                                isActive ? accent.opacity(0.9) : Color.primary.opacity(highContrast ? 0.45 : 0.20),
+                                isActive ? accent.opacity(0.9) : chrome.keyHintEmphasizedStroke,
                                 lineWidth: highContrast ? 1.1 : 0.7
                             )
                         )
@@ -781,7 +781,10 @@ private struct StatusDot: View {
     let highContrast: Bool
     var compact: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
         let size: CGFloat = compact
             ? (highContrast ? 7 : 6)
             : (highContrast ? 9 : 8)
@@ -795,7 +798,7 @@ private struct StatusDot: View {
                 }
         case .launchable:
             Circle()
-                .strokeBorder(Color.primary.opacity(highContrast ? 0.82 : 0.45), lineWidth: highContrast ? 1.6 : 1.2)
+                .strokeBorder(chrome.launchableDotStroke, lineWidth: highContrast ? 1.6 : 1.2)
                 .frame(width: size, height: size)
         case .failed:
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)

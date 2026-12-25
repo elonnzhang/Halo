@@ -91,6 +91,7 @@ make build             # debug 构建
 make test              # 单元测试（HaloCoreTests + HaloUITests）
 make app               # 产出 dist/Halo.app（release，ad-hoc 签名）
 make smoke             # 基于 dist/Halo.app 临时副本运行黄金路径 UI 冒烟测试
+make bench             # 基于 HALO_PERF_LOG=1 输出黄金路径关键阶段耗时（p50/p95/max ms）
 make clean             # 清除 .build 和 dist
 ```
 

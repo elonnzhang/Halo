@@ -790,3 +790,6 @@
 "Blocked %d× this session · last by double-tap" = "本次已拦截 %d 次 · 最近一次来自双击";
 "Resume Halo" = "恢复 Halo";
 "%d suppressed" = "已拦截 %d 次";
+
+/* Profile pill context menu: open Settings for this profile */
+"Edit in Settings…" = "在设置中编辑…";

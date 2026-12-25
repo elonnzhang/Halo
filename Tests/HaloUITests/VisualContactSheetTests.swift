@@ -9,15 +9,18 @@ import XCTest
 /// Automated, headless-safe visual regression contact-sheet harness for Halo.
 ///
 /// - Normal `swift test` (when `HALO_VISUAL_SHEET_OUT` is unset):
-///   Runs a fast, single-tile in-memory smoke render and verifies non-zero
-///   dimensions and non-empty pixel variance without writing any files.
+///   Runs a fast in-memory smoke render (Wheel Idle plus a low-resolution
+///   App Constellation) and verifies non-zero dimensions and non-empty pixel
+///   variance without writing any files.
 /// - Visual self-check (`HALO_VISUAL_SHEET_OUT=/path/to/sheet.png`):
-///   Renders all 6 critical Halo UI states across Dark and Light appearances
-///   (6×2 = 12 tiles, including Normal and High-Contrast Action Arc) over
+///   Renders 10 critical Halo UI states across Dark and Light appearances
+///   (10×2 = 20 tiles in a 5×4 grid: Normal and High-Contrast Action Arc,
+///   6-chip Action Arc with window capsules, Presenter Mode + Directional
+///   Beam, Spatial Memory partial pins, and App Constellation) over
 ///   deterministic synthetic backdrops, verifies pixel variance on every tile
 ///   plus automated Action Arc chip-region contrast deltas against bare-wheel
-///   baselines (Normal Light & High-Contrast Light), and writes a crisp
-///   labeled contact-sheet PNG to `HALO_VISUAL_SHEET_OUT`.
+///   baselines, Presenter/Spatial/window-capsule pixel deltas, and writes a
+///   crisp labeled contact-sheet PNG to `HALO_VISUAL_SHEET_OUT`.
 ///
 /// Requires zero Screen Recording permissions, zero Accessibility permissions,
 /// zero network calls, and zero installed `/Applications` apps.
@@ -48,6 +51,8 @@ final class VisualContactSheetTests: XCTestCase {
         let numberKeyCommit: Bool
         let alwaysShowSlotLabels: Bool
         let largeSlotNumbers: Bool
+        let presenterModeEnabled: Bool
+        let directionalBeamEnabled: Bool
     }
 
     private func capturePreferences() -> PreferencesSnapshot {
@@ -61,7 +66,9 @@ final class VisualContactSheetTests: XCTestCase {
             highContrastWheel: p.highContrastWheel,
             numberKeyCommit: p.numberKeyCommit,
             alwaysShowSlotLabels: p.alwaysShowSlotLabels,
-            largeSlotNumbers: p.largeSlotNumbers
+            largeSlotNumbers: p.largeSlotNumbers,
+            presenterModeEnabled: p.presenterModeEnabled,
+            directionalBeamEnabled: p.directionalBeamEnabled
         )
     }
 
@@ -76,9 +83,11 @@ final class VisualContactSheetTests: XCTestCase {
         p.numberKeyCommit = s.numberKeyCommit
         p.alwaysShowSlotLabels = s.alwaysShowSlotLabels
         p.largeSlotNumbers = s.largeSlotNumbers
+        p.presenterModeEnabled = s.presenterModeEnabled
+        p.directionalBeamEnabled = s.directionalBeamEnabled
     }
 
-    private func applyCanonicalLayoutPreferences(highContrast: Bool) {
+    private func applyCanonicalLayoutPreferences(highContrast: Bool, presenterMode: Bool = false) {
         let p = AppPreferences.shared
         p.haloDiameter = AppPreferences.defaultHaloDiameter
         p.iconSize = AppPreferences.defaultIconSize
@@ -89,6 +98,15 @@ final class VisualContactSheetTests: XCTestCase {
         p.alwaysShowSlotLabels = false
         p.largeSlotNumbers = false
         p.highContrastWheel = highContrast
+        p.directionalBeamEnabled = true
+        p.presenterModeEnabled = presenterMode
+    }
+
+    private func applyPreferences(for spec: TileSpec) {
+        applyCanonicalLayoutPreferences(
+            highContrast: spec.highContrast,
+            presenterMode: spec.scenario == .presenterBeam
+        )
     }
 
     // MARK: - Test entry point
@@ -121,16 +139,28 @@ final class VisualContactSheetTests: XCTestCase {
             )
             let image = try renderTile(smokeSpec, renderScale: 1.0)
             assertValidImage(image, label: smokeSpec.id)
+
+            let constellationSmoke = TileSpec(
+                id: "smoke-constellation-dark",
+                title: "App Constellation",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .constellation
+            )
+            let constellationImage = try renderTile(constellationSmoke, renderScale: 0.5)
+            assertValidImage(constellationImage, label: constellationSmoke.id)
             return
         }
 
-        // Full contact-sheet mode: 6 states × 2 appearances = 12 tiles (6 cols × 2 rows).
+        // Full contact-sheet mode: 10 states × 2 appearances = 20 tiles (5 cols × 4 rows).
         let specs = Self.contactSheetSpecs()
         var renderedTiles: [(spec: TileSpec, image: CGImage)] = []
         renderedTiles.reserveCapacity(specs.count)
 
         for spec in specs {
-            applyCanonicalLayoutPreferences(highContrast: spec.highContrast)
+            applyPreferences(for: spec)
             let tileImage = try renderTile(spec, renderScale: 2.0)
             assertValidImage(tileImage, label: spec.id)
             renderedTiles.append((spec: spec, image: tileImage))
@@ -228,10 +258,30 @@ final class VisualContactSheetTests: XCTestCase {
             "High-Contrast Light Action Arc chips should visibly differ from Normal Light chips (meanDelta=\(String(format: "%.2f", hcVsNormalMean)))"
         )
 
+        applyCanonicalLayoutPreferences(highContrast: false)
+        let bareDarkWheel = try renderTile(
+            TileSpec(
+                id: "bare-arc-dark",
+                title: "Bare Wheel Baseline",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .actionArcBaseline
+            ),
+            renderScale: 2.0
+        )
+        assertValidImage(bareDarkWheel, label: "bare-arc-dark")
+
+        try assertNewSurfaceRegressions(
+            renderedTiles: renderedTiles,
+            bareWheels: [true: bareDarkWheel, false: bareLightWheel]
+        )
+
         let sheet = try Self.compositeContactSheet(
             tiles: renderedTiles,
-            columns: 6,
-            rows: 2
+            columns: 5,
+            rows: 4
         )
         assertValidImage(sheet, label: "composited-contact-sheet")
 
@@ -249,6 +299,160 @@ final class VisualContactSheetTests: XCTestCase {
         assertValidImage(reloaded, label: "reloaded-contact-sheet-png")
     }
 
+    // MARK: - v1.4 surface regression checks
+
+    /// Pixel-level guards for the Action Arc 2.0, Presenter Mode, Spatial
+    /// Memory, and App Constellation tiles. `bareWheels` maps `isDark` to the
+    /// hovered-slot-2 wheel without an arc (non-presenter, normal contrast).
+    private func assertNewSurfaceRegressions(
+        renderedTiles: [(spec: TileSpec, image: CGImage)],
+        bareWheels: [Bool: CGImage]
+    ) throws {
+        func tile(_ id: String) throws -> CGImage {
+            try XCTUnwrap(
+                renderedTiles.first(where: { $0.spec.id == id })?.image,
+                "Missing rendered \(id) tile"
+            )
+        }
+
+        for (suffix, isDark) in [("dark", true), ("light", false)] {
+            let bareWheel = try XCTUnwrap(bareWheels[isDark], "Missing bare wheel baseline (\(suffix))")
+            let idle = try tile("idle-\(suffix)")
+
+            // Action Arc 2.0: 6 chips + keyboard-selected window capsules.
+            let arc2 = try tile("arc2-\(suffix)")
+            let arc2VsBare = Self.meanAbsoluteDifference(arc2, bareWheel)
+            XCTAssertGreaterThan(
+                arc2VsBare,
+                2.0,
+                "Action Arc 2.0 (\(suffix)) should visibly differ from the bare wheel (mean pixel diff=\(arc2VsBare))"
+            )
+            let arc2Chips = Self.measureActionArcChipRegionDeltas(
+                arcImage: arc2,
+                bareWheelImage: bareWheel,
+                slotIndex: 2,
+                sectorCount: 8,
+                chipCount: 6
+            )
+            XCTAssertEqual(arc2Chips.count, 6, "Action Arc 2.0 (\(suffix)): expected 6 chip regions")
+            for chip in arc2Chips {
+                XCTAssertGreaterThan(
+                    chip.meanRGBDelta,
+                    8.0,
+                    "Action Arc 2.0 (\(suffix)) chip \(chip.chipIndex) appears invisible (meanDelta=\(String(format: "%.2f", chip.meanRGBDelta)), p95=\(String(format: "%.2f", chip.p95RGBDelta)))"
+                )
+                XCTAssertGreaterThan(
+                    chip.p95RGBDelta,
+                    30.0,
+                    "Action Arc 2.0 (\(suffix)) chip \(chip.chipIndex) lacks rim/glyph contrast (p95Delta=\(String(format: "%.2f", chip.p95RGBDelta)))"
+                )
+            }
+            let arc4 = try tile("arc-\(suffix)")
+            let arc2VsArc4 = Self.meanAbsoluteDifference(arc2, arc4)
+            XCTAssertGreaterThan(
+                arc2VsArc4,
+                1.0,
+                "Action Arc 2.0 (\(suffix)) should differ from the 4-chip arc (mean pixel diff=\(arc2VsArc4))"
+            )
+
+            // Presenter Mode + Directional Beam.
+            let presenter = try tile("presenter-\(suffix)")
+            let presenterVsIdle = Self.meanAbsoluteDifference(presenter, idle)
+            XCTAssertGreaterThan(
+                presenterVsIdle,
+                1.5,
+                "Presenter Mode (\(suffix)) should differ from normal idle (mean pixel diff=\(presenterVsIdle))"
+            )
+            let presenterVsHover = Self.meanAbsoluteDifference(presenter, bareWheel)
+            XCTAssertGreaterThan(
+                presenterVsHover,
+                0.4,
+                "Presenter Mode (\(suffix)) should differ from the same non-presenter hover (mean pixel diff=\(presenterVsHover))"
+            )
+
+            // Spatial Memory partial pins: empty slots keep crisp placeholder rings.
+            let spatial = try tile("spatial-\(suffix)")
+            let spatialVsIdle = Self.meanAbsoluteDifference(spatial, idle)
+            XCTAssertGreaterThan(
+                spatialVsIdle,
+                0.6,
+                "Spatial Memory (\(suffix)) should differ from the fully populated idle wheel (mean pixel diff=\(spatialVsIdle))"
+            )
+            let layout = RadialGeometry.liveRingLayout(slotCount: 8)
+            for slotIndex in Self.spatialEmptySlotIndices {
+                let stdDev = Self.regionLuminanceStdDev(
+                    spatial,
+                    centerMath: layout.iconCenter(forSlot: slotIndex),
+                    halfSidePoints: HaloUI.Geometry.iconSize / 2
+                )
+                XCTAssertGreaterThan(
+                    stdDev,
+                    5.0,
+                    "Spatial Memory (\(suffix)) empty slot \(slotIndex) lacks a crisp placeholder ring (stdDev=\(String(format: "%.2f", stdDev)))"
+                )
+            }
+        }
+
+        // Keyboard window focus must visibly change the capsule shelf.
+        applyCanonicalLayoutPreferences(highContrast: false)
+        let unselectedArc2 = try renderTile(
+            TileSpec(
+                id: "arc2-unselected-light",
+                title: "Action Arc 2.0 (no window focus)",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .actionArcWindows(selectedWindow: nil)
+            ),
+            renderScale: 2.0
+        )
+        let selectionDiff = Self.meanAbsoluteDifference(try tile("arc2-light"), unselectedArc2)
+        XCTAssertGreaterThan(
+            selectionDiff,
+            0.2,
+            "Keyboard-selected window capsule should visibly differ from an unselected shelf (mean pixel diff=\(selectionDiff))"
+        )
+    }
+
+    /// Luminance standard deviation inside a square centered on a
+    /// math-convention (y-up, wheel-centered) point.
+    private static func regionLuminanceStdDev(
+        _ image: CGImage,
+        centerMath: CGPoint,
+        halfSidePoints: CGFloat
+    ) -> Double {
+        let w = image.width
+        let h = image.height
+        let bytes = extractRGBA(image)
+        guard w > 0, h > 0, bytes.count == w * h * 4 else { return 0 }
+
+        let scale = CGFloat(w) / tileCanvasPoints
+        let cx = (tileCanvasPoints / 2 + centerMath.x) * scale
+        let cy = (tileCanvasPoints / 2 - centerMath.y) * scale
+        let half = halfSidePoints * scale
+        let minX = max(0, Int(floor(cx - half)))
+        let maxX = min(w - 1, Int(ceil(cx + half)))
+        let minY = max(0, Int(floor(cy - half)))
+        let maxY = min(h - 1, Int(ceil(cy + half)))
+        guard minX <= maxX, minY <= maxY else { return 0 }
+
+        var count = 0.0
+        var sum = 0.0
+        var sumSq = 0.0
+        for py in minY...maxY {
+            for px in minX...maxX {
+                let off = (py * w + px) * 4
+                let lum = 0.2126 * Double(bytes[off]) + 0.7152 * Double(bytes[off + 1]) + 0.0722 * Double(bytes[off + 2])
+                sum += lum
+                sumSq += lum * lum
+                count += 1
+            }
+        }
+        let mean = sum / count
+        return sqrt(max(0, sumSq / count - mean * mean))
+    }
+
     // MARK: - Tile specifications
 
     private enum BackdropStyle: String, Sendable {
@@ -257,13 +461,22 @@ final class VisualContactSheetTests: XCTestCase {
         case colorfulWallpaper = "Colorful Wallpaper"
     }
 
-    private enum WheelScenario: Sendable {
+    private enum WheelScenario: Equatable, Sendable {
         case idle
         case hoveredWithLabel
         case highContrastHovered
         case actionArc
         case actionArcBaseline
         case multiProfile
+        /// Action Arc 2.0: 3 built-ins + 3 custom chips and same-app window
+        /// capsules, optionally with one capsule keyboard-focused.
+        case actionArcWindows(selectedWindow: Int?)
+        /// Presenter Mode + Directional Beam while hovering a chromatic slot.
+        case presenterBeam
+        /// Spatial Memory Mode: 3 fixed pins and 5 open empty slots.
+        case spatialPartialPins
+        /// `AppConstellationView` with 8 wheel apps and 6 runner-ups.
+        case constellation
     }
 
     private struct TileSpec: Sendable {
@@ -277,21 +490,25 @@ final class VisualContactSheetTests: XCTestCase {
 
         var settleInterval: TimeInterval {
             switch scenario {
-            case .actionArc:
+            case .actionArc, .actionArcWindows:
                 // Allow ActionArcView's ChipEntryAnimation spring + stagger to finish.
                 return 0.65
-            case .idle, .hoveredWithLabel, .highContrastHovered, .actionArcBaseline, .multiProfile:
+            case .presenterBeam:
+                // Let the directional beam's opacity transition settle.
+                return 0.3
+            case .idle, .hoveredWithLabel, .highContrastHovered, .actionArcBaseline, .multiProfile,
+                 .spatialPartialPins, .constellation:
                 return 0.08
             }
         }
     }
 
     private static func contactSheetSpecs() -> [TileSpec] {
-        // Row 0: Dark across all 6 states; Row 1: Light across all 6 states.
+        // Rows 0–1: Dark across all 10 states; Rows 2–3: Light across all 10 states.
         // Backdrops span dark gradient, light desktop gradient, and high-saturation
         // colorful wallpaper (shared by Hovered and High Contrast for direct A/B).
         return [
-            // Row 0 — Dark
+            // Rows 0–1 — Dark
             TileSpec(
                 id: "idle-dark",
                 title: "1. Wheel Idle",
@@ -346,8 +563,44 @@ final class VisualContactSheetTests: XCTestCase {
                 backdrop: .darkDesktop,
                 scenario: .actionArc
             ),
+            TileSpec(
+                id: "arc2-dark",
+                title: "7. Action Arc 2.0 (6 Chips + Windows)",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .actionArcWindows(selectedWindow: 0)
+            ),
+            TileSpec(
+                id: "presenter-dark",
+                title: "8. Presenter Mode + Beam",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .presenterBeam
+            ),
+            TileSpec(
+                id: "spatial-dark",
+                title: "9. Spatial Memory (3 Pins)",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .spatialPartialPins
+            ),
+            TileSpec(
+                id: "constellation-dark",
+                title: "10. App Constellation",
+                subtitle: "Dark · Dark Desktop",
+                isDark: true,
+                highContrast: false,
+                backdrop: .darkDesktop,
+                scenario: .constellation
+            ),
 
-            // Row 1 — Light
+            // Rows 2–3 — Light
             TileSpec(
                 id: "idle-light",
                 title: "1. Wheel Idle",
@@ -402,6 +655,42 @@ final class VisualContactSheetTests: XCTestCase {
                 backdrop: .lightDesktop,
                 scenario: .actionArc
             ),
+            TileSpec(
+                id: "arc2-light",
+                title: "7. Action Arc 2.0 (6 Chips + Windows)",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .actionArcWindows(selectedWindow: 0)
+            ),
+            TileSpec(
+                id: "presenter-light",
+                title: "8. Presenter Mode + Beam",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .presenterBeam
+            ),
+            TileSpec(
+                id: "spatial-light",
+                title: "9. Spatial Memory (3 Pins)",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .spatialPartialPins
+            ),
+            TileSpec(
+                id: "constellation-light",
+                title: "10. App Constellation",
+                subtitle: "Light · Light Desktop",
+                isDark: false,
+                highContrast: false,
+                backdrop: .lightDesktop,
+                scenario: .constellation
+            ),
         ]
     }
 
@@ -411,6 +700,77 @@ final class VisualContactSheetTests: XCTestCase {
     private static let codeProfileID = UUID(uuidString: "11111111-1111-1111-1111-111111111102")!
     private static let focusProfileID = UUID(uuidString: "11111111-1111-1111-1111-111111111103")!
     private static let customActionID = UUID(uuidString: "22222222-2222-2222-2222-222222222201")!
+    private static let folderActionID = UUID(uuidString: "22222222-2222-2222-2222-222222222202")!
+    private static let urlActionID = UUID(uuidString: "22222222-2222-2222-2222-222222222203")!
+    private static let shortcutActionID = UUID(uuidString: "22222222-2222-2222-2222-222222222204")!
+
+    /// Slots left open (`app == nil`) in the Spatial Memory partial-pin tile.
+    private static let spatialEmptySlotIndices = [1, 3, 4, 6, 7]
+
+    /// Spatial Memory partial-pin wheel: slots 0, 2, and 5 pinned, every
+    /// other slot left as an open placeholder.
+    private static func makeSpatialMemorySlots() -> [HaloSlot] {
+        let mock = makeMockSlots()
+        return mock.map { slot in
+            spatialEmptySlotIndices.contains(slot.id)
+                ? HaloSlot.emptySlot(id: slot.id, fallback: IdentityConflictResolver.neutral)
+                : slot
+        }
+    }
+
+    /// 8 inner-orbit wheel apps plus 6 outer-orbit runner-ups with
+    /// deterministic 7-day usage.
+    private static func makeConstellationNodes() -> [ConstellationNodeInput] {
+        let slotted: [(String, String, Int, SlotSource, (Double, Double, Double))] = [
+            ("safari", "Safari", 212, .pinned, (0.16, 0.56, 0.96)),
+            ("terminal", "Terminal", 176, .pinned, (0.16, 0.78, 0.48)),
+            ("code", "Code Studio", 240, .pinned, (0.40, 0.45, 0.96)),
+            ("notes", "Notes", 64, .mfu, (0.95, 0.72, 0.16)),
+            ("mail", "Mail", 118, .mfu, (0.14, 0.74, 0.88)),
+            ("audio", "Audio", 42, .mru, (0.94, 0.28, 0.42)),
+            ("render", "Render", 27, .mru, (0.68, 0.34, 0.94)),
+            ("design", "Design Board", 88, .mfu, (0.96, 0.46, 0.22)),
+        ]
+        let runnerUps: [(String, String, Int, (Double, Double, Double))] = [
+            ("calendar", "Calendar", 22, (0.92, 0.30, 0.30)),
+            ("photos", "Photos", 18, (0.98, 0.62, 0.20)),
+            ("maps", "Maps", 14, (0.30, 0.80, 0.42)),
+            ("music", "Music", 11, (0.96, 0.26, 0.52)),
+            ("files", "Files", 8, (0.34, 0.62, 0.98)),
+            ("chat", "Chat", 5, (0.52, 0.84, 0.30)),
+        ]
+        let total = Double(slotted.reduce(0) { $0 + $1.2 } + runnerUps.reduce(0) { $0 + $1.2 })
+        let busiest = Double(slotted.map(\.2).max() ?? 1)
+
+        var nodes: [ConstellationNodeInput] = []
+        for (index, entry) in slotted.enumerated() {
+            nodes.append(ConstellationNodeInput(
+                id: "com.halo.visual.mock.\(entry.0)",
+                label: entry.1,
+                activations7d: entry.2,
+                normalizedScore: Double(entry.2) / busiest,
+                activationShare: Double(entry.2) / total,
+                source: entry.3,
+                isSlotted: true,
+                slotIndex: index,
+                color: IdentityColor.fromSRGB(r: entry.4.0, g: entry.4.1, b: entry.4.2)
+            ))
+        }
+        for entry in runnerUps {
+            nodes.append(ConstellationNodeInput(
+                id: "com.halo.visual.mock.\(entry.0)",
+                label: entry.1,
+                activations7d: entry.2,
+                normalizedScore: Double(entry.2) / busiest,
+                activationShare: Double(entry.2) / total,
+                source: .empty,
+                isSlotted: false,
+                slotIndex: nil,
+                color: IdentityColor.fromSRGB(r: entry.3.0, g: entry.3.1, b: entry.3.2)
+            ))
+        }
+        return nodes
+    }
 
     /// Deterministic 8-slot wheel using synthetic mock bundle IDs so rendering
     /// never depends on user-installed apps in `/Applications`.
@@ -522,6 +882,58 @@ final class VisualContactSheetTests: XCTestCase {
             ]
             state.activeProfileID = Self.workProfileID
             state.profileTint = workTint
+
+        case .actionArcWindows(let selectedWindow):
+            state.phase = .hovering(2)
+            var arc = ActiveArc(
+                slotIndex: 2,
+                bundleID: "com.halo.visual.mock.code",
+                appName: "Code Studio",
+                chips: [
+                    .builtin(.quit),
+                    .builtin(.fullscreenToggle),
+                    .builtin(.hide),
+                    .custom(HaloAction(
+                        id: Self.folderActionID,
+                        label: "Projects",
+                        kind: .openFolder,
+                        payload: "~/Projects"
+                    )),
+                    .custom(HaloAction(
+                        id: Self.urlActionID,
+                        label: "Docs",
+                        kind: .openURL,
+                        payload: "https://example.com/docs"
+                    )),
+                    .custom(HaloAction(
+                        id: Self.shortcutActionID,
+                        label: "New Tab",
+                        kind: .keyboardShortcut,
+                        payload: "⌘T",
+                        sfSymbol: "plus.square"
+                    )),
+                ],
+                appIsFullscreen: false,
+                axGranted: true
+            )
+            arc.windows = [
+                AppWindowSummary(id: 0, title: "HaloApp.swift — Halo", isMinimized: false),
+                AppWindowSummary(id: 1, title: "Release Notes v1.4.md", isMinimized: false),
+                AppWindowSummary(id: 2, title: "Scratch — Untitled", isMinimized: true),
+            ]
+            state.activeArc = arc
+            state.arcHoverChip = nil
+            state.arcSelectedWindowIndex = selectedWindow
+
+        case .presenterBeam:
+            state.phase = .hovering(2)
+
+        case .spatialPartialPins:
+            state.phase = .idle
+            state.slots = Self.makeSpatialMemorySlots()
+
+        case .constellation:
+            state.phase = .idle
         }
 
         return state
@@ -549,6 +961,7 @@ final class VisualContactSheetTests: XCTestCase {
 
         let rootView = TileSceneView(
             state: state,
+            scenario: spec.scenario,
             backdrop: spec.backdrop,
             isDark: spec.isDark,
             canvasSide: side
@@ -1129,6 +1542,7 @@ final class VisualContactSheetTests: XCTestCase {
 
     private struct TileSceneView: View {
         let state: HaloState
+        let scenario: WheelScenario
         let backdrop: BackdropStyle
         let isDark: Bool
         let canvasSide: CGFloat
@@ -1136,7 +1550,12 @@ final class VisualContactSheetTests: XCTestCase {
         var body: some View {
             ZStack {
                 SyntheticBackdropView(style: backdrop)
-                RadialView(state: state)
+                if scenario == .constellation {
+                    AppConstellationView(nodes: VisualContactSheetTests.makeConstellationNodes())
+                        .frame(width: canvasSide - 60, height: canvasSide * 0.62)
+                } else {
+                    RadialView(state: state)
+                }
             }
             .frame(width: canvasSide, height: canvasSide)
             .clipped()

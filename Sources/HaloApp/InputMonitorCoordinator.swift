@@ -109,7 +109,7 @@ final class InputMonitorCoordinator {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self, self.state.phase != .hidden else { return event }
             // Let macOS NSMenu handle arrow keys, Return, and Esc natively while open.
-            if self.state.gridState.isContextMenuOpen { return event }
+            if self.state.isProfileMenuOpen || self.state.gridState.isContextMenuOpen { return event }
             return self.handleKeyDown(event)
         }
     }
@@ -247,10 +247,17 @@ final class InputMonitorCoordinator {
     private func installFlagsMonitor() {
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
             guard let self = self, self.state.phase != .hidden else { return event }
+            let nowHeld = event.modifierFlags.contains(.shift)
+            // Profile pill menu open: keep the ⇧ edge detector in sync so
+            // a ⇧ pressed during the menu doesn't read as a fresh press
+            // afterwards, but never toggle the arc underneath the menu.
+            if self.state.isProfileMenuOpen {
+                self.shiftHeld = nowHeld
+                return event
+            }
             // Action Arc is a wheel-only affordance — silence the ⇧
             // toggle while grid mode is up.
             if self.state.isGridMode { return event }
-            let nowHeld = event.modifierFlags.contains(.shift)
             // Only react on the off→on edge; ignore the release edge and
             // ignore other modifier deltas (⌘ during double-tap, ⌥, ⌃).
             guard nowHeld, !self.shiftHeld else {
@@ -278,11 +285,42 @@ final class InputMonitorCoordinator {
             // currently use right-click but might gain a context menu
             // later, and we don't want a global swallow here).
             if self.state.isGridMode { return event }
+            if self.state.isProfileMenuOpen { return event }
+            // Right-click on the profile strip opens the pill context menu
+            // (ProfileTabBar's secondary-click overlay) instead of the arc.
+            // The strip is hit-test-disabled while the arc is up, so this
+            // only applies with no arc showing.
+            if self.state.activeArc == nil,
+               event.window === self.wheel.panel {
+                let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
+                    ?? NSEvent.mouseLocation
+                if self.isInProfileStrip(screenPoint: screenPoint) {
+                    return event
+                }
+            }
             self.arc.toggle()
             // Swallow so the right-click can't drop a context menu onto
             // whatever's behind Halo.
             return nil
         }
+    }
+
+    /// Whether `screenPoint` lies in the profile tab strip's corridor
+    /// (past the visible disc rim on the strip's side). Mirrors the hover
+    /// dead-zone in `HaloWindow.updateHoverFromCursor`; false with a
+    /// single profile, where the strip is hidden.
+    private func isInProfileStrip(screenPoint: CGPoint) -> Bool {
+        let centered = RadialGeometry.centeredPoint(
+            forScreenCursor: screenPoint,
+            inPanelFrame: wheel.panel.frame,
+            wheelScale: state.wheelScale
+        )
+        return RadialGeometry.isInProfileStripCorridor(
+            centeredPoint: centered,
+            edgeAnchor: state.edgeAnchor,
+            visibleOuterRadius: RadialGeometry.liveRingLayout(slotCount: state.slotCount).visibleOuterRadius,
+            profileCount: state.profilePills.count
+        )
     }
 
     // MARK: - Scroll and click-outside
@@ -297,7 +335,7 @@ final class InputMonitorCoordinator {
             guard let self = self,
                   self.state.phase != .hidden || self.state.isGridMode
             else { return event }
-            if self.state.gridState.isContextMenuOpen { return event }
+            if self.state.isProfileMenuOpen || self.state.gridState.isContextMenuOpen { return event }
 
             // Grid mode: the grid pans / zooms its honeycomb and consumes
             // the scroll regardless of `scrollToSwitch`.
@@ -378,10 +416,17 @@ final class InputMonitorCoordinator {
             // `assumeIsolated` is a runtime trap if that ever changes,
             // and Swift 6 strict concurrency wants explicit isolation.
             let mouse = NSEvent.mouseLocation
+            let clickUptime = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
                 guard let self = self, self.state.phase != .hidden else { return }
-                // A click that closes the ALL context menu must not cancel.
-                if self.state.gridState.isContextMenuOpen { return }
+                // A click that closes the ALL or profile pill context menu
+                // must not cancel, even when the NSMenu modal loop returns
+                // synchronously before this MainActor Task executes.
+                if self.state.isProfileMenuOpen
+                    || clickUptime <= self.state.profileMenuClosedAt
+                    || self.state.gridState.isContextMenuOpen {
+                    return
+                }
                 // In grid mode the panel covers the whole screen, so
                 // a global click is always inside one of our windows;
                 // local taps are handled by the grid view's own gesture.

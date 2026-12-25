@@ -12,6 +12,8 @@
 #   make smoke       Golden-path UI smoke test of dist/Halo.app on a throwaway
 #                    copy using a temporary virtual display + virtual pointer
 #                    (does not touch your mouse; no permissions needed)
+#   make bench       HALO_PERF_LOG=1 perf benchmark via scripts/bench-perf.sh
+#                    (drives scripts/smoke.sh; needs dist/Halo.app)
 #   make clean       Remove .build and dist
 #   make dist        Produce dist/Halo-vX.Y.Z.zip ready for sharing (+ sha256)
 #   make dmg         Produce styled dist/Halo-vX.Y.Z.dmg installer (+ sha256)
@@ -25,7 +27,7 @@ ICONSET     := Resources/$(APP_NAME).iconset
 ICNS        := Resources/$(APP_NAME).icns
 VERSION     := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist 2>/dev/null)
 
-.PHONY: build test check icon app install run smoke clean dist dmg release notarize
+.PHONY: build test check icon app install run smoke bench clean dist dmg release notarize
 
 # Record the SDK version in the debug binary so it gets the same system look
 # as the packaged app; scripts/build-app.sh explains why the linker needs it.
@@ -67,6 +69,10 @@ run: app
 # the developer is running.
 smoke:
 	bash scripts/smoke.sh
+
+# Like `smoke`, does not depend on `app` so a running dist copy is left alone.
+bench:
+	bash scripts/bench-perf.sh
 
 clean:
 	rm -rf .build dist

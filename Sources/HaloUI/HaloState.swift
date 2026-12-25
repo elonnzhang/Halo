@@ -123,6 +123,22 @@ public final class HaloState: ObservableObject {
     /// (e.g. previews / tests) so taps are inert.
     public var onSwitchProfile: ((UUID) -> Void)?
 
+    /// Secondary-click handler for named (non-ALL) profile pills, called
+    /// with `(profileID, screenPoint)` in Cocoa screen coordinates.
+    /// AppDelegate wires this to the native profile context menu.
+    public var onProfileContextMenu: ((UUID, CGPoint) -> Void)?
+
+    /// True while the profile pill context menu's `NSMenu` tracking loop
+    /// runs. Not `@Published` (mirrors `GridState.isContextMenuOpen`'s role):
+    /// event monitors read it to stay silent so the menu owns keys and the
+    /// dismissing click doesn't cancel the wheel.
+    public var isProfileMenuOpen: Bool = false
+
+    /// `ProcessInfo.processInfo.systemUptime` stamped when `ProfileTabBar`'s
+    /// native menu finishes tracking, so an asynchronous `clickOutsideMonitor`
+    /// Task fired by the menu-dismissing click never cancels the wheel.
+    public var profileMenuClosedAt: TimeInterval = 0
+
     /// Where this summon ended up against the screen edge after clamp.
     /// Drives the profile tab strip's placement — at the top edge the
     /// strip flips below the wheel so it isn't slammed against the
@@ -231,6 +247,7 @@ public final class HaloState: ObservableObject {
             scrollAnchor = nil
         }
         let previous = currentHoverSlot
+        arcSelectedWindowIndex = nil
         phase = .hovering(next)
         inputOwnsSelection = true
         inputSelectionGeneration &+= 1

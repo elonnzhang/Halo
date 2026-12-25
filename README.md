@@ -90,6 +90,7 @@ make build             # debug build
 make test              # unit tests across HaloCoreTests + HaloUITests
 make app               # produce dist/Halo.app (release, ad-hoc signed)
 make smoke             # golden-path UI smoke test on a throwaway copy of dist/Halo.app
+make bench             # HALO_PERF_LOG=1 golden-path benchmark table (p50/p95/max ms)
 make clean             # remove .build and dist
 ```
 

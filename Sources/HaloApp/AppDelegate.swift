@@ -55,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingDisplayTopologyCheck = false
     private var phaseObserver: AnyCancellable?
     private var isLaunchingScene = false
+    /// Set while a profile pill context menu is opened so releasing a held
+    /// summon chord / double-tap during or immediately after the menu does
+    /// not commit or cancel the wheel behind the user's back.
+    private var suppressNextHoldRelease = false
     private var nameCache: [String: String] = [:]
     /// `nil` entries record icons with no chromatic pixels, so the observer
     /// does not re-extract them on every app activation.
@@ -121,6 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state.announceProfileSwitch(name)
             }
             SoundEffectPlayer.shared.play(.slide)
+        }
+        state.onProfileContextMenu = { [weak self] id, screenPoint in
+            self?.presentProfileContextMenu(for: id, at: screenPoint)
         }
         window = HaloWindow(state: state)
         gridWindow = HaloGridWindow(state: state)
@@ -457,6 +464,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let summary = await sw.launchScene(bundleIDs: pinned)
             HaloLog.switcher.info("Menu bar launchScene '\(profile.name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
         }
+    }
+
+    // MARK: - Profile pill context menu
+
+    /// Native right-click menu for a named profile pill on the summoned
+    /// wheel. Zero-AX: NSMenu + NSWorkspace launches only. While the menu
+    /// tracks, `isProfileMenuOpen` silences Halo's event monitors.
+    private func presentProfileContextMenu(for profileID: UUID, at screenPoint: CGPoint) {
+        guard state.phase != .hidden, !state.isGridMode, state.activeArc == nil, !state.isProfileMenuOpen,
+              let profile = prefs.profiles.first(where: { $0.id == profileID })
+        else { return }
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+        if !pinned.isEmpty {
+            let format = NSLocalizedString("Launch “%@”", comment: "Launch every pinned app in a profile")
+            menu.addItem(ProfileMenuItem(title: String(format: format, profile.name)) { [weak self] in
+                self?.launchSceneFromWheel(profileID: profileID)
+            })
+        }
+
+        if profile.slotSource == .usageAndPins {
+            let item = ProfileMenuItem(
+                title: NSLocalizedString("Spatial memory mode", comment: "Profile pill context menu: toggle Spatial Memory Mode")
+            ) { [weak self] in
+                self?.toggleSpatialMemoryFromWheel(profileID: profileID)
+            }
+            item.state = profile.spatialMemoryMode ? .on : .off
+            menu.addItem(item)
+        }
+
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(ProfileMenuItem(
+            title: NSLocalizedString("Edit in Settings…", comment: "Profile pill context menu: open Settings for this profile")
+        ) { [weak self] in
+            self?.editProfileInSettingsFromWheel(profileID: profileID)
+        })
+
+        suppressNextHoldRelease = true
+        state.isProfileMenuOpen = true
+        defer {
+            state.profileMenuClosedAt = ProcessInfo.processInfo.systemUptime
+            state.isProfileMenuOpen = false
+        }
+        menu.popUp(positioning: nil, at: screenPoint, in: nil)
+    }
+
+    /// Dismiss the wheel without restoring the previous app (the user is
+    /// heading somewhere else), mirroring the grid's external-action path.
+    private func dismissWheelForProfileMenuAction() {
+        onboarding.dismiss()
+        input.resetScrollAccumulator()
+        state.scrollAnchor = nil
+        state.hideArc()
+        window.dismiss(animated: true, restorePreviousFront: false)
+    }
+
+    private func launchSceneFromWheel(profileID: UUID) {
+        guard !isLaunchingScene,
+              let profile = prefs.profiles.first(where: { $0.id == profileID })
+        else { return }
+        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+        guard !pinned.isEmpty else { return }
+        dismissWheelForProfileMenuAction()
+        isLaunchingScene = true
+        let sw = switcher
+        let name = profile.name
+        Task { @MainActor [weak self] in
+            defer { self?.isLaunchingScene = false }
+            let summary = await sw.launchScene(bundleIDs: pinned)
+            HaloLog.switcher.info("Wheel pill launchScene '\(name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
+        }
+    }
+
+    /// Toggle Spatial Memory Mode for `profileID`. `AppPreferences` only
+    /// exposes the toggle for the active profile, so an inactive profile is
+    /// first switched to through the pill-tap path. The wheel stays up.
+    private func toggleSpatialMemoryFromWheel(profileID: UUID) {
+        guard state.phase != .hidden,
+              prefs.profiles.contains(where: { $0.id == profileID })
+        else { return }
+        if prefs.activeProfileID != profileID {
+            state.onSwitchProfile?(profileID)
+            guard prefs.activeProfileID == profileID else { return }
+        }
+        prefs.spatialMemoryMode.toggle()
+        HaloLog.settings.info("Wheel pill spatial memory mode \(self.prefs.spatialMemoryMode ? "on" : "off")")
+    }
+
+    private func editProfileInSettingsFromWheel(profileID: UUID) {
+        guard prefs.profiles.contains(where: { $0.id == profileID }) else { return }
+        if prefs.activeProfileID != profileID {
+            autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
+            prefs.switchToProfile(profileID)
+        }
+        dismissWheelForProfileMenuAction()
+        SettingsFocusCoordinator.shared.requestFocus(.apps)
+        openSettings()
     }
 
     // MARK: - Focus-aware menu bar
@@ -843,6 +950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // last session ended on the ALL grid. The user can Tab back
         // into ALL after summon if they want it.
         if state.isGridMode { leaveGridMode() }
+        suppressNextHoldRelease = false
         state.hideArc()
         input.syncShiftState()
         refreshLayoutEnvelope()
@@ -958,7 +1066,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// in grid mode is a no-op: ESC, click-outside (handled by the
     /// grid view), Return, or clicking a cell are the dismiss paths.
     private func commitFromHold() {
-        if state.isGridMode { return }
+        if state.isGridMode || state.isProfileMenuOpen { return }
+        if suppressNextHoldRelease {
+            suppressNextHoldRelease = false
+            return
+        }
         commitSelection()
     }
 
@@ -1251,5 +1363,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             loadArtwork(for: prefs.activeProfileID)
         }
         leaveGridMode()
+    }
+}
+
+/// `NSMenuItem` that runs a closure, for the transient profile pill menu.
+@MainActor
+private final class ProfileMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+
+    init(title: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    @objc private func fire() {
+        handler()
     }
 }

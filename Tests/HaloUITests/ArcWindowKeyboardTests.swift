@@ -196,6 +196,14 @@ final class ArcWindowKeyboardTests: XCTestCase {
         XCTAssertEqual(state.arcHoverChip, 1)
     }
 
+    func test_advanceSelection_clearsArcWindowSelection() {
+        let state = makeState(windowCount: 3)
+        state.stepArcWindowSelection(by: 1)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        state.advanceSelection(by: 1)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+    }
+
     func test_updateWindows_inBoundsKeepsSelection() {
         let state = makeState(windowCount: 4)
         state.stepArcWindowSelection(by: 1)

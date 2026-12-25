@@ -157,7 +157,7 @@ extension RadialView {
                     let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
                     Circle()
                         .strokeBorder(
-                            Color.primary.opacity(chrome.highContrast ? 0.24 : 0.09),
+                            chrome.ringDividerStroke,
                             lineWidth: chrome.highContrast ? 1.0 : 0.7
                         )
                         .frame(width: dividerRadius * 2, height: dividerRadius * 2)
@@ -390,22 +390,33 @@ struct WheelChrome {
         return isDark ? .white.opacity(0.015) : .black.opacity(0.012)
     }
 
+    /// Foreground ink anchored to `isDark` rather than `Color.primary`, so
+    /// dark-mode wheel hosts (including Presenter Mode labels, Onboarding,
+    /// Practice, Studio, and off-screen renders on a light macOS appearance)
+    /// never fall back to black text on a dark disc.
+    private var ink: Color { isDark ? .white : .black }
+
     // Label chip text + its tight legibility shadow.
-    var labelText:       Color { .primary }
+    var labelText:       Color { ink.opacity(isDark ? 0.96 : 0.90) }
     var labelTextShadow: Color { isDark ? .black.opacity(highContrast ? 0.85 : 0.55) : .white.opacity(0.85) }
 
     // Empty-slot dashed placeholder.
-    var emptyMarkStroke: Color { .primary.opacity(highContrast ? 0.55 : (isDark ? 0.18 : 0.32)) }
-    var emptyMarkStrokeActive: Color { .primary.opacity(highContrast ? 0.85 : (isDark ? 0.30 : 0.50)) }
-    var emptyMarkText:   Color { .primary.opacity(highContrast ? 0.72 : (isDark ? 0.35 : 0.45)) }
-    var emptyMarkTextActive: Color { .primary.opacity(highContrast ? 0.95 : (isDark ? 0.55 : 0.70)) }
+    var emptyMarkStroke: Color { ink.opacity(highContrast ? 0.55 : (isDark ? 0.24 : 0.32)) }
+    var emptyMarkStrokeActive: Color { ink.opacity(highContrast ? 0.85 : (isDark ? 0.42 : 0.50)) }
+    var emptyMarkText:   Color { ink.opacity(highContrast ? 0.72 : (isDark ? 0.42 : 0.45)) }
+    var emptyMarkTextActive: Color { ink.opacity(highContrast ? 0.95 : (isDark ? 0.68 : 0.70)) }
 
     // Outer-ring digit-key hint glyph.
-    var keyHintIdle:   Color { .primary.opacity(highContrast ? 0.92 : (isDark ? 0.38 : 0.45)) }
-    var keyHintActive: Color { .primary }
+    var keyHintIdle:   Color { ink.opacity(highContrast ? 0.92 : (isDark ? 0.52 : 0.48)) }
+    var keyHintActive: Color { ink }
+    var keyHintEmphasizedStroke: Color { ink.opacity(highContrast ? 0.45 : 0.22) }
+
+    // Multi-ring divider & launchable (hollow) run-state ring.
+    var ringDividerStroke:   Color { ink.opacity(highContrast ? 0.24 : 0.09) }
+    var launchableDotStroke: Color { ink.opacity(highContrast ? 0.82 : 0.50) }
 
     // Centre-hub idle fallback glyph (`circle.dotted`).
-    var hubFallback: Color { .primary.opacity(highContrast ? 0.75 : (isDark ? 0.40 : 0.50)) }
+    var hubFallback: Color { ink.opacity(highContrast ? 0.75 : (isDark ? 0.48 : 0.50)) }
 }
 
 extension IdentityColor {
