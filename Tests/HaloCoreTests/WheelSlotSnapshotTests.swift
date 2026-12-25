@@ -256,4 +256,140 @@ final class WheelSlotSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(singleOnly, 8)
     }
+
+    // MARK: - Spatial Memory Mode
+
+    private var heavyUsage: [UsageRecord] {
+        [
+            record("com.apple.Safari", name: "Safari", activations: 50, minutesAgo: 1),
+            record("com.apple.Terminal", name: "Terminal", activations: 40, minutesAgo: 2),
+            record("com.apple.Notes", name: "Notes", activations: 30, minutesAgo: 3),
+            record("com.apple.Mail", name: "Mail", activations: 20, minutesAgo: 4),
+        ]
+    }
+
+    func test_spatialMemoryMode_showsOnlyExplicitPins_unpinnedStayEmpty() {
+        var pins: [String?] = Array(repeating: nil, count: 8)
+        pins[2] = "com.figma.Desktop"
+        pins[5] = "com.apple.Terminal"
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pins,
+            usageRecords: heavyUsage,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil },
+            spatialMemoryMode: true
+        )
+
+        XCTAssertEqual(snapshot.configuredSlotCount, 8)
+        XCTAssertEqual(snapshot.displaySlotCount, 8)
+        XCTAssertEqual(snapshot.appCount, 2)
+        XCTAssertEqual(snapshot.slots[2].app?.bundleID, "com.figma.Desktop")
+        XCTAssertEqual(snapshot.slots[5].app?.bundleID, "com.apple.Terminal")
+        XCTAssertTrue(snapshot.slots[2].isPinned)
+        XCTAssertTrue(snapshot.slots[5].isPinned)
+        for i in [0, 1, 3, 4, 6, 7] {
+            XCTAssertNil(snapshot.slots[i].app, "slot \(i) must stay empty")
+            XCTAssertFalse(snapshot.slots[i].isPinned)
+        }
+
+        // Same pins without the mode: usage fills every free direction.
+        let normal = WheelSlotResolver.resolve(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pins,
+            usageRecords: heavyUsage,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil }
+        )
+        XCTAssertEqual(normal.appCount, 5)
+    }
+
+    func test_spatialMemoryMode_noPins_keepsFullFixedEmptyWheel() {
+        for slotCount in [4, 8, 12] {
+            let snapshot = WheelSlotResolver.resolve(
+                slotCount: slotCount,
+                frequencyProfile: .mfuOnly,
+                pinnedBundleIDs: Array(repeating: nil, count: slotCount),
+                usageRecords: heavyUsage,
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in nil },
+                spatialMemoryMode: true
+            )
+            XCTAssertEqual(snapshot.displaySlotCount, slotCount)
+            XCTAssertEqual(snapshot.displaySlotCount, snapshot.configuredSlotCount)
+            XCTAssertEqual(snapshot.appCount, 0)
+            XCTAssertTrue(snapshot.slots.allSatisfy { $0.app == nil })
+        }
+    }
+
+    func test_spatialMemoryMode_placementIgnoresUsageChanges() {
+        let pins: [String?] = ["com.apple.Mail", nil, nil, "com.apple.Notes"]
+        func resolve(_ records: [UsageRecord]) -> [String?] {
+            WheelSlotResolver.resolve(
+                slotCount: 4,
+                frequencyProfile: .balanced,
+                pinnedBundleIDs: pins,
+                usageRecords: records,
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in nil },
+                spatialMemoryMode: true
+            ).slots.map { $0.app?.bundleID }
+        }
+        XCTAssertEqual(resolve([]), pins)
+        XCTAssertEqual(resolve(heavyUsage), pins)
+        XCTAssertEqual(resolve(heavyUsage.reversed()), pins)
+    }
+
+    func test_spatialMemoryMode_hueConflictResolutionIgnoresUsageChanges() {
+        let now = Date()
+        let pins: [String?] = ["com.example.Alpha", "com.example.Beta", nil, nil]
+        let identicalBlue = IdentityColor(lightness: 0.65, chroma: 0.20, hue: 240)
+
+        let alphaHeavy = [
+            UsageRecord(app: AppRef(bundleID: "com.example.Alpha", name: "Alpha"), activations: 20, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: "com.example.Beta", name: "Beta"), activations: 1, lastUsed: now.addingTimeInterval(-3600)),
+        ]
+        let betaHeavy = [
+            UsageRecord(app: AppRef(bundleID: "com.example.Alpha", name: "Alpha"), activations: 1, lastUsed: now.addingTimeInterval(-3600)),
+            UsageRecord(app: AppRef(bundleID: "com.example.Beta", name: "Beta"), activations: 20, lastUsed: now),
+        ]
+
+        func resolveHues(_ records: [UsageRecord]) -> [Double] {
+            WheelSlotResolver.resolve(
+                slotCount: 4,
+                frequencyProfile: .mfuOnly,
+                pinnedBundleIDs: pins,
+                usageRecords: records,
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in identicalBlue },
+                spatialMemoryMode: true
+            ).slots.prefix(2).map(\.identityColor.hue)
+        }
+
+        XCTAssertEqual(resolveHues(alphaHeavy), resolveHues(betaHeavy))
+    }
+
+    func test_spatialMemoryMode_ignoredForRunningDockApps() {
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            usageRecords: [],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil },
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.Safari", "com.apple.Terminal"],
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(snapshot.slots.map { $0.app?.bundleID }, ["com.apple.Safari", "com.apple.Terminal"])
+    }
 }

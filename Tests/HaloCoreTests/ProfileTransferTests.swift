@@ -384,6 +384,68 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(materialized.displayTrigger, .any)
     }
 
+    func test_roundTrip_preservesSpatialMemoryMode_andOmitsFalse() throws {
+        let muscle = BindingProfile(
+            name: "Muscle",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, "com.apple.Terminal"],
+            slotCount: 4,
+            spatialMemoryMode: true
+        )
+        let plain = BindingProfile(
+            name: "Plain",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4
+        )
+
+        let data = try ProfileTransfer.encode(profiles: [muscle, plain], exportedAt: nil)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rawProfiles = try XCTUnwrap(json["profiles"] as? [[String: Any]])
+        XCTAssertEqual(rawProfiles[0]["spatialMemoryMode"] as? Bool, true)
+        XCTAssertNil(rawProfiles[1]["spatialMemoryMode"], "false must not be written")
+
+        let decoded = try ProfileTransfer.decode(data)
+        XCTAssertEqual(decoded.profiles[0].spatialMemoryMode, true)
+        XCTAssertNil(decoded.profiles[1].spatialMemoryMode)
+        XCTAssertTrue(decoded.profiles[0].makeBindingProfile(name: "Muscle").spatialMemoryMode)
+        XCTAssertFalse(decoded.profiles[1].makeBindingProfile(name: "Plain").spatialMemoryMode)
+        XCTAssertNil(ExportedProfile(name: "X", slotCount: 4, pinnedBundleIDs: [], spatialMemoryMode: false).spatialMemoryMode)
+    }
+
+    func test_decode_legacyHaloProfileWithoutSpatialMemoryMode_defaultsToFalse() throws {
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Legacy Scene",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null]
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(legacyJSON.utf8))
+        let exported = try XCTUnwrap(doc.profiles.first)
+        XCTAssertNil(exported.spatialMemoryMode)
+        XCTAssertFalse(exported.makeBindingProfile(name: exported.name).spatialMemoryMode)
+    }
+
+    @MainActor
+    func test_importProfiles_restoresSpatialMemoryMode() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Muscle",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+                spatialMemoryMode: true
+            ),
+        ])
+        prefs.importProfiles(from: doc)
+        XCTAssertTrue(prefs.activeProfile.spatialMemoryMode)
+        XCTAssertTrue(prefs.spatialMemoryMode)
+    }
+
     // MARK: - Custom actions export / import
 
     private let fakeHome = "/Users/alice"

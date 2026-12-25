@@ -162,6 +162,15 @@ final class ConstellationGeometryTests: XCTestCase {
         }
     }
 
+    func testRunnerUpOnlyConstellationDoesNotOverlap() {
+        let runnerUpsOnly = mixedInputs(slots: 0, runnerUps: 10)
+        let result = ConstellationGeometry.layout(nodes: runnerUpsOnly, in: CGSize(width: 560, height: 170))
+        XCTAssertEqual(result.count, 10)
+        XCTAssertTrue(result.allSatisfy { $0.orbit == 1 })
+        assertInsideCanvas(result, CGSize(width: 560, height: 170))
+        assertNoOverlap(result)
+    }
+
     private func assertNoOverlap(_ result: [ConstellationNodeLayout], file: StaticString = #filePath, line: UInt = #line) {
         for i in result.indices {
             for j in result.indices where j > i {

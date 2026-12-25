@@ -53,6 +53,10 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
     /// survives decoding and each app keeps at most
     /// `HaloAction.maxCustomChipsPerApp` entries.
     public let customActions: [String: [HaloAction]]?
+    /// Optional Spatial Memory Mode flag (backwards-compatible optional
+    /// field). Only written when `true`; older `.haloprofile` files decode
+    /// this as `nil` (interpreted as `false`).
+    public let spatialMemoryMode: Bool?
 
     public init(
         name: String,
@@ -65,7 +69,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         triggerBundleIDs: [String]? = nil,
         slotSource: ProfileSlotSource? = nil,
         displayTrigger: ProfileDisplayTrigger? = nil,
-        customActions: [String: [HaloAction]]? = nil
+        customActions: [String: [HaloAction]]? = nil,
+        spatialMemoryMode: Bool? = nil
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = trimmedName.isEmpty ? "Imported Profile" : trimmedName
@@ -127,6 +132,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         self.slotSource = slotSource
         self.displayTrigger = displayTrigger
         self.customActions = customActions.flatMap(ProfileTransfer.importSafeActions)
+        self.spatialMemoryMode = spatialMemoryMode == true ? true : nil
     }
 
     /// Export `profile`, attaching the sanitized custom actions of the apps
@@ -153,7 +159,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
                 actions,
                 relevantBundleIDs: relevant,
                 homeDirectoryPath: homeDirectoryPath
-            )
+            ),
+            spatialMemoryMode: profile.spatialMemoryMode ? true : nil
         )
     }
 
@@ -169,6 +176,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         case slotSource
         case displayTrigger
         case customActions
+        case spatialMemoryMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,6 +192,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let slotSource = try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)
         let displayTrigger = try c.decodeIfPresent(ProfileDisplayTrigger.self, forKey: .displayTrigger)
         let customActions = try c.decodeIfPresent([String: [HaloAction]].self, forKey: .customActions)
+        let spatialMemoryMode = try c.decodeIfPresent(Bool.self, forKey: .spatialMemoryMode)
 
         self.init(
             name: name,
@@ -196,7 +205,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             triggerBundleIDs: triggerBundleIDs,
             slotSource: slotSource,
             displayTrigger: displayTrigger,
-            customActions: customActions
+            customActions: customActions,
+            spatialMemoryMode: spatialMemoryMode
         )
     }
 
@@ -236,7 +246,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             frequencyProfile: frequencyProfile,
             triggerBundleIDs: finalTriggers,
             slotSource: slotSource ?? .usageAndPins,
-            displayTrigger: displayTrigger ?? .any
+            displayTrigger: displayTrigger ?? .any,
+            spatialMemoryMode: spatialMemoryMode ?? false
         )
     }
 }

@@ -500,7 +500,8 @@ final class PracticeArenaModel: ObservableObject {
                 AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
             },
             slotSource: activeProfile.slotSource,
-            runningBundleIDs: runningBundleIDs
+            runningBundleIDs: runningBundleIDs,
+            spatialMemoryMode: activeProfile.isSpatialMemoryActive
         )
         return (activeProfile.name, activeProfile.tint, snapshot)
     }
@@ -1116,7 +1117,10 @@ private struct PracticeRecordComparison: View {
                     .font(HaloFont.microSemibold)
                 Spacer(minLength: 0)
                 Text(verbatim: String(
-                    format: NSLocalizedString("%d runs", comment: "Practice record completed run count"),
+                    format: NSLocalizedString(
+                        delta.record.completedRuns == 1 ? "%d run" : "%d runs",
+                        comment: "Practice record completed run count"
+                    ),
                     delta.record.completedRuns
                 ))
                 .font(HaloFont.micro)

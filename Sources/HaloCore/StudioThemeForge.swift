@@ -83,9 +83,9 @@ public enum StudioThemeForge {
             theme.opacity = 0.96
             theme.dim = 0.18
         case .solarizedDusk:
-            // Solarized cyan over its classic dark base.
-            theme.shape = .classic
-            theme.backdrop = .dim
+            // Solarized cyan glass over its deep slate gradient.
+            theme.shape = .glass
+            theme.backdrop = .gradient
             theme.color = hex(lightness: 0.68, chroma: 0.10, hue: 196)
             theme.backgroundColor = hex(lightness: 0.22, chroma: 0.04, hue: 220)
             theme.opacity = 0.95

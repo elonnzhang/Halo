@@ -85,6 +85,16 @@ final class RadialGeometryHitTestTests: XCTestCase {
         XCTAssertEqual(idx, 4)
     }
 
+    // Single-slot SectorShape renders a seamless circle without a 6 o'clock gap notch.
+    func test_sectorShape_singleSlot_containsSixOClockWithoutNotch() {
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let path = SectorShape(index: 0, sectorCount: 1, gapDegrees: 1.4).path(in: rect)
+        XCTAssertTrue(path.contains(CGPoint(x: 100, y: 195)), "6 o'clock must be inside a 1-slot circle")
+        XCTAssertTrue(path.contains(CGPoint(x: 100, y: 5)), "12 o'clock must be inside a 1-slot circle")
+        XCTAssertTrue(path.contains(CGPoint(x: 100, y: 100)), "center must be inside a 1-slot circle")
+        XCTAssertFalse(path.contains(CGPoint(x: 5, y: 5)), "corner must stay outside the circle")
+    }
+
     // panelScale = 0 (degenerate) clamps to the small positive epsilon
     // and doesn't divide by zero.
     func test_zeroPanelScale_doesNotCrash() {

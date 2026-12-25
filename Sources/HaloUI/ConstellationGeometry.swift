@@ -225,7 +225,7 @@ public enum ConstellationGeometry {
         center: CGPoint,
         size: CGSize
     ) -> [ConstellationNodeLayout] {
-        guard !outer.isEmpty, !inner.isEmpty else { return outer }
+        guard !outer.isEmpty else { return outer }
         let table = ArcTable(axes: axes, samples: arcSamples)
         let count = CGFloat(outer.count)
         let offsets: [CGFloat] = [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45]

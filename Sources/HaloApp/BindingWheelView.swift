@@ -69,7 +69,8 @@ struct BindingWheelView: View {
                     AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
                 },
                 slotSource: prefs.slotSource,
-                runningBundleIDs: runningBundleIDs
+                runningBundleIDs: runningBundleIDs,
+                spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
             )
         }
         return Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })

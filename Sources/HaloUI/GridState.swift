@@ -292,6 +292,13 @@ public final class GridState: ObservableObject {
         return filtered
     }
 
+    /// Search hit count for the search pill: `(filteredApps.count, apps.count)`
+    /// while a non-blank query is active, otherwise `nil`.
+    public var searchMatchSummary: (matched: Int, total: Int)? {
+        guard !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return (filteredApps.count, apps.count)
+    }
+
     /// Score how well `query` matches an app's `name` or `bundleID`.
     /// Returns `nil` when there is no match. Higher scores rank closer to the
     /// honeycomb center.

@@ -247,9 +247,9 @@ extension AppPreferences {
            let source = _profiles.first(where: { $0.id == sourceID })
         {
             // Clone inherits bindings, slotCount, tint, frequencyProfile,
-            // and slotSource. Auto-switch trigger rules intentionally start
-            // empty so a duplicated profile never conflicts with its source
-            // (1 app -> at most 1 profile).
+            // slotSource, and spatialMemoryMode. Auto-switch trigger rules
+            // and displayTrigger intentionally start empty / .any so a
+            // duplicated profile never conflicts with its source.
             new = BindingProfile(
                 id: UUID(),
                 name: name,
@@ -260,7 +260,8 @@ extension AppPreferences {
                 tint: source.tint,
                 frequencyProfile: source.frequencyProfile,
                 triggerBundleIDs: [],
-                slotSource: source.slotSource
+                slotSource: source.slotSource,
+                spatialMemoryMode: source.spatialMemoryMode
             )
         } else {
             // Fresh profile inherits the *current* slot count and

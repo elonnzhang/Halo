@@ -25,6 +25,16 @@ public struct SectorShape: Shape {
 
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = min(rect.width, rect.height) / 2
+        if sectorCount == 1 {
+            let circleRect = CGRect(
+                x: center.x - radius,
+                y: center.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+            return Path(ellipseIn: circleRect)
+        }
+
         let slice = 360.0 / Double(sectorCount)
         let halfGap = gapDegrees / 2
 

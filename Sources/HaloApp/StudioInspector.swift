@@ -142,13 +142,15 @@ struct StudioInspector: View {
 
     /// Steps the forge hue by the golden angle so consecutive clicks spread
     /// around the colour wheel; cycles moods for extra variety and keeps the
-    /// current wheel shape. Routed through `model.set` so ⌘Z undoes it.
+    /// current wheel shape (upgrading `.classic` to `.glass` because `.classic`
+    /// ignores `theme.color`). Routed through `model.set` so ⌘Z undoes it.
     private func forgeNextHue() {
         forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
         let moods = StudioForgeMood.allCases
         let mood = moods[forgeStep % moods.count]
         forgeStep += 1
-        model.set(StudioThemeForge.forge(hueDegrees: forgeHue, shape: theme.shape, mood: mood))
+        let targetShape: StudioTheme.Shape = theme.shape == .classic ? .glass : theme.shape
+        model.set(StudioThemeForge.forge(hueDegrees: forgeHue, shape: targetShape, mood: mood))
     }
 
     @ViewBuilder private var wheel: some View {

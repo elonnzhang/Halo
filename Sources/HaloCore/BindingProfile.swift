@@ -56,6 +56,11 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// profile when global auto-switch is enabled. Decoder defaults to
     /// `.any` so existing stored profiles load without migration.
     public var displayTrigger: ProfileDisplayTrigger
+    /// Spatial Memory Mode: when `true` and `slotSource == .usageAndPins`,
+    /// the wheel shows only explicit pins at their configured directions;
+    /// usage never auto-fills or reshuffles unpinned slots. Decoder
+    /// defaults to `false` so existing stored profiles load unchanged.
+    public var spatialMemoryMode: Bool
 
     public init(
         id: UUID = UUID(),
@@ -68,7 +73,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         frequencyProfile: FrequencyProfile = .balanced,
         triggerBundleIDs: [String] = [],
         slotSource: ProfileSlotSource = .usageAndPins,
-        displayTrigger: ProfileDisplayTrigger = .any
+        displayTrigger: ProfileDisplayTrigger = .any,
+        spatialMemoryMode: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -81,6 +87,7 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         self.triggerBundleIDs = triggerBundleIDs
         self.slotSource = slotSource
         self.displayTrigger = displayTrigger
+        self.spatialMemoryMode = spatialMemoryMode
     }
 
     /// Custom decoder so v1.2/v1.3 plists (which lack `slotCount`, `tint`,
@@ -92,7 +99,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// and gets overwritten by `AppPreferences.migrateFrequencyIntoProfilesIfNeeded()`
     /// on first launch after upgrade; missing `triggerBundleIDs` defaults to `[]`;
     /// missing `slotSource` defaults to `.usageAndPins`; missing
-    /// `displayTrigger` defaults to `.any`.
+    /// `displayTrigger` defaults to `.any`; missing `spatialMemoryMode`
+    /// defaults to `false`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(UUID.self, forKey: .id)
@@ -107,6 +115,7 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         let triggers = (try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)) ?? []
         let slotSource = (try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)) ?? .usageAndPins
         let displayTrigger = (try c.decodeIfPresent(ProfileDisplayTrigger.self, forKey: .displayTrigger)) ?? .any
+        let spatialMemoryMode = (try c.decodeIfPresent(Bool.self, forKey: .spatialMemoryMode)) ?? false
         self.init(
             id: id,
             name: name,
@@ -118,8 +127,16 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             frequencyProfile: frequency,
             triggerBundleIDs: triggers,
             slotSource: slotSource,
-            displayTrigger: displayTrigger
+            displayTrigger: displayTrigger,
+            spatialMemoryMode: spatialMemoryMode
         )
+    }
+
+    /// Whether Spatial Memory Mode actually applies: the flag only affects
+    /// usage-ranked profiles, so a `.runningDockApps` profile carrying a
+    /// stale `true` keeps its normal behaviour.
+    public var isSpatialMemoryActive: Bool {
+        spatialMemoryMode && slotSource == .usageAndPins
     }
 }
 
@@ -176,5 +193,23 @@ extension BindingProfile {
         copy.pinnedBundleIDs = pins
         copy.overflowPinnedBundleIDs = overflow
         return copy
+    }
+}
+
+extension AppPreferences {
+    /// Spatial Memory Mode for the *active* profile. Persists through the
+    /// same atomic profile write path as the other per-profile settings.
+    public var spatialMemoryMode: Bool {
+        get { activeProfile.spatialMemoryMode }
+        set {
+            let activeID = activeProfileID
+            mutateProfiles { profiles in
+                guard let idx = profiles.firstIndex(where: { $0.id == activeID }),
+                      profiles[idx].spatialMemoryMode != newValue
+                else { return false }
+                profiles[idx].spatialMemoryMode = newValue
+                return true
+            }
+        }
     }
 }

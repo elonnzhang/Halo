@@ -771,3 +771,15 @@
 
 /* Practice Arena speed delta */
 "%d ms faster" = "%d ms faster";
+"%d run" = "%d run";
+
+/* Profile Card singular counts */
+"%d slot" = "%d slot";
+"%d app" = "%d app";
+
+/* Spatial Memory Mode */
+"Spatial memory mode" = "Spatial memory mode";
+"Keep every slot fixed to your pinned directions — never auto-fill or reshuffle unpinned slots by usage." = "Keep every slot fixed to your pinned directions — never auto-fill or reshuffle unpinned slots by usage.";
+
+/* ALL search pill: matched over total app count */
+"%1$d of %2$d apps match" = "%1$d of %2$d apps match";

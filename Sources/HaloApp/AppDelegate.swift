@@ -131,7 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             gridWindow: gridWindow,
             switcher: switcher
         )
-        grid.onDidDismissForExternalAction = { [weak self] in self?.refreshSlots() }
+        grid.onDidDismissForExternalAction = { [weak self] in
+            self?.onboarding.dismiss()
+            self?.input.resetScrollAccumulator()
+            self?.refreshSlots()
+        }
         arc = ActionArcController(
             state: state,
             prefs: prefs,
@@ -744,7 +748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             resolver: resolver,
             blocklist: Self.systemBundleBlocklist,
             slotSource: selected.slotSource,
-            runningBundleIDs: runningBundleIDs
+            runningBundleIDs: runningBundleIDs,
+            spatialMemoryMode: selected.isSpatialMemoryActive
         )
     }
 

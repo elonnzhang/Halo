@@ -170,15 +170,20 @@ public struct HoneycombGridView: View {
                     .foregroundStyle(Color.white.opacity(0.96))
                     .lineLimit(1)
 
-                Text("\(gridState.filteredApps.count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.62))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(0.10))
-                    )
+                if let summary = gridState.searchMatchSummary {
+                    let noMatch = summary.matched == 0
+                    Text(verbatim: "\(summary.matched) / \(summary.total)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(noMatch ? Color.orange.opacity(0.85) : Color.white.opacity(0.62))
+                        .fixedSize()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(noMatch ? Color.orange.opacity(0.14) : Color.white.opacity(0.10))
+                        )
+                        .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
+                }
 
                 Button {
                     gridState.clearSearch()

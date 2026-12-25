@@ -305,7 +305,7 @@ struct AppsTab: View {
                         Label("Open in Dock (click to pin)", systemImage: "dock.rectangle")
                             .font(HaloFont.micro)
                             .foregroundStyle(Color.white.opacity(0.62))
-                    } else {
+                    } else if !prefs.spatialMemoryMode {
                         Label("Auto-filled (click to pin)", systemImage: "sparkles")
                             .font(HaloFont.micro)
                             .foregroundStyle(Color.white.opacity(0.62))
@@ -337,6 +337,7 @@ struct AppsTab: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    .disabled(prefs.spatialMemoryMode)
                 }
             }
 
@@ -370,6 +371,18 @@ struct AppsTab: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    .disabled(prefs.spatialMemoryMode)
+                }
+
+                SettingsRowDivider()
+
+                SettingsCardRow(
+                    "Spatial memory mode",
+                    subtitle: "Keep every slot fixed to your pinned directions — never auto-fill or reshuffle unpinned slots by usage."
+                ) {
+                    Toggle("Spatial memory mode", isOn: $prefs.spatialMemoryMode)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
 
                 SettingsRowDivider()
@@ -521,7 +534,8 @@ struct AppsTab: View {
             appRef: { AppRef(bundleID: $0, name: $0) },
             extractColor: { _ in nil },
             slotSource: prefs.slotSource,
-            runningBundleIDs: runningBundleIDs
+            runningBundleIDs: runningBundleIDs,
+            spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
         )
     }
 

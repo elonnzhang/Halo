@@ -71,6 +71,35 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.filteredApps.count, 2)
     }
 
+    func test_searchMatchSummary_reportsMatchedOverTotalOnlyForNonBlankQuery() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.alpha", "Alpha"),
+            app("com.example.beta", "Beta"),
+            app("com.example.gamma", "Gamma"),
+        ]
+
+        XCTAssertNil(state.searchMatchSummary)
+
+        state.searchQuery = "   "
+        XCTAssertNil(state.searchMatchSummary)
+
+        state.searchQuery = "beta"
+        XCTAssertEqual(state.searchMatchSummary?.matched, 1)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.searchQuery = "example"
+        XCTAssertEqual(state.searchMatchSummary?.matched, 3)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.searchQuery = "zzzz"
+        XCTAssertEqual(state.searchMatchSummary?.matched, 0)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.clearSearch()
+        XCTAssertNil(state.searchMatchSummary)
+    }
+
     func test_searchAcceptsSpaces_soMultiWordNamesStayFindable() {
         let state = GridState()
         state.apps = [app("com.example.studio", "Visual Studio"), app("com.example.visual", "Visualizer")]

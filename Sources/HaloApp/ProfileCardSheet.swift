@@ -453,7 +453,10 @@ struct ProfileCardCanvas: View {
             HStack(spacing: 10) {
                 metadataBadge(
                     icon: "circle.grid.cross",
-                    text: String(format: NSLocalizedString("%d slots", comment: ""), model.slotCount)
+                    text: String(
+                        format: NSLocalizedString(model.slotCount == 1 ? "%d slot" : "%d slots", comment: ""),
+                        model.slotCount
+                    )
                 )
                 metadataBadge(
                     icon: frequencySymbol(model.frequencyProfile),
@@ -461,7 +464,10 @@ struct ProfileCardCanvas: View {
                 )
                 metadataBadge(
                     icon: "square.grid.2x2.fill",
-                    text: String(format: NSLocalizedString("%d apps", comment: ""), model.populatedCount)
+                    text: String(
+                        format: NSLocalizedString(model.populatedCount == 1 ? "%d app" : "%d apps", comment: ""),
+                        model.populatedCount
+                    )
                 )
                 if model.pinnedCount > 0 {
                     metadataBadge(

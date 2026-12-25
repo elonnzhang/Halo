@@ -384,8 +384,11 @@ extension RadialView {
         // Action Arc up → hide the slot label overlay entirely.
         // Multi-ring wheels (13–36 slots) keep the hover-only label: 20+
         // always-on labels would pile up on the rim and hit ProfileTabBar.
+        // Spatial Memory Mode (outside Presenter Mode) also keeps labels
+        // hover-only so the resting wheel reads as direction + colour + icon.
         if state.activeArc == nil {
-            if prefs.effectiveAlwaysShowSlotLabels && !ringLayout.isMultiRing {
+            let spatialFocus = prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
+            if prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !ringLayout.isMultiRing {
                 ZStack {
                     ForEach(state.slots) { slot in
                         if slot.app != nil, !isIdentityHidden(for: slot.id) {

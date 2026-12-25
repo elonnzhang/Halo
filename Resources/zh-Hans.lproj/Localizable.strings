@@ -771,3 +771,15 @@
 
 /* Practice Arena 提速差值 */
 "%d ms faster" = "快了 %d 毫秒";
+"%d run" = "已完成 %d 局";
+
+/* 分享卡片单数计数 */
+"%d slot" = "%d 个槽位";
+"%d app" = "%d 个应用";
+
+/* 空间记忆模式 */
+"Spatial memory mode" = "空间记忆模式";
+"Keep every slot fixed to your pinned directions — never auto-fill or reshuffle unpinned slots by usage." = "每个槽位固定在你设定的方位，未固定的槽位不会按使用频率自动填充或重新排列。";
+
+/* ALL 搜索结果计数 */
+"%1$d of %2$d apps match" = "%2$d 个应用中有 %1$d 个匹配";

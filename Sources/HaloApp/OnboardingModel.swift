@@ -431,7 +431,8 @@ final class OnboardingModel: ObservableObject {
                 identityOverride: { _ in nil },
                 appRef: { AppRef(bundleID: $0, name: $0) },
                 extractColor: { _ in nil },
-                slotSource: prefs.slotSource
+                slotSource: prefs.slotSource,
+                spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
             )
         }
         let built = PracticeArenaModel.buildVisuals(from: snapshot)

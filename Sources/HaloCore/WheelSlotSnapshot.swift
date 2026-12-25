@@ -100,6 +100,10 @@ public enum WheelSlotResolver {
         return min(maxDynamicSlotCount, max(1, maxCount))
     }
 
+    /// - Parameter spatialMemoryMode: When `true` with `.usageAndPins`, the
+    ///   wheel keeps all `slotCount` slots and shows only explicit pins at
+    ///   their configured indices; usage never fills or reorders the rest.
+    ///   Ignored for `.runningDockApps`.
     public static func resolve(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,
@@ -111,7 +115,8 @@ public enum WheelSlotResolver {
         resolver: IdentityConflictResolver = IdentityConflictResolver(),
         blocklist: Set<String> = UsageInsights.systemBundleBlocklist,
         slotSource: ProfileSlotSource = .usageAndPins,
-        runningBundleIDs: [String] = []
+        runningBundleIDs: [String] = [],
+        spatialMemoryMode: Bool = false
     ) -> WheelSlotSnapshot {
         let userMaxN = max(4, min(12, slotCount))
         let filteredRecords = usageRecords.filter { !blocklist.contains($0.app.bundleID) }
@@ -129,6 +134,18 @@ public enum WheelSlotResolver {
         let displayN: Int
 
         switch slotSource {
+        case .usageAndPins where spatialMemoryMode:
+            // Spatial Memory Mode: fixed `userMaxN` directions, pins only.
+            // Unpinned indices stay empty "+" slots so no direction ever
+            // changes meaning as usage shifts.
+            displayN = userMaxN
+            placed = (0..<userMaxN).map { i in
+                if i < pinSlots.count, let id = pinSlots[i] {
+                    return (appRef(id), true)
+                }
+                return (nil, false)
+            }
+
         case .usageAndPins:
             let freqApps = freqTopN.filter { !pinnedSet.contains($0.bundleID) }
             if hasPins {
@@ -200,15 +217,22 @@ public enum WheelSlotResolver {
 
         // Higher-frequency apps lock their hue first; pinned apps outside
         // top-N (and empty slots) fall back to Int.max, tie-broken by index.
-        let frequencyRanking = freqTopN
-            .enumerated()
-            .reduce(into: [String: Int]()) { acc, pair in
-                acc[pair.element.bundleID] = pair.offset
+        // In Spatial Memory Mode, hue resolution is pinned to slot index order
+        // so both slot positions and petal hues stay invariant to usage.
+        let usageOrder: [Int]
+        if slotSource == .usageAndPins && spatialMemoryMode {
+            usageOrder = Array(0..<displayN)
+        } else {
+            let frequencyRanking = freqTopN
+                .enumerated()
+                .reduce(into: [String: Int]()) { acc, pair in
+                    acc[pair.element.bundleID] = pair.offset
+                }
+            usageOrder = (0..<displayN).sorted { lhs, rhs in
+                let lr = placed[lhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
+                let rr = placed[rhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
+                return lr == rr ? lhs < rhs : lr < rr
             }
-        let usageOrder = (0..<displayN).sorted { lhs, rhs in
-            let lr = placed[lhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
-            let rr = placed[rhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
-            return lr == rr ? lhs < rhs : lr < rr
         }
 
         let palette = resolver.resolve(

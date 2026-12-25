@@ -43,7 +43,7 @@ final class StudioThemeForgeTests: XCTestCase {
     func testPresetShapeAndBackdropMatchCatalog() throws {
         let expected: [(StudioForgePreset, StudioTheme.Shape, StudioTheme.Backdrop)] = [
             (.vaporwave, .glass, .gradient),
-            (.solarizedDusk, .classic, .dim),
+            (.solarizedDusk, .glass, .gradient),
             (.terminalGreen, .glass, .blur),
             (.glassCandy, .bubble, .gradient),
             (.warmAmber, .petal, .dawn),
@@ -52,6 +52,7 @@ final class StudioThemeForgeTests: XCTestCase {
             let theme = try StudioThemeForge.theme(for: preset).validated()
             XCTAssertEqual(theme.shape, shape, "\(preset)")
             XCTAssertEqual(theme.backdrop, backdrop, "\(preset)")
+            XCTAssertNotEqual(theme.shape, .classic, "\(preset) must visibly apply its OKLCH wheel colour")
         }
     }
 

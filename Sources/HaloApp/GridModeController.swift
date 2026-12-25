@@ -212,13 +212,12 @@ final class GridModeController {
             self.prefs.whitelistedBundleIDs = result.list
             HaloLog.settings.info("ALL menu \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(app.bundleID)")
         })
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+        let running = Self.quittableRunningApps(forBundleID: app.bundleID)
         if !running.isEmpty {
             menu.addItem(.separator())
             let quitFormat = NSLocalizedString("Quit %@", comment: "ALL context menu: quit the running app")
             menu.addItem(ClosureMenuItem(title: String(format: quitFormat, app.name)) { [weak self] in
-                NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).forEach { $0.terminate() }
-                self?.state.gridState.runningBundleIDs.remove(app.bundleID)
+                _ = self?.terminateRegularApp(bundleID: app.bundleID)
             })
         }
 
@@ -238,6 +237,28 @@ final class GridModeController {
         state.phase = .hidden
         state.gridState.endVisit()
         onDidDismissForExternalAction?()
+    }
+
+    private static func quittableRunningApps(forBundleID bundleID: String) -> [NSRunningApplication] {
+        guard bundleID != Bundle.main.bundleIdentifier else { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+    }
+
+    @discardableResult
+    private func terminateRegularApp(bundleID: String) -> Bool {
+        let running = Self.quittableRunningApps(forBundleID: bundleID)
+        guard !running.isEmpty else { return false }
+        let accepted = running.map { $0.terminate() }.contains(true)
+        if accepted {
+            state.gridState.runningBundleIDs.remove(bundleID)
+        }
+        return accepted
+    }
+
+    private func selectedGridApp() -> GridState.GridApp? {
+        guard let bundleID = state.gridState.selectedBundleID else { return nil }
+        return state.gridState.apps.first { $0.bundleID == bundleID }
     }
 
     // MARK: - Input
@@ -269,6 +290,26 @@ final class GridModeController {
                event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
                 if let bundleID = state.gridState.selectedBundleID {
                     togglePin(bundleID, playSound: true)
+                }
+                return .handled
+            }
+            // ⌘R → reveal the selected app bundle in Finder (leaves ALL).
+            if keyCode == 15,
+               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                if let app = selectedGridApp() {
+                    dismissForExternalAction()
+                    NSWorkspace.shared.activateFileViewerSelecting([app.url])
+                }
+                return .handled
+            }
+            // ⌘Q → quit the selected running app while ALL stays up, so
+            // several background apps can be cleaned up in a row.
+            if keyCode == 12,
+               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                if let bundleID = state.gridState.selectedBundleID,
+                   terminateRegularApp(bundleID: bundleID) {
+                    LiveCurationFeedback.selectionTick()
+                    HaloLog.switcher.info("ALL ⌘Q quit \(bundleID)")
                 }
                 return .handled
             }

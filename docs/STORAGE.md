@@ -39,7 +39,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.allNew.ellipseAuto` | Bool | Match ALL grid lens ellipse ratio to screen aspect ratio (default `true`) |
 | `halo.prefs.allNew.ellipseRatio` | Double | Manual ALL grid lens long:short axis ratio (`1.00–2.20`, default `1.60`) |
 | `halo.prefs.allNew.rimFade` | Double | ALL grid lens edge fade depth (`0.0–0.8`, default `0.36`) |
-| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, `slotSource` (`usageAndPins` / `runningDockApps`), ambient tint, frequency ranking, auto-switch trigger bundle IDs, and `displayTrigger` (`any` / `builtInOnly` / `externalDisplay`, defaults to `any` on decode) |
+| `halo.prefs.profiles.v1` | Data (JSON) | `[BindingProfile]` — named profiles owning per-profile pins, overflow pins, identity overrides, slot count, `slotSource` (`usageAndPins` / `runningDockApps`), ambient tint, frequency ranking, auto-switch trigger bundle IDs, `displayTrigger` (`any` / `builtInOnly` / `externalDisplay`, defaults to `any` on decode), and `spatialMemoryMode` (`Bool`, defaults to `false` on decode; keeps unpinned slots empty instead of auto-filling by usage) |
 | `halo.prefs.activeProfileID` | String (UUID) | Currently active `BindingProfile.id` |
 | `halo.prefs.autoSwitchProfile` | Bool | Master toggle for automatic profile switching when a trigger app becomes frontmost (default `true`) |
 | `halo.prefs.profilesFrequencyMigrated.v1` | Bool | **Migration sentinel:** records that legacy global `halo.prefs.frequencyProfile` was backfilled once into existing profiles |
@@ -49,12 +49,17 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.whitelist.v1` | Data (JSON) | `[String]` — bundle IDs where Halo's triggers are suppressed |
 | `halo.prefs.actionBindings.v1` | Data (JSON) | `{ bundleID → [HaloAction] }` — per-app Action Arc custom actions |
 | `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write (`UsageStore`) |
+| `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestAccuracy`, `longestStreak`, `completedRuns`) (`PracticeStatsStore`) |
 | `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
 | `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
 
 ## Halo Studio
 
 Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory. PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
+
+## `.haloprofile` transfers
+
+Exporting a profile writes a local, versioned JSON file containing profile pins, overflow pins, slot count, `slotSource`, ambient tint, frequency profile, identity overrides, trigger bundle IDs, `displayTrigger`, `spatialMemoryMode`, and privacy-sanitized `customActions` (collapses `~` home prefixes, drops raw `/Users/` paths, never exports or imports AppleScript payloads, and merges non-destructively on import without overwriting existing local actions). Usage history and local paths are never included.
 
 The `halo.studio.` defaults keys hold the chosen tool, executable paths and local model selections. Prompts, raw model output and undo history stay out of Halo preferences and logs. Codex uses local Ollama over loopback. Tool detection and image generation run without network access. Older sd-cli builds may receive the image prompt in their process arguments.
 

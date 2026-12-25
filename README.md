@@ -51,7 +51,7 @@ A full-screen watchOS-style honeycomb of every installed app, for when the wheel
 - **Search** — start typing. Substring match against name + bundle ID; matched icons pull toward the centre via a fisheye projection.
 - **Navigate** — hover selects an app in place; arrow keys step through neighbouring cells and pan the selection to the middle.
 - **Launch** — `Return` / `Space` / click. Releasing the summon trigger keeps ALL open.
-- **Curate in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit.
+- **Curate & manage in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, `⌘R` in ALL to reveal it in Finder, `⌘Q` in ALL to quit a running app while staying in ALL, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit. The search pill shows a live `matched / total` counter as you type.
 - **Pan** — scroll (trackpad or mouse wheel) or drag. The honeycomb rubber-bands at its edge, coasts briefly on release, then settles with the nearest app centred and selected.
 - **Cancel** — `ESC`.
 
@@ -59,7 +59,7 @@ Apps are ranked by usage (most-used near the centre). The honeycomb is seen thro
 
 ### Menu bar
 
-Click the menu-bar item for keyboard-less summon, profile switching, or Settings.
+Click the menu-bar item for keyboard-less summon, profile switching, one-click **Launch Scene**, quick **Presenter mode** toggle, focus-aware app exclusion, or Settings.
 
 ## Settings (menu bar → Settings…)
 
@@ -67,8 +67,8 @@ The sidebar opens seven pages directly. The window starts at 960 × 760 and resi
 
 - **Controls** — set the summon hotkey, position and double-tap timing, choose how to navigate the wheel, or open the active profile. Escape cancels hotkey recording.
 - **Appearance** — adjust the theme, backdrop opacity, sound & haptic feedback, directional light beam, readability options (including **Presenter mode** for demos/screen recordings without overwriting saved settings), wheel size and ALL grid lens.
-- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), optional frontmost-app and display-setup auto-switch rules, and one-click **Launch Scene**. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
-- **Actions** — up to 3 per-app custom chips for the Action Arc (Open Folder / Open URL / Keyboard Shortcut / Run Shortcut / AppleScript) with quick templates.
+- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), optional **Spatial memory mode** (never auto-fill or reshuffle unpinned slots), optional frontmost-app and display-setup auto-switch rules, and one-click **Launch Scene**. Export/import `.haloprofile` backups (including privacy-safe custom actions) or share a live Retina PNG profile card (supporting multi-ring wheels) from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
+- **Actions** — up to 3 per-app custom chips for the Action Arc (Open Folder / Open URL / Keyboard Shortcut / Run Shortcut / AppleScript) with Move Up/Down reordering (`4`–`6` key order) and quick templates.
 - **Excluded Apps** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
 - **System** — manage login startup, language, onboarding, interactive Practice Arena (with per-mode **Practice personal bests** and streak tracking), **Config Doctor 2.0** (checking broken `Open Folder` paths and invalid `Open URL` links alongside stale pins/exclusions/actions), and diagnostic log export.
 - **About** — version, GitHub / License links, runtime metadata, Diagnostics & Insights viewer (activity log, 7-day ranking insights, 7-day **App Constellation**, and local **Export Debug Snapshot…** anonymized JSON export), and diagnostic log export.
@@ -77,7 +77,7 @@ Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md
 
 ## Halo Studio
 
-Open **Settings → Appearance → Open Halo Studio…**. Choose a theme preset or use **Background** to change just the backdrop. Edit the contour under **Wheel**, import a texture, click an app to customize its petal, or drag the clock and task status into position. Under **Preview slots**, choose 18 or 36 to try a two- or three-ring wheel with your existing bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
+Open **Settings → Appearance → Open Halo Studio…**. Choose a built-in style, click one of the 5 offline OKLCH **Theme Forge** presets (or **Forge random hue** to step by the golden angle, undoable with `⌘Z`), or use **Background** to change just the backdrop. Edit the contour under **Wheel**, import a texture, click an app to customize its petal, or drag the clock and task status into position. Under **Preview slots**, choose 18 or 36 to try a two- or three-ring wheel with your existing bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
 
 In **Petal**, the outline marks the app you’re editing. Use the arrows beside the app menu or press `⌘[` and `⌘]` to cycle through apps. Press `Esc` to return to **Wheel**.
 
