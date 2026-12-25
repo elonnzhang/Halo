@@ -215,8 +215,8 @@ final class ActionArcGeometryTests: XCTestCase {
 
     func test_arcSpan_nominalDegreesPerChipCount() {
         XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 4), 48)
-        XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 5), 60)
-        XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 6), 72)
+        XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 5), 70)
+        XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 6), 102)
         XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 1), 48)
         XCTAssertEqual(ActionArcGeometry.arcSpanDegrees, 48)
     }
@@ -225,15 +225,19 @@ final class ActionArcGeometryTests: XCTestCase {
         // Single-ring arc radius = haloDiameter / 2 * 0.84 + 80.
         let smallest: CGFloat = 280 / 2 * 0.84 + 80   // 197.6
         let standard: CGFloat = 380 / 2 * 0.84 + 80   // 239.6
-        XCTAssertEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 4, radius: smallest), 48)
         for count in 4...6 {
             XCTAssertEqual(
                 ActionArcGeometry.arcSpanDegrees(forChipCount: count, radius: standard),
                 ActionArcGeometry.arcSpanDegrees(forChipCount: count)
             )
         }
-        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 5, radius: smallest), 60)
-        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: smallest), 72)
+        // On the smallest 280pt wheel, 4-chip and 5-chip arcs widen past their
+        // nominal spans to preserve `minChipSpacing` (66pt) label/badge clearance;
+        // 6-chip already exceeds 66pt chord at 102° and widens further on tighter radii.
+        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 4, radius: smallest), 48)
+        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 5, radius: smallest), 70)
+        XCTAssertGreaterThanOrEqual(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: smallest), 102)
+        XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: 180), 102)
     }
 
     func test_adjacentChips_neverCloserThanDiameterPlusGutter() {
@@ -247,12 +251,65 @@ final class ActionArcGeometryTests: XCTestCase {
                     let distance = Self.chord(angles[i - 1], angles[i], radius: radius)
                     XCTAssertGreaterThan(
                         distance,
-                        ActionArcGeometry.chipDiameter + 12,
+                        ActionArcGeometry.minChipSpacing,
                         "r=\(radius) count=\(count) pair=\(i)"
                     )
                 }
                 // Fan stays centred on the slot bearing.
                 XCTAssertEqual((angles.first! + angles.last!) / 2, .pi / 2, accuracy: 1e-9)
+            }
+        }
+    }
+
+    func test_sixChipArc_atThreeOClock_clearsLabelPillAndNextDigitBadge() {
+        // Pin global haloDiameter to the default 380pt so host user defaults
+        // cannot make this geometry test flaky.
+        let savedDiameter = AppPreferences.shared.haloDiameter
+        AppPreferences.shared.haloDiameter = 380
+        defer { AppPreferences.shared.haloDiameter = savedDiameter }
+
+        // 3 o'clock (slotIndex == 2 on 8-slot wheel): chips stack vertically,
+        // so chip i's bottom pill label sits directly above chip i+1's top-left
+        // digit badge. Verify both 5-chip and 6-chip arcs keep >= 64pt vertical
+        // centre-to-centre gap and zero label/digit-badge overlap.
+        let chipD = ActionArcGeometry.chipDiameter
+        let labelOffsetFromCenter = chipD / 2 + 11 // matches ActionArcView.chipForegroundItem
+        let labelHalfHeight: CGFloat = 9           // 11pt semibold + 2pt vertical padding ≈ 18pt tall
+        let labelHalfWidth: CGFloat = 59           // maxWidth 104 + 7pt horizontal padding each side
+        let badgeOffset = chipD * 0.36
+        let badgeRadius: CGFloat = 6.5             // 13×13pt digit badge
+
+        for chipCount in [5, 6] {
+            let centers = (0..<chipCount).map {
+                ActionArcGeometry.chipCenter(
+                    chipIndex: $0,
+                    slotIndex: 2,
+                    sectorCount: 8,
+                    chipCount: chipCount
+                )
+            }
+            for i in 0..<(chipCount - 1) {
+                let upper = centers[i]
+                let lower = centers[i + 1]
+                let verticalGap = upper.y - lower.y
+                let context = "chipCount=\(chipCount) pair=\(i)->\(i + 1)"
+                XCTAssertGreaterThanOrEqual(verticalGap, 64, context)
+
+                // y-up coordinates: upper chip's pill label bottom vs lower chip's digit badge top.
+                let labelPill = CGRect(
+                    x: upper.x - labelHalfWidth,
+                    y: upper.y - (labelOffsetFromCenter + labelHalfHeight),
+                    width: labelHalfWidth * 2,
+                    height: labelHalfHeight * 2
+                )
+                let nextDigitBadge = CGRect(
+                    x: lower.x - badgeOffset - badgeRadius,
+                    y: lower.y + badgeOffset - badgeRadius,
+                    width: badgeRadius * 2,
+                    height: badgeRadius * 2
+                )
+                XCTAssertGreaterThan(labelPill.minY, nextDigitBadge.maxY, context)
+                XCTAssertFalse(Self.rectsOverlap(labelPill, nextDigitBadge), context)
             }
         }
     }
@@ -331,8 +388,8 @@ final class ActionArcGeometryTests: XCTestCase {
                             let c = ActionArcGeometry.chipCenter(
                                 chipIndex: chip, slotIndex: slot, layout: layout, chipCount: chipCount
                             )
-                            // Chip disc plus its pill label below (y-up).
-                            let footprint = CGRect(x: c.x - 59, y: c.y - 43, width: 118, height: 64)
+                            // Chip disc plus its pill label and digit badge (y-up).
+                            let footprint = ArcWindowShelfLayout.chipFootprint(center: c)
                             XCTAssertFalse(Self.rectsOverlap(rect, footprint), "\(context) chips=\(chipCount) chip=\(chip)")
                         }
                     }

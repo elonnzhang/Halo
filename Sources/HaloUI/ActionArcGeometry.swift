@@ -17,17 +17,22 @@ public enum ActionArcGeometry {
     public static let arcSpanDegrees: Double = 48
     /// Diameter (≈ hit radius * 2) for each chip.
     public static let chipDiameter: CGFloat = 42
-    /// Minimum centre-to-centre distance between adjacent chips: one chip
-    /// diameter plus a 12pt gutter, so 4–6 chip arcs never touch.
-    public static let minChipSpacing: CGFloat = chipDiameter + 12
+    /// Minimum centre-to-centre distance between adjacent chips: one 42pt chip
+    /// disc plus 24pt for the bottom pill label and the next chip's top-left
+    /// digit badge (`66pt`), while staying just inside the classic 4-chip
+    /// default-wheel chord (`66.69pt` at `48°`, `r = 239.6pt`).
+    public static let minChipSpacing: CGFloat = chipDiameter + 24
 
-    /// Nominal span for `chipCount` chips: 4 → 48° (classic arc), 5 → 60°,
-    /// 6+ → 72°. Fewer than 4 keeps 48°.
+    /// Nominal span for `chipCount` chips: 4 → 48° (classic arc), 5 → 70°,
+    /// 6+ → 102°. Fewer than 4 keeps 48°. Chosen so 5–6 chip vertical arcs
+    /// (3 / 9 o'clock) keep ≥ 64pt vertical centre-to-centre clearance between
+    /// every adjacent chip pair on the default wheel, preventing pill-label /
+    /// digit-badge overlap.
     public static func arcSpanDegrees(forChipCount chipCount: Int) -> Double {
         switch chipCount {
         case ...4: return arcSpanDegrees
-        case 5:    return 60
-        default:   return 72
+        case 5:    return 70
+        default:   return 102
         }
     }
 
@@ -57,8 +62,9 @@ public enum ActionArcGeometry {
         return start - step * Double(chipIndex)
     }
     /// Cursor cushion past the visual chip rim so a cursor "near" the chip
-    /// still counts as hover.
-    public static let hitPadding: CGFloat = 10
+    /// (including over its pill label or between wider 5–6 chip spans) still
+    /// counts as hover.
+    public static let hitPadding: CGFloat = 14
 
     /// Distance from wheel centre to a chip centre for the given ring layout.
     /// Single-ring wheels keep the exact `arcRadius` constant; concentric

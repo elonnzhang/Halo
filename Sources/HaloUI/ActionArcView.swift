@@ -258,7 +258,7 @@ public struct ActionArcView: View {
             // Always-legible pill-backed label so text stays sharp over bright
             // desktops, dark Docks, and colorful app icons alike.
             chipLabel(label, isHovered: isHovered, accent: accent, chrome: chrome)
-                .offset(y: chipDiameter / 2 + 13)
+                .offset(y: chipDiameter / 2 + 11)
         }
         .scaleEffect(isHovered && !gated ? 1.06 : 1.0)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
@@ -636,7 +636,7 @@ struct ArcChipChrome {
 ///
 /// The stack sits in the panel corner angularly farthest from the arc's
 /// slot, hugging the panel edge. That corner is at least 135° from the
-/// slot bearing, so it clears every chip and label (≤ ±41° around the
+/// slot bearing, so it clears every chip and label (≤ ±51° around the
 /// slot) and stays outside the visible disc and centre hub.
 struct ArcWindowShelfLayout: Equatable, Sendable {
     static let capsuleHeight: CGFloat = 24
@@ -672,10 +672,10 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
     /// Slide step when searching along the visible edges.
     static let slideStep: CGFloat = 4
 
-    /// Chip disc plus its pill label below it (y-up), matching
-    /// `ActionArcView`'s chip and `chipLabel` footprint.
+    /// Chip disc plus its pill label below it and top-left digit badge
+    /// (y-up), matching `ActionArcView`'s chip and `chipLabel` footprint.
     static func chipFootprint(center c: CGPoint) -> CGRect {
-        CGRect(x: c.x - 59, y: c.y - 43, width: 118, height: 64)
+        CGRect(x: c.x - 59, y: c.y - 41, width: 118, height: 63)
     }
 
     var frame: CGRect {

@@ -46,6 +46,7 @@ struct ProfileBar<Page: View>: View {
     @State private var dropTargetID: UUID?
     @State private var pendingImport: PendingProfileImport?
     @State private var sharingCardProfile: BindingProfile?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -226,6 +227,7 @@ struct ProfileBar<Page: View>: View {
             ))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(profile.name))
+            .accessibilityValue(Text(verbatim: chipSummary(for: profile)))
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { select(profile) }
             .accessibilityAction(named: Text("Launch Scene")) {
@@ -236,6 +238,14 @@ struct ProfileBar<Page: View>: View {
             }
             .accessibilityAction(named: Text("Rename…")) { startRename(profile) }
             .accessibilityAction(named: Text("Duplicate")) { duplicate(profile) }
+            .accessibilityActions {
+                if index > 0 {
+                    Button("Move Left") { moveProfile(profile.id, by: -1) }
+                }
+                if index < prefs.profiles.count - 1 {
+                    Button("Move Right") { moveProfile(profile.id, by: 1) }
+                }
+            }
             .accessibilityAction(named: Text("Delete")) {
                 if prefs.profiles.count > 1 { deletingID = profile.id }
             }
@@ -257,10 +267,34 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func chipHelp(_ profile: BindingProfile, isActive: Bool) -> String {
+        var lines: [String] = [profile.name]
+        let summary = chipSummary(for: profile)
+        if !summary.isEmpty {
+            lines.append(summary)
+        }
         let hint = isActive
             ? NSLocalizedString("Active profile · double-click to rename · drag to reorder", comment: "")
             : NSLocalizedString("Click to switch · double-click to rename · drag to reorder", comment: "")
-        return "\(profile.name)\n\(hint)"
+        lines.append(hint)
+        return lines.joined(separator: "\n")
+    }
+
+    private func chipSummary(for profile: BindingProfile) -> String {
+        var parts: [String] = []
+        if profile.slotSource == .runningDockApps {
+            parts.append(NSLocalizedString("Open apps", comment: ""))
+        } else if profile.isSpatialMemoryActive {
+            parts.append(NSLocalizedString("Spatial memory mode", comment: ""))
+        }
+        switch profile.displayTrigger {
+        case .any:
+            break
+        case .builtInOnly:
+            parts.append(NSLocalizedString("Built-in display only", comment: ""))
+        case .externalDisplay:
+            parts.append(NSLocalizedString("External display connected", comment: ""))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func renameChip(_ profile: BindingProfile) -> some View {
@@ -302,6 +336,17 @@ struct ProfileBar<Page: View>: View {
         Divider()
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
+        if prefs.profiles.count > 1,
+           let index = prefs.profiles.firstIndex(where: { $0.id == profile.id }) {
+            Button("Move Left") {
+                moveProfile(profile.id, by: -1)
+            }
+            .disabled(index == 0)
+            Button("Move Right") {
+                moveProfile(profile.id, by: 1)
+            }
+            .disabled(index >= prefs.profiles.count - 1)
+        }
         Divider()
         Button("Share Profile Card…") {
             sharingCardProfile = profile
@@ -353,6 +398,19 @@ struct ProfileBar<Page: View>: View {
     private func duplicate(_ profile: BindingProfile) {
         let copy = prefs.addProfile(name: "\(profile.name) copy", cloning: profile.id)
         prefs.switchToProfile(copy.id)
+    }
+
+    private func moveProfile(_ id: UUID, by delta: Int) {
+        guard let currentIndex = prefs.profiles.firstIndex(where: { $0.id == id }) else { return }
+        let targetIndex = currentIndex + delta
+        guard targetIndex >= 0, targetIndex < prefs.profiles.count else { return }
+        if reduceMotion {
+            prefs.reorderProfile(id, to: targetIndex)
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) {
+                prefs.reorderProfile(id, to: targetIndex)
+            }
+        }
     }
 
     @State private var isLaunchingScene = false

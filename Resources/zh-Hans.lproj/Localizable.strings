@@ -910,3 +910,7 @@
 "Added %d recommended apps." = "已添加 %d 个推荐应用。";
 "All installed recommended apps are already excluded." = "所有已安装的推荐应用均已在排除列表中。";
 "No recommended apps are installed on this Mac." = "本机未检测到已安装的推荐应用。";
+
+/* 场景胶囊无障碍左移/右移调序操作 */
+"Move Left" = "左移";
+"Move Right" = "右移";

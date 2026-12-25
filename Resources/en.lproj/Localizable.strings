@@ -910,3 +910,7 @@
 "Added %d recommended apps." = "Added %d recommended apps.";
 "All installed recommended apps are already excluded." = "All installed recommended apps are already excluded.";
 "No recommended apps are installed on this Mac." = "No recommended apps are installed on this Mac.";
+
+/* ProfileBar accessible left/right reorder actions */
+"Move Left" = "Move Left";
+"Move Right" = "Move Right";

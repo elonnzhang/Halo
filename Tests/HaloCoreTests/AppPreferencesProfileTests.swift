@@ -381,6 +381,78 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(prefs2.profiles.map { $0.name }, ["B", "Default", "A"])
     }
 
+    func test_reorderProfile_oneStepLeftAndRight_preservesActiveProfile() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let defaultID = prefs.activeProfileID
+        let a = prefs.addProfile(name: "A", cloning: nil)
+        let b = prefs.addProfile(name: "B", cloning: nil)
+        prefs.switchToProfile(a.id)
+
+        // Move active profile one step left: [Default, A, B] -> [A, Default, B]
+        prefs.reorderProfile(a.id, to: 0)
+        XCTAssertEqual(prefs.profiles.map(\.id), [a.id, defaultID, b.id])
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+
+        // Move active profile one step right: [A, Default, B] -> [Default, A, B]
+        prefs.reorderProfile(a.id, to: 1)
+        XCTAssertEqual(prefs.profiles.map(\.id), [defaultID, a.id, b.id])
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+
+        // Move active profile one step right to the end: [Default, A, B] -> [Default, B, A]
+        prefs.reorderProfile(a.id, to: 2)
+        XCTAssertEqual(prefs.profiles.map(\.id), [defaultID, b.id, a.id])
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+
+        // Move non-active profile one step left: [Default, B, A] -> [B, Default, A]
+        prefs.reorderProfile(b.id, to: 0)
+        XCTAssertEqual(prefs.profiles.map(\.id), [b.id, defaultID, a.id])
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+    }
+
+    func test_reorderProfile_boundaryStepsAtZeroAndEnd_areNoOps() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let defaultID = prefs.activeProfileID
+        let a = prefs.addProfile(name: "A", cloning: nil)
+        let b = prefs.addProfile(name: "B", cloning: nil)
+        prefs.switchToProfile(a.id)
+
+        let expected = [defaultID, a.id, b.id]
+        // Moving first profile left (index - 1) or to 0 is a no-op.
+        prefs.reorderProfile(defaultID, to: -1)
+        prefs.reorderProfile(defaultID, to: 0)
+        XCTAssertEqual(prefs.profiles.map(\.id), expected)
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+
+        // Moving last profile right (count) or to count - 1 is a no-op.
+        let lastIndex = prefs.profiles.count - 1
+        prefs.reorderProfile(b.id, to: lastIndex + 1)
+        prefs.reorderProfile(b.id, to: lastIndex)
+        XCTAssertEqual(prefs.profiles.map(\.id), expected)
+        XCTAssertEqual(prefs.activeProfileID, a.id)
+    }
+
+    func test_reorderProfile_stepMovePersistsAcrossReloadWithoutChangingActive() {
+        let defaults = freshDefaults()
+        let defaultID: UUID
+        let aID: UUID
+        let bID: UUID
+        do {
+            let prefs = AppPreferences(defaults: defaults)
+            defaultID = prefs.activeProfileID
+            let a = prefs.addProfile(name: "A", cloning: nil)
+            let b = prefs.addProfile(name: "B", cloning: nil)
+            aID = a.id
+            bID = b.id
+            prefs.switchToProfile(aID)
+            // Move active profile one step right: [Default, A, B] -> [Default, B, A]
+            prefs.reorderProfile(aID, to: 2)
+            XCTAssertEqual(prefs.activeProfileID, aID)
+        }
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles.map(\.id), [defaultID, bID, aID])
+        XCTAssertEqual(reloaded.activeProfileID, aID)
+    }
+
     func test_persistedProfilesSurviveRecreate() {
         let defaults = freshDefaults()
         do {
