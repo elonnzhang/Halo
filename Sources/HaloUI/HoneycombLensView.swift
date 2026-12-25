@@ -450,7 +450,7 @@ struct HoneycombLensView: View {
                     )
                     .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
+                .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
 
                 if gridState.runningOnlyFilter {
                     Button {
@@ -480,7 +480,7 @@ struct HoneycombLensView: View {
                         )
                         .contentShape(Capsule(style: .continuous))
                     }
-                    .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
+                    .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
                 }
             }
             .padding(.top, 4)
@@ -585,7 +585,7 @@ private struct SecondaryClickCatcher: NSViewRepresentable {
     }
 }
 
-private struct EmptySearchClearButtonStyle: ButtonStyle {
+struct EmptyStateCapsuleButtonStyle: ButtonStyle {
     let reduceMotion: Bool
 
     func makeBody(configuration: Configuration) -> some View {

@@ -358,7 +358,7 @@ public struct HoneycombGridView: View {
                 )
                 .contentShape(Capsule(style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
             .padding(.top, 4)
         }
     }

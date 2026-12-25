@@ -367,7 +367,9 @@ public final class GridState: ObservableObject {
         // Tier 4: contiguous substring in app name
         if let range = lowerName.range(of: q) {
             let offset = lowerName.distance(from: lowerName.startIndex, to: range.lowerBound)
-            let wordStartBonus = isWordBoundary(in: name, atOffset: offset) ? 80 : 0
+            let foldedName = foldedCharacters(from: name)
+            let boundaryOffset = firstContiguousMatchOffset(of: Array(q), in: foldedName) ?? offset
+            let wordStartBonus = isWordBoundary(in: foldedName, atOffset: boundaryOffset) ? 80 : 0
             return 640 + wordStartBonus - min(offset * 4, 120)
         }
 
@@ -407,42 +409,88 @@ public final class GridState: ObservableObject {
         return out
     }
 
-    nonisolated private static func isWordBoundary(in text: String, atOffset offset: Int) -> Bool {
-        guard offset > 0 else { return true }
-        let chars = Array(text)
-        guard offset < chars.count else { return false }
-        let prev = chars[offset - 1]
-        let cur = chars[offset]
-        return (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && cur.isUppercase)
+    private struct FoldedCharacter: Sendable {
+        let char: Character
+        let isWordBoundary: Bool
     }
 
-    /// Match `needle` as an ordered subsequence of `haystack`, rewarding
-    /// consecutive runs, word boundaries, and tight spans.
+    /// Fold `text` into search-normalized characters while preserving each
+    /// character's original word/CamelCase boundary flag. Multi-character
+    /// expansions (e.g. `"ß"` → `"ss"`, `"ﬁ"` → `"fi"`, `"ﬃ"` → `"ffi"`)
+    /// inherit the boundary flag only on their first expanded character.
+    nonisolated private static func foldedCharacters(from text: String) -> [FoldedCharacter] {
+        let origChars = Array(text)
+        var result: [FoldedCharacter] = []
+        result.reserveCapacity(origChars.count)
+
+        for i in origChars.indices {
+            let ch = origChars[i]
+            let isBoundary: Bool
+            if i == 0 {
+                isBoundary = true
+            } else {
+                let prev = origChars[i - 1]
+                isBoundary = (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && ch.isUppercase)
+            }
+
+            let folded = foldForSearch(String(ch))
+            for (subIndex, foldedChar) in folded.enumerated() {
+                result.append(FoldedCharacter(
+                    char: foldedChar,
+                    isWordBoundary: subIndex == 0 && isBoundary
+                ))
+            }
+        }
+        return result
+    }
+
+    nonisolated private static func isWordBoundary(in foldedChars: [FoldedCharacter], atOffset offset: Int) -> Bool {
+        guard offset > 0 else { return true }
+        guard offset < foldedChars.count else { return false }
+        return foldedChars[offset].isWordBoundary
+    }
+
+    nonisolated private static func firstContiguousMatchOffset(
+        of needle: [Character],
+        in foldedChars: [FoldedCharacter]
+    ) -> Int? {
+        guard !needle.isEmpty, needle.count <= foldedChars.count else { return nil }
+        let limit = foldedChars.count - needle.count
+        for start in 0...limit {
+            var matched = true
+            for j in needle.indices where foldedChars[start + j].char != needle[j] {
+                matched = false
+                break
+            }
+            if matched { return start }
+        }
+        return nil
+    }
+
+    /// Match `needle` (already folded and whitespace-stripped) as an ordered
+    /// subsequence of `haystack`, rewarding consecutive runs, word boundaries,
+    /// and tight spans.
     nonisolated private static func subsequenceScore(needle: String, haystack: String) -> Int? {
         let qChars = Array(needle)
-        let hChars = Array(haystack)
-        let hFolded = hChars.map { foldForSearch(String($0)) }
-        guard !qChars.isEmpty, qChars.count <= hFolded.count else { return nil }
+        let foldedHaystack = foldedCharacters(from: haystack)
+        guard !qChars.isEmpty, qChars.count <= foldedHaystack.count else { return nil }
 
         var qi = 0
         var firstMatch = -1
         var lastMatch = -1
         var bonus = 0
 
-        for hi in hFolded.indices {
+        for hi in foldedHaystack.indices {
             guard qi < qChars.count else { break }
-            if hFolded[hi] == String(qChars[qi]) {
+            if foldedHaystack[hi].char == qChars[qi] {
                 if firstMatch == -1 { firstMatch = hi }
                 if lastMatch == hi - 1 {
                     bonus += 24 // consecutive letters
                 }
                 if hi == 0 {
                     bonus += 20
-                } else {
-                    let prev = hChars[hi - 1]
-                    if (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && hChars[hi].isUppercase) {
-                        bonus += 28 // word or CamelCase start
-                    }
+                } else if foldedHaystack[hi].isWordBoundary {
+                    bonus += 28 // word or CamelCase start
                 }
                 lastMatch = hi
                 qi += 1

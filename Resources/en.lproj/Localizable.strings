@@ -838,3 +838,6 @@
 "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first";
 "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first";
 "Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first";
+
+/* Profile import preview: empty pins in Spatial Memory Mode */
+"No pinned apps — unpinned slots stay open in spatial memory mode." = "No pinned apps — unpinned slots stay open in spatial memory mode.";

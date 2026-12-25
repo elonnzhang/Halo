@@ -322,9 +322,15 @@ struct ProfileImportPreviewSheet: View {
             }
 
             if entry.totalAppCount == 0 {
-                Text("No pinned apps — empty slots fill automatically by frequency.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Group {
+                    if entry.spatialMemoryMode {
+                        Text("No pinned apps — unpinned slots stay open in spatial memory mode.")
+                    } else {
+                        Text("No pinned apps — empty slots fill automatically by frequency.")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(entry.installedBundleIDs, id: \.self) { bundleID in

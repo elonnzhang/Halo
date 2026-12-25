@@ -838,3 +838,6 @@
 "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，比首局快了 %3$d 毫秒";
 "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，比首局慢了 %3$d 毫秒";
 "Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，与首局持平";
+
+/* 导入预览：空间记忆模式下的空固定槽位提示 */
+"No pinned apps — unpinned slots stay open in spatial memory mode." = "未固定应用，空间记忆模式下未固定的槽位将保持空置。";

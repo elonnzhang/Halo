@@ -738,7 +738,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let isRegular = app.activationPolicy == .regular
             Task { @MainActor in
                 guard let self, bid != Bundle.main.bundleIdentifier else { return }
-                guard isRegular || self.state.slots.contains(where: { $0.app?.bundleID == bid }) else { return }
+                guard isRegular
+                    || self.state.slots.contains(where: { $0.app?.bundleID == bid })
+                    || (self.state.isGridMode && self.state.gridState.runningBundleIDs.contains(bid))
+                else { return }
                 self.handleRunningAppsChanged()
             }
         }
@@ -746,6 +749,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleRunningAppsChanged() {
+        summonGeneration &+= 1
+        summonRunningIDs = nil
+        if state.isGridMode {
+            state.gridState.runningBundleIDs = Self.regularRunningBundleIDs()
+        }
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
         guard hasDynamicProfile else {
             refreshSlotRunStates()
@@ -770,7 +778,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var changed = false
         for index in updated.indices {
             guard let app = updated[index].app, updated[index].runState != .empty else { continue }
-            let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+            let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+                .contains(where: { !$0.isTerminated })
             let next: HaloSlot.RunState
             switch (updated[index].runState, isRunning) {
             case (_, true): next = .running
@@ -936,7 +945,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
         state.slots = snapshot.slots.map { slot in
             if let app = slot.app {
-                let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty
+                let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+                    .contains(where: { !$0.isTerminated })
                 let runState: HaloSlot.RunState = isRunning ? .running : .launchable
                 return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
             }
@@ -1364,7 +1374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// that can wait read it off main.
     nonisolated private static func regularRunningBundleIDs() -> Set<String> {
         Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
-            guard app.activationPolicy == .regular,
+            guard !app.isTerminated,
+                  app.activationPolicy == .regular,
                   let bundleID = app.bundleIdentifier,
                   !UsageInsights.systemBundleBlocklist.contains(bundleID)
             else { return nil }

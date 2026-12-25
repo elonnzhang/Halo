@@ -251,13 +251,23 @@ struct StudioInspector: View {
         slider("Shoulder", \.shoulder)
     }
 
+    private var addImageSymbolName: String {
+        if #available(macOS 14.0, *) { return "photo.badge.plus" }
+        return "photo"
+    }
+
+    private var backdropBlurSymbolName: String {
+        if #available(macOS 14.0, *) { return "drop.halffull" }
+        return "drop"
+    }
+
     @ViewBuilder private var background: some View {
         heading("Backdrop", layer: .background)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 10) {
             ForEach(StudioTheme.Backdrop.allCases, id: \.self) { style in
                 if style == .image && theme.picture == nil {
                     tile("Import", selected: false, height: 48, action: { model.importFile(.picture) }) {
-                        Image(systemName: "photo.badge.plus").font(.title2)
+                        Image(systemName: addImageSymbolName).font(.title2)
                     }
                     .help("Import background…")
                     .accessibilityLabel(Text("Import background…"))
@@ -335,7 +345,7 @@ struct StudioInspector: View {
         case .dim:
             Color.black.opacity(theme.dim).overlay { Image(systemName: "moon.fill").foregroundStyle(.white) }
         case .blur:
-            Image(systemName: "drop.halffull").font(.title2)
+            Image(systemName: backdropBlurSymbolName).font(.title2)
         default:
             StudioBackground(artwork: backdropArtwork(style), opacityOverride: 1.0)
         }

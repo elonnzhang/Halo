@@ -410,20 +410,21 @@ final class InputMonitorCoordinator {
     private func installClickOutsideMonitor() {
         clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
+        ) { [weak self] event in
             // Hop to MainActor instead of `assumeIsolated`: global event
             // monitors are documented to fire on main, but
             // `assumeIsolated` is a runtime trap if that ever changes,
             // and Swift 6 strict concurrency wants explicit isolation.
             let mouse = NSEvent.mouseLocation
-            let clickUptime = ProcessInfo.processInfo.systemUptime
+            let clickTimestamp = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
                 guard let self = self, self.state.phase != .hidden else { return }
                 // A click that closes the ALL or profile pill context menu
                 // must not cancel, even when the NSMenu modal loop returns
-                // synchronously before this MainActor Task executes.
+                // synchronously before WindowServer delivers this global
+                // monitor callback or before this MainActor Task executes.
                 if self.state.isProfileMenuOpen
-                    || clickUptime <= self.state.profileMenuClosedAt
+                    || clickTimestamp <= self.state.profileMenuClosedAt
                     || self.state.gridState.isContextMenuOpen {
                     return
                 }

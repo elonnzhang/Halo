@@ -70,14 +70,14 @@ The sidebar opens seven pages directly. The window starts at 960 × 760 and resi
 - **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), optional **Spatial memory mode** (never auto-fill or reshuffle unpinned slots), optional frontmost-app and display-setup auto-switch rules, and one-click **Launch Scene**. Export/import `.haloprofile` backups (including privacy-safe custom actions) or share a live Retina PNG profile card (supporting multi-ring wheels) from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
 - **Actions** — up to 3 per-app custom chips for the Action Arc (Open Folder / Open URL / Keyboard Shortcut / Run Shortcut / AppleScript) with Move Up/Down reordering (`4`–`6` key order) and quick templates.
 - **Excluded Apps** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list, and session suppression diagnostics highlight the most recently blocked app with one-click **Resume Halo**.
-- **System** — manage login startup, language, onboarding, interactive Practice Arena (with per-mode **Practice personal bests** and streak tracking), **Config Doctor 2.0** (checking broken `Open Folder` paths and invalid `Open URL` links alongside stale pins/exclusions/actions), and diagnostic log export.
+- **System** — manage login startup, language, onboarding, interactive Practice Arena (with per-mode **Practice personal bests** and streak tracking), **Config Doctor 2.1** (checking broken `Open Folder` paths, invalid `Open URL` links, and uninstalled auto-switch trigger apps alongside stale pins/exclusions/actions), and diagnostic log export.
 - **About** — version, GitHub / License links, runtime metadata, Diagnostics & Insights viewer (activity log, 7-day ranking insights, 7-day **App Constellation**, and local **Export Debug Snapshot…** anonymized JSON export), and diagnostic log export.
 
 Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md). Working language is Chinese.
 
 ## Halo Studio
 
-Open **Settings → Appearance → Open Halo Studio…**. Choose a built-in style, click one of the 5 offline OKLCH **Theme Forge** presets (or **Forge random hue** to step by the golden angle, undoable with `⌘Z`), or use **Background** to change just the backdrop. Edit the contour under **Wheel**, import a texture, click an app to customize its petal, or drag the clock and task status into position. Under **Preview slots**, choose 18 or 36 to try a two- or three-ring wheel with your existing bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
+Open **Settings → Appearance → Open Halo Studio…**. Choose a built-in style, click one of the 5 offline OKLCH **Theme Forge** presets, switch the 3-mood selector (**Vibrant** / **Calm** / **Midnight**) to live re-harmonize the current hue (or **Forge random hue** to step by the golden angle, undoable with `⌘Z`), or use **Background** to change just the backdrop. Edit the contour under **Wheel**, import a texture, click an app to customize its petal, or drag the clock and task status into position. Under **Preview slots**, choose 18 or 36 to try a two- or three-ring wheel with your existing bindings. Use **Apply to profile** to save. The file menu imports a `.halotheme` into preview and exports styles with optional images.
 
 In **Petal**, the outline marks the app you’re editing. Use the arrows beside the app menu or press `⌘[` and `⌘]` to cycle through apps. Press `Esc` to return to **Wheel**.
 
@@ -88,6 +88,7 @@ For optional generation, expand **Design with an agent** below the canvas, choos
 ```sh
 make build             # debug build
 make test              # unit tests across HaloCoreTests + HaloUITests
+make check             # repo invariants (l10n parity, HaloCore import guard, Markdown links)
 make app               # produce dist/Halo.app (release, ad-hoc signed)
 make smoke             # golden-path UI smoke test on a throwaway copy of dist/Halo.app
 make bench             # HALO_PERF_LOG=1 golden-path benchmark table (p50/p95/max ms)

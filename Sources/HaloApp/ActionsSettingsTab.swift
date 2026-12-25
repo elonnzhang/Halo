@@ -533,6 +533,8 @@ struct ActionEditorSheet: View {
     @State private var testFeedback: TestFeedback?
     @State private var testFeedbackResetTask: Task<Void, Never>?
     @State private var testRunTask: Task<Void, Never>?
+    @State private var testRunID = UUID()
+    @State private var isTesting = false
 
     private enum TestFeedback: Equatable {
         case succeeded
@@ -635,9 +637,12 @@ struct ActionEditorSheet: View {
                         Label("Test", systemImage: "play.fill")
                     }
                     .compatGlassButtonStyle()
-                    .disabled(!canTest)
+                    .disabled(!canTest || isTesting)
 
-                    if let testFeedback {
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if let testFeedback {
                         testStatusPill(testFeedback)
                     }
                 }
@@ -659,8 +664,12 @@ struct ActionEditorSheet: View {
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
         .compatOnChange(of: kind) { _ in clearTestFeedback() }
         .onDisappear {
+            testRunID = UUID()
+            isTesting = false
             testRunTask?.cancel()
+            testRunTask = nil
             testFeedbackResetTask?.cancel()
+            testFeedbackResetTask = nil
         }
     }
 
@@ -682,6 +691,7 @@ struct ActionEditorSheet: View {
     }
 
     private func runTest() {
+        guard !isTesting else { return }
         let draft = buildAction()
         guard ActionExecutor.validate(draft).isValid else {
             showTestFeedback(.failed)
@@ -691,21 +701,31 @@ struct ActionEditorSheet: View {
             showTestFeedback(.needsAccessibility)
             return
         }
-        testRunTask?.cancel()
-        testRunTask = nil
         if draft.kind == .appleScript {
             // `NSWorkspaceActionRuntime.runAppleScript` returns optimistically
             // before compilation/execution completes. Compile & execute off-main
             // here so Test reports genuine syntax/runtime failures honestly.
+            testFeedbackResetTask?.cancel()
+            testFeedbackResetTask = nil
+            testFeedback = nil
+            let runID = UUID()
+            testRunID = runID
+            isTesting = true
             let source = draft.payload
             testRunTask = Task { @MainActor in
+                defer {
+                    if testRunID == runID {
+                        isTesting = false
+                        testRunTask = nil
+                    }
+                }
                 let succeeded = await Task.detached(priority: .userInitiated) { () -> Bool in
                     guard let script = NSAppleScript(source: source) else { return false }
                     var errorInfo: NSDictionary?
                     _ = script.executeAndReturnError(&errorInfo)
                     return errorInfo == nil
                 }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, testRunID == runID else { return }
                 showTestFeedback(succeeded ? .succeeded : .failed)
             }
             return
@@ -737,6 +757,8 @@ struct ActionEditorSheet: View {
     }
 
     private func clearTestFeedback() {
+        testRunID = UUID()
+        isTesting = false
         testRunTask?.cancel()
         testRunTask = nil
         testFeedbackResetTask?.cancel()

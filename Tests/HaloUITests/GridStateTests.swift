@@ -507,4 +507,73 @@ final class GridStateTests: XCTestCase {
         state.searchQuery = "   "
         XCTAssertEqual(state.filteredApps.count, 3, "whitespace-only query must behave as unfiltered")
     }
+
+    func test_search_multiCharCaseFolding_matchesExactPrefixAndSubsequence() throws {
+        let state = GridState()
+        // Neutral bundle IDs ensure matches come from app names rather than Tier 6 bundleID fallback.
+        state.apps = [
+            app("com.example.a", "Straße"),
+            app("com.example.b", "ﬁle Manager"),
+            app("com.example.c", "Oﬃce"),
+            app("com.example.d", "My ﬁxle"),
+        ]
+
+        // Tier 5 subsequence across "ß" -> "ss"
+        state.searchQuery = "sts"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.a"])
+        let stsScore = try XCTUnwrap(GridState.fuzzyScore(query: "sts", name: "Straße", bundleID: "com.example.a"))
+        XCTAssertGreaterThan(stsScore, 340)
+        XCTAssertLessThan(stsScore, 640)
+
+        // Tier 1 exact match across "ß" -> "ss"
+        state.searchQuery = "strasse"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.a"])
+        XCTAssertEqual(GridState.fuzzyScore(query: "strasse", name: "Straße", bundleID: "com.example.a"), 1200)
+
+        // Tier 5 subsequence ("fl") and Tier 2 prefix ("file") across "ﬁ" -> "fi"
+        state.searchQuery = "fl"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.example.b")
+
+        state.searchQuery = "file"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.b", "com.example.d"])
+
+        // Tier 5 subsequence across "ﬃ" -> "ffi"
+        state.searchQuery = "ofce"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.c"])
+    }
+
+    func test_search_tier4WordBoundaryBonus_staysAlignedAfterMultiCharExpansion() throws {
+        // Space-separated word boundary after "ß" -> "ss" (folded offset 8)
+        let spaceBoundary = try XCTUnwrap(
+            GridState.fuzzyScore(query: "Notes", name: "Straße Notes", bundleID: "com.example.a")
+        )
+        let midWord = try XCTUnwrap(
+            GridState.fuzzyScore(query: "Notes", name: "Straßexnotes", bundleID: "com.example.b")
+        )
+        XCTAssertEqual(spaceBoundary - midWord, 80, "word-boundary bonus must stay aligned after multi-char expansion")
+
+        // CamelCase word boundary after "ß" -> "ss" (folded offset 7)
+        let camelBoundary = try XCTUnwrap(
+            GridState.fuzzyScore(query: "Notes", name: "StraßeNotes", bundleID: "com.example.c")
+        )
+        let nonCamel = try XCTUnwrap(
+            GridState.fuzzyScore(query: "Notes", name: "Straßenotes", bundleID: "com.example.d")
+        )
+        XCTAssertEqual(camelBoundary - nonCamel, 80, "CamelCase boundary must survive case folding after expansion")
+
+        // Trailing character whose folded offset equals unfolded name.count must not crash or lose boundary
+        let trailingCamel = try XCTUnwrap(
+            GridState.fuzzyScore(query: "e", name: "StraßE", bundleID: "com.example.e")
+        )
+        let trailingLower = try XCTUnwrap(
+            GridState.fuzzyScore(query: "e", name: "Straße", bundleID: "com.example.f")
+        )
+        XCTAssertEqual(trailingCamel - trailingLower, 80)
+
+        // Substring starting inside an expanded ligature ("ﬁ" -> "fi") must not get a false word-boundary bonus
+        let midLigature = try XCTUnwrap(
+            GridState.fuzzyScore(query: "ile", name: "ﬁle", bundleID: "com.example.g")
+        )
+        XCTAssertEqual(midLigature, 640 - 4)
+    }
 }
