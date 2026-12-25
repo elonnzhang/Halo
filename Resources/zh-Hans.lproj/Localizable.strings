@@ -731,3 +731,27 @@
 /* 演示模式 */
 "Presenter mode" = "演示模式";
 "Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings." = "适合录屏或演示，临时常显应用名称、放大槽位数字与强化方向光束，关闭后恢复原设置。";
+
+/* 应用星图 */
+"App Constellation" = "应用星图";
+"7-day usage around your wheel" = "轮盘周围的 7 日使用情况";
+"Inner ring · Wheel" = "内环 · 轮盘";
+"Outer ring · Runner-ups" = "外环 · 候补应用";
+"Runner-up" = "候补";
+"%d activations in 7 days · %@ of total" = "7 日内激活 %d 次 · 占总数 %@";
+
+/* Practice Arena 个人最佳纪录 */
+"Personal best" = "个人最佳";
+"Best median" = "最佳中位";
+"Best accuracy" = "最佳准确率";
+"Completed runs" = "已完成局数";
+"%d runs" = "已完成 %d 局";
+"New Personal Best" = "新个人最佳";
+"New record" = "新纪录";
+"Record options" = "纪录选项";
+"Reset Current Mode Record" = "重置当前模式纪录";
+"Reset All Practice Records" = "重置全部训练纪录";
+"Reset this mode's record?" = "重置当前模式的纪录？";
+"This clears the personal bests for this mode on this Mac." = "这会清除本机上当前模式的个人最佳纪录。";
+"Reset all practice records?" = "重置全部训练纪录？";
+"This clears the personal bests for every practice mode on this Mac." = "这会清除本机上全部训练模式的个人最佳纪录。";

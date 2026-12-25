@@ -731,3 +731,27 @@
 /* Presenter mode */
 "Presenter mode" = "Presenter mode";
 "Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings." = "Temporarily always show app names, enlarge slot numbers, and boost the directional beam for screen recordings or demos. Turning off restores your previous settings.";
+
+/* App Constellation */
+"App Constellation" = "App Constellation";
+"7-day usage around your wheel" = "7-day usage around your wheel";
+"Inner ring · Wheel" = "Inner ring · Wheel";
+"Outer ring · Runner-ups" = "Outer ring · Runner-ups";
+"Runner-up" = "Runner-up";
+"%d activations in 7 days · %@ of total" = "%d activations in 7 days · %@ of total";
+
+/* Practice Arena personal bests */
+"Personal best" = "Personal best";
+"Best median" = "Best median";
+"Best accuracy" = "Best accuracy";
+"Completed runs" = "Completed runs";
+"%d runs" = "%d runs";
+"New Personal Best" = "New Personal Best";
+"New record" = "New record";
+"Record options" = "Record options";
+"Reset Current Mode Record" = "Reset Current Mode Record";
+"Reset All Practice Records" = "Reset All Practice Records";
+"Reset this mode's record?" = "Reset this mode's record?";
+"This clears the personal bests for this mode on this Mac." = "This clears the personal bests for this mode on this Mac.";
+"Reset all practice records?" = "Reset all practice records?";
+"This clears the personal bests for every practice mode on this Mac." = "This clears the personal bests for every practice mode on this Mac.";

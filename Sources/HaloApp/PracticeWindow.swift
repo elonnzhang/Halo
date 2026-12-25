@@ -166,24 +166,35 @@ final class PracticeArenaModel: ObservableObject {
     @Published private(set) var missCount = 0
     /// Brief identity-color ripple ring on hit, echoing Halo's commit ripple.
     @Published private(set) var rippleBurst: PracticeRippleBurst?
+    /// Stored personal bests for the active mode, refreshed on mode switch,
+    /// run completion and reset.
+    @Published private(set) var statsRecord: PracticeModeRecord?
+    /// What the run shown on the summary page changed, captured once when the
+    /// final round landed. `nil` outside a finished run (or after a reset).
+    @Published private(set) var lastRunDelta: PracticeRecordDelta?
 
     /// Dedicated isolated `HaloState` driving the real `RadialView` inside
     /// Practice Arena — never shares state with live `AppDelegate`.
     let wheelState = HaloState()
 
     private let prefs: AppPreferences
+    private let statsStore: PracticeStatsStore
     private let extractor = DominantColorExtractor()
     private let snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))?
     private var roundStartedAt = ProcessInfo.processInfo.systemUptime
     private var feedbackTask: Task<Void, Never>?
     private var rippleCounter = 0
+    /// Guards against submitting the same completed session twice.
+    private var didSubmitCurrentRun = false
 
     init(
         prefs: AppPreferences,
-        snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))? = nil
+        snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))? = nil,
+        statsStore: PracticeStatsStore = PracticeStatsStore()
     ) {
         self.prefs = prefs
         self.snapshotProvider = snapshotProvider
+        self.statsStore = statsStore
         self.session = PracticeSession(mode: .guided, slots: [], seed: 0)
         self.wheelState.onCommit = { [weak self] in
             self?.commitHoveredWheelSlot()
@@ -230,6 +241,10 @@ final class PracticeArenaModel: ObservableObject {
     var canPlaySpeedDrill: Bool { session.appCount >= 2 }
     var hasColoredApps: Bool { session.coloredAppCount >= 2 }
 
+    /// Personal bests for the current mode, if the user has ever finished a
+    /// run in it.
+    var hasStatsRecord: Bool { statsRecord != nil }
+
     /// Build the `RadialPracticeOverlay` passed into the real `RadialView`.
     func practiceOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
         var revealed: Set<Int> = []
@@ -266,6 +281,9 @@ final class PracticeArenaModel: ObservableObject {
             uniqueKeysWithValues: slotVisuals.map { ($0.target.slotIndex, $0.directionLabel) }
         )
         session = PracticeSession(mode: mode, slots: targets, seed: Self.randomSeed())
+        didSubmitCurrentRun = false
+        lastRunDelta = nil
+        statsRecord = statsStore.record(for: mode)
 
         // Populate the isolated real `HaloState` to mirror live Halo.
         wheelState.slotCount = wheel.displaySlotCount
@@ -301,6 +319,20 @@ final class PracticeArenaModel: ObservableObject {
         cancelFeedback()
     }
 
+    /// Clear the personal bests for the active mode only.
+    func resetCurrentModeRecord() {
+        statsStore.reset(mode: mode)
+        statsRecord = nil
+        lastRunDelta = nil
+    }
+
+    /// Clear personal bests for every practice mode.
+    func resetAllRecords() {
+        statsStore.reset()
+        statsRecord = nil
+        lastRunDelta = nil
+    }
+
     /// Triggered by `RadialView`'s click or drag-and-release gesture.
     func commitHoveredWheelSlot() {
         guard let slot = wheelState.currentHoverSlot else { return }
@@ -313,6 +345,7 @@ final class PracticeArenaModel: ObservableObject {
         let attempt = session.submit(slotIndex: slot, elapsedMs: elapsed)
         guard attempt.targetSlot >= 0 else { return }
         lastReactionMs = attempt.reactionTimeMs
+        recordCompletionIfNeeded()
 
         if attempt.isCorrect {
             SoundEffectPlayer.shared.play(.commit)
@@ -384,6 +417,17 @@ final class PracticeArenaModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.22)) {
             wheelState.summonProgress = 1
         }
+    }
+
+    /// Fold the finished run into the stats store exactly once. Called right
+    /// after the final attempt lands (the session is already `.completed`
+    /// there); the summary page simply reads `lastRunDelta`.
+    private func recordCompletionIfNeeded() {
+        guard session.isCompleted, !didSubmitCurrentRun, let summary else { return }
+        didSubmitCurrentRun = true
+        let delta = statsStore.submit(summary)
+        lastRunDelta = delta
+        statsRecord = delta.record
     }
 
     private func resetRoundState() {
@@ -550,6 +594,9 @@ private struct PracticeArenaView: View {
                 ))
                 .font(HaloFont.caption)
                 .foregroundStyle(.tertiary)
+            }
+            if model.hasStatsRecord {
+                PracticeBestStrip(model: model)
             }
         }
     }
@@ -884,6 +931,225 @@ private struct PracticeTargetCard: View {
 private enum PracticePalette {
     static let hit = Color(red: 0.20, green: 0.80, blue: 0.45)
     static let miss = Color(red: 0.95, green: 0.38, blue: 0.32)
+    /// Restrained champagne gold for personal-best accents; adapts so the
+    /// label keeps contrast on Light and Dark appearances alike.
+    static let record = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(calibratedRed: 0.88, green: 0.72, blue: 0.38, alpha: 1)
+            : NSColor(calibratedRed: 0.55, green: 0.38, blue: 0.08, alpha: 1)
+    })
+}
+
+// MARK: - Personal best strip
+
+/// Compact info strip under the mode header: best median, best accuracy and
+/// completed-run count for the active mode, plus a lightweight reset menu.
+private struct PracticeBestStrip: View {
+    @ObservedObject var model: PracticeArenaModel
+    @State private var confirmResetCurrent = false
+    @State private var confirmResetAll = false
+
+    var body: some View {
+        if let record = model.statsRecord {
+            HStack(spacing: 12) {
+                Label {
+                    Text("Personal best")
+                        .font(HaloFont.captionMedium)
+                } icon: {
+                    Image(systemName: "trophy.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(PracticePalette.record)
+                .fixedSize()
+
+                Spacer(minLength: 4)
+
+                metric("Best median", value: practiceMsText(record.bestMedianReactionMs))
+                metric("Best accuracy", value: practicePercentText(record.bestAccuracy))
+                metric("Completed runs", value: "\(record.completedRuns)")
+
+                Menu {
+                    Button("Reset Current Mode Record", role: .destructive) {
+                        confirmResetCurrent = true
+                    }
+                    Button("Reset All Practice Records", role: .destructive) {
+                        confirmResetAll = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(Text("Record options"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+            .confirmationDialog(
+                Text("Reset this mode's record?"),
+                isPresented: $confirmResetCurrent,
+                titleVisibility: .visible
+            ) {
+                Button("Reset", role: .destructive) { model.resetCurrentModeRecord() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears the personal bests for this mode on this Mac.")
+            }
+            .confirmationDialog(
+                Text("Reset all practice records?"),
+                isPresented: $confirmResetAll,
+                titleVisibility: .visible
+            ) {
+                Button("Reset", role: .destructive) { model.resetAllRecords() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears the personal bests for every practice mode on this Mac.")
+            }
+        }
+    }
+
+    private func metric(_ title: LocalizedStringKey, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(HaloFont.caption)
+                .foregroundStyle(.secondary)
+            Text(verbatim: value)
+                .font(HaloFont.captionMedium)
+                .monospacedDigit()
+        }
+        .fixedSize()
+    }
+}
+
+/// Restrained gold capsule shown on the summary page when the run set at
+/// least one new personal best. Freezes in place under Reduce Motion.
+private struct PracticeNewBestBadge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "trophy.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text("New Personal Best")
+                .font(HaloFont.microSemibold)
+        }
+        .foregroundStyle(PracticePalette.record)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(PracticePalette.record.opacity(0.13)))
+        .overlay(Capsule().strokeBorder(PracticePalette.record.opacity(0.34), lineWidth: 0.75))
+        .scaleEffect(appeared ? 1 : 0.94)
+        .opacity(appeared ? 1 : 0)
+        .onAppear {
+            if reduceMotion {
+                appeared = true
+            } else {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) {
+                    appeared = true
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Small inline "New" tag used beside a record row the run just broke.
+private struct PracticeNewTag: View {
+    var body: some View {
+        Text("New record")
+            .font(HaloFont.microSemibold)
+            .foregroundStyle(PracticePalette.record)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(PracticePalette.record.opacity(0.14)))
+            .overlay(Capsule().strokeBorder(PracticePalette.record.opacity(0.3), lineWidth: 0.75))
+    }
+}
+
+/// Summary-page comparison of the finished run against the stored personal
+/// bests for its mode.
+private struct PracticeRecordComparison: View {
+    let delta: PracticeRecordDelta
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "trophy")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Personal best")
+                    .font(HaloFont.microSemibold)
+                Spacer(minLength: 0)
+                Text(verbatim: String(
+                    format: NSLocalizedString("%d runs", comment: "Practice record completed run count"),
+                    delta.record.completedRuns
+                ))
+                .font(HaloFont.micro)
+                .monospacedDigit()
+            }
+            .foregroundStyle(.secondary)
+
+            row(
+                "Best median",
+                value: practiceMsText(delta.record.bestMedianReactionMs),
+                isNew: delta.isNewBestSpeed,
+                previousMedian: delta.isNewBestSpeed ? delta.previousBestMedianMs : nil
+            )
+            row(
+                "Best accuracy",
+                value: practicePercentText(delta.record.bestAccuracy),
+                isNew: delta.isNewBestAccuracy,
+                previousMedian: nil
+            )
+            row(
+                "Fastest",
+                value: practiceMsText(delta.record.bestSingleReactionMs),
+                isNew: false,
+                previousMedian: nil
+            )
+            row(
+                "Longest streak",
+                value: "\(delta.record.bestStreak)",
+                isNew: delta.isNewBestStreak,
+                previousMedian: nil
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 420)
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+    }
+
+    private func row(
+        _ title: LocalizedStringKey,
+        value: String,
+        isNew: Bool,
+        previousMedian: Int?
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(HaloFont.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            if let previousMedian, previousMedian > 0 {
+                Text(verbatim: practiceMsText(previousMedian))
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            Text(verbatim: value)
+                .font(HaloFont.captionMedium)
+                .monospacedDigit()
+            if isNew {
+                PracticeNewTag()
+            }
+        }
+    }
 }
 
 /// Horizontal shake; each increment of `shakes` plays one wobble.
@@ -907,7 +1173,7 @@ private struct PracticeSummaryView: View {
     @ObservedObject var model: PracticeArenaModel
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 16) {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(PracticePalette.hit)
@@ -917,14 +1183,22 @@ private struct PracticeSummaryView: View {
                 .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
 
+            if let delta = model.lastRunDelta, delta.hasAnyNewRecord {
+                PracticeNewBestBadge()
+            }
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                stat("Accuracy", value: "\(Int((summary.accuracy * 100).rounded()))%",
+                stat("Accuracy", value: practicePercentText(summary.accuracy),
                      detail: "\(summary.correctCount)/\(summary.totalRounds)")
-                stat("Median reaction", value: msText(summary.medianReactionMs), detail: nil)
-                stat("Fastest", value: msText(summary.bestReactionMs), detail: nil)
+                stat("Median reaction", value: practiceMsText(summary.medianReactionMs), detail: nil)
+                stat("Fastest", value: practiceMsText(summary.bestReactionMs), detail: nil)
                 stat("Longest streak", value: "\(summary.longestStreak)", detail: nil)
             }
             .frame(maxWidth: 420)
+
+            if let delta = model.lastRunDelta {
+                PracticeRecordComparison(delta: delta)
+            }
 
             HStack(spacing: 12) {
                 Button {
@@ -950,10 +1224,6 @@ private struct PracticeSummaryView: View {
         }
     }
 
-    private func msText(_ ms: Int) -> String {
-        ms > 0 ? String(format: NSLocalizedString("%d ms", comment: "Reaction time in milliseconds"), ms) : "—"
-    }
-
     private func stat(_ title: LocalizedStringKey, value: String, detail: String?) -> some View {
         VStack(spacing: 4) {
             Text(title)
@@ -972,4 +1242,15 @@ private struct PracticeSummaryView: View {
         .padding(.vertical, 14)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
     }
+}
+
+// MARK: - Record formatting
+
+private func practiceMsText(_ ms: Int?) -> String {
+    guard let ms, ms > 0 else { return "—" }
+    return String(format: NSLocalizedString("%d ms", comment: "Reaction time in milliseconds"), ms)
+}
+
+private func practicePercentText(_ accuracy: Double) -> String {
+    "\(Int((accuracy * 100).rounded()))%"
 }

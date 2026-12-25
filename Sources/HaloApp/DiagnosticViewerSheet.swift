@@ -39,6 +39,13 @@ struct DiagnosticViewerSheet: View {
     @State private var report: UsageInsightsReport?
     @State private var runnerUpsExpanded = false
     @State private var appNameCache: [String: String] = [:]
+    @State private var constellationNodes: [ConstellationNodeInput] = []
+    @State private var constellationExpanded = true
+    @State private var constellationGeneration: UInt64 = 0
+    @State private var constellationColorTask: Task<Void, Never>?
+    /// Icon-extracted identity colours, kept across refreshes so stars don't
+    /// flash neutral each time the report is rebuilt.
+    @State private var extractedColorCache: [String: IdentityColor] = [:]
 
     // Log viewer state
     @State private var logEntries: [DiagnosticLogEntry] = []
@@ -87,6 +94,8 @@ struct DiagnosticViewerSheet: View {
         .onDisappear {
             logLoadTask?.cancel()
             logLoadTask = nil
+            constellationColorTask?.cancel()
+            constellationColorTask = nil
         }
         .onChange(of: prefs.activeProfileID) { _ in refreshInsights() }
         .onChange(of: prefs.slotCount) { _ in refreshInsights() }
@@ -145,6 +154,8 @@ struct DiagnosticViewerSheet: View {
 
                 if current.trackedAppCount == 0 {
                     emptyUsageBanner
+                } else if !constellationNodes.isEmpty {
+                    constellationSection
                 }
 
                 slotsSection(current)
@@ -242,6 +253,23 @@ struct DiagnosticViewerSheet: View {
         }
         .padding(12)
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
+    }
+
+    private var constellationSection: some View {
+        DisclosureGroup(isExpanded: $constellationExpanded) {
+            AppConstellationView(nodes: constellationNodes)
+                .frame(height: 210)
+                .padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                Text("App Constellation")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("7-day usage around your wheel")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private func slotsSection(_ report: UsageInsightsReport) -> some View {
@@ -712,6 +740,91 @@ struct DiagnosticViewerSheet: View {
             records: rawRecords,
             now: now
         )
+        refreshConstellation()
+    }
+
+    /// Rebuilds the App Constellation inputs from `report`: non-empty slots,
+    /// then runner-ups, capped at `ConstellationGeometry.maxNodes`. Profile
+    /// identity overrides and cached colours apply immediately; missing
+    /// colours are extracted from app icons off the main thread.
+    private func refreshConstellation() {
+        constellationColorTask?.cancel()
+        constellationGeneration &+= 1
+        guard let report, report.trackedAppCount > 0 else {
+            constellationNodes = []
+            return
+        }
+
+        let overrides = prefs.activeProfile.identityOverrides
+        let neutral = IdentityConflictResolver.neutral
+        func color(for bundleID: String) -> IdentityColor {
+            overrides[bundleID] ?? extractedColorCache[bundleID] ?? neutral
+        }
+
+        var nodes: [ConstellationNodeInput] = report.slots.compactMap { slot in
+            guard let bundleID = slot.bundleID, !bundleID.isEmpty else { return nil }
+            return ConstellationNodeInput(
+                id: bundleID,
+                label: displayName(for: bundleID, fallback: slot.appName),
+                activations7d: slot.activations7d,
+                normalizedScore: slot.normalizedScore,
+                activationShare: slot.activationShare,
+                source: slot.source,
+                isSlotted: true,
+                slotIndex: slot.slotIndex,
+                color: color(for: bundleID)
+            )
+        }
+        // Runner-ups have no wheel slot; `SlotSource` has no runner-up case,
+        // so they carry `.empty` with `isSlotted == false`.
+        let runnerUpRoom = max(0, ConstellationGeometry.maxNodes - nodes.count)
+        nodes += report.runnerUps.prefix(runnerUpRoom).map { app in
+            ConstellationNodeInput(
+                id: app.bundleID,
+                label: displayName(for: app.bundleID, fallback: app.appName),
+                activations7d: app.activations7d,
+                normalizedScore: app.normalizedScore,
+                activationShare: app.activationShare,
+                source: .empty,
+                isSlotted: false,
+                slotIndex: nil,
+                color: color(for: app.bundleID)
+            )
+        }
+        constellationNodes = nodes
+
+        let missing = nodes.map(\.id).filter { overrides[$0] == nil && extractedColorCache[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let generation = constellationGeneration
+        constellationColorTask = Task.detached(priority: .utility) {
+            var extracted: [String: IdentityColor] = [:]
+            let extractor = DominantColorExtractor()
+            for bundleID in missing {
+                guard !Task.isCancelled else { return }
+                let icon = AppIconResolver.cachedCGIcon(for: bundleID) ?? AppIconResolver.cgIcon(for: bundleID)
+                extracted[bundleID] = icon.flatMap { extractor.extract(from: $0) } ?? neutral
+            }
+            guard !Task.isCancelled else { return }
+            let resolved = extracted
+            await MainActor.run {
+                guard constellationGeneration == generation else { return }
+                extractedColorCache.merge(resolved) { _, new in new }
+                constellationNodes = constellationNodes.map { node in
+                    guard overrides[node.id] == nil, let newColor = resolved[node.id] else { return node }
+                    return ConstellationNodeInput(
+                        id: node.id,
+                        label: node.label,
+                        activations7d: node.activations7d,
+                        normalizedScore: node.normalizedScore,
+                        activationShare: node.activationShare,
+                        source: node.source,
+                        isSlotted: node.isSlotted,
+                        slotIndex: node.slotIndex,
+                        color: newColor
+                    )
+                }
+            }
+        }
     }
 
     private func refreshLogs() {
