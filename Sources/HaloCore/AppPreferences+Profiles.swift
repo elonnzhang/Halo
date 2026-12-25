@@ -630,22 +630,59 @@ extension AppPreferences {
         }
     }
 
-    /// Swap the pinned bundle IDs at two slots within the active
-    /// profile. No-op when either index is out of range or both
-    /// indices are equal. One write through `updateActiveProfile` so
-    /// observers see a single transition rather than the intermediate
-    /// state.
+    /// Swap the pinned bundle IDs at two slots within the active profile.
+    /// No-op when either index is out of range or both indices are equal.
     public func swapPins(at slotA: Int, and slotB: Int) {
-        let n = slotCount
-        guard (0..<n).contains(slotA), (0..<n).contains(slotB), slotA != slotB else { return }
-        objectWillChange.send()
-        updateActiveProfile { profile in
-            if profile.pinnedBundleIDs.count != n {
-                profile = profile.resizing(slotCount: n)
-            }
-            let tmp = profile.pinnedBundleIDs[slotA]
-            profile.pinnedBundleIDs[slotA] = profile.pinnedBundleIDs[slotB]
-            profile.pinnedBundleIDs[slotB] = tmp
+        performSlotSwap(slotA, slotB, guardRunningDockApps: false)
+    }
+
+    /// Rotate all pinned slots in the active profile by `delta` positions
+    /// (`+1` clockwise, `-1` counter-clockwise). No-op when the active
+    /// profile mirrors live Dock apps or has no pinned slots.
+    public func rotateActiveProfilePins(by delta: Int) {
+        let current = activeProfile
+        guard current.slotSource != .runningDockApps,
+              current.pinnedBundleIDs.contains(where: { $0 != nil })
+        else { return }
+        let activeID = activeProfileID
+        var rotatedName: String?
+        var rotatedSlotCount = 0
+        mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == activeID }) else { return false }
+            let rotated = profiles[idx].rotatingPins(by: delta)
+            guard rotated != profiles[idx] else { return false }
+            profiles[idx] = rotated
+            rotatedName = rotated.name
+            rotatedSlotCount = rotated.slotCount
+            return true
+        }
+        if let name = rotatedName {
+            HaloLog.settings.info("Rotated pins by \(delta) in profile '\(name)' (slots: \(rotatedSlotCount))")
+        }
+    }
+
+    /// Swap two pinned slot positions in the active profile. No-op when the
+    /// active profile mirrors live Dock apps, indices are out of range, or
+    /// `first == second`.
+    public func swapActiveProfileSlots(_ first: Int, _ second: Int) {
+        performSlotSwap(first, second, guardRunningDockApps: true)
+    }
+
+    private func performSlotSwap(_ first: Int, _ second: Int, guardRunningDockApps: Bool) {
+        let current = activeProfile
+        if guardRunningDockApps, current.slotSource == .runningDockApps { return }
+        let activeID = activeProfileID
+        var swappedName: String?
+        mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == activeID }) else { return false }
+            let swapped = profiles[idx].swappingSlots(first, second)
+            guard swapped != profiles[idx] else { return false }
+            profiles[idx] = swapped
+            swappedName = swapped.name
+            return true
+        }
+        if let name = swappedName {
+            HaloLog.settings.info("Swapped slots \(first) and \(second) in profile '\(name)'")
         }
     }
 

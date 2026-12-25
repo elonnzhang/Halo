@@ -49,7 +49,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.whitelist.v1` | Data (JSON) | `[String]` — bundle IDs where Halo's triggers are suppressed |
 | `halo.prefs.actionBindings.v1` | Data (JSON) | `{ bundleID → [HaloAction] }` — per-app Action Arc custom actions |
 | `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write (`UsageStore`) |
-| `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestAccuracy`, `longestStreak`, `completedRuns`) (`PracticeStatsStore`) |
+| `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestAccuracy`, `longestStreak`, `completedRuns`) and a 12-run FIFO ring buffer of positive median reaction times (`recentMedianMs`) for the summary sparkline (`PracticeStatsStore`) |
 | `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
 | `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
 

@@ -71,7 +71,8 @@ final class PracticeStatsStoreTests: XCTestCase {
             bestSingleReactionMs: 300,
             bestAccuracy: 0.75,
             bestStreak: 4,
-            lastPlayedAt: day1
+            lastPlayedAt: day1,
+            recentMedianMs: [420]
         )
         XCTAssertEqual(delta.record, expected)
         XCTAssertEqual(store.record(for: .speedDrill), expected)
@@ -351,5 +352,136 @@ final class PracticeStatsStoreTests: XCTestCase {
         XCTAssertTrue(delta.isNewBestSpeed)
         XCTAssertNil(delta.previousBestMedianMs)
         XCTAssertEqual(store.record(for: .speedDrill)?.bestMedianReactionMs, 410)
+    }
+
+    // MARK: Recent reaction-time trend ring buffer
+
+    func test_recentMedianMs_appendsChronologicallyAndCapsAtTwelveFIFO() {
+        XCTAssertEqual(PracticeModeRecord.maxRecentRuns, 12)
+        let store = makeStore()
+
+        let medians = (1...15).map { 600 - $0 * 15 } // 585, 570, ..., 375
+        for (idx, ms) in medians.enumerated() {
+            let date = day1.addingTimeInterval(TimeInterval(idx * 60))
+            store.submit(summary(medianReactionMs: ms, bestReactionMs: ms - 40), at: date)
+        }
+
+        let record = try? XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(record?.completedRuns, 15)
+        XCTAssertEqual(record?.recentMedianMs.count, PracticeModeRecord.maxRecentRuns)
+        XCTAssertEqual(record?.recentMedianMs, Array(medians.suffix(12)))
+    }
+
+    func test_recentMedianMs_skipsZeroAndNegativeMedianRuns() {
+        let store = makeStore()
+
+        store.submit(allMissSummary(mode: .speedDrill), at: day1)
+        XCTAssertEqual(store.record(for: .speedDrill)?.recentMedianMs, [])
+
+        store.submit(summary(mode: .speedDrill, medianReactionMs: 450), at: day1)
+        store.submit(allMissSummary(mode: .speedDrill), at: day2)
+        store.submit(summary(mode: .speedDrill, medianReactionMs: -10), at: day2)
+        store.submit(summary(mode: .speedDrill, medianReactionMs: 390), at: day2)
+
+        let record = store.record(for: .speedDrill)
+        XCTAssertEqual(record?.completedRuns, 5)
+        XCTAssertEqual(record?.recentMedianMs, [450, 390])
+    }
+
+    func test_recentTrendDeltaMs_nilForZeroOrOneRun_signedForTwoOrMore() {
+        let empty = PracticeModeRecord()
+        XCTAssertNil(empty.recentTrendDeltaMs)
+
+        let single = PracticeModeRecord(completedRuns: 1, recentMedianMs: [420])
+        XCTAssertNil(single.recentTrendDeltaMs)
+
+        let improving = PracticeModeRecord(completedRuns: 3, recentMedianMs: [500, 440, 380])
+        XCTAssertEqual(improving.recentTrendDeltaMs, -120)
+
+        let slowing = PracticeModeRecord(completedRuns: 3, recentMedianMs: [350, 390, 430])
+        XCTAssertEqual(slowing.recentTrendDeltaMs, 80)
+
+        let flat = PracticeModeRecord(completedRuns: 2, recentMedianMs: [400, 400])
+        XCTAssertEqual(flat.recentTrendDeltaMs, 0)
+    }
+
+    func test_legacyV1RecordJSON_withoutRecentMedianMs_decodesSeamlessly() throws {
+        let legacyJSON = """
+        {
+          "speedDrill": {
+            "bestAccuracy": 0.875,
+            "bestMedianReactionMs": 410,
+            "bestSingleReactionMs": 290,
+            "bestStreak": 5,
+            "completedRuns": 3,
+            "lastPlayedAt": 720518400
+          }
+        }
+        """
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(legacyJSON.utf8), forKey: PracticeStatsStore.storageKey)
+
+        let store = PracticeStatsStore(defaults: defaults)
+        let decoded = try XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(decoded.completedRuns, 3)
+        XCTAssertEqual(decoded.bestMedianReactionMs, 410)
+        XCTAssertEqual(decoded.bestSingleReactionMs, 290)
+        XCTAssertEqual(decoded.bestAccuracy, 0.875, accuracy: 1e-9)
+        XCTAssertEqual(decoded.bestStreak, 5)
+        XCTAssertEqual(decoded.recentMedianMs, [])
+        XCTAssertNil(decoded.recentTrendDeltaMs)
+
+        // Submitting after legacy decode starts recording recentMedianMs cleanly.
+        let delta = store.submit(summary(mode: .speedDrill, medianReactionMs: 380), at: day2)
+        XCTAssertEqual(delta.record.recentMedianMs, [380])
+        XCTAssertEqual(delta.record.completedRuns, 4)
+    }
+
+    func test_reset_modeAndAll_clearsRecentMedianMs() {
+        let store = makeStore()
+        store.submit(summary(mode: .speedDrill, medianReactionMs: 460), at: day1)
+        store.submit(summary(mode: .speedDrill, medianReactionMs: 410), at: day2)
+        store.submit(summary(mode: .colorMemory, medianReactionMs: 520), at: day1)
+        store.submit(summary(mode: .colorMemory, medianReactionMs: 480), at: day2)
+
+        XCTAssertEqual(store.record(for: .speedDrill)?.recentMedianMs, [460, 410])
+        XCTAssertEqual(store.record(for: .colorMemory)?.recentMedianMs, [520, 480])
+
+        store.reset(mode: .speedDrill)
+        XCTAssertNil(store.record(for: .speedDrill))
+        XCTAssertEqual(store.record(for: .colorMemory)?.recentMedianMs, [520, 480])
+
+        // Re-submitting to reset mode starts a fresh ring buffer.
+        let afterSingleReset = store.submit(summary(mode: .speedDrill, medianReactionMs: 430), at: day2)
+        XCTAssertEqual(afterSingleReset.record.recentMedianMs, [430])
+
+        store.reset()
+        XCTAssertNil(store.record(for: .speedDrill))
+        XCTAssertNil(store.record(for: .colorMemory))
+
+        let afterResetAll = store.submit(summary(mode: .colorMemory, medianReactionMs: 470), at: day2)
+        XCTAssertEqual(afterResetAll.record.recentMedianMs, [470])
+    }
+
+    func test_decode_sanitizesInvalidAndOversizedRecentMedianMs() throws {
+        let dirtyJSON = """
+        {
+          "speedDrill": {
+            "bestAccuracy": 0.9,
+            "bestMedianReactionMs": 320,
+            "bestSingleReactionMs": 240,
+            "bestStreak": 6,
+            "completedRuns": 16,
+            "recentMedianMs": [0, -50, 500, 490, 480, 470, 460, 450, 440, 430, 420, 410, 400, 390, 380, 370]
+          }
+        }
+        """
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(dirtyJSON.utf8), forKey: PracticeStatsStore.storageKey)
+
+        let store = PracticeStatsStore(defaults: defaults)
+        let decoded = try XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(decoded.recentMedianMs.count, PracticeModeRecord.maxRecentRuns)
+        XCTAssertEqual(decoded.recentMedianMs, [480, 470, 460, 450, 440, 430, 420, 410, 400, 390, 380, 370])
     }
 }

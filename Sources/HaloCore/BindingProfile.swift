@@ -194,6 +194,71 @@ extension BindingProfile {
         copy.overflowPinnedBundleIDs = overflow
         return copy
     }
+
+    /// Return a new profile with `pinnedBundleIDs` (normalized to `slotCount`
+    /// length, preserving `nil` gaps) rotated by `delta` positions:
+    /// `+1` moves slot `i` clockwise to `(i + 1) % slotCount`;
+    /// `-1` moves slot `i` counter-clockwise to `(i - 1 + slotCount) % slotCount`.
+    /// No-op when `slotCount <= 1`, `delta % slotCount == 0`, or all slots are `nil`.
+    /// All other fields (`overflowPinnedBundleIDs`, `identityOverrides`,
+    /// `spatialMemoryMode`, `displayTrigger`, `tint`, …) are preserved unchanged.
+    public func rotatingPins(by delta: Int) -> BindingProfile {
+        let n = slotCount
+        guard n > 1 else { return self }
+        let rem = delta % n
+        let shift = rem >= 0 ? rem : rem + n
+        guard shift != 0 else { return self }
+
+        let base = normalizingPinnedLength(to: n)
+        let normalized = base.pinnedBundleIDs
+        guard normalized.contains(where: { $0 != nil }) else { return self }
+
+        var rotated = Array<String?>(repeating: nil, count: n)
+        for i in 0..<n {
+            rotated[(i + shift) % n] = normalized[i]
+        }
+
+        var copy = base
+        copy.pinnedBundleIDs = rotated
+        return copy
+    }
+
+    /// Return a new profile with `pinnedBundleIDs[first]` and
+    /// `pinnedBundleIDs[second]` swapped when both indices are within
+    /// `0..<slotCount` and `first != second`. No-op otherwise.
+    public func swappingSlots(_ first: Int, _ second: Int) -> BindingProfile {
+        let n = slotCount
+        guard n > 0,
+              (0..<n).contains(first),
+              (0..<n).contains(second),
+              first != second
+        else { return self }
+
+        let base = normalizingPinnedLength(to: n)
+        var pins = base.pinnedBundleIDs
+        guard pins[first] != pins[second] else { return self }
+        pins.swapAt(first, second)
+
+        var copy = base
+        copy.pinnedBundleIDs = pins
+        return copy
+    }
+
+    /// Ensures `pinnedBundleIDs.count == n`. Excess trailing non-nil pins spill
+    /// into `overflowPinnedBundleIDs` rather than being dropped; short arrays
+    /// are padded with `nil` without pulling from `overflowPinnedBundleIDs`.
+    private func normalizingPinnedLength(to n: Int) -> BindingProfile {
+        if pinnedBundleIDs.count == n { return self }
+        var copy = self
+        if pinnedBundleIDs.count > n {
+            let spilled = pinnedBundleIDs[n...].compactMap { $0 }
+            copy.overflowPinnedBundleIDs.append(contentsOf: spilled)
+            copy.pinnedBundleIDs = Array(pinnedBundleIDs.prefix(n))
+        } else {
+            copy.pinnedBundleIDs = pinnedBundleIDs + Array(repeating: nil, count: n - pinnedBundleIDs.count)
+        }
+        return copy
+    }
 }
 
 extension AppPreferences {

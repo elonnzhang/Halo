@@ -826,3 +826,15 @@
 "Vibrant" = "鲜活";
 "Calm" = "静谧";
 "Midnight" = "午夜";
+
+/* 应用与场景轮盘舞台顶部的固定槽位旋转按钮 */
+"Rotate pins counter-clockwise" = "逆时针旋转固定槽位";
+"Rotate pins clockwise" = "顺时针旋转固定槽位";
+
+/* Practice Arena 反应时间趋势折线图 */
+"Recent %d runs" = "最近 %d 局";
+"%d → %d ms" = "%d → %d 毫秒";
+"%d–%d ms" = "%d–%d 毫秒";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，比首局快了 %3$d 毫秒";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，比首局慢了 %3$d 毫秒";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first" = "最近 %1$d 局反应时间趋势，最新 %2$d 毫秒，与首局持平";

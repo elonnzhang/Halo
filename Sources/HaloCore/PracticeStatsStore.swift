@@ -7,12 +7,25 @@ import Foundation
 /// `bestAccuracy` is clamped to `0...1`; `bestStreak` counts consecutive
 /// correct hits. HaloCore stays Foundation-only; the App layer formats copy.
 public struct PracticeModeRecord: Codable, Equatable, Sendable {
+    public static let maxRecentRuns = 12
+
     public var completedRuns: Int
     public var bestMedianReactionMs: Int?
     public var bestSingleReactionMs: Int?
     public var bestAccuracy: Double
     public var bestStreak: Int
     public var lastPlayedAt: Date?
+    public var recentMedianMs: [Int]
+
+    private enum CodingKeys: String, CodingKey {
+        case completedRuns
+        case bestMedianReactionMs
+        case bestSingleReactionMs
+        case bestAccuracy
+        case bestStreak
+        case lastPlayedAt
+        case recentMedianMs
+    }
 
     public init(
         completedRuns: Int = 0,
@@ -20,7 +33,8 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
         bestSingleReactionMs: Int? = nil,
         bestAccuracy: Double = 0,
         bestStreak: Int = 0,
-        lastPlayedAt: Date? = nil
+        lastPlayedAt: Date? = nil,
+        recentMedianMs: [Int] = []
     ) {
         self.completedRuns = completedRuns
         self.bestMedianReactionMs = bestMedianReactionMs
@@ -28,6 +42,31 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
         self.bestAccuracy = bestAccuracy
         self.bestStreak = bestStreak
         self.lastPlayedAt = lastPlayedAt
+        self.recentMedianMs = recentMedianMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        completedRuns = try container.decode(Int.self, forKey: .completedRuns)
+        bestMedianReactionMs = try container.decodeIfPresent(Int.self, forKey: .bestMedianReactionMs)
+        bestSingleReactionMs = try container.decodeIfPresent(Int.self, forKey: .bestSingleReactionMs)
+        bestAccuracy = try container.decode(Double.self, forKey: .bestAccuracy)
+        bestStreak = try container.decode(Int.self, forKey: .bestStreak)
+        lastPlayedAt = try container.decodeIfPresent(Date.self, forKey: .lastPlayedAt)
+        let rawRecent = try container.decodeIfPresent([Int].self, forKey: .recentMedianMs) ?? []
+        recentMedianMs = Array(rawRecent.filter { $0 > 0 }.suffix(Self.maxRecentRuns))
+    }
+
+    /// Change in median reaction time from the oldest to the newest run in
+    /// `recentMedianMs`. Negative values mean the player is getting faster;
+    /// `nil` until at least two valid runs are recorded.
+    public var recentTrendDeltaMs: Int? {
+        guard recentMedianMs.count >= 2,
+              let first = recentMedianMs.first,
+              let last = recentMedianMs.last else {
+            return nil
+        }
+        return last - first
     }
 }
 
@@ -88,6 +127,12 @@ public final class PracticeStatsStore {
 
         let isNewBestSpeed: Bool
         if summary.medianReactionMs > 0 {
+            record.recentMedianMs.append(summary.medianReactionMs)
+            if record.recentMedianMs.count > PracticeModeRecord.maxRecentRuns {
+                record.recentMedianMs.removeFirst(
+                    record.recentMedianMs.count - PracticeModeRecord.maxRecentRuns
+                )
+            }
             if let existing = record.bestMedianReactionMs {
                 isNewBestSpeed = summary.medianReactionMs < existing
                 if isNewBestSpeed {

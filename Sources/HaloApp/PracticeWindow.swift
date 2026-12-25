@@ -563,9 +563,14 @@ private struct PracticeArenaView: View {
         VStack(spacing: 14) {
             modePicker
             if model.showsSummary, let summary = model.summary {
-                Spacer(minLength: 0)
-                PracticeSummaryView(summary: summary, model: model)
-                Spacer(minLength: 0)
+                GeometryReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        PracticeSummaryView(summary: summary, model: model)
+                            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                            .padding(.vertical, 4)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let reason = model.unavailableReason {
                 PracticeUnavailableBanner(reason: reason, model: model)
                 PracticeWheelStage(model: model, interactive: false)
@@ -1115,9 +1120,10 @@ private struct PracticeNewTag: View {
 /// bests for its mode.
 private struct PracticeRecordComparison: View {
     let delta: PracticeRecordDelta
+    let showSparkline: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: "trophy")
                     .font(.system(size: 10, weight: .semibold))
@@ -1160,6 +1166,15 @@ private struct PracticeRecordComparison: View {
                 isNew: delta.isNewBestStreak,
                 previousMedian: nil
             )
+
+            if showSparkline, delta.record.recentMedianMs.count >= 2 {
+                Divider()
+                    .padding(.top, 2)
+                PracticeReactionSparkline(
+                    samples: delta.record.recentMedianMs,
+                    trendDeltaMs: delta.record.recentTrendDeltaMs
+                )
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -1194,6 +1209,227 @@ private struct PracticeRecordComparison: View {
                 PracticeNewTag()
             }
         }
+    }
+}
+
+private struct PracticeSparklineLineShape: Shape {
+    let samples: [Int]
+
+    func path(in rect: CGRect) -> Path {
+        let points = PracticeSparklineGeometry.points(for: samples, in: rect)
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        return path
+    }
+}
+
+private struct PracticeSparklineAreaShape: Shape {
+    let samples: [Int]
+
+    func path(in rect: CGRect) -> Path {
+        let points = PracticeSparklineGeometry.points(for: samples, in: rect)
+        var path = Path()
+        guard let first = points.first, let last = points.last else { return path }
+        path.move(to: CGPoint(x: first.x, y: rect.maxY))
+        path.addLine(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        path.addLine(to: CGPoint(x: last.x, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Compact latency sparkline plotting the last 2–12 median reaction times
+/// (lower ms near bottom, higher ms near top). Highlights green when the
+/// latest run is faster than the oldest run in the window.
+private struct PracticeReactionSparkline: View {
+    let samples: [Int]
+    let trendDeltaMs: Int?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawProgress: CGFloat = 0
+
+    private var isImproving: Bool { (trendDeltaMs ?? 0) < 0 }
+    private var accentColor: Color { isImproving ? PracticePalette.speedGain : Color.accentColor }
+    private var minMs: Int { samples.min() ?? 0 }
+    private var maxMs: Int { samples.max() ?? 0 }
+    private var firstMs: Int { samples.first ?? 0 }
+    private var latestMs: Int { samples.last ?? 0 }
+
+    private var headerCaption: String {
+        String(
+            format: NSLocalizedString(
+                "Recent %d runs",
+                comment: "Practice reaction trend sparkline header"
+            ),
+            samples.count
+        )
+    }
+
+    private var progressionCaption: String {
+        String(
+            format: NSLocalizedString(
+                "%d → %d ms",
+                comment: "Practice reaction sparkline oldest to latest milliseconds"
+            ),
+            firstMs,
+            latestMs
+        )
+    }
+
+    private var rangeCaption: String {
+        if minMs == maxMs {
+            return practiceMsText(minMs)
+        }
+        return String(
+            format: NSLocalizedString(
+                "%d–%d ms",
+                comment: "Practice reaction sparkline min-max millisecond range"
+            ),
+            minMs,
+            maxMs
+        )
+    }
+
+    private var accessibilitySummary: String {
+        if let delta = trendDeltaMs, delta < 0 {
+            return String(
+                format: NSLocalizedString(
+                    "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first",
+                    comment: "Accessibility label for improving practice reaction sparkline"
+                ),
+                samples.count,
+                latestMs,
+                abs(delta)
+            )
+        }
+        if let delta = trendDeltaMs, delta > 0 {
+            return String(
+                format: NSLocalizedString(
+                    "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first",
+                    comment: "Accessibility label for slowing practice reaction sparkline"
+                ),
+                samples.count,
+                latestMs,
+                delta
+            )
+        }
+        return String(
+            format: NSLocalizedString(
+                "Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first",
+                comment: "Accessibility label for flat practice reaction sparkline"
+            ),
+            samples.count,
+            latestMs
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Text(verbatim: headerCaption)
+                    .font(HaloFont.micro)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: "·")
+                    .font(HaloFont.micro)
+                    .foregroundStyle(.tertiary)
+                Text(verbatim: progressionCaption)
+                    .font(HaloFont.microSemibold)
+                    .foregroundStyle(isImproving ? PracticePalette.speedGain : .secondary)
+                    .monospacedDigit()
+                Spacer(minLength: 8)
+                Text(verbatim: rangeCaption)
+                    .font(HaloFont.micro)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+            }
+
+            GeometryReader { proxy in
+                let rect = CGRect(origin: .zero, size: proxy.size)
+                let points = PracticeSparklineGeometry.points(for: samples, in: rect)
+
+                ZStack {
+                    Path { path in
+                        let topY = PracticeSparklineGeometry.insetY
+                        let bottomY = max(topY, rect.height - PracticeSparklineGeometry.insetY)
+                        path.move(to: CGPoint(x: 0, y: topY))
+                        path.addLine(to: CGPoint(x: rect.width, y: topY))
+                        path.move(to: CGPoint(x: 0, y: bottomY))
+                        path.addLine(to: CGPoint(x: rect.width, y: bottomY))
+                    }
+                    .stroke(
+                        Color.primary.opacity(0.06),
+                        style: StrokeStyle(lineWidth: 0.5, dash: [2, 3])
+                    )
+
+                    PracticeSparklineAreaShape(samples: samples)
+                        .fill(
+                            LinearGradient(
+                                colors: [accentColor.opacity(0.20), accentColor.opacity(0.01)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .opacity(Double(drawProgress))
+
+                    PracticeSparklineLineShape(samples: samples)
+                        .trim(from: 0, to: drawProgress)
+                        .stroke(
+                            LinearGradient(
+                                colors: [accentColor.opacity(0.45), accentColor],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                        )
+
+                    if let latest = points.last {
+                        Circle()
+                            .fill(accentColor.opacity(0.24))
+                            .frame(width: 11, height: 11)
+                            .position(latest)
+                            .opacity(Double(drawProgress))
+
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 6, height: 6)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        Color(nsColor: .windowBackgroundColor).opacity(0.85),
+                                        lineWidth: 1
+                                    )
+                            )
+                            .position(latest)
+                            .opacity(Double(drawProgress))
+                    }
+                }
+            }
+            .frame(height: 36)
+        }
+        .onAppear {
+            if reduceMotion {
+                drawProgress = 1
+            } else {
+                drawProgress = 0
+                withAnimation(.easeOut(duration: 0.45)) {
+                    drawProgress = 1
+                }
+            }
+        }
+        .compatOnChange(of: reduceMotion) { reduced in
+            if reduced {
+                drawProgress = 1
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
     }
 }
 
@@ -1316,9 +1552,9 @@ private struct PracticeSummaryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 44))
+                .font(.system(size: 42))
                 .foregroundStyle(PracticePalette.hit)
             Text("Practice complete")
                 .font(HaloFont.pageTitle)
@@ -1330,7 +1566,7 @@ private struct PracticeSummaryView: View {
                 PracticeNewBestBadge()
             }
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 stat("Accuracy", value: practicePercentText(summary.accuracy),
                      detail: "\(summary.correctCount)/\(summary.totalRounds)")
                 stat("Median reaction", value: practiceMsText(summary.medianReactionMs)) {
@@ -1348,7 +1584,7 @@ private struct PracticeSummaryView: View {
             .frame(maxWidth: 420)
 
             if let delta = model.lastRunDelta {
-                PracticeRecordComparison(delta: delta)
+                PracticeRecordComparison(delta: delta, showSparkline: isCompetitiveDrill)
             }
 
             if isCompetitiveDrill, let weakest = model.session.weakestDirection {
@@ -1435,7 +1671,7 @@ private struct PracticeSummaryView: View {
                 .frame(minHeight: 16)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
     }
 }

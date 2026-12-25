@@ -285,10 +285,19 @@ struct AppsTab: View {
                     }
                     Spacer(minLength: 12)
                     if hasPinnedApps {
-                        Button("Clear all") { confirmingClear = true }
-                            .buttonStyle(.borderless)
-                            .font(HaloFont.captionMedium)
-                            .foregroundStyle(Color.white.opacity(0.68))
+                        HStack(spacing: 8) {
+                            if prefs.slotSource == .usageAndPins {
+                                pinRotationButtons
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 1, height: 11)
+                                    .accessibilityHidden(true)
+                            }
+                            Button("Clear all") { confirmingClear = true }
+                                .buttonStyle(.borderless)
+                                .font(HaloFont.captionMedium)
+                                .foregroundStyle(Color.white.opacity(0.68))
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -436,6 +445,36 @@ struct AppsTab: View {
 
     private var hasPinnedApps: Bool {
         prefs.pinnedBundleIDs.contains { $0 != nil }
+    }
+
+    private var pinRotationButtons: some View {
+        HStack(spacing: 2) {
+            Button {
+                prefs.rotateActiveProfilePins(by: -1)
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Color.white.opacity(0.68))
+            .help("Rotate pins counter-clockwise")
+            .accessibilityLabel(Text("Rotate pins counter-clockwise"))
+
+            Button {
+                prefs.rotateActiveProfilePins(by: 1)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Color.white.opacity(0.68))
+            .help("Rotate pins clockwise")
+            .accessibilityLabel(Text("Rotate pins clockwise"))
+        }
     }
 
     private var profileColor: Color {

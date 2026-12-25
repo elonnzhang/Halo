@@ -826,3 +826,15 @@
 "Vibrant" = "Vibrant";
 "Calm" = "Calm";
 "Midnight" = "Midnight";
+
+/* Wheel pin rotation controls in Apps & Profiles stage header */
+"Rotate pins counter-clockwise" = "Rotate pins counter-clockwise";
+"Rotate pins clockwise" = "Rotate pins clockwise";
+
+/* Practice Arena reaction-time trend sparkline */
+"Recent %d runs" = "Recent %d runs";
+"%d → %d ms" = "%d → %d ms";
+"%d–%d ms" = "%d–%d ms";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms faster than first";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, %3$d ms slower than first";
+"Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first" = "Reaction time trend across %1$d recent runs, latest %2$d ms, unchanged from first";

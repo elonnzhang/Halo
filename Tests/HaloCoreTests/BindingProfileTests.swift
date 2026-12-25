@@ -166,4 +166,214 @@ final class BindingProfileTests: XCTestCase {
         let fresh = prefs.addProfile(name: "Fresh", cloning: nil)
         XCTAssertFalse(fresh.spatialMemoryMode)
     }
+
+    // MARK: - Pin rotation & slot swap primitives
+
+    func test_rotatingPins_clockwise_shiftsSlotsAndPreservesMetadata() {
+        let tint = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 230)
+        let overrides = ["com.apple.Safari": IdentityColor(lightness: 0.6, chroma: 0.2, hue: 210)]
+        let profile = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: ["com.apple.Safari", nil, "com.apple.Terminal", nil, nil, "com.microsoft.VSCode"],
+            overflowPinnedBundleIDs: ["com.figma.Desktop"],
+            identityOverrides: overrides,
+            slotCount: 6,
+            tint: tint,
+            frequencyProfile: .mruOnly,
+            triggerBundleIDs: ["com.apple.dt.Xcode"],
+            slotSource: .usageAndPins,
+            displayTrigger: .externalDisplay,
+            spatialMemoryMode: true
+        )
+
+        let rotated = profile.rotatingPins(by: 1)
+        XCTAssertEqual(rotated.pinnedBundleIDs, [
+            "com.microsoft.VSCode",
+            "com.apple.Safari",
+            nil,
+            "com.apple.Terminal",
+            nil,
+            nil,
+        ])
+        XCTAssertEqual(rotated.overflowPinnedBundleIDs, ["com.figma.Desktop"])
+        XCTAssertEqual(rotated.identityOverrides, overrides)
+        XCTAssertEqual(rotated.tint, tint)
+        XCTAssertEqual(rotated.frequencyProfile, .mruOnly)
+        XCTAssertEqual(rotated.triggerBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(rotated.displayTrigger, .externalDisplay)
+        XCTAssertTrue(rotated.spatialMemoryMode)
+    }
+
+    func test_rotatingPins_counterClockwise_wrapsSlot0ToLastSlot() {
+        let profile = BindingProfile(
+            name: "Compass",
+            pinnedBundleIDs: ["a", nil, "c", "d"],
+            overflowPinnedBundleIDs: ["overflow.app"],
+            slotCount: 4
+        )
+
+        let rotated = profile.rotatingPins(by: -1)
+        XCTAssertEqual(rotated.pinnedBundleIDs, [nil, "c", "d", "a"])
+        XCTAssertEqual(rotated.overflowPinnedBundleIDs, ["overflow.app"])
+    }
+
+    func test_rotatingPins_wrapAroundAndArbitraryDeltas() {
+        let profile = BindingProfile(
+            name: "Eight",
+            pinnedBundleIDs: ["a", nil, "c", nil, nil, "f", nil, nil],
+            slotCount: 8
+        )
+
+        XCTAssertEqual(profile.rotatingPins(by: 0), profile)
+        XCTAssertEqual(profile.rotatingPins(by: 8), profile)
+        XCTAssertEqual(profile.rotatingPins(by: -8), profile)
+        XCTAssertEqual(profile.rotatingPins(by: -10), profile.rotatingPins(by: -2))
+        XCTAssertEqual(profile.rotatingPins(by: -10).pinnedBundleIDs, [
+            "c", nil, nil, "f", nil, nil, "a", nil,
+        ])
+        XCTAssertEqual(profile.rotatingPins(by: 11), profile.rotatingPins(by: 3))
+    }
+
+    func test_rotatingPins_noOpWhenAllNilOrSingleSlot() {
+        let empty = BindingProfile(
+            name: "Empty",
+            pinnedBundleIDs: Array(repeating: nil, count: 6),
+            slotCount: 6
+        )
+        XCTAssertEqual(empty.rotatingPins(by: 1), empty)
+        XCTAssertEqual(empty.rotatingPins(by: -1), empty)
+
+        var single = BindingProfile(name: "Single", pinnedBundleIDs: ["a"], slotCount: 4)
+        single.slotCount = 1
+        XCTAssertEqual(single.rotatingPins(by: 1), single)
+    }
+
+    func test_rotatingPins_normalizesPinLengthWithoutMutatingOverflow() {
+        let shortPins = BindingProfile(
+            name: "Short",
+            pinnedBundleIDs: ["a", nil],
+            overflowPinnedBundleIDs: ["x"],
+            slotCount: 4
+        )
+        let rotatedShort = shortPins.rotatingPins(by: 1)
+        XCTAssertEqual(rotatedShort.pinnedBundleIDs, [nil, "a", nil, nil])
+        XCTAssertEqual(rotatedShort.overflowPinnedBundleIDs, ["x"])
+    }
+
+    func test_swappingSlots_validSwapAndGuards() {
+        let profile = BindingProfile(
+            name: "Swap",
+            pinnedBundleIDs: ["a", nil, "c", nil],
+            overflowPinnedBundleIDs: ["z"],
+            slotCount: 4,
+            spatialMemoryMode: true
+        )
+
+        let swappedTwo = profile.swappingSlots(0, 2)
+        XCTAssertEqual(swappedTwo.pinnedBundleIDs, ["c", nil, "a", nil])
+        XCTAssertEqual(swappedTwo.overflowPinnedBundleIDs, ["z"])
+        XCTAssertTrue(swappedTwo.spatialMemoryMode)
+
+        let swappedWithNil = profile.swappingSlots(0, 3)
+        XCTAssertEqual(swappedWithNil.pinnedBundleIDs, [nil, nil, "c", "a"])
+
+        // Out-of-bounds, same-index, and both-nil are no-ops.
+        XCTAssertEqual(profile.swappingSlots(-1, 2), profile)
+        XCTAssertEqual(profile.swappingSlots(0, 4), profile)
+        XCTAssertEqual(profile.swappingSlots(2, 2), profile)
+        XCTAssertEqual(profile.swappingSlots(1, 3), profile)
+    }
+
+    @MainActor
+    func test_appPreferences_rotateActiveProfilePins_persistsAndGuardsRunningDockApps() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Default profile is .runningDockApps — even if a pin is set, rotate must no-op.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        XCTAssertEqual(prefs.slotSource, .runningDockApps)
+        prefs.rotateActiveProfilePins(by: 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.apple.Safari")
+        XCTAssertNil(prefs.pinnedBundleIDs[1])
+
+        // Create two .usageAndPins profiles so we verify active-only scoping and persistence.
+        let other = prefs.addProfile(name: "Other", slotSource: .usageAndPins)
+        prefs.switchToProfile(other.id)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 0)
+
+        let work = prefs.addProfile(name: "Work", slotSource: .usageAndPins)
+        prefs.switchToProfile(work.id)
+        prefs.slotCount = 4
+
+        // All-nil pins is a no-op.
+        prefs.rotateActiveProfilePins(by: 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, nil, nil])
+
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.apple.Terminal", at: 2)
+
+        prefs.rotateActiveProfilePins(by: 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, "com.apple.Safari", nil, "com.apple.Terminal"])
+
+        prefs.rotateActiveProfilePins(by: -2)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, "com.apple.Terminal", nil, "com.apple.Safari"])
+
+        // Other profile stays untouched.
+        let otherAfter = prefs.profiles.first { $0.id == other.id }
+        XCTAssertEqual(otherAfter?.pinnedBundleIDs.first ?? nil, "com.apple.Notes")
+
+        // Persists across reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, work.id)
+        XCTAssertEqual(reloaded.pinnedBundleIDs, [nil, "com.apple.Terminal", nil, "com.apple.Safari"])
+    }
+
+    @MainActor
+    func test_appPreferences_swapActiveProfileSlots_persistsAndGuardsRunningDockApps() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Default profile is .runningDockApps — swap must no-op.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.apple.Finder", at: 2)
+        prefs.swapActiveProfileSlots(0, 2)
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.apple.Safari")
+        XCTAssertEqual(prefs.pinnedBundleIDs[2], "com.apple.Finder")
+
+        let work = prefs.addProfile(name: "Work", slotSource: .usageAndPins)
+        prefs.switchToProfile(work.id)
+        prefs.slotCount = 4
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.apple.Terminal", at: 2)
+
+        // Out-of-bounds and same-index are no-ops.
+        prefs.swapActiveProfileSlots(-1, 2)
+        prefs.swapActiveProfileSlots(0, 9)
+        prefs.swapActiveProfileSlots(2, 2)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, "com.apple.Terminal", nil])
+
+        // Valid swap persists.
+        prefs.swapActiveProfileSlots(0, 3)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, "com.apple.Terminal", "com.apple.Safari"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, work.id)
+        XCTAssertEqual(reloaded.pinnedBundleIDs, [nil, nil, "com.apple.Terminal", "com.apple.Safari"])
+    }
+
+    func test_rotatingPins_andSwappingSlots_spillExcessPinsIntoOverflow() {
+        let oversized = BindingProfile(
+            name: "Oversized",
+            pinnedBundleIDs: ["a", "b", "c", "d", "e", nil, "f"],
+            overflowPinnedBundleIDs: ["old"],
+            slotCount: 4
+        )
+        let rotated = oversized.rotatingPins(by: 1)
+        XCTAssertEqual(rotated.pinnedBundleIDs, ["d", "a", "b", "c"])
+        XCTAssertEqual(rotated.overflowPinnedBundleIDs, ["old", "e", "f"])
+
+        let swapped = oversized.swappingSlots(0, 3)
+        XCTAssertEqual(swapped.pinnedBundleIDs, ["d", "b", "c", "a"])
+        XCTAssertEqual(swapped.overflowPinnedBundleIDs, ["old", "e", "f"])
+    }
 }

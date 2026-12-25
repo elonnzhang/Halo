@@ -163,7 +163,7 @@ Halo 召唤后，除了"移动鼠标到目标方向"这条主路径外，还提�
 | 开机自启 | Toggle | 关 | 通过 `LoginItemManager.apply(enabled:)` 注册 / 注销 `SMAppService.mainApp` 登录项（macOS 13+） |
 | 重播欢迎引导 | Button | — | 重新展示多步 onboarding（`WelcomeWindow` + `OnboardingView`） |
 | 重置 onboarding 蒙层 | Button | — | 让首次召唤的浮层提示再次出现 |
-| 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口，支持记录各模式个人最佳纪录与连击统计（最快中位/单次反应时间、最佳准确率、最长连击，并可按模式或全部清除本机纪录） |
+| 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口，支持记录各模式个人最佳纪录、最近 12 局反应时间趋势折线图与连击统计（最快中位/单次反应时间、最佳准确率、最长连击，并可按模式或全部清除本机纪录） |
 | 配置体检（Config Doctor） | Button | — | 检查失效固定槽位、白名单、已卸载应用动作、失效自动切换触发应用以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空或目录不存在、`openURL` 链接无效）；勾选对应分类后精准清理坏项并保留同应用下其它健康配置 |
 | 导出诊断日志 | Button | — | 导出本地诊断日志（含 Halo/macOS 版本与硬件信息），写入 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中 |
 
@@ -208,7 +208,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
 
 - 左侧小圆 + `circle.dashed.inset.filled` 系统符号
 - 中部：当前场景名称 + 摘要文案 `N pinned · M slots`
-- 右侧 destructive "Clear all" 按钮（弹确认 Alert）
+- 右侧提供逆时针 / 顺时针固定槽位旋转按钮（`↺` / `↻`，仅在「常用排行与固定」模式且存在固定槽位时显示）及 destructive "Clear all" 按钮（弹确认 Alert）
 - **空间记忆模式（Spatial memory mode）**：在「常用排行与固定」来源下按场景开关；开启后未固定槽位保持空位不再按 7 天频次自动填充或重排，静息态轮盘也不渲染常显标签（悬停或演示模式开启时仍正常显示），设置随 `.haloprofile` 导出导入与复制场景保留。
 - **自动切换规则（Auto-Switch Rules）**：可为每个场景配置前台应用触发列表与 **显示器触发器（Display Trigger）**（`任意` / `仅内置屏幕` / `外接显示器`，对应 `BindingProfile.displayTrigger`）。开启全局自动切换后，外接显示器插拔（500ms 防抖）或触发应用激活时自动切到对应场景；显示器触发器随 `.haloprofile` 导出与导入保留。
 
