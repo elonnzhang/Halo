@@ -11,6 +11,7 @@ import HaloCore
 public struct ActionArcView: View {
     public let arc: ActiveArc
     public let hoverChip: Int?
+    public let selectedWindowIndex: Int?
     private let sectorCountOverride: Int?
     private let ringLayoutOverride: RadialRingLayout?
     private let isHighContrastOverride: Bool?
@@ -51,10 +52,12 @@ public struct ActionArcView: View {
         ringLayout: RadialRingLayout? = nil,
         isHighContrast: Bool? = nil,
         visibleBounds: CGRect? = nil,
+        selectedWindowIndex: Int? = nil,
         onSelectWindow: ((Int, String) -> Void)? = nil
     ) {
         self.arc = arc
         self.hoverChip = hoverChip
+        self.selectedWindowIndex = selectedWindowIndex
         self.sectorCountOverride = sectorCount
         self.ringLayoutOverride = ringLayout
         self.isHighContrastOverride = isHighContrast
@@ -130,8 +133,12 @@ public struct ActionArcView: View {
         let bundleID = arc.bundleID
         let select = onSelectWindowOverride ?? arc.onSelectWindow
         return VStack(alignment: alignment, spacing: ArcWindowShelfLayout.capsuleSpacing) {
-            ForEach(windows) { window in
-                ArcWindowCapsule(window: window, chrome: chrome) {
+            ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
+                ArcWindowCapsule(
+                    window: window,
+                    chrome: chrome,
+                    isSelected: selectedWindowIndex == index
+                ) {
                     select?(window.id, bundleID)
                 }
             }
@@ -797,13 +804,18 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
 }
 
 /// One clickable window capsule. The title is transient display text and
-/// rendered verbatim (never used as a localization key).
+/// rendered verbatim (never used as a localization key). Pointer hover and
+/// keyboard focus (`isSelected`, `↑`/`↓`) share the same active styling.
 private struct ArcWindowCapsule: View {
     let window: AppWindowSummary
     let chrome: ArcChipChrome
+    let isSelected: Bool
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+
+    private var isActive: Bool { isHovered || isSelected }
 
     var body: some View {
         Button(action: action) {
@@ -816,14 +828,16 @@ private struct ArcWindowCapsule: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
-            .opacity(window.isMinimized && !isHovered ? 0.72 : 1)
+            .foregroundStyle(isActive ? chrome.labelActive : chrome.labelIdle)
+            .opacity(window.isMinimized && !isActive ? 0.72 : 1)
             .padding(.horizontal, 9)
             .frame(height: ArcWindowShelfLayout.capsuleHeight)
             .background(capsuleBackground)
             .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
+        .scaleEffect(isActive && !reduceMotion ? 1.04 : 1.0)
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
         .onHover { isHovered = $0 }
         .help(Text(verbatim: window.title))
         .accessibilityLabel(Text(verbatim: String(
@@ -832,6 +846,7 @@ private struct ArcWindowCapsule: View {
                 : NSLocalizedString("Window: %@", comment: "Action Arc window capsule"),
             window.title
         )))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var capsuleBackground: some View {
@@ -852,10 +867,11 @@ private struct ArcWindowCapsule: View {
                 .fill(chrome.labelPlateFill)
             Capsule(style: .circular)
                 .strokeBorder(
-                    isHovered ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
-                    lineWidth: isHovered ? 1.2 : 0.75
+                    isActive ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
+                    lineWidth: isActive ? 1.2 : 0.75
                 )
         }
+        .shadow(color: isActive ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
         .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 }

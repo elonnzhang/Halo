@@ -207,9 +207,10 @@ final class ActionArcController {
 
     // MARK: - Window capsules
 
-    /// Raise one of the arc app's windows (capsule click). Closes the arc
-    /// and wheel without restoring the pre-summon app, since the target
-    /// app becomes frontmost. Logs never include window titles.
+    /// Raise one of the arc app's windows (capsule click, or `Return` /
+    /// `Space` on the keyboard-focused capsule). Closes the arc and wheel
+    /// without restoring the pre-summon app, since the target app becomes
+    /// frontmost. Logs never include window titles.
     func selectWindow(_ windowID: Int, bundleID: String) {
         guard let arc = state.activeArc, arc.bundleID == bundleID else { return }
         SoundEffectPlayer.shared.play(.commit)

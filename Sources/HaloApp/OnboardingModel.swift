@@ -306,8 +306,13 @@ final class OnboardingModel: ObservableObject {
         let apps = targets.filter(\.isApp)
         let pool = apps.isEmpty ? targets : apps
         guard !pool.isEmpty else { aimTarget = nil; return }
-        let previous = aimTarget?.slotIndex
-        let candidates = pool.count > 1 ? pool.filter { $0.slotIndex != previous } : pool
+        let candidateSlots = Set(
+            OnboardingFlow.candidateAimSlots(
+                from: pool.map(\.slotIndex),
+                avoiding: aimTarget?.slotIndex
+            )
+        )
+        let candidates = pool.filter { candidateSlots.contains($0.slotIndex) }
         aimTarget = candidates.randomElement()
     }
 
@@ -324,8 +329,7 @@ final class OnboardingModel: ObservableObject {
     /// 1-based digit (or `0`/`-`/`=`) that commits the current target.
     var aimTargetKeyLabel: String? {
         guard let slot = aimTarget?.slotIndex else { return nil }
-        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
-        return labels.indices.contains(slot) ? labels[slot] : nil
+        return OnboardingFlow.aimTargetKeyLabel(forSlot: slot)
     }
 
     // MARK: Accessibility step
@@ -367,44 +371,42 @@ final class OnboardingModel: ObservableObject {
     /// Returns true when the key was consumed.
     private func handleKey(_ event: NSEvent) -> Bool {
         let code = Int(event.keyCode)
-        if code == 53 { // Esc
+        let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
+        let input = OnboardingKeyInput(
+            keyCode: code,
+            hasCommand: event.modifierFlags.contains(.command),
+            matchesSummonChord: UInt32(code) == prefs.hotkeyKeyCode && mods == prefs.hotkeyModifiers,
+            numberKeyCommitEnabled: prefs.numberKeyCommit,
+            slotCount: wheelState.slotCount,
+            currentHoverSlot: wheelState.currentHoverSlot,
+            digitSlot: PracticeArenaModel.digitSlot(forKeyCode: code)
+        )
+        switch flow.routeKey(input) {
+        case .ignore:
+            return false
+        case .skipAll:
             skipAll()
             return true
-        }
-        let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
-        // The chord only means something on the summon step; elsewhere let
-        // it through instead of swallowing it.
-        if flow.step == .summon, UInt32(code) == prefs.hotkeyKeyCode, mods == prefs.hotkeyModifiers {
+        case .chordPressed:
             chordPressed()
             return true
-        }
-        if event.modifierFlags.contains(.command) { return false }
-
-        if flow.step == .aim {
-            switch code {
-            case 123, 126: wheelState.advanceSelection(by: -1); SoundEffectPlayer.shared.play(.slide); return true
-            case 124, 125: wheelState.advanceSelection(by: 1); SoundEffectPlayer.shared.play(.slide); return true
-            case 49:
-                if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
-                return true
-            case 36, 76:
-                next(); return true
-            default:
-                if prefs.numberKeyCommit,
-                   let slot = PracticeArenaModel.digitSlot(forKeyCode: code),
-                   slot < wheelState.slotCount {
-                    wheelState.updateHover(slot: slot)
-                    choose(slot: slot)
-                    return true
-                }
-                return false
-            }
-        }
-
-        switch code {
-        case 36, 76, 124: next(); return true      // Return, Enter, →
-        case 123: back(); return true              // ←
-        default: return false
+        case .advanceSelection(let delta):
+            wheelState.advanceSelection(by: delta)
+            SoundEffectPlayer.shared.play(.slide)
+            return true
+        case .chooseHoveredSlot:
+            if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
+            return true
+        case .chooseDigitSlot(let slot):
+            wheelState.updateHover(slot: slot)
+            choose(slot: slot)
+            return true
+        case .next:
+            next()
+            return true
+        case .back:
+            back()
+            return true
         }
     }
 

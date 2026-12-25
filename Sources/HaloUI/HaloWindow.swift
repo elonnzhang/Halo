@@ -461,8 +461,19 @@ public final class HaloWindow {
 
         let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
 
+        // A parked cursor must not undo a slot or window capsule chosen with
+        // the wheel or arrow keys; only real movement hands the highlight back
+        // to the pointer.
+        let pointerMoved = pointerGate.pointerMoved(
+            to: mouse,
+            inputOwnsSelection: state.inputOwnsSelection || state.arcSelectedWindowIndex != nil,
+            generation: state.inputSelectionGeneration
+        )
+
         // Arc active: hit-test chips first. Chips sit outside the wheel's
-        // reach radius and would never register on the slot path.
+        // reach radius and would never register on the slot path. A parked
+        // cursor leaves keyboard window-capsule focus intact; real pointer
+        // movement hands focus back to the pointer even off-chip.
         if let arc = state.activeArc {
             let chipIdx = ActionArcGeometry.chipIndex(
                 forCenteredPoint: centered,
@@ -470,9 +481,7 @@ public final class HaloWindow {
                 layout: layout,
                 chipCount: arc.chips.count
             )
-            if state.arcHoverChip != chipIdx {
-                state.arcHoverChip = chipIdx
-            }
+            state.updateArcPointer(chip: chipIdx, pointerMoved: pointerMoved)
             // The slot fall-through below still runs intentionally: we want
             // the underlying slot to stay lit so the user knows which slot
             // the arc belongs to. Chip hover and slot hover coexist; commit
@@ -517,13 +526,6 @@ public final class HaloWindow {
                 outerReachRadius: outerRadius
             )
         }
-        // A parked cursor must not undo a slot chosen with the wheel or arrow
-        // keys; only real movement hands the highlight back to the pointer.
-        let pointerMoved = pointerGate.pointerMoved(
-            to: mouse,
-            inputOwnsSelection: state.inputOwnsSelection,
-            generation: state.inputSelectionGeneration
-        )
         state.updateHover(slot: index, pointerMoved: pointerMoved)
     }
 

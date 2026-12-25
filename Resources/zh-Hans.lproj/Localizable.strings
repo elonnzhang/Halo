@@ -783,3 +783,10 @@
 
 /* ALL 搜索结果计数 */
 "%1$d of %2$d apps match" = "%2$d 个应用中有 %1$d 个匹配";
+
+/* 排除应用触发诊断 (WhitelistTab) */
+"Halo didn't appear in %@" = "Halo 未在「%@」中出现";
+"Blocked %d× this session · last by shortcut" = "本次已拦截 %d 次 · 最近一次来自快捷键";
+"Blocked %d× this session · last by double-tap" = "本次已拦截 %d 次 · 最近一次来自双击";
+"Resume Halo" = "恢复 Halo";
+"%d suppressed" = "已拦截 %d 次";

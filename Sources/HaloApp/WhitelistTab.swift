@@ -8,6 +8,7 @@ import HaloUI
 /// has its own storage key.
 struct WhitelistTab: View {
     @ObservedObject var prefs: AppPreferences
+    @ObservedObject private var suppression = SuppressionMonitor.shared
 
     @State private var selectedBundleID: String?
     @State private var pickerVisible = false
@@ -28,6 +29,13 @@ struct WhitelistTab: View {
                     Label("Add app…", systemImage: "plus")
                 }
                 .compatGlassProminentButtonStyle()
+            }
+
+            if let recent = suppression.tracker.mostRecent,
+               prefs.whitelistedBundleIDs.contains(recent.bundleID) {
+                suppressionBanner(recent)
+                    .padding(.horizontal, SettingsLayout.pageInset)
+                    .padding(.top, 16)
             }
 
             VStack(spacing: 0) {
@@ -60,7 +68,13 @@ struct WhitelistTab: View {
         .alert("Replace excluded apps with recommended apps?", isPresented: $confirmingRecommendedReplace) {
             Button("Cancel", role: .cancel) {}
             Button("Replace", role: .destructive) {
-                prefs.whitelistedBundleIDs = WhitelistSuggestions.installedSubset()
+                let previous = prefs.whitelistedBundleIDs
+                let recommended = WhitelistSuggestions.installedSubset()
+                let kept = Set(recommended)
+                for id in previous where !kept.contains(id) {
+                    suppression.clear(bundleID: id)
+                }
+                prefs.whitelistedBundleIDs = recommended
                 selectedBundleID = nil
             }
         } message: {
@@ -102,6 +116,19 @@ struct WhitelistTab: View {
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
+                let suppressed = suppression.tracker.count(forBundleID: id)
+                if suppressed > 0 {
+                    Text(String.localizedStringWithFormat(
+                        NSLocalizedString("%d suppressed", comment: "Excluded app row: summons suppressed this session"),
+                        suppressed
+                    ))
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .fixedSize()
+                }
             }
             .padding(.vertical, 4)
             .help(id)
@@ -117,6 +144,7 @@ struct WhitelistTab: View {
             Button {
                 guard let id = selectedBundleID else { return }
                 prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
+                suppression.clear(bundleID: id)
                 selectedBundleID = nil
             } label: {
                 Label("Remove selected", systemImage: "minus")
@@ -134,6 +162,62 @@ struct WhitelistTab: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    /// "Why didn't Halo appear?" — the app that most recently swallowed a
+    /// summon this session, with a one-click resume.
+    private func suppressionBanner(_ recent: SuppressionEvent) -> some View {
+        let count = suppression.tracker.count(forBundleID: recent.bundleID)
+        let detailFormat: String
+        switch recent.trigger {
+        case .hotkey:
+            detailFormat = NSLocalizedString(
+                "Blocked %d× this session · last by shortcut",
+                comment: "Excluded apps banner detail; %d = suppressed summons")
+        case .doubleTap:
+            detailFormat = NSLocalizedString(
+                "Blocked %d× this session · last by double-tap",
+                comment: "Excluded apps banner detail; %d = suppressed summons")
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: recent.trigger == .hotkey ? "keyboard" : "hand.tap")
+                .font(HaloFont.bodyMedium)
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String.localizedStringWithFormat(
+                    NSLocalizedString("Halo didn't appear in %@", comment: "Excluded apps banner title; %@ = app name"),
+                    displayName(for: recent.bundleID)
+                ))
+                .font(HaloFont.bodyMedium)
+                .lineLimit(1)
+                Text(String.localizedStringWithFormat(detailFormat, count))
+                    .font(HaloFont.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Resume Halo") {
+                let id = recent.bundleID
+                prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
+                suppression.clear(bundleID: id)
+                if selectedBundleID == id { selectedBundleID = nil }
+            }
+            .compatGlassButtonStyle()
+            Button {
+                suppression.clearAll()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(Text("Dismiss"))
+            .accessibilityLabel(Text("Dismiss"))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
+        .settingsCardSurface()
     }
 
     private func displayName(for bundleID: String) -> String {

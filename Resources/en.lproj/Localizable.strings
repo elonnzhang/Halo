@@ -783,3 +783,10 @@
 
 /* ALL search pill: matched over total app count */
 "%1$d of %2$d apps match" = "%1$d of %2$d apps match";
+
+/* Exclusion diagnostics (WhitelistTab) */
+"Halo didn't appear in %@" = "Halo didn't appear in %@";
+"Blocked %d× this session · last by shortcut" = "Blocked %d× this session · last by shortcut";
+"Blocked %d× this session · last by double-tap" = "Blocked %d× this session · last by double-tap";
+"Resume Halo" = "Resume Halo";
+"%d suppressed" = "%d suppressed";

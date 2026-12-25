@@ -16,6 +16,9 @@
 # Extra arguments pick steps (hotkey arc grid digit hover). A failing run keeps
 # the copy's log in .build/smoke/last.log. HALO_SMOKE_APP tests another bundle
 # than dist/Halo.app. Set HALO_SMOKE_VIRTUAL_DISPLAY=0 to skip virtual display.
+# Opt-in perf benchmarking env vars:
+#   HALO_PERF_LOG=1|true|yes   Pass HALO_PERF_LOG=1 into the launched smoke copy
+#   HALO_SMOKE_COPY_LOG=<path> Copy the smoke copy's halo.log before cleanup
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,6 +58,10 @@ cleanup() {
     pkill -f "$BIN" 2>/dev/null || true
     for _ in {1..30}; do pgrep -f "$BIN" >/dev/null || break; sleep 0.1; done
     pkill -9 -f "$BIN" 2>/dev/null || true
+    if [[ -n "${HALO_SMOKE_COPY_LOG:-}" && -f "$LOG" ]]; then
+        mkdir -p "$(dirname "$HALO_SMOKE_COPY_LOG")"
+        cp "$LOG" "$HALO_SMOKE_COPY_LOG" 2>/dev/null || true
+    fi
     if [[ -n "$VDISPLAY_PID" ]]; then
         kill "$VDISPLAY_PID" 2>/dev/null || true
         wait "$VDISPLAY_PID" 2>/dev/null || true
@@ -142,7 +149,11 @@ defaults write "$SMOKE_ID" halo.welcome.shown -bool true
 
 echo "==> launch with virtual pointer (your physical mouse stays free)"
 : > "$WORK/ipc/out"
-open -n --env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs" "${VP_ARGS[@]}" "$COPY"
+LAUNCH_ENV_ARGS=(--env HALO_SMOKE_DIR="$WORK/ipc" --env HALO_LOG_DIR="$WORK/logs")
+case "$(printf '%s' "${HALO_PERF_LOG:-0}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes) LAUNCH_ENV_ARGS+=(--env HALO_PERF_LOG=1) ;;
+esac
+open -n "${LAUNCH_ENV_ARGS[@]}" "${VP_ARGS[@]}" "$COPY"
 for _ in {1..100}; do grep -q "^ready" "$WORK/ipc/out" && break; sleep 0.1; done
 grep -q "^ready" "$WORK/ipc/out" || { echo "error: smoke copy did not load the injector" >&2; exit 1; }
 PID="$(pgrep -f "$BIN" | head -1 || true)"

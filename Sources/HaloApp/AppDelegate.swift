@@ -197,12 +197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         monitor.onTriggered = { [weak self] in self?.summon() }
         monitor.onReleased = { [weak self] in self?.commitFromHold() }
+        // Runs once per completed double-tap (second press), not per poll
+        // tick, so recording here can't flood the tracker.
         monitor.suppressionGate = { [weak self] in
             guard let self = self else { return false }
             guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                   frontmost != Bundle.main.bundleIdentifier
             else { return false }
-            return self.whitelistSet.contains(frontmost)
+            guard self.whitelistSet.contains(frontmost) else { return false }
+            SuppressionMonitor.shared.record(bundleID: frontmost, trigger: .doubleTap)
+            HaloLog.summon.debug("suppressed trigger=doubleTap frontmost=\(frontmost)")
+            return true
         }
         monitor.start()
         doubleTapMonitor = monitor
@@ -346,8 +351,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.gap = prefs.cmdDoubleTapGap
         doubleTapMonitor?.trigger = prefs.doubleTapTrigger
         // Cache the whitelist as a Set so the hotkey/double-tap gates
-        // don't decode JSON on every keypress.
+        // don't decode JSON on every keypress. Prune session suppression
+        // counts for any app removed from the exclusion list (whether via
+        // Settings, menu bar, ALL context menu, or Config Doctor).
         whitelistSet = Set(prefs.whitelistedBundleIDs)
+        SuppressionMonitor.shared.prune(keeping: whitelistSet)
         applyAppearance()
         // Keep the menu-bar Profile submenu in sync with prefs. The
         // submenu is hidden when there's only one profile so users
@@ -459,6 +467,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSuppressApp(_ bundleID: String) {
         let result = MenuBarWhitelist.toggling(bundleID, in: prefs.whitelistedBundleIDs)
         prefs.whitelistedBundleIDs = result.list
+        if !result.isSuppressed {
+            SuppressionMonitor.shared.clear(bundleID: bundleID)
+        }
         HaloLog.settings.info("Menu bar \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(bundleID)")
     }
 
@@ -534,7 +545,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                   frontmost != Bundle.main.bundleIdentifier
             else { return false }
-            return self.whitelistSet.contains(frontmost)
+            guard self.whitelistSet.contains(frontmost) else { return false }
+            SuppressionMonitor.shared.record(bundleID: frontmost, trigger: .hotkey)
+            HaloLog.summon.debug("suppressed trigger=hotkey frontmost=\(frontmost)")
+            return true
         }
         let chord = "\(self.prefs.hotkeyModifiers.symbols)key:\(self.prefs.hotkeyKeyCode)"
         if ok {
@@ -968,11 +982,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HaloLog.summon.debug("commit phase=\(String(describing: self.state.phase)) hover=\(String(describing: self.state.currentHoverSlot)) arc=\(self.state.activeArc != nil) chip=\(String(describing: self.state.arcHoverChip))")
 
         // Arc up. Priority:
-        //   1. cursor on a chip → run the chip (arc commit)
-        //   2. cursor on a slot → user changed their mind; dismiss the arc
+        //   1. keyboard-selected window capsule → raise that window
+        //   2. cursor on a chip → run the chip (arc commit)
+        //   3. cursor on a slot → user changed their mind; dismiss the arc
         //      and fall through to the regular layer-1 slot commit
-        //   3. nothing → cancel (handled by the existing layer-1 fallthrough)
+        //   4. nothing → cancel (handled by the existing layer-1 fallthrough)
         if let activeArc = state.activeArc {
+            if let window = state.selectedArcWindow {
+                arc.selectWindow(window.id, bundleID: activeArc.bundleID)
+                return
+            }
             if let chipIdx = state.arcHoverChip, activeArc.chips.indices.contains(chipIdx) {
                 arc.commitChip(chipIdx, arc: activeArc)
                 return

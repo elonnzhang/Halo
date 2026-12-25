@@ -158,7 +158,8 @@ public struct RadialView: View {
                     sectorCount: state.slotCount,
                     ringLayout: ringLayout,
                     isHighContrast: isHighContrast,
-                    visibleBounds: state.visibleCanvasBounds
+                    visibleBounds: state.visibleCanvasBounds,
+                    selectedWindowIndex: state.arcSelectedWindowIndex
                 )
             }
             // Profile tab strip — sits above the wheel inside the

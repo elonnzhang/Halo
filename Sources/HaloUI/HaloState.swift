@@ -34,7 +34,19 @@ public final class HaloState: ObservableObject {
     @Published public var activeArc: ActiveArc?
     /// Which chip (0..3) is currently hovered while an arc is up.
     /// `nil` = cursor is not on any chip.
-    @Published public var arcHoverChip: Int?
+    /// Chip hover and keyboard window focus are mutually exclusive: a
+    /// non-nil chip clears `arcSelectedWindowIndex`.
+    @Published public var arcHoverChip: Int? {
+        didSet {
+            if arcHoverChip != nil, arcSelectedWindowIndex != nil {
+                arcSelectedWindowIndex = nil
+            }
+        }
+    }
+    /// Keyboard-focused window capsule (`↑`/`↓`), indexing the displayed
+    /// windows `0..<min(activeArc.windows.count, WindowSwitcher.maxDisplayedWindows)`.
+    /// `nil` = no capsule focused.
+    @Published public var arcSelectedWindowIndex: Int?
     /// Effective slot count for the current draw. Pulled from
     /// `AppPreferences.slotCount` (the user-configured max, 4...12) by
     /// default, shrinking dynamically down to `apps + 1` (and as low as 1)
@@ -239,6 +251,7 @@ public final class HaloState: ObservableObject {
         }
         activeArc = arc
         arcHoverChip = nil
+        arcSelectedWindowIndex = nil
     }
 
     /// Attach asynchronously-fetched window capsules to the arc. Ignored
@@ -254,7 +267,16 @@ public final class HaloState: ObservableObject {
               arc.slotIndex == slotIndex,
               arc.windows != windows
         else { return }
+        let selectedWindowID = selectedArcWindow?.id
         activeArc?.windows = windows
+        if let selectedWindowID {
+            let displayed = Self.displayedArcWindowCount(windows)
+            if displayed < 2 {
+                arcSelectedWindowIndex = nil
+            } else {
+                arcSelectedWindowIndex = windows.prefix(displayed).firstIndex { $0.id == selectedWindowID }
+            }
+        }
     }
 
     /// Drop the arc back to the slot ring. Caller decides whether this is
@@ -262,6 +284,58 @@ public final class HaloState: ObservableObject {
     public func hideArc() {
         activeArc = nil
         arcHoverChip = nil
+        arcSelectedWindowIndex = nil
+    }
+
+    /// The window capsule currently focused by the keyboard, if any.
+    public var selectedArcWindow: AppWindowSummary? {
+        guard let arc = activeArc,
+              let index = arcSelectedWindowIndex,
+              (0..<Self.displayedArcWindowCount(arc.windows)).contains(index)
+        else { return nil }
+        return arc.windows[index]
+    }
+
+    /// Moves keyboard focus across the arc's window capsules, wrapping at
+    /// both ends. The first press lands on the top capsule for `delta >= 0`
+    /// and the bottom capsule otherwise. Returns `false` without changing
+    /// state when Halo is hidden, no arc is up, or fewer than two
+    /// capsules are displayed.
+    @discardableResult
+    public func stepArcWindowSelection(by delta: Int) -> Bool {
+        guard phase != .hidden, let arc = activeArc else { return false }
+        let displayed = Self.displayedArcWindowCount(arc.windows)
+        guard displayed >= 2 else { return false }
+        let next: Int
+        if let current = arcSelectedWindowIndex, (0..<displayed).contains(current) {
+            next = ((current + delta) % displayed + displayed) % displayed
+        } else {
+            next = delta >= 0 ? 0 : displayed - 1
+        }
+        arcHoverChip = nil
+        arcSelectedWindowIndex = next
+        inputSelectionGeneration &+= 1
+        SoundEffectPlayer.shared.play(.slide)
+        HapticFeedback.selectionTick()
+        return true
+    }
+
+    private static func displayedArcWindowCount(_ windows: [AppWindowSummary]) -> Int {
+        min(windows.count, WindowSwitcher.maxDisplayedWindows)
+    }
+
+    /// Updates `arcHoverChip` from the pointer while respecting keyboard
+    /// window-capsule focus: a parked cursor (`pointerMoved == false`) leaves
+    /// `arcSelectedWindowIndex` untouched, whereas real pointer movement
+    /// releases keyboard focus even when the cursor isn't over a chip.
+    public func updateArcPointer(chip: Int?, pointerMoved: Bool) {
+        if arcSelectedWindowIndex != nil {
+            guard pointerMoved else { return }
+            arcSelectedWindowIndex = nil
+        }
+        if arcHoverChip != chip {
+            arcHoverChip = chip
+        }
     }
 
     /// - Parameter pointerMoved: pass `false` when the cursor has not moved

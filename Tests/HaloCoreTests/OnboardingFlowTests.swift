@@ -108,4 +108,189 @@ final class OnboardingFlowTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Pure Key Routing
+
+    func testEscapeSkipsAllOnEveryStep() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        for step in OnboardingStep.allCases {
+            XCTAssertTrue(flow.go(to: step))
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 53)),
+                .skipAll,
+                "Esc should skip on \(step)"
+            )
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 53, hasCommand: true, matchesSummonChord: true)),
+                .skipAll,
+                "Esc takes precedence over Command and summon chord on \(step)"
+            )
+        }
+    }
+
+    func testSummonChordConsumedOnlyOnSummonStep() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        let chordWithCmd = OnboardingKeyInput(keyCode: 38, hasCommand: true, matchesSummonChord: true)
+
+        for step in OnboardingStep.allCases {
+            XCTAssertTrue(flow.go(to: step))
+            let expected: OnboardingKeyAction = (step == .summon) ? .chordPressed : .ignore
+            XCTAssertEqual(
+                flow.routeKey(chordWithCmd),
+                expected,
+                "step=\(step)"
+            )
+        }
+
+        // Non-Command chord (e.g. Option+Space) also triggers only on .summon.
+        flow.go(to: .summon)
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, hasCommand: false, matchesSummonChord: true)),
+            .chordPressed
+        )
+        flow.go(to: .intro)
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, hasCommand: false, matchesSummonChord: true)),
+            .ignore
+        )
+    }
+
+    func testCommandShortcutsPassThroughUnlessEscOrSummonChord() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        let nonEscKeys = [36, 76, 123, 124, 125, 126, 49, 18, 12]
+
+        for step in OnboardingStep.allCases {
+            XCTAssertTrue(flow.go(to: step))
+            for keyCode in nonEscKeys {
+                let input = OnboardingKeyInput(
+                    keyCode: keyCode,
+                    hasCommand: true,
+                    matchesSummonChord: false,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    currentHoverSlot: 2,
+                    digitSlot: 0
+                )
+                XCTAssertEqual(
+                    flow.routeKey(input),
+                    .ignore,
+                    "Cmd+keyCode(\(keyCode)) should pass through on \(step)"
+                )
+            }
+        }
+    }
+
+    func testAimStepArrowSpaceAndReturnRouting() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 123)), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 126)), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 124)), .advanceSelection(1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 125)), .advanceSelection(1))
+
+        // Space is consumed on .aim both with and without a hovered slot.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: 3)),
+            .chooseHoveredSlot
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: nil)),
+            .chooseHoveredSlot
+        )
+
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 36)), .next)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 76)), .next)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 0)), .ignore)
+    }
+
+    func testAimStepDigitRoutingAndBounds() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        // Valid digit slots inside 0..<slotCount.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0)),
+            .chooseDigitSlot(0)
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 28, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 7)),
+            .chooseDigitSlot(7)
+        )
+
+        // Disabled number-key commit ignores digits.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: false, slotCount: 8, digitSlot: 0)),
+            .ignore
+        )
+
+        // Out-of-range and negative digit slots are ignored.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 25, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 8)),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 24, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 11)),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: -1)),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 0, digitSlot: 0)),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 0, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: nil)),
+            .ignore
+        )
+    }
+
+    func testNonAimStepsNavigationKeys() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        let nonAimSteps = OnboardingStep.allCases.filter { $0 != .aim }
+
+        for step in nonAimSteps {
+            XCTAssertTrue(flow.go(to: step))
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 36)), .next, "Return on \(step)")
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 76)), .next, "Enter on \(step)")
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 124)), .next, "Right arrow on \(step)")
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 123)), .back, "Left arrow on \(step)")
+
+            // Up, Down, Space, digits, and letters are ignored outside .aim.
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 125)), .ignore, "Down arrow on \(step)")
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 126)), .ignore, "Up arrow on \(step)")
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: 1)), .ignore, "Space on \(step)")
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0)),
+                .ignore,
+                "Digit on \(step)"
+            )
+            XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 0)), .ignore, "Unhandled key on \(step)")
+        }
+    }
+
+    // MARK: Pure Aim Helpers
+
+    func testAimTargetKeyLabelMapping() {
+        let expected = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
+        for (slot, label) in expected.enumerated() {
+            XCTAssertEqual(OnboardingFlow.aimTargetKeyLabel(forSlot: slot), label)
+        }
+        XCTAssertNil(OnboardingFlow.aimTargetKeyLabel(forSlot: -1))
+        XCTAssertNil(OnboardingFlow.aimTargetKeyLabel(forSlot: 12))
+        XCTAssertNil(OnboardingFlow.aimTargetKeyLabel(forSlot: 99))
+    }
+
+    func testCandidateAimSlotsAvoidsPreviousWhenMultipleAvailable() {
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [], avoiding: nil), [])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [], avoiding: 0), [])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [2], avoiding: 2), [2])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [2], avoiding: 5), [2])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [0, 1, 2], avoiding: nil), [0, 1, 2])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [0, 1, 2], avoiding: 1), [0, 2])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [0, 1, 2], avoiding: 9), [0, 1, 2])
+        XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [3, 3], avoiding: 3), [3, 3])
+    }
 }

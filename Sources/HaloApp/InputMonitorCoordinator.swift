@@ -141,6 +141,13 @@ final class InputMonitorCoordinator {
             togglePinUnderCursor()
             return nil
         }
+        // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
+        // across the capsules; ←/→ drop that focus and keep cycling slots.
+        if state.activeArc != nil {
+            if keyCode == 126, state.stepArcWindowSelection(by: -1) { return nil }
+            if keyCode == 125, state.stepArcWindowSelection(by: 1) { return nil }
+            if keyCode == 123 || keyCode == 124 { state.arcSelectedWindowIndex = nil }
+        }
         // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
         // the keyboard path honours `scrollAnchor` (frontmost slot) on the
         // first press, matching the scroll-wheel path.
@@ -151,6 +158,7 @@ final class InputMonitorCoordinator {
         // setting, and never fall through to a slot switch.
         if let activeArc = state.activeArc, let chipIdx = Self.arcChipIndex(forKeyCode: keyCode) {
             guard activeArc.chips.indices.contains(chipIdx) else { return nil }
+            state.arcSelectedWindowIndex = nil
             state.arcHoverChip = chipIdx
             handlers.commit()
             return nil
@@ -188,7 +196,8 @@ final class InputMonitorCoordinator {
                 }
             }
         }
-        // Return / Space → commit whatever is highlighted
+        // Return / Space → commit whatever is highlighted (AppDelegate gives
+        // keyboard-focused Action Arc window capsules priority #1).
         if keyCode == 36 || keyCode == 49 || keyCode == 76 {
             handlers.commit()
             return nil

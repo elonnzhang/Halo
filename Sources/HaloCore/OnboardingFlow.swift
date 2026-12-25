@@ -29,11 +29,57 @@ public enum OnboardingStep: Int, CaseIterable, Sendable {
     }
 }
 
+/// Pure snapshot of a key-down event and wheel state needed to decide how
+/// onboarding should handle the key.
+public struct OnboardingKeyInput: Equatable, Sendable {
+    public var keyCode: Int
+    public var hasCommand: Bool
+    public var matchesSummonChord: Bool
+    public var numberKeyCommitEnabled: Bool
+    public var slotCount: Int
+    public var currentHoverSlot: Int?
+    public var digitSlot: Int?
+
+    public init(
+        keyCode: Int,
+        hasCommand: Bool = false,
+        matchesSummonChord: Bool = false,
+        numberKeyCommitEnabled: Bool = false,
+        slotCount: Int = 0,
+        currentHoverSlot: Int? = nil,
+        digitSlot: Int? = nil
+    ) {
+        self.keyCode = keyCode
+        self.hasCommand = hasCommand
+        self.matchesSummonChord = matchesSummonChord
+        self.numberKeyCommitEnabled = numberKeyCommitEnabled
+        self.slotCount = slotCount
+        self.currentHoverSlot = currentHoverSlot
+        self.digitSlot = digitSlot
+    }
+}
+
+/// Pure routing outcome for an onboarding key event.
+public enum OnboardingKeyAction: Equatable, Sendable {
+    case ignore
+    case skipAll
+    case chordPressed
+    case advanceSelection(Int)
+    case chooseHoveredSlot
+    case chooseDigitSlot(Int)
+    case next
+    case back
+}
+
 /// Pure navigation state for the onboarding overlay. Kept UI-free so the
 /// step rules (skip-when-granted, completion, bounds) are unit-testable.
 public struct OnboardingFlow: Equatable, Sendable {
     /// Hits needed on the aim step before it counts as completed.
     public static let aimHitsRequired = 3
+
+    private static let aimKeyLabels = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="
+    ]
 
     public let steps: [OnboardingStep]
     public private(set) var index: Int = 0
@@ -103,5 +149,64 @@ public struct OnboardingFlow: Equatable, Sendable {
         if aimHits >= Self.aimHitsRequired {
             completed.insert(.aim)
         }
+    }
+
+    /// Route a key event for the current onboarding step without touching UI state.
+    public func routeKey(_ input: OnboardingKeyInput) -> OnboardingKeyAction {
+        if input.keyCode == 53 { // Esc
+            return .skipAll
+        }
+        // The chord only means something on the summon step; elsewhere let
+        // it through instead of swallowing it.
+        if step == .summon, input.matchesSummonChord {
+            return .chordPressed
+        }
+        if input.hasCommand {
+            return .ignore
+        }
+
+        if step == .aim {
+            switch input.keyCode {
+            case 123, 126: // ←, ↑
+                return .advanceSelection(-1)
+            case 124, 125: // →, ↓
+                return .advanceSelection(1)
+            case 49: // Space (consumed even when no slot is hovered)
+                return .chooseHoveredSlot
+            case 36, 76: // Return, Enter
+                return .next
+            default:
+                if input.numberKeyCommitEnabled,
+                   let slot = input.digitSlot,
+                   slot >= 0,
+                   slot < input.slotCount {
+                    return .chooseDigitSlot(slot)
+                }
+                return .ignore
+            }
+        }
+
+        switch input.keyCode {
+        case 36, 76, 124: // Return, Enter, →
+            return .next
+        case 123: // ←
+            return .back
+        default:
+            return .ignore
+        }
+    }
+
+    /// 1-based digit (or `0`/`-`/`=`) that commits `slot`, or `nil` when
+    /// `slot` has no single-key label.
+    public static func aimTargetKeyLabel(forSlot slot: Int) -> String? {
+        aimKeyLabels.indices.contains(slot) ? aimKeyLabels[slot] : nil
+    }
+
+    /// Candidate aim target slots, excluding `previous` whenever multiple
+    /// slots exist so consecutive targets don't repeat.
+    public static func candidateAimSlots(from slots: [Int], avoiding previous: Int?) -> [Int] {
+        guard slots.count > 1, let previous else { return slots }
+        let filtered = slots.filter { $0 != previous }
+        return filtered.isEmpty ? slots : filtered
     }
 }
