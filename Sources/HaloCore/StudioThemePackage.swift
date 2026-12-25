@@ -1,0 +1,211 @@
+import Foundation
+
+/// Parsed `.halotheme` import payload before image assets are sanitized and
+/// persisted by the host application.
+///
+/// `theme` has its `"slot-N"` petals remapped to local bundle IDs and its
+/// `picture`/`texture` asset references cleared to `nil`. Call
+/// `StudioThemePackage.finalizeImportedTheme(_:pictureID:textureID:)` after
+/// sanitizing `rawImages` to attach asset UUIDs and run final `StudioTheme`
+/// validation.
+public struct ParsedImportPackage: Equatable, Sendable {
+    public let theme: StudioTheme
+    public let rawImages: [String: Data]
+
+    public init(theme: StudioTheme, rawImages: [String: Data]) {
+        self.theme = theme
+        self.rawImages = rawImages
+    }
+}
+
+/// Pure Foundation codec and strict validator for persisted Halo Studio theme
+/// envelopes and anonymous `.halotheme` share packages.
+public enum StudioThemePackage {
+    public static let version = 1
+    public static let maxStoredThemeBytes = 1024 * 1024
+    public static let maxPackageBytes = 60 * 1024 * 1024
+
+    public static let themeKeys: Set<String> = [
+        "shape", "color", "scale", "opacity", "curve", "shoulder", "petals",
+        "backdrop", "backgroundColor", "dim", "cropX", "cropY",
+        "clock", "agents", "waitingOnly", "ripple",
+    ]
+    public static let petalKeys: Set<String> = ["color", "length", "iconScale", "mount"]
+    public static let widgetKeys: Set<String> = ["visible", "x", "y", "scale"]
+    public static let imageKeys: Set<String> = ["picture", "texture"]
+
+    private struct Envelope: Encodable {
+        let version: Int
+        let theme: StudioTheme
+        let images: [String: String]?
+    }
+
+    // MARK: - Profile Persistence Envelope
+
+    public static func encodeSavedTheme(_ theme: StudioTheme) throws -> Data {
+        let valid = try theme.validated()
+        return try encodeJSON(Envelope(version: Self.version, theme: valid, images: nil))
+    }
+
+    public static func decodeSavedTheme(_ data: Data) throws -> StudioTheme {
+        guard !data.isEmpty, data.count <= Self.maxStoredThemeBytes else {
+            throw StudioError.invalidTheme
+        }
+        let root = try parseVersionedRoot(data, allowedKeys: ["version", "theme"])
+        guard let themeObj = root["theme"] as? [String: Any] else {
+            throw StudioError.invalidTheme
+        }
+        try validateThemeKeys(themeObj, allowAssetRefs: true)
+        return try decodeTheme(themeObj).validated()
+    }
+
+    // MARK: - Anonymous `.halotheme` Export & Import
+
+    public static func encodeExportPackage(
+        theme: StudioTheme,
+        apps: [String?],
+        pictureBase64: String? = nil,
+        textureBase64: String? = nil,
+        includeImages: Bool
+    ) throws -> Data {
+        let valid = try theme.validated()
+        var exported = valid
+        exported.petals = [:]
+        for (index, bundleID) in apps.enumerated() {
+            if let bundleID, !bundleID.isEmpty, let petal = valid.petals[bundleID] {
+                exported.petals["slot-\(index)"] = petal
+            }
+        }
+        exported.picture = nil
+        exported.texture = nil
+
+        var images: [String: String] = [:]
+        if includeImages {
+            if exported.backdrop == .image, pictureBase64 == nil {
+                throw StudioError.missingAsset
+            }
+            if let pictureBase64 { images["picture"] = pictureBase64 }
+            if let textureBase64 { images["texture"] = textureBase64 }
+        } else if exported.backdrop == .image {
+            exported.backdrop = .gradient
+        }
+
+        return try encodeJSON(
+            Envelope(version: Self.version, theme: exported, images: images.isEmpty ? nil : images)
+        )
+    }
+
+    public static func parseImportPackage(_ data: Data, apps: [String?]) throws -> ParsedImportPackage {
+        guard !data.isEmpty, data.count <= Self.maxPackageBytes else {
+            throw StudioError.invalidTheme
+        }
+        let root = try parseVersionedRoot(data, allowedKeys: ["version", "theme", "images"])
+        guard let themeObj = root["theme"] as? [String: Any] else {
+            throw StudioError.invalidTheme
+        }
+        try validateThemeKeys(themeObj, allowAssetRefs: false)
+
+        var decodedImages: [String: Data] = [:]
+        if let rawImages = root["images"] {
+            guard let map = rawImages as? [String: Any], Set(map.keys).isSubset(of: Self.imageKeys) else {
+                throw StudioError.invalidTheme
+            }
+            for key in map.keys.sorted() {
+                guard let b64 = map[key] as? String,
+                      let raw = Data(base64Encoded: b64),
+                      !raw.isEmpty
+                else {
+                    throw StudioError.invalidImage
+                }
+                decodedImages[key] = raw
+            }
+        }
+
+        var draft = try decodeTheme(themeObj)
+        draft.picture = nil
+        draft.texture = nil
+
+        var indexedPetals: [(Int, StudioTheme.Petal)] = []
+        indexedPetals.reserveCapacity(draft.petals.count)
+        for (slotKey, petal) in draft.petals {
+            guard let idx = parseSlotIndex(slotKey) else { throw StudioError.invalidTheme }
+            indexedPetals.append((idx, petal))
+        }
+        indexedPetals.sort { $0.0 < $1.0 }
+
+        var remapped: [String: StudioTheme.Petal] = [:]
+        for (idx, petal) in indexedPetals {
+            if idx < apps.count, let bundleID = apps[idx], !bundleID.isEmpty {
+                remapped[bundleID] = petal
+            }
+        }
+        draft.petals = remapped
+
+        return ParsedImportPackage(theme: draft, rawImages: decodedImages)
+    }
+
+    public static func finalizeImportedTheme(
+        _ draft: StudioTheme,
+        pictureID: UUID?,
+        textureID: UUID?
+    ) throws -> StudioTheme {
+        var resolved = draft
+        resolved.picture = pictureID
+        resolved.texture = textureID
+        return try resolved.validated()
+    }
+
+    // MARK: - Slot Key Parsing
+
+    public static func parseSlotIndex(_ key: String) -> Int? {
+        guard key.hasPrefix("slot-") else { return nil }
+        let suffix = key.dropFirst(5)
+        guard !suffix.isEmpty, suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
+              suffix == "0" || !suffix.hasPrefix("0") else { return nil }
+        return Int(suffix)
+    }
+
+    // MARK: - Internal Validation & JSON Helpers
+
+    private static func parseVersionedRoot(_ data: Data, allowedKeys: Set<String>) throws -> [String: Any] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(root.keys).isSubset(of: allowedKeys),
+              let version = root["version"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(),
+              version.intValue == Self.version,
+              Double(version.intValue) == version.doubleValue
+        else { throw StudioError.invalidTheme }
+        return root
+    }
+
+    private static func validateThemeKeys(_ obj: [String: Any], allowAssetRefs: Bool) throws {
+        let allowed = allowAssetRefs ? Self.themeKeys.union(Self.imageKeys) : Self.themeKeys
+        guard Set(obj.keys).isSubset(of: allowed) else { throw StudioError.invalidTheme }
+        for key in ["clock", "agents"] {
+            if let widget = obj[key] as? [String: Any], !Set(widget.keys).isSubset(of: Self.widgetKeys) {
+                throw StudioError.invalidTheme
+            }
+        }
+        if let petals = obj["petals"] as? [String: Any] {
+            for value in petals.values {
+                guard let petal = value as? [String: Any], Set(petal.keys).isSubset(of: Self.petalKeys) else {
+                    throw StudioError.invalidTheme
+                }
+            }
+        }
+    }
+
+    private static func decodeTheme(_ obj: [String: Any]) throws -> StudioTheme {
+        do {
+            return try JSONDecoder().decode(StudioTheme.self, from: JSONSerialization.data(withJSONObject: obj))
+        } catch {
+            throw StudioError.invalidTheme
+        }
+    }
+
+    private static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(value)
+    }
+}

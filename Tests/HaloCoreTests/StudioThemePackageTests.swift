@@ -1,0 +1,587 @@
+import Foundation
+import XCTest
+import HaloCore
+
+final class StudioThemePackageTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeRichTheme(picture: UUID? = UUID(), texture: UUID? = UUID()) -> StudioTheme {
+        var theme = StudioTheme()
+        theme.shape = .leaf
+        theme.color = "#4A90E2"
+        theme.scale = 1.08
+        theme.opacity = 0.88
+        theme.curve = 0.62
+        theme.shoulder = 0.71
+        theme.backdrop = picture != nil ? .image : .pond
+        theme.backgroundColor = "#1C2E40"
+        theme.dim = 0.35
+        theme.picture = picture
+        theme.texture = texture
+        theme.cropX = 0.25
+        theme.cropY = 0.75
+        theme.clock = StudioTheme.Widget(x: 0.12, y: 0.18)
+        theme.clock.visible = true
+        theme.clock.scale = 1.2
+        theme.agents = StudioTheme.Widget(x: 0.85, y: 0.22)
+        theme.agents.visible = true
+        theme.agents.scale = 0.9
+        theme.waitingOnly = true
+        theme.ripple = false
+
+        var safariPetal = StudioTheme.Petal()
+        safariPetal.color = "#EFC154"
+        safariPetal.length = 0.96
+        safariPetal.iconScale = 1.04
+        safariPetal.mount = .drop
+        theme.petals["com.apple.Safari"] = safariPetal
+
+        var notesPetal = StudioTheme.Petal()
+        notesPetal.color = "#50C878"
+        notesPetal.length = 0.90
+        notesPetal.iconScale = 0.85
+        notesPetal.mount = .tile
+        theme.petals["com.apple.Notes"] = notesPetal
+
+        var hiddenPetal = StudioTheme.Petal()
+        hiddenPetal.color = "#FF6B6B"
+        theme.petals["org.example.Unmapped"] = hiddenPetal
+
+        return theme
+    }
+
+    private func jsonObject(_ data: Data) throws -> [String: Any] {
+        let object = try JSONSerialization.jsonObject(with: data)
+        return try XCTUnwrap(object as? [String: Any])
+    }
+
+    private func mutateJSON(_ data: Data, mutate: (inout [String: Any]) -> Void) throws -> Data {
+        var root = try jsonObject(data)
+        mutate(&root)
+        return try JSONSerialization.data(withJSONObject: root)
+    }
+
+    private func assertThrowsStudioError(
+        _ expected: StudioError,
+        _ expression: @autoclosure () throws -> some Any,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try expression(), message, file: file, line: line) { error in
+            XCTAssertEqual(error as? StudioError, expected, message, file: file, line: line)
+        }
+    }
+
+    // MARK: - Saved Theme Persistence Envelope
+
+    func testSavedThemeEncodeDecodeRoundTripPreservesAssetsAndUsesSortedKeys() throws {
+        let picID = UUID()
+        let texID = UUID()
+        let original = makeRichTheme(picture: picID, texture: texID)
+
+        let data = try StudioThemePackage.encodeSavedTheme(original)
+        let jsonString = try XCTUnwrap(String(data: data, encoding: .utf8))
+
+        // Top-level keys are sorted: "theme" precedes "version", and "images" is absent.
+        let themeRange = try XCTUnwrap(jsonString.range(of: "\"theme\""))
+        let versionRange = try XCTUnwrap(jsonString.range(of: "\"version\":1"))
+        XCTAssertLessThan(themeRange.lowerBound, versionRange.lowerBound)
+        XCTAssertFalse(jsonString.contains("\"images\""))
+        XCTAssertTrue(jsonString.contains(picID.uuidString))
+        XCTAssertTrue(jsonString.contains(texID.uuidString))
+
+        let decoded = try StudioThemePackage.decodeSavedTheme(data)
+        XCTAssertEqual(decoded, original)
+    }
+
+    func testEncodeSavedThemeRejectsInvalidTheme() {
+        var missingPicture = StudioTheme()
+        missingPicture.backdrop = .image
+        missingPicture.picture = nil
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.encodeSavedTheme(missingPicture))
+
+        var badColor = StudioTheme()
+        badColor.color = "not-a-color"
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.encodeSavedTheme(badColor))
+    }
+
+    func testDecodeSavedThemeRejectsImagesKeyAndOutOfRangeValues() throws {
+        let validData = try StudioThemePackage.encodeSavedTheme(StudioTheme())
+
+        let withImages = try mutateJSON(validData) { root in
+            root["images"] = ["picture": Data([1, 2, 3]).base64EncodedString()]
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(withImages))
+
+        let outOfRangeScale = try mutateJSON(validData) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["scale"] = 2.5
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(outOfRangeScale))
+
+        let imageBackdropWithoutPicture = try mutateJSON(validData) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["backdrop"] = "image"
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(imageBackdropWithoutPicture))
+    }
+
+    // MARK: - Export & Import Round-Trips
+
+    func testStyleOnlyExportImportAnonymizesRemapsDowngradesBackdropAndIgnoresOutOfRangeSlots() throws {
+        let picID = UUID()
+        let texID = UUID()
+        let sourceTheme = makeRichTheme(picture: picID, texture: texID)
+        let sourceApps: [String?] = [nil, "com.apple.Safari", "", "com.apple.Notes"]
+
+        // Even if base64 strings are passed, includeImages: false omits images and downgrades .image -> .gradient.
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: sourceTheme,
+            apps: sourceApps,
+            pictureBase64: Data("fake-pic".utf8).base64EncodedString(),
+            textureBase64: Data("fake-tex".utf8).base64EncodedString(),
+            includeImages: false
+        )
+
+        let rawJSON = try XCTUnwrap(String(data: exported, encoding: .utf8))
+        // No bundle IDs or internal asset UUIDs leak into the exported package.
+        XCTAssertFalse(rawJSON.contains("com.apple.Safari"))
+        XCTAssertFalse(rawJSON.contains("com.apple.Notes"))
+        XCTAssertFalse(rawJSON.contains("org.example.Unmapped"))
+        XCTAssertFalse(rawJSON.contains(picID.uuidString))
+        XCTAssertFalse(rawJSON.contains(texID.uuidString))
+        XCTAssertFalse(rawJSON.contains("\"images\""))
+
+        let root = try jsonObject(exported)
+        let exportedTheme = try XCTUnwrap(root["theme"] as? [String: Any])
+        XCTAssertNil(exportedTheme["picture"])
+        XCTAssertNil(exportedTheme["texture"])
+        XCTAssertEqual(exportedTheme["backdrop"] as? String, "gradient")
+        let exportedPetals = try XCTUnwrap(exportedTheme["petals"] as? [String: Any])
+        XCTAssertEqual(Set(exportedPetals.keys), ["slot-1", "slot-3"])
+
+        // Add an out-of-range slot-99 petal to verify it is silently dropped during import.
+        let withExtraSlot = try mutateJSON(exported) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            var petals = theme["petals"] as? [String: Any] ?? [:]
+            petals["slot-99"] = ["color": "#ABCDEF", "length": 1.0, "iconScale": 1.0, "mount": "none"]
+            theme["petals"] = petals
+            root["theme"] = theme
+        }
+
+        let targetApps: [String?] = ["org.target.Zero", "org.target.Browser", nil, "org.target.Editor"]
+        let parsed = try StudioThemePackage.parseImportPackage(withExtraSlot, apps: targetApps)
+        XCTAssertTrue(parsed.rawImages.isEmpty)
+        XCTAssertNil(parsed.theme.picture)
+        XCTAssertNil(parsed.theme.texture)
+        XCTAssertEqual(parsed.theme.backdrop, .gradient)
+        XCTAssertEqual(Set(parsed.theme.petals.keys), ["org.target.Browser", "org.target.Editor"])
+        XCTAssertEqual(parsed.theme.petals["org.target.Browser"], sourceTheme.petals["com.apple.Safari"])
+        XCTAssertEqual(parsed.theme.petals["org.target.Editor"], sourceTheme.petals["com.apple.Notes"])
+
+        let finalized = try StudioThemePackage.finalizeImportedTheme(parsed.theme, pictureID: nil, textureID: nil)
+        XCTAssertEqual(finalized.shape, sourceTheme.shape)
+        XCTAssertEqual(finalized.color, sourceTheme.color)
+        XCTAssertEqual(finalized.backdrop, .gradient)
+        XCTAssertEqual(finalized.clock, sourceTheme.clock)
+        XCTAssertEqual(finalized.agents, sourceTheme.agents)
+        XCTAssertEqual(finalized.waitingOnly, sourceTheme.waitingOnly)
+        XCTAssertEqual(finalized.ripple, sourceTheme.ripple)
+        XCTAssertEqual(finalized.petals, parsed.theme.petals)
+    }
+
+    func testImportDropsPetalsMappedToNilOrEmptyLocalSlots() throws {
+        var theme = StudioTheme()
+        var petal = StudioTheme.Petal()
+        petal.color = "#112233"
+        theme.petals["com.source.A"] = petal
+        theme.petals["com.source.B"] = petal
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: ["com.source.A", "com.source.B"],
+            includeImages: false
+        )
+
+        let parsed = try StudioThemePackage.parseImportPackage(exported, apps: [nil, ""])
+        XCTAssertTrue(parsed.theme.petals.isEmpty)
+    }
+
+    func testWithImagesExportImportStripsUUIDsDecodesPayloadsAndFinalizes() throws {
+        let originalPicID = UUID()
+        let originalTexID = UUID()
+        let sourceTheme = makeRichTheme(picture: originalPicID, texture: originalTexID)
+        let picBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+        let texBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x03, 0x04])
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: sourceTheme,
+            apps: ["com.apple.Safari"],
+            pictureBase64: picBytes.base64EncodedString(),
+            textureBase64: texBytes.base64EncodedString(),
+            includeImages: true
+        )
+
+        let rawJSON = try XCTUnwrap(String(data: exported, encoding: .utf8))
+        XCTAssertFalse(rawJSON.contains(originalPicID.uuidString))
+        XCTAssertFalse(rawJSON.contains(originalTexID.uuidString))
+
+        let root = try jsonObject(exported)
+        let exportedTheme = try XCTUnwrap(root["theme"] as? [String: Any])
+        XCTAssertNil(exportedTheme["picture"])
+        XCTAssertNil(exportedTheme["texture"])
+        XCTAssertEqual(exportedTheme["backdrop"] as? String, "image")
+
+        let parsed = try StudioThemePackage.parseImportPackage(exported, apps: ["com.target.Browser"])
+        XCTAssertNil(parsed.theme.picture)
+        XCTAssertNil(parsed.theme.texture)
+        XCTAssertEqual(parsed.theme.backdrop, .image)
+        XCTAssertEqual(parsed.rawImages, ["picture": picBytes, "texture": texBytes])
+
+        // Finalizing an .image backdrop without a pictureID must fail validation.
+        assertThrowsStudioError(
+            .invalidTheme,
+            try StudioThemePackage.finalizeImportedTheme(parsed.theme, pictureID: nil, textureID: nil)
+        )
+
+        let newPicID = UUID()
+        let newTexID = UUID()
+        let finalized = try StudioThemePackage.finalizeImportedTheme(
+            parsed.theme,
+            pictureID: newPicID,
+            textureID: newTexID
+        )
+        XCTAssertEqual(finalized.picture, newPicID)
+        XCTAssertEqual(finalized.texture, newTexID)
+        XCTAssertEqual(finalized.backdrop, .image)
+        XCTAssertEqual(finalized.petals["com.target.Browser"], sourceTheme.petals["com.apple.Safari"])
+    }
+
+    func testIncludeImagesTrueWithoutPayloadsOmitsImagesKey() throws {
+        var theme = StudioTheme()
+        theme.backdrop = .pond
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: nil,
+            includeImages: true
+        )
+
+        let root = try jsonObject(exported)
+        XCTAssertNil(root["images"])
+        let parsed = try StudioThemePackage.parseImportPackage(exported, apps: [])
+        XCTAssertTrue(parsed.rawImages.isEmpty)
+    }
+
+    // MARK: - Unknown Keys & Structural Validation
+
+    func testRejectsUnknownRootThemeWidgetPetalAndImageKeys() throws {
+        let saved = try StudioThemePackage.encodeSavedTheme(makeRichTheme(picture: nil, texture: nil))
+        let pkg = try StudioThemePackage.encodeExportPackage(
+            theme: makeRichTheme(picture: nil, texture: nil),
+            apps: ["com.apple.Safari"],
+            includeImages: false
+        )
+
+        // Unknown root key
+        let badRootSaved = try mutateJSON(saved) { $0["extra"] = 1 }
+        let badRootPkg = try mutateJSON(pkg) { $0["extra"] = 1 }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(badRootSaved))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badRootPkg, apps: []))
+
+        // Unknown theme key
+        let badThemeSaved = try mutateJSON(saved) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["injected"] = "evil"
+            root["theme"] = theme
+        }
+        let badThemePkg = try mutateJSON(pkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["injected"] = "evil"
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(badThemeSaved))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badThemePkg, apps: []))
+
+        // Unknown widget keys (clock and agents)
+        for widgetKey in ["clock", "agents"] {
+            let badWidgetSaved = try mutateJSON(saved) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                var widget = theme[widgetKey] as? [String: Any] ?? [:]
+                widget["command"] = "/bin/sh"
+                theme[widgetKey] = widget
+                root["theme"] = theme
+            }
+            let badWidgetPkg = try mutateJSON(pkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                var widget = theme[widgetKey] as? [String: Any] ?? [:]
+                widget["command"] = "/bin/sh"
+                theme[widgetKey] = widget
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(badWidgetSaved), widgetKey)
+            assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badWidgetPkg, apps: []), widgetKey)
+        }
+
+        // Unknown petal key
+        let badPetalSaved = try mutateJSON(saved) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            var petals = theme["petals"] as? [String: Any] ?? [:]
+            var petal = petals["com.apple.Safari"] as? [String: Any] ?? [:]
+            petal["extra"] = true
+            petals["com.apple.Safari"] = petal
+            theme["petals"] = petals
+            root["theme"] = theme
+        }
+        let badPetalPkg = try mutateJSON(pkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            var petals = theme["petals"] as? [String: Any] ?? [:]
+            var petal = petals["slot-0"] as? [String: Any] ?? [:]
+            petal["extra"] = true
+            petals["slot-0"] = petal
+            theme["petals"] = petals
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(badPetalSaved))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badPetalPkg, apps: ["com.target.App"]))
+
+        // Unknown image key
+        let badImageKeyPkg = try mutateJSON(pkg) { root in
+            root["images"] = ["thumbnail": Data([1, 2, 3]).base64EncodedString()]
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badImageKeyPkg, apps: []))
+
+        // Non-dictionary images value
+        let nullImagesPkg = try mutateJSON(pkg) { root in
+            root["images"] = NSNull()
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(nullImagesPkg, apps: []))
+
+        // Missing or non-dictionary theme
+        let missingThemePkg = Data(#"{"version":1}"#.utf8)
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(missingThemePkg))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(missingThemePkg, apps: []))
+
+        // Non-object root JSON
+        let arrayRoot = Data(#"[1,2,3]"#.utf8)
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(arrayRoot))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(arrayRoot, apps: []))
+    }
+
+    // MARK: - Version Validation
+
+    func testRejectsInvalidVersionsIncludingBooleansFloatsAndMissing() throws {
+        let baseTheme = try XCTUnwrap(
+            jsonObject(try StudioThemePackage.encodeSavedTheme(StudioTheme()))["theme"]
+        )
+        let themeJSON = try XCTUnwrap(
+            String(data: try JSONSerialization.data(withJSONObject: baseTheme), encoding: .utf8)
+        )
+
+        let badEnvelopes: [(label: String, json: String)] = [
+            ("version 2", #"{"version":2,"theme":\#(themeJSON)}"#),
+            ("version 0", #"{"version":0,"theme":\#(themeJSON)}"#),
+            ("version -1", #"{"version":-1,"theme":\#(themeJSON)}"#),
+            ("version 1.5", #"{"version":1.5,"theme":\#(themeJSON)}"#),
+            ("version true", #"{"version":true,"theme":\#(themeJSON)}"#),
+            ("version false", #"{"version":false,"theme":\#(themeJSON)}"#),
+            ("version string", #"{"version":"1","theme":\#(themeJSON)}"#),
+            ("version null", #"{"version":null,"theme":\#(themeJSON)}"#),
+            ("missing version", #"{"theme":\#(themeJSON)}"#),
+        ]
+
+        for (label, json) in badEnvelopes {
+            let data = Data(json.utf8)
+            assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(data), "saved: \(label)")
+            assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(data, apps: []), "pkg: \(label)")
+        }
+    }
+
+    // MARK: - Asset Reference Smuggling & Base64 Errors
+
+    func testImportRejectsSmuggledAssetUUIDsInsideThemeObject() throws {
+        let pkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        for key in ["picture", "texture"] {
+            let smuggledUUID = try mutateJSON(pkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                theme[key] = UUID().uuidString
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(smuggledUUID, apps: []),
+                "smuggled \(key) UUID"
+            )
+
+            let smuggledNull = try mutateJSON(pkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                theme[key] = NSNull()
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(smuggledNull, apps: []),
+                "smuggled \(key) null"
+            )
+        }
+    }
+
+    func testImportRejectsInvalidBase64ImagesWithInvalidImageError() throws {
+        let pkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        let badBase64 = try mutateJSON(pkg) { root in
+            root["images"] = ["picture": "!!!not-valid-base64!!!"]
+        }
+        assertThrowsStudioError(.invalidImage, try StudioThemePackage.parseImportPackage(badBase64, apps: []))
+
+        let nonStringPayload = try mutateJSON(pkg) { root in
+            root["images"] = ["texture": 12345]
+        }
+        assertThrowsStudioError(.invalidImage, try StudioThemePackage.parseImportPackage(nonStringPayload, apps: []))
+    }
+
+    // MARK: - Slot Key Validation
+
+    func testImportRejectsMalformedSlotKeys() throws {
+        let pkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        let badKeys = [
+            "slot-",
+            "slot-01",
+            "slot-00",
+            "slot--1",
+            "slot-abc",
+            "com.apple.Safari",
+            "slot-\u{0660}",
+            "SLOT-0",
+        ]
+
+        for badKey in badKeys {
+            let mutated = try mutateJSON(pkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                theme["petals"] = [
+                    badKey: ["color": "#FFFFFF", "length": 1.0, "iconScale": 1.0, "mount": "none"]
+                ]
+                root["theme"] = theme
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(mutated, apps: ["com.target.App"]),
+                badKey
+            )
+        }
+    }
+
+    func testParseSlotIndexEdgeCases() {
+        XCTAssertEqual(StudioThemePackage.parseSlotIndex("slot-0"), 0)
+        XCTAssertEqual(StudioThemePackage.parseSlotIndex("slot-1"), 1)
+        XCTAssertEqual(StudioThemePackage.parseSlotIndex("slot-12"), 12)
+        XCTAssertEqual(StudioThemePackage.parseSlotIndex("slot-100"), 100)
+
+        let invalidKeys = [
+            "",
+            "slot",
+            "slot-",
+            "slot-00",
+            "slot-01",
+            "slot-007",
+            "slot--1",
+            "slot-+1",
+            "slot-abc",
+            "slot-1a",
+            "slot- 1",
+            "slot-1 ",
+            "SLOT-0",
+            "com.apple.Safari",
+            "slot-\u{0660}", // Arabic-Indic digit zero
+            "slot-\u{0661}", // Arabic-Indic digit one
+            "slot-\u{FF11}", // Fullwidth digit one
+            "slot-99999999999999999999999999",
+        ]
+        for key in invalidKeys {
+            XCTAssertNil(StudioThemePackage.parseSlotIndex(key), "Expected nil for \(key)")
+        }
+    }
+
+    // MARK: - Size Bounds
+
+    func testRejectsEmptyAndOversizedData() {
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(Data()))
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(Data(), apps: []))
+
+        let oversizedSaved = Data(repeating: 0x20, count: StudioThemePackage.maxStoredThemeBytes + 1)
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.decodeSavedTheme(oversizedSaved))
+
+        let oversizedPackage = Data(repeating: 0x20, count: StudioThemePackage.maxPackageBytes + 1)
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(oversizedPackage, apps: []))
+    }
+
+    func testRejectsEmptyBase64ImageMissingPicturePayloadAndNonDictionaryPetals() throws {
+        // Empty base64 string must be rejected by HaloCore parser directly.
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+        let emptyImagePkg = try mutateJSON(basePkg) { root in
+            root["images"] = ["picture": ""]
+        }
+        assertThrowsStudioError(.invalidImage, try StudioThemePackage.parseImportPackage(emptyImagePkg, apps: []))
+
+        // Image backdrop with includeImages == true requires pictureBase64.
+        var imageTheme = StudioTheme()
+        imageTheme.backdrop = .image
+        imageTheme.picture = UUID()
+        assertThrowsStudioError(
+            .missingAsset,
+            try StudioThemePackage.encodeExportPackage(
+                theme: imageTheme,
+                apps: [],
+                pictureBase64: nil,
+                includeImages: true
+            )
+        )
+
+        // Non-dictionary petal value must be rejected.
+        let badPetalValuePkg = try mutateJSON(basePkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["petals"] = ["slot-0": "not-a-dict"]
+            root["theme"] = theme
+        }
+        assertThrowsStudioError(.invalidTheme, try StudioThemePackage.parseImportPackage(badPetalValuePkg, apps: ["com.a"]))
+
+        // Duplicate target bundleID in local apps resolves deterministically by ascending slot index.
+        var multiSlotTheme = StudioTheme()
+        var petalA = StudioTheme.Petal()
+        petalA.color = "#112233"
+        var petalB = StudioTheme.Petal()
+        petalB.color = "#445566"
+        multiSlotTheme.petals["com.source.A"] = petalA
+        multiSlotTheme.petals["com.source.B"] = petalB
+        let multiPkg = try StudioThemePackage.encodeExportPackage(
+            theme: multiSlotTheme,
+            apps: ["com.source.A", "com.source.B"],
+            includeImages: false
+        )
+        let parsed = try StudioThemePackage.parseImportPackage(multiPkg, apps: ["com.target.Dup", "com.target.Dup"])
+        XCTAssertEqual(parsed.theme.petals["com.target.Dup"]?.color, "#445566")
+    }
+}

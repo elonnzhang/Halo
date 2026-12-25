@@ -318,6 +318,7 @@ final class ConfigDoctorTests: XCTestCase {
         )
         XCTAssertEqual(result.removedBrokenActions, 0)
         XCTAssertEqual(result.removedTriggers, 0)
+        XCTAssertEqual(result.resolvedTriggerConflicts, 0)
         XCTAssertEqual(result.totalFixed, 3)
     }
 
@@ -328,6 +329,8 @@ final class ConfigDoctorTests: XCTestCase {
             "com.apple.Safari",
             "com.apple.dt.Xcode",
             "com.apple.Terminal",
+            "com.apple.Notes",
+            "com.apple.Preview",
         ]
         let coding = BindingProfile(
             name: "Coding",
@@ -354,7 +357,7 @@ final class ConfigDoctorTests: XCTestCase {
             name: "Clean",
             pinnedBundleIDs: [nil, nil, nil, nil],
             slotCount: 4,
-            triggerBundleIDs: ["com.apple.Safari", "com.apple.Terminal"]
+            triggerBundleIDs: ["com.apple.Notes", "com.apple.Preview"]
         )
 
         let report = ConfigDoctor.diagnose(
@@ -506,5 +509,274 @@ final class ConfigDoctorTests: XCTestCase {
         // Other selected categories were cleaned
         XCTAssertNil(prefs.pinnedBundleIDs[0])
         XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.apple.Safari"])
+    }
+
+    // MARK: - Conflicting auto-switch rules across profiles (Config Doctor 2.2)
+
+    func test_diagnose_detectsConflictingAppTriggers_firstProfileWins_andSkipsUninstalled() {
+        let installed: Set<String> = [
+            "com.apple.dt.Xcode",
+            "com.apple.Terminal",
+            "com.apple.Safari",
+        ]
+        let primary = BindingProfile(
+            name: "Coding",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "com.apple.dt.Xcode",
+                "com.apple.dt.Xcode",   // duplicate within owner must not self-conflict
+                "com.missing.SharedIDE", // uninstalled: reported only under .missingTriggers
+            ]
+        )
+        let secondary = BindingProfile(
+            name: "Review",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "com.apple.dt.Xcode",
+                "com.apple.dt.Xcode",   // duplicate in shadowed profile emits one finding
+                "com.apple.Terminal",   // first owner of Terminal
+                "com.missing.SharedIDE", // uninstalled: never double-counted as conflict
+            ]
+        )
+        let tertiary = BindingProfile(
+            name: "Scratch",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "com.apple.dt.Xcode",
+                "com.apple.Terminal",
+                "com.apple.Safari",
+            ]
+        )
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [primary, secondary, tertiary],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        let expectedConflicts: [ConfigDoctorFinding] = [
+            .conflictingAppTrigger(
+                profileID: secondary.id,
+                profileName: "Review",
+                ownerProfileName: "Coding",
+                bundleID: "com.apple.dt.Xcode"
+            ),
+            .conflictingAppTrigger(
+                profileID: tertiary.id,
+                profileName: "Scratch",
+                ownerProfileName: "Coding",
+                bundleID: "com.apple.dt.Xcode"
+            ),
+            .conflictingAppTrigger(
+                profileID: tertiary.id,
+                profileName: "Scratch",
+                ownerProfileName: "Review",
+                bundleID: "com.apple.Terminal"
+            ),
+        ]
+        XCTAssertEqual(report.findings(in: .conflictingTriggers), expectedConflicts)
+
+        // Uninstalled shared trigger appears only as .missingTrigger, never as a conflict.
+        XCTAssertEqual(report.findings(in: .missingTriggers), [
+            .missingTrigger(profileID: primary.id, profileName: "Coding", bundleID: "com.missing.SharedIDE"),
+            .missingTrigger(profileID: secondary.id, profileName: "Review", bundleID: "com.missing.SharedIDE"),
+        ])
+        XCTAssertEqual(report.issueCount, 5)
+
+        let first = expectedConflicts[0]
+        XCTAssertEqual(first.category, .conflictingTriggers)
+        XCTAssertEqual(first.bundleID, "com.apple.dt.Xcode")
+        XCTAssertEqual(first.id, "conflictingAppTrigger:\(secondary.id.uuidString):com.apple.dt.Xcode")
+    }
+
+    func test_diagnose_detectsConflictingDisplayTriggers_andIgnoresAny() {
+        let pAny1 = BindingProfile(name: "Default", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .any)
+        let pAny2 = BindingProfile(name: "General", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .any)
+        let pLaptop1 = BindingProfile(name: "Travel", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .builtInOnly)
+        let pDesk1 = BindingProfile(name: "Studio", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .externalDisplay)
+        let pLaptop2 = BindingProfile(name: "Cafe", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .builtInOnly)
+        let pDesk2 = BindingProfile(name: "Office", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .externalDisplay)
+        let pLaptop3 = BindingProfile(name: "Flight", pinnedBundleIDs: [nil, nil, nil, nil], slotCount: 4, displayTrigger: .builtInOnly)
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [pAny1, pAny2, pLaptop1, pDesk1, pLaptop2, pDesk2, pLaptop3],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { _ in true }
+        )
+
+        let expected: [ConfigDoctorFinding] = [
+            .conflictingDisplayTrigger(
+                profileID: pLaptop2.id,
+                profileName: "Cafe",
+                ownerProfileName: "Travel",
+                trigger: .builtInOnly
+            ),
+            .conflictingDisplayTrigger(
+                profileID: pDesk2.id,
+                profileName: "Office",
+                ownerProfileName: "Studio",
+                trigger: .externalDisplay
+            ),
+            .conflictingDisplayTrigger(
+                profileID: pLaptop3.id,
+                profileName: "Flight",
+                ownerProfileName: "Travel",
+                trigger: .builtInOnly
+            ),
+        ]
+
+        XCTAssertEqual(report.findings(in: .conflictingTriggers), expected)
+        XCTAssertEqual(report.nonEmptyCategories, [.conflictingTriggers])
+        XCTAssertEqual(report.issueCount, 3)
+
+        let first = expected[0]
+        XCTAssertEqual(first.category, .conflictingTriggers)
+        XCTAssertEqual(first.bundleID, "")
+        XCTAssertEqual(
+            first.id,
+            "conflictingDisplayTrigger:\(pLaptop2.id.uuidString):\(ProfileDisplayTrigger.builtInOnly.rawValue)"
+        )
+    }
+
+    @MainActor
+    func test_applyCleanup_conflictingTriggersOnly_preservesOwnersAndOtherFindings_andIsIdempotent() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let installed: Set<String> = [
+            "com.apple.dt.Xcode",
+            "com.apple.Terminal",
+            "com.apple.Safari",
+        ]
+
+        let ownerID = prefs.activeProfileID
+        let secondaryDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(name: "Secondary", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+            ExportedProfile(name: "Tertiary", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+        ])
+        let imported = prefs.importProfiles(from: secondaryDoc)
+        let secondaryID = imported[0].id
+        let tertiaryID = imported[1].id
+
+        // Inject conflicting app & display triggers directly (simulating legacy/edited UserDefaults).
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = ["com.apple.dt.Xcode", "com.missing.Trigger"]
+            profiles[0].displayTrigger = .externalDisplay
+            profiles[0].pinnedBundleIDs[0] = "com.missing.Pin"
+
+            profiles[1].triggerBundleIDs = [
+                "com.apple.dt.Xcode",
+                "com.apple.dt.Xcode", // duplicate shadowed entry should all be removed
+                "com.apple.Terminal",
+            ]
+            profiles[1].displayTrigger = .externalDisplay
+
+            profiles[2].triggerBundleIDs = ["com.apple.dt.Xcode", "com.apple.Safari"]
+            profiles[2].displayTrigger = .externalDisplay
+            return true
+        }
+
+        let reportBefore = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(reportBefore.findings(in: .conflictingTriggers).count, 4) // 2 app + 2 display
+        XCTAssertEqual(reportBefore.findings(in: .missingTriggers).count, 1)
+        XCTAssertEqual(reportBefore.findings(in: .missingPinnedApps).count, 1)
+
+        // Clean ONLY .conflictingTriggers
+        let result = ConfigDoctor.applyCleanup(
+            report: reportBefore,
+            categories: [.conflictingTriggers],
+            to: prefs
+        )
+        // Secondary lost 2 duplicate Xcode entries + 1 display; Tertiary lost 1 Xcode entry + 1 display = 5
+        XCTAssertEqual(result.resolvedTriggerConflicts, 5)
+        XCTAssertEqual(result.removedTriggers, 0)
+        XCTAssertEqual(result.clearedMissingPins, 0)
+        XCTAssertEqual(result.totalFixed, 5)
+
+        // Owner profile completely untouched (including its own non-conflict issues).
+        let ownerAfter = prefs.profiles.first { $0.id == ownerID }!
+        XCTAssertEqual(ownerAfter.triggerBundleIDs, ["com.apple.dt.Xcode", "com.missing.Trigger"])
+        XCTAssertEqual(ownerAfter.displayTrigger, .externalDisplay)
+        XCTAssertEqual(ownerAfter.pinnedBundleIDs[0], "com.missing.Pin")
+
+        // Shadowed profiles retain non-conflicting triggers and reset displayTrigger to .any.
+        let secondaryAfter = prefs.profiles.first { $0.id == secondaryID }!
+        XCTAssertEqual(secondaryAfter.triggerBundleIDs, ["com.apple.Terminal"])
+        XCTAssertEqual(secondaryAfter.displayTrigger, .any)
+
+        let tertiaryAfter = prefs.profiles.first { $0.id == tertiaryID }!
+        XCTAssertEqual(tertiaryAfter.triggerBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(tertiaryAfter.displayTrigger, .any)
+
+        // Re-diagnosing reports zero conflicts, while missing trigger & pin remain.
+        let reportAfter = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(reportAfter.findings(in: .conflictingTriggers).isEmpty)
+        XCTAssertEqual(reportAfter.findings(in: .missingTriggers).count, 1)
+        XCTAssertEqual(reportAfter.findings(in: .missingPinnedApps).count, 1)
+
+        // Idempotent when re-applied with stale or fresh report.
+        XCTAssertEqual(
+            ConfigDoctor.applyCleanup(report: reportBefore, categories: [.conflictingTriggers], to: prefs).totalFixed,
+            0
+        )
+        XCTAssertEqual(
+            ConfigDoctor.applyCleanup(report: reportAfter, categories: [.conflictingTriggers], to: prefs).totalFixed,
+            0
+        )
+
+        // Persisted cleanly to UserDefaults.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles.first { $0.id == ownerID }?.displayTrigger, .externalDisplay)
+        XCTAssertEqual(reloaded.profiles.first { $0.id == secondaryID }?.triggerBundleIDs, ["com.apple.Terminal"])
+        XCTAssertEqual(reloaded.profiles.first { $0.id == secondaryID }?.displayTrigger, .any)
+        XCTAssertEqual(reloaded.profiles.first { $0.id == tertiaryID }?.triggerBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(reloaded.profiles.first { $0.id == tertiaryID }?.displayTrigger, .any)
+    }
+
+    @MainActor
+    func test_applyCleanup_allCategories_cleansConflictingAndMissingTriggersTogether() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let installed: Set<String> = ["com.apple.dt.Xcode", "com.apple.Safari"]
+
+        let ownerID = prefs.activeProfileID
+        let imported = prefs.importProfiles(from: ProfileTransferDocument(profiles: [
+            ExportedProfile(name: "Shadowed", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+        ]))
+        let shadowedID = imported[0].id
+
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = ["com.apple.dt.Xcode", "com.missing.AppA"]
+            profiles[0].displayTrigger = .builtInOnly
+
+            profiles[1].triggerBundleIDs = ["com.apple.dt.Xcode", "com.missing.AppA", "com.apple.Safari", "com.missing.AppB"]
+            profiles[1].displayTrigger = .builtInOnly
+            return true
+        }
+
+        let reportBefore = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(reportBefore.findings(in: .missingTriggers).count, 3)
+        XCTAssertEqual(reportBefore.findings(in: .conflictingTriggers).count, 2) // 1 app + 1 display
+        XCTAssertEqual(reportBefore.issueCount, 5)
+
+        let result = ConfigDoctor.applyCleanup(report: reportBefore, to: prefs)
+        XCTAssertEqual(result.removedTriggers, 3)
+        XCTAssertEqual(result.resolvedTriggerConflicts, 2)
+        XCTAssertEqual(result.totalFixed, 5)
+
+        XCTAssertEqual(prefs.profiles.first { $0.id == ownerID }?.triggerBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.profiles.first { $0.id == ownerID }?.displayTrigger, .builtInOnly)
+        XCTAssertEqual(prefs.profiles.first { $0.id == shadowedID }?.triggerBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(prefs.profiles.first { $0.id == shadowedID }?.displayTrigger, .any)
+
+        let reportAfter = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(reportAfter.isHealthy)
+
+        // Idempotent on repeat full cleanup
+        XCTAssertEqual(ConfigDoctor.applyCleanup(report: reportBefore, to: prefs).totalFixed, 0)
     }
 }

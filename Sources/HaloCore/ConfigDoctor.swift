@@ -6,6 +6,7 @@ public enum ConfigDoctorCategory: String, CaseIterable, Hashable, Sendable {
     case duplicatePins
     case staleOverflowPins
     case missingTriggers
+    case conflictingTriggers
     case missingActionTargets
     case missingWhitelistApps
     case brokenActionPayloads
@@ -17,6 +18,8 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
     case duplicatePin(profileID: UUID, profileName: String, slotIndices: [Int], bundleID: String)
     case staleOverflowPin(profileID: UUID, profileName: String, bundleID: String)
     case missingTrigger(profileID: UUID, profileName: String, bundleID: String)
+    case conflictingAppTrigger(profileID: UUID, profileName: String, ownerProfileName: String, bundleID: String)
+    case conflictingDisplayTrigger(profileID: UUID, profileName: String, ownerProfileName: String, trigger: ProfileDisplayTrigger)
     case missingActionTarget(bundleID: String)
     case missingWhitelistApp(bundleID: String)
     case brokenActionPayload(bundleID: String, actionID: UUID, actionLabel: String, kind: HaloActionKind)
@@ -32,6 +35,10 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
             return "staleOverflow:\(profileID.uuidString):\(bundleID)"
         case .missingTrigger(let profileID, _, let bundleID):
             return "missingTrigger:\(profileID.uuidString):\(bundleID)"
+        case .conflictingAppTrigger(let profileID, _, _, let bundleID):
+            return "conflictingAppTrigger:\(profileID.uuidString):\(bundleID)"
+        case .conflictingDisplayTrigger(let profileID, _, _, let trigger):
+            return "conflictingDisplayTrigger:\(profileID.uuidString):\(trigger.rawValue)"
         case .missingActionTarget(let bundleID):
             return "missingAction:\(bundleID)"
         case .missingWhitelistApp(let bundleID):
@@ -47,6 +54,8 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .duplicatePin:        return .duplicatePins
         case .staleOverflowPin:    return .staleOverflowPins
         case .missingTrigger:      return .missingTriggers
+        case .conflictingAppTrigger, .conflictingDisplayTrigger:
+            return .conflictingTriggers
         case .missingActionTarget: return .missingActionTargets
         case .missingWhitelistApp: return .missingWhitelistApps
         case .brokenActionPayload: return .brokenActionPayloads
@@ -58,8 +67,10 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .missingPinnedApp(_, _, _, let bundleID): return bundleID
         case .duplicatePin(_, _, _, let bundleID):     return bundleID
         case .staleOverflowPin(_, _, let bundleID):    return bundleID
-        case .missingTrigger(_, _, let bundleID):      return bundleID
-        case .missingActionTarget(let bundleID):       return bundleID
+        case .missingTrigger(_, _, let bundleID):            return bundleID
+        case .conflictingAppTrigger(_, _, _, let bundleID):  return bundleID
+        case .conflictingDisplayTrigger:                     return ""
+        case .missingActionTarget(let bundleID):             return bundleID
         case .missingWhitelistApp(let bundleID):       return bundleID
         case .brokenActionPayload(let bundleID, _, _, _): return bundleID
         }
@@ -97,6 +108,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
     public let removedWhitelistEntries: Int
     public let removedBrokenActions: Int
     public let removedTriggers: Int
+    public let resolvedTriggerConflicts: Int
 
     public init(
         clearedMissingPins: Int,
@@ -105,7 +117,8 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
         removedActionTargets: Int,
         removedWhitelistEntries: Int,
         removedBrokenActions: Int = 0,
-        removedTriggers: Int = 0
+        removedTriggers: Int = 0,
+        resolvedTriggerConflicts: Int = 0
     ) {
         self.clearedMissingPins = clearedMissingPins
         self.deduplicatedPins = deduplicatedPins
@@ -114,6 +127,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
         self.removedWhitelistEntries = removedWhitelistEntries
         self.removedBrokenActions = removedBrokenActions
         self.removedTriggers = removedTriggers
+        self.resolvedTriggerConflicts = resolvedTriggerConflicts
     }
 
     public var totalFixed: Int {
@@ -124,6 +138,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
             + removedWhitelistEntries
             + removedBrokenActions
             + removedTriggers
+            + resolvedTriggerConflicts
     }
 }
 
@@ -140,6 +155,8 @@ public enum ConfigDoctor {
         doesPathExist: (String) -> Bool = { _ in true }
     ) -> ConfigDoctorReport {
         var findings: [ConfigDoctorFinding] = []
+        var ownedAppTriggers: [String: String] = [:]
+        var ownedDisplayTriggers: [ProfileDisplayTrigger: String] = [:]
 
         for profile in profiles {
             // 1. Missing pinned apps + duplicate pin tracking
@@ -189,15 +206,43 @@ public enum ConfigDoctor {
                 }
             }
 
-            // 4. Missing auto-switch trigger apps (preserving order, deduped per profile)
+            // 4. Missing & conflicting auto-switch trigger apps (preserving order, deduped per profile)
             var reportedMissingTriggers: Set<String> = []
+            var seenInstalledTriggers: Set<String> = []
             for bundleID in profile.triggerBundleIDs {
-                if !isAppInstalled(bundleID), reportedMissingTriggers.insert(bundleID).inserted {
-                    findings.append(.missingTrigger(
+                if !isAppInstalled(bundleID) {
+                    if reportedMissingTriggers.insert(bundleID).inserted {
+                        findings.append(.missingTrigger(
+                            profileID: profile.id,
+                            profileName: profile.name,
+                            bundleID: bundleID
+                        ))
+                    }
+                } else if seenInstalledTriggers.insert(bundleID).inserted {
+                    if let ownerProfileName = ownedAppTriggers[bundleID] {
+                        findings.append(.conflictingAppTrigger(
+                            profileID: profile.id,
+                            profileName: profile.name,
+                            ownerProfileName: ownerProfileName,
+                            bundleID: bundleID
+                        ))
+                    } else {
+                        ownedAppTriggers[bundleID] = profile.name
+                    }
+                }
+            }
+
+            // 4b. Conflicting display auto-switch triggers (first profile wins)
+            if profile.displayTrigger != .any {
+                if let ownerProfileName = ownedDisplayTriggers[profile.displayTrigger] {
+                    findings.append(.conflictingDisplayTrigger(
                         profileID: profile.id,
                         profileName: profile.name,
-                        bundleID: bundleID
+                        ownerProfileName: ownerProfileName,
+                        trigger: profile.displayTrigger
                     ))
+                } else {
+                    ownedDisplayTriggers[profile.displayTrigger] = profile.name
                 }
             }
         }
@@ -284,13 +329,15 @@ public enum ConfigDoctor {
         var removedWhitelistEntries = 0
         var removedBrokenActions = 0
         var removedTriggers = 0
+        var resolvedTriggerConflicts = 0
 
         let wantsMissingPins = categories.contains(.missingPinnedApps)
         let wantsDuplicates = categories.contains(.duplicatePins)
         let wantsStaleOverflow = categories.contains(.staleOverflowPins)
         let wantsMissingTriggers = categories.contains(.missingTriggers)
+        let wantsConflictingTriggers = categories.contains(.conflictingTriggers)
 
-        if wantsMissingPins || wantsDuplicates || wantsStaleOverflow || wantsMissingTriggers {
+        if wantsMissingPins || wantsDuplicates || wantsStaleOverflow || wantsMissingTriggers || wantsConflictingTriggers {
             prefs.mutateProfiles { profiles in
                 var changed = false
 
@@ -361,6 +408,43 @@ public enum ConfigDoctor {
                     }
                 }
 
+                if wantsConflictingTriggers {
+                    var conflictingAppsByProfile: [UUID: Set<String>] = [:]
+                    var conflictingDisplayByProfile: [UUID: ProfileDisplayTrigger] = [:]
+
+                    for finding in report.findings {
+                        switch finding {
+                        case .conflictingAppTrigger(let profileID, _, _, let bundleID):
+                            conflictingAppsByProfile[profileID, default: []].insert(bundleID)
+                        case .conflictingDisplayTrigger(let profileID, _, _, let trigger):
+                            conflictingDisplayByProfile[profileID] = trigger
+                        default:
+                            continue
+                        }
+                    }
+
+                    for (profileID, conflictingBundleIDs) in conflictingAppsByProfile {
+                        guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
+                        let before = profiles[idx].triggerBundleIDs
+                        let after = before.filter { !conflictingBundleIDs.contains($0) }
+                        if after.count != before.count {
+                            profiles[idx].triggerBundleIDs = after
+                            resolvedTriggerConflicts += (before.count - after.count)
+                            changed = true
+                        }
+                    }
+
+                    for (profileID, trigger) in conflictingDisplayByProfile {
+                        guard trigger != .any,
+                              let idx = profiles.firstIndex(where: { $0.id == profileID }),
+                              profiles[idx].displayTrigger == trigger
+                        else { continue }
+                        profiles[idx].displayTrigger = .any
+                        resolvedTriggerConflicts += 1
+                        changed = true
+                    }
+                }
+
                 return changed
             }
         }
@@ -414,7 +498,8 @@ public enum ConfigDoctor {
             removedActionTargets: removedActionTargets,
             removedWhitelistEntries: removedWhitelistEntries,
             removedBrokenActions: removedBrokenActions,
-            removedTriggers: removedTriggers
+            removedTriggers: removedTriggers,
+            resolvedTriggerConflicts: resolvedTriggerConflicts
         )
 
         if result.totalFixed > 0 {
@@ -422,6 +507,7 @@ public enum ConfigDoctor {
                 "Config Doctor cleaned up \(result.totalFixed) issue(s) " +
                 "(missingPins: \(clearedMissingPins), duplicates: \(deduplicatedPins), " +
                 "overflow: \(removedOverflowPins), triggers: \(removedTriggers), " +
+                "triggerConflicts: \(resolvedTriggerConflicts), " +
                 "actions: \(removedActionTargets), whitelist: \(removedWhitelistEntries), " +
                 "brokenActions: \(removedBrokenActions))"
             )

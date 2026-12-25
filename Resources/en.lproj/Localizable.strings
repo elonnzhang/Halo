@@ -923,3 +923,7 @@
 "%d errors" = "%d errors";
 "Filter errors only" = "Filter errors only";
 "Show all log levels" = "Show all log levels";
+
+/* Config Doctor conflicting auto-switch rules (ConfigDoctorSheet) */
+"Conflicting auto-switch rules" = "Conflicting auto-switch rules";
+"%@ · Owned by %@" = "%@ · Owned by %@";

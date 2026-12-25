@@ -6,23 +6,13 @@ import UniformTypeIdentifiers
 /// Local persistence, sanitized image library, and anonymous `.halotheme`
 /// import/export for Halo Studio.
 actor StudioStorage {
-    private static let version = 1
     private static let maxImageBytes = 20 * 1024 * 1024
-    private static let maxPackageBytes = 60 * 1024 * 1024
     private static let maxDecodedPixels = 64_000_000
     private static let maxStoredEdge = 2048
     private static let maxCachedImages = 6
     private static let allowedImageTypes: Set<String> = [
         UTType.png.identifier, UTType.jpeg.identifier, UTType.webP.identifier,
     ]
-    private static let themeKeys: Set<String> = [
-        "shape", "color", "scale", "opacity", "curve", "shoulder", "petals",
-        "backdrop", "backgroundColor", "dim", "cropX", "cropY",
-        "clock", "agents", "waitingOnly", "ripple",
-    ]
-    private static let petalKeys: Set<String> = ["color", "length", "iconScale", "mount"]
-    private static let widgetKeys: Set<String> = ["visible", "x", "y", "scale"]
-    private static let imageKeys: Set<String> = ["picture", "texture"]
 
     private let themesDir: URL
     private let assetsDir: URL
@@ -50,16 +40,16 @@ actor StudioStorage {
     }
 
     private func loadTheme(at url: URL) throws -> StudioTheme {
-        let data = try readBounded(url, maxBytes: 1024 * 1024, error: .invalidTheme)
-        let root = try parseVersionedRoot(data, allowedKeys: ["version", "theme"])
-        guard let themeObj = root["theme"] as? [String: Any] else { throw StudioError.invalidTheme }
-        try validateThemeKeys(themeObj, allowAssetRefs: true)
-        return try decodeTheme(themeObj).validated()
+        let data = try readBounded(
+            url,
+            maxBytes: StudioThemePackage.maxStoredThemeBytes,
+            error: .invalidTheme
+        )
+        return try StudioThemePackage.decodeSavedTheme(data)
     }
 
     func save(_ theme: StudioTheme, for profile: UUID) throws {
-        let valid = try theme.validated()
-        let data = try encodeJSON(Envelope(version: Self.version, theme: valid, images: nil))
+        let data = try StudioThemePackage.encodeSavedTheme(theme)
         try writeAtomic(data, to: themeURL(for: profile), in: themesDir)
     }
 
@@ -129,63 +119,50 @@ actor StudioStorage {
 
     func exportTheme(_ theme: StudioTheme, apps: [String?], includeImages: Bool) throws -> Data {
         let valid = try theme.validated()
-        var exported = valid
-        exported.petals = [:]
-        for (index, bundleID) in apps.enumerated() {
-            if let bundleID, !bundleID.isEmpty, let petal = valid.petals[bundleID] {
-                exported.petals["slot-\(index)"] = petal
-            }
-        }
-        exported.picture = nil
-        exported.texture = nil
-
-        var images: [String: String] = [:]
-        if includeImages {
-            if let id = valid.picture { images["picture"] = try readAssetData(id).base64EncodedString() }
-            if let id = valid.texture { images["texture"] = try readAssetData(id).base64EncodedString() }
-        } else if exported.backdrop == .image {
-            exported.backdrop = .gradient
-        }
-
-        return try encodeJSON(Envelope(version: Self.version, theme: exported, images: images.isEmpty ? nil : images))
+        let pictureBase64 = includeImages
+            ? try valid.picture.map { try readAssetData($0).base64EncodedString() }
+            : nil
+        let textureBase64 = includeImages
+            ? try valid.texture.map { try readAssetData($0).base64EncodedString() }
+            : nil
+        return try StudioThemePackage.encodeExportPackage(
+            theme: valid,
+            apps: apps,
+            pictureBase64: pictureBase64,
+            textureBase64: textureBase64,
+            includeImages: includeImages
+        )
     }
 
     func importTheme(_ data: Data, apps: [String?]) throws -> StudioTheme {
-        guard !data.isEmpty, data.count <= Self.maxPackageBytes else { throw StudioError.invalidTheme }
-        let root = try parseVersionedRoot(data, allowedKeys: ["version", "theme", "images"])
-        guard let themeObj = root["theme"] as? [String: Any] else { throw StudioError.invalidTheme }
-        try validateThemeKeys(themeObj, allowAssetRefs: false)
+        let parsed = try StudioThemePackage.parseImportPackage(data, apps: apps)
 
         // Validate and sanitize every embedded image in memory before writing anything to disk.
         var staged: [(id: UUID, slot: String, sanitized: SanitizedImage)] = []
-        if let rawImages = root["images"] {
-            guard let map = rawImages as? [String: Any], Set(map.keys).isSubset(of: Self.imageKeys) else {
-                throw StudioError.invalidTheme
-            }
-            for key in map.keys.sorted() {
-                guard let b64 = map[key] as? String, let raw = Data(base64Encoded: b64) else {
-                    throw StudioError.invalidImage
-                }
-                staged.append((UUID(), key, try sanitizeImage(raw)))
-            }
+        for key in parsed.rawImages.keys.sorted() {
+            guard let raw = parsed.rawImages[key] else { continue }
+            staged.append((UUID(), key, try sanitizeImage(raw)))
         }
 
-        var draft = try decodeTheme(themeObj)
-        draft.picture = staged.first(where: { $0.slot == "picture" })?.id
-        draft.texture = staged.first(where: { $0.slot == "texture" })?.id
+        let validated = try StudioThemePackage.finalizeImportedTheme(
+            parsed.theme,
+            pictureID: staged.first(where: { $0.slot == "picture" })?.id,
+            textureID: staged.first(where: { $0.slot == "texture" })?.id
+        )
 
-        var remapped: [String: StudioTheme.Petal] = [:]
-        for (slotKey, petal) in draft.petals {
-            guard let idx = parseSlotIndex(slotKey) else { throw StudioError.invalidTheme }
-            if idx < apps.count, let bundleID = apps[idx], !bundleID.isEmpty {
-                remapped[bundleID] = petal
+        var writtenIDs: [UUID] = []
+        do {
+            for item in staged {
+                try writeAtomic(item.sanitized.png, to: assetURL(for: item.id), in: assetsDir)
+                writtenIDs.append(item.id)
             }
+        } catch {
+            for id in writtenIDs {
+                try? FileManager.default.removeItem(at: assetURL(for: id))
+            }
+            throw error
         }
-        draft.petals = remapped
-        let validated = try draft.validated()
-
         for item in staged {
-            try writeAtomic(item.sanitized.png, to: assetURL(for: item.id), in: assetsDir)
             remember(item.sanitized.image, for: item.id)
         }
         return validated
@@ -194,7 +171,6 @@ actor StudioStorage {
     // MARK: - ImageIO Sanitization & Helpers
 
     private struct SanitizedImage { let png: Data; let image: CGImage }
-    private struct Envelope: Encodable { let version: Int; let theme: StudioTheme; let images: [String: String]? }
 
     private func sanitizeImage(_ data: Data) throws -> SanitizedImage {
         guard !data.isEmpty, data.count <= Self.maxImageBytes else { throw StudioError.invalidImage }
@@ -230,53 +206,6 @@ actor StudioStorage {
         let png = out as Data
         guard !png.isEmpty, png.count <= Self.maxImageBytes else { throw StudioError.invalidImage }
         return SanitizedImage(png: png, image: cg)
-    }
-
-    private func parseVersionedRoot(_ data: Data, allowedKeys: Set<String>) throws -> [String: Any] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(root.keys).isSubset(of: allowedKeys),
-              let version = root["version"] as? NSNumber,
-              CFGetTypeID(version) != CFBooleanGetTypeID(),
-              version.intValue == Self.version, Double(version.intValue) == version.doubleValue
-        else { throw StudioError.invalidTheme }
-        return root
-    }
-
-    private func validateThemeKeys(_ obj: [String: Any], allowAssetRefs: Bool) throws {
-        let allowed = allowAssetRefs ? Self.themeKeys.union(Self.imageKeys) : Self.themeKeys
-        guard Set(obj.keys).isSubset(of: allowed) else { throw StudioError.invalidTheme }
-        for key in ["clock", "agents"] {
-            if let widget = obj[key] as? [String: Any], !Set(widget.keys).isSubset(of: Self.widgetKeys) {
-                throw StudioError.invalidTheme
-            }
-        }
-        if let petals = obj["petals"] as? [String: Any] {
-            for value in petals.values {
-                guard let petal = value as? [String: Any], Set(petal.keys).isSubset(of: Self.petalKeys) else {
-                    throw StudioError.invalidTheme
-                }
-            }
-        }
-    }
-
-    private func decodeTheme(_ obj: [String: Any]) throws -> StudioTheme {
-        do {
-            return try JSONDecoder().decode(StudioTheme.self, from: JSONSerialization.data(withJSONObject: obj))
-        } catch { throw StudioError.invalidTheme }
-    }
-
-    private func parseSlotIndex(_ key: String) -> Int? {
-        guard key.hasPrefix("slot-") else { return nil }
-        let suffix = key.dropFirst(5)
-        guard !suffix.isEmpty, suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
-              suffix == "0" || !suffix.hasPrefix("0") else { return nil }
-        return Int(suffix)
-    }
-
-    private func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(value)
     }
 
     private func readAssetData(_ id: UUID) throws -> Data {

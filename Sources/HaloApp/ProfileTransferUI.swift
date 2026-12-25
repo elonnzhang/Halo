@@ -588,11 +588,11 @@ struct ConfigDoctorSheet: View {
             isPresented: Binding(
                 get: { pendingCleanup != nil },
                 set: { if !$0 { pendingCleanup = nil } }
-            )
-        ) {
+            ),
+            presenting: pendingCleanup
+        ) { target in
             Button("Cancel", role: .cancel) { pendingCleanup = nil }
             Button("Clean up", role: .destructive) {
-                guard let target = pendingCleanup else { return }
                 let result = ConfigDoctor.applyCleanup(
                     report: report,
                     categories: target.categories,
@@ -602,10 +602,8 @@ struct ConfigDoctorSheet: View {
                 pendingCleanup = nil
                 rescan()
             }
-        } message: {
-            if let target = pendingCleanup {
-                Text(cleanupAlertMessage(target.issueCount))
-            }
+        } message: { target in
+            Text(cleanupAlertMessage(target.issueCount))
         }
     }
 
@@ -689,17 +687,21 @@ struct ConfigDoctorSheet: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(findings) { finding in
+                    let isDisplayTrigger: Bool = {
+                        if case .conflictingDisplayTrigger = finding { return true }
+                        return false
+                    }()
                     HStack(spacing: 8) {
                         Text(findingContext(finding))
                             .font(HaloFont.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer(minLength: 8)
-                        Text(finding.bundleID)
-                            .font(HaloFont.monoCaption)
+                        Text(findingValueLabel(finding))
+                            .font(isDisplayTrigger ? HaloFont.caption : HaloFont.monoCaption)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(isDisplayTrigger ? .tail : .middle)
                     }
                     .padding(.vertical, 2)
                 }
@@ -723,6 +725,7 @@ struct ConfigDoctorSheet: View {
         case .duplicatePins:        return "square.on.square"
         case .staleOverflowPins:    return "tray.full"
         case .missingTriggers:      return "arrow.triangle.2.circlepath"
+        case .conflictingTriggers:  return "arrow.triangle.branch"
         case .missingActionTargets: return "bolt.slash"
         case .missingWhitelistApps: return "shield.slash"
         case .brokenActionPayloads: return "bolt.trianglebadge.exclamationmark"
@@ -739,6 +742,8 @@ struct ConfigDoctorSheet: View {
             return NSLocalizedString("Stale overflow pins", comment: "")
         case .missingTriggers:
             return NSLocalizedString("Missing auto-switch triggers", comment: "")
+        case .conflictingTriggers:
+            return NSLocalizedString("Conflicting auto-switch rules", comment: "")
         case .missingActionTargets:
             return NSLocalizedString("Orphaned action bindings", comment: "")
         case .missingWhitelistApps:
@@ -773,6 +778,13 @@ struct ConfigDoctorSheet: View {
                 format: NSLocalizedString("%@ · Auto-switch rule", comment: ""),
                 profileName
             )
+        case .conflictingAppTrigger(_, let profileName, let ownerProfileName, _),
+             .conflictingDisplayTrigger(_, let profileName, let ownerProfileName, _):
+            return String(
+                format: NSLocalizedString("%@ · Owned by %@", comment: ""),
+                profileName,
+                ownerProfileName
+            )
         case .missingActionTarget:
             return NSLocalizedString("Action Arc", comment: "")
         case .missingWhitelistApp:
@@ -780,6 +792,22 @@ struct ConfigDoctorSheet: View {
         case .brokenActionPayload(_, _, let actionLabel, let kind):
             let key = kind == .openFolder ? "%@ · Missing folder" : "%@ · Invalid link"
             return String(format: NSLocalizedString(key, comment: ""), actionLabel)
+        }
+    }
+
+    private func findingValueLabel(_ finding: ConfigDoctorFinding) -> String {
+        switch finding {
+        case .conflictingDisplayTrigger(_, _, _, let trigger):
+            switch trigger {
+            case .any:
+                return NSLocalizedString("Any display", comment: "")
+            case .builtInOnly:
+                return NSLocalizedString("Built-in display only", comment: "")
+            case .externalDisplay:
+                return NSLocalizedString("External display connected", comment: "")
+            }
+        default:
+            return finding.bundleID
         }
     }
 
