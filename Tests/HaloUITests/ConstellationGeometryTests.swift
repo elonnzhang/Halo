@@ -242,4 +242,59 @@ final class ConstellationGeometryTests: XCTestCase {
         XCTAssertEqual(ConstellationGeometry.hitTest(point: CGPoint(x: 112, y: 100), nodes: [a, b])?.id, a.id)
         XCTAssertEqual(ConstellationGeometry.hitTest(point: CGPoint(x: 118, y: 100), nodes: [a, b])?.id, b.id)
     }
+
+    func testHitTestEmptyCenterAndBackgroundReturnNil() {
+        let layout = ConstellationGeometry.layout(nodes: mixedInputs(slots: 8, runnerUps: 10), in: canvas)
+        let center = CGPoint(x: canvas.width / 2, y: canvas.height / 2)
+        XCTAssertNil(ConstellationGeometry.hitTest(point: center, nodes: layout))
+
+        let backgroundPoints = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: canvas.width, y: 0),
+            CGPoint(x: 0, y: canvas.height),
+            CGPoint(x: canvas.width, y: canvas.height),
+            CGPoint(x: -50, y: -50),
+            CGPoint(x: canvas.width + 100, y: canvas.height + 100),
+        ]
+        for point in backgroundPoints {
+            XCTAssertNil(ConstellationGeometry.hitTest(point: point, nodes: layout), "expected nil at \(point)")
+        }
+    }
+
+    func testHitTestOffCenterWithinHitRadiusResolvesToStar() throws {
+        let layout = ConstellationGeometry.layout(nodes: [slot(0, score: 0.5)], in: canvas)
+        let node = try XCTUnwrap(layout.first)
+        let hitRadius = node.radius + 6
+        let invSqrt2 = CGFloat(1 / 2.0.squareRoot())
+
+        // Slightly off-center inside the star body and inside the default hit padding.
+        for fraction in [0.4, 0.9] as [CGFloat] {
+            let offset = node.radius * fraction * invSqrt2
+            let point = CGPoint(x: node.center.x + offset, y: node.center.y - offset)
+            XCTAssertEqual(ConstellationGeometry.hitTest(point: point, nodes: layout)?.id, node.id)
+        }
+
+        let insidePadding = (hitRadius - 0.1) * invSqrt2
+        let diagonalIn = CGPoint(x: node.center.x - insidePadding, y: node.center.y + insidePadding)
+        XCTAssertEqual(ConstellationGeometry.hitTest(point: diagonalIn, nodes: layout)?.id, node.id)
+
+        let outsidePadding = (hitRadius + 0.1) * invSqrt2
+        let diagonalOut = CGPoint(x: node.center.x - outsidePadding, y: node.center.y + outsidePadding)
+        XCTAssertNil(ConstellationGeometry.hitTest(point: diagonalOut, nodes: layout))
+    }
+
+    func testHitTestAdjacentStarsResolvesToCloserStar() {
+        // Two adjacent stars whose hit-padding zones overlap (gap = 2pt, padding = 6pt).
+        let a = ConstellationNodeLayout(input: slot(0, score: 0.4), center: CGPoint(x: 100, y: 80), radius: 14, orbit: 0)
+        let b = ConstellationNodeLayout(input: slot(1, score: 1.0), center: CGPoint(x: 136, y: 80), radius: 20, orbit: 0)
+        // Midpoint between centers is x = 118; x = 115 is inside both stars' hit radii (15 <= 20, 21 <= 26)
+        // and strictly closer to star A than to star B.
+        let closerToA = CGPoint(x: 115, y: 80)
+        let diagonalCloserToA = CGPoint(x: 114, y: 86)
+
+        for order in [[a, b], [b, a]] {
+            XCTAssertEqual(ConstellationGeometry.hitTest(point: closerToA, nodes: order)?.id, a.id)
+            XCTAssertEqual(ConstellationGeometry.hitTest(point: diagonalCloserToA, nodes: order)?.id, a.id)
+        }
+    }
 }

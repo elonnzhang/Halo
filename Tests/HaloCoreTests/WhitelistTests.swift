@@ -46,4 +46,60 @@ final class WhitelistTests: XCTestCase {
         XCTAssertEqual(WhitelistSuggestions.filtered { _ in true }, WhitelistSuggestions.curated)
         XCTAssertTrue(WhitelistSuggestions.filtered { _ in false }.isEmpty)
     }
+
+    func test_merging_emptyExisting_deduplicatesRecommendedInOrder() {
+        let recommended = [
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+            "com.apple.dt.Xcode",
+            "com.figma.Desktop",
+        ]
+        XCTAssertEqual(
+            WhitelistSuggestions.merging(recommended, into: []),
+            ["com.apple.dt.Xcode", "com.microsoft.VSCode", "com.figma.Desktop"]
+        )
+    }
+
+    func test_merging_overlappingExistingAndRecommended_preservesExistingThenAppendsMissing() {
+        let existing = [
+            "com.custom.Game",
+            "com.microsoft.VSCode",
+            "com.custom.Game",
+            "com.custom.Editor",
+        ]
+        let recommended = [
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+            "com.figma.Desktop",
+            "com.apple.dt.Xcode",
+        ]
+        XCTAssertEqual(
+            WhitelistSuggestions.merging(recommended, into: existing),
+            [
+                "com.custom.Game",
+                "com.microsoft.VSCode",
+                "com.custom.Editor",
+                "com.apple.dt.Xcode",
+                "com.figma.Desktop",
+            ]
+        )
+    }
+
+    func test_merging_existingIsAlreadySuperset_preservesOrderWithoutDuplicates() {
+        let existing = [
+            "com.figma.Desktop",
+            "com.custom.App",
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+        ]
+        let recommended = [
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+            "com.figma.Desktop",
+        ]
+        XCTAssertEqual(
+            WhitelistSuggestions.merging(recommended, into: existing),
+            existing
+        )
+    }
 }

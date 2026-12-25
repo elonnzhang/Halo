@@ -226,4 +226,125 @@ final class HaloActionStoreTests: XCTestCase {
         XCTAssertFalse(prefs.appendAction(four[0], forBundleID: "x"))
         XCTAssertEqual(prefs.actions(forBundleID: "x").prefix(HaloAction.maxCustomChipsPerApp).count, 3)
     }
+
+    // MARK: - Duplication
+
+    func test_duplicateAction_insertsCloneAfterOriginalAndPersists() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let first = HaloAction(
+            label: "Downloads",
+            kind: .openFolder,
+            payload: "~/Downloads",
+            sfSymbol: "folder.badge.gearshape"
+        )
+        let second = HaloAction(
+            label: "Repo",
+            kind: .openURL,
+            payload: "https://github.com",
+            sfSymbol: "globe"
+        )
+        prefs.setActions([first, second], forBundleID: "com.apple.Finder")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let clone = try XCTUnwrap(
+            prefs.duplicateAction(
+                at: 0,
+                forBundleID: "com.apple.Finder",
+                copyLabel: { "\($0) (Clone)" }
+            )
+        )
+
+        XCTAssertGreaterThan(changes, 0)
+        XCTAssertNotEqual(clone.id, first.id)
+        XCTAssertEqual(clone.label, "Downloads (Clone)")
+        XCTAssertEqual(clone.kind, first.kind)
+        XCTAssertEqual(clone.payload, first.payload)
+        XCTAssertEqual(clone.sfSymbol, first.sfSymbol)
+
+        let after = prefs.actions(forBundleID: "com.apple.Finder")
+        XCTAssertEqual(after.count, 3)
+        XCTAssertEqual(after[0], first)
+        XCTAssertEqual(after[1], clone)
+        XCTAssertEqual(after[2], second)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [first, clone, second])
+    }
+
+    func test_duplicateAction_defaultCopyLabel_appendsCopySuffix() throws {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let original = HaloAction(label: "New Window", kind: .keyboardShortcut, payload: "cmd+n")
+        prefs.setActions([original], forBundleID: "com.example.app")
+
+        let clone = try XCTUnwrap(prefs.duplicateAction(at: 0, forBundleID: "com.example.app"))
+        XCTAssertEqual(clone.label, "New Window Copy")
+        XCTAssertNotEqual(clone.id, original.id)
+        XCTAssertNil(clone.sfSymbol)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.example.app").map(\.label), ["New Window", "New Window Copy"])
+    }
+
+    func test_duplicateAction_atCap_returnsNilAndLeavesListUntouched() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        seedABC(prefs)
+        let before = prefs.actions(forBundleID: "x")
+        XCTAssertEqual(before.count, HaloAction.maxCustomChipsPerApp)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        XCTAssertNil(prefs.duplicateAction(at: 0, forBundleID: "x"))
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "x"), before)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "x"), before)
+    }
+
+    func test_duplicateAction_outOfBoundsOrMissingBundle_returnsNilWithoutMutating() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let only = HaloAction(label: "Only", kind: .appleScript, payload: "beep")
+        prefs.setActions([only], forBundleID: "x")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        XCTAssertNil(prefs.duplicateAction(at: -1, forBundleID: "x"))
+        XCTAssertNil(prefs.duplicateAction(at: 1, forBundleID: "x"))
+        XCTAssertNil(prefs.duplicateAction(at: 99, forBundleID: "x"))
+        XCTAssertNil(prefs.duplicateAction(at: 0, forBundleID: "missing.bundle"))
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "x"), [only])
+        XCTAssertTrue(prefs.actions(forBundleID: "missing.bundle").isEmpty)
+        XCTAssertEqual(prefs.actionBoundBundleIDs, ["x"])
+    }
+
+    func test_duplicateAction_aboveCapLegacyList_returnsNilWithoutMutatingOrTruncating() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let legacyFour = [
+            HaloAction(label: "A", kind: .openURL, payload: "https://a.example"),
+            HaloAction(label: "B", kind: .openURL, payload: "https://b.example"),
+            HaloAction(label: "C", kind: .openURL, payload: "https://c.example"),
+            HaloAction(label: "D", kind: .openURL, payload: "https://d.example"),
+        ]
+        prefs.setActions(legacyFour, forBundleID: "legacy")
+        XCTAssertGreaterThan(legacyFour.count, HaloAction.maxCustomChipsPerApp)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        XCTAssertNil(prefs.duplicateAction(at: 0, forBundleID: "legacy"))
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "legacy"), legacyFour)
+    }
 }

@@ -40,4 +40,21 @@ public enum WhitelistSuggestions {
     public static func filtered(isInstalled: (String) -> Bool) -> [String] {
         curated.filter(isInstalled)
     }
+
+    /// Merges `recommended` bundle IDs into `existing` non-destructively.
+    /// Preserves `existing` in order (deduplicating any existing duplicates),
+    /// then appends elements from `recommended` not already present,
+    /// preserving `recommended` order.
+    public static func merging(_ recommended: [String], into existing: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        result.reserveCapacity(existing.count + recommended.count)
+        for id in existing where seen.insert(id).inserted {
+            result.append(id)
+        }
+        for id in recommended where seen.insert(id).inserted {
+            result.append(id)
+        }
+        return result
+    }
 }

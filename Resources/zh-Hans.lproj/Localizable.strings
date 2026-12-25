@@ -111,7 +111,12 @@
 /* Whitelist tab */
 "Halo won't summon while these apps are frontmost." = "在这些 App 中不会召唤 Halo。";
 "Apply recommended" = "应用推荐";
-"Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "当前白名单会被替换为系统中已安装的推荐 App (IDE / 设计工具 / 3D 引擎 / 远程桌面)。";
+"Apply recommended apps?" = "应用推荐的排除应用？";
+"Apply" = "应用";
+"Add missing" = "添加缺失项";
+"Add installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop) to your excluded apps." = "将本机已安装的推荐应用（IDE、设计工具、3D 引擎、远程桌面）添加到排除列表。";
+"Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list." = "「添加缺失项」会保留你当前的排除列表并补充已安装的推荐应用；「替换」会覆盖当前列表。";
+"Copy Bundle ID" = "复制 Bundle ID";
 "Replace" = "替换";
 "Remove selected" = "移除所选";
 
@@ -548,7 +553,6 @@
 /* UX polish: gesture onboarding, slot explanation, readability, profile toast, excluded apps */
 "Excluded Apps" = "排除应用";
 "No excluded apps." = "暂未排除任何应用。";
-"Replace excluded apps with recommended apps?" = "用推荐应用替换当前排除列表？";
 "Inspects profiles, actions, and excluded apps for broken references on this Mac." = "检查场景、自定义操作和排除应用中在本机失效的应用引用。";
 "Missing excluded apps" = "缺失的排除应用";
 "Left Option" = "左 Option";
@@ -897,3 +901,12 @@
 "Settings & Practice" = "设置与练习";
 "Jump between Settings tabs" = "切换设置标签页";
 "Replay or copy Practice summary" = "重玩或复制练习摘要";
+
+/* 自定义操作一键复制后缀 */
+"%@ Copy" = "%@ 副本";
+
+/* 排除应用推荐合并提示 */
+"Added %d recommended app." = "已添加 %d 个推荐应用。";
+"Added %d recommended apps." = "已添加 %d 个推荐应用。";
+"All installed recommended apps are already excluded." = "所有已安装的推荐应用均已在排除列表中。";
+"No recommended apps are installed on this Mac." = "本机未检测到已安装的推荐应用。";

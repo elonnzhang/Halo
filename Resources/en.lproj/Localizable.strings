@@ -111,7 +111,12 @@
 /* Whitelist tab */
 "Halo won't summon while these apps are frontmost." = "Halo won't summon while these apps are frontmost.";
 "Apply recommended" = "Apply recommended";
-"Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop).";
+"Apply recommended apps?" = "Apply recommended apps?";
+"Apply" = "Apply";
+"Add missing" = "Add missing";
+"Add installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop) to your excluded apps." = "Add installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop) to your excluded apps.";
+"Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list." = "Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.";
+"Copy Bundle ID" = "Copy Bundle ID";
 "Replace" = "Replace";
 "Remove selected" = "Remove selected";
 
@@ -548,7 +553,6 @@
 /* UX polish: gesture onboarding, slot explanation, readability, profile toast, excluded apps */
 "Excluded Apps" = "Excluded Apps";
 "No excluded apps." = "No excluded apps.";
-"Replace excluded apps with recommended apps?" = "Replace excluded apps with recommended apps?";
 "Inspects profiles, actions, and excluded apps for broken references on this Mac." = "Inspects profiles, actions, and excluded apps for broken references on this Mac.";
 "Missing excluded apps" = "Missing excluded apps";
 "Left Option" = "Left Option";
@@ -897,3 +901,12 @@
 "Settings & Practice" = "Settings & Practice";
 "Jump between Settings tabs" = "Jump between Settings tabs";
 "Replay or copy Practice summary" = "Replay or copy Practice summary";
+
+/* Action editor: one-click duplicate label suffix */
+"%@ Copy" = "%@ Copy";
+
+/* Excluded apps recommended merge toast feedback */
+"Added %d recommended app." = "Added %d recommended app.";
+"Added %d recommended apps." = "Added %d recommended apps.";
+"All installed recommended apps are already excluded." = "All installed recommended apps are already excluded.";
+"No recommended apps are installed on this Mac." = "No recommended apps are installed on this Mac.";

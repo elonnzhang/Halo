@@ -108,6 +108,32 @@ extension AppPreferences {
         return true
     }
 
+    /// Duplicate the action at `index` for `bundleID`, inserting the clone
+    /// immediately after the original with a fresh `UUID`. Returns the newly
+    /// created action, or `nil` when `index` is out of bounds or the app
+    /// already has at least `maxCount` actions.
+    @discardableResult
+    public func duplicateAction(
+        at index: Int,
+        forBundleID bundleID: String,
+        maxCount: Int = HaloAction.maxCustomChipsPerApp,
+        copyLabel: (String) -> String = { "\($0) Copy" }
+    ) -> HaloAction? {
+        var current = actions(forBundleID: bundleID)
+        guard current.indices.contains(index), current.count < maxCount else { return nil }
+        let original = current[index]
+        let clone = HaloAction(
+            id: UUID(),
+            label: copyLabel(original.label),
+            kind: original.kind,
+            payload: original.payload,
+            sfSymbol: original.sfSymbol
+        )
+        current.insert(clone, at: index + 1)
+        setActions(current, forBundleID: bundleID)
+        return clone
+    }
+
     private func loadActionMap() -> [String: [HaloAction]] {
         if let cached = _actionMapCache {
             return cached

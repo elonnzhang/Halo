@@ -10,14 +10,20 @@ struct WhitelistTab: View {
     @ObservedObject var prefs: AppPreferences
     @ObservedObject private var suppression = SuppressionMonitor.shared
 
+    private struct CachedAppInfo {
+        let displayName: String
+        let url: URL?
+    }
+
     @State private var selectedBundleID: String?
     @State private var pickerVisible = false
-    @State private var confirmingRecommendedReplace = false
-    // Cache for `displayName(for:)` — `NSWorkspace.urlForApplication` is
-    // a Launch Services hop that's free per-call but the previous impl
-    // ran it per row per SwiftUI redraw, which adds up on a 20-row
-    // whitelist that re-renders on every selection change.
-    @State private var nameCache: [String: String] = [:]
+    @State private var confirmingRecommended = false
+    @State private var pendingRecommended: [String] = []
+    // Cache for Launch Services app metadata — `NSWorkspace.urlForApplication`
+    // is a Launch Services hop that's free per-call but running it per row per
+    // SwiftUI redraw adds up on a 20-row whitelist that re-renders on every
+    // selection change.
+    @State private var appInfoCache: [String: CachedAppInfo] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -65,26 +71,91 @@ struct WhitelistTab: View {
                 selectedBundleID = bid
             }
         }
-        .alert("Replace excluded apps with recommended apps?", isPresented: $confirmingRecommendedReplace) {
-            Button("Cancel", role: .cancel) {}
-            Button("Replace", role: .destructive) {
-                let previous = prefs.whitelistedBundleIDs
-                let recommended = WhitelistSuggestions.installedSubset()
-                let kept = Set(recommended)
-                for id in previous where !kept.contains(id) {
-                    suppression.clear(bundleID: id)
+        .alert("Apply recommended apps?", isPresented: $confirmingRecommended) {
+            if prefs.whitelistedBundleIDs.isEmpty {
+                Button("Apply") {
+                    let recommended = pendingRecommended
+                    pendingRecommended = []
+                    prefs.whitelistedBundleIDs = recommended
+                    selectedBundleID = nil
                 }
-                prefs.whitelistedBundleIDs = recommended
-                selectedBundleID = nil
+                Button("Cancel", role: .cancel) {
+                    pendingRecommended = []
+                }
+            } else {
+                Button("Add missing") {
+                    let recommended = pendingRecommended
+                    pendingRecommended = []
+                    let before = prefs.whitelistedBundleIDs
+                    let merged = WhitelistSuggestions.merging(recommended, into: before)
+                    let added = merged.count - before.count
+                    if added > 0 {
+                        prefs.whitelistedBundleIDs = merged
+                        let format = NSLocalizedString(
+                            added == 1 ? "Added %d recommended app." : "Added %d recommended apps.",
+                            comment: "Toast after merging recommended excluded apps"
+                        )
+                        SettingsToastCenter.shared.show(
+                            String(format: format, added),
+                            systemImage: "checkmark.circle.fill",
+                            tone: .success,
+                            duration: 3.5
+                        )
+                    } else {
+                        SettingsToastCenter.shared.show(
+                            NSLocalizedString(
+                                "All installed recommended apps are already excluded.",
+                                comment: "Toast when no new recommended excluded apps were added"
+                            ),
+                            systemImage: "checkmark.circle",
+                            tone: .neutral,
+                            duration: 3.5
+                        )
+                    }
+                }
+                Button("Replace", role: .destructive) {
+                    let previous = prefs.whitelistedBundleIDs
+                    let recommended = pendingRecommended
+                    pendingRecommended = []
+                    let kept = Set(recommended)
+                    for id in previous where !kept.contains(id) {
+                        suppression.clear(bundleID: id)
+                    }
+                    prefs.whitelistedBundleIDs = recommended
+                    selectedBundleID = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingRecommended = []
+                }
             }
         } message: {
-            Text("Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop).")
+            if prefs.whitelistedBundleIDs.isEmpty {
+                Text("Add installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop) to your excluded apps.")
+            } else {
+                Text("Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.")
+            }
         }
     }
 
     private var recommendedButton: some View {
-        Button("Apply recommended") { confirmingRecommendedReplace = true }
-            .compatGlassButtonStyle()
+        Button("Apply recommended") {
+            let recommended = WhitelistSuggestions.installedSubset()
+            guard !recommended.isEmpty else {
+                SettingsToastCenter.shared.show(
+                    NSLocalizedString(
+                        "No recommended apps are installed on this Mac.",
+                        comment: "Toast when no curated recommended apps are installed"
+                    ),
+                    systemImage: "info.circle",
+                    tone: .neutral,
+                    duration: 3.5
+                )
+                return
+            }
+            pendingRecommended = recommended
+            confirmingRecommended = true
+        }
+        .compatGlassButtonStyle()
     }
 
     private var emptyState: some View {
@@ -99,6 +170,7 @@ struct WhitelistTab: View {
 
     private var appList: some View {
         List(prefs.whitelistedBundleIDs, id: \.self, selection: $selectedBundleID) { id in
+            let info = appInfo(for: id)
             HStack(spacing: 10) {
                 if let icon = AppIconResolver.icon(for: id) {
                     Image(nsImage: icon).resizable().frame(width: 28, height: 28)
@@ -106,7 +178,7 @@ struct WhitelistTab: View {
                     Image(systemName: "app.dashed").frame(width: 28, height: 28)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(displayName(for: id))
+                    Text(info.displayName)
                         .font(HaloFont.bodyMedium)
                         .lineLimit(1)
                     Text(id)
@@ -131,11 +203,40 @@ struct WhitelistTab: View {
                 }
             }
             .padding(.vertical, 4)
+            .contentShape(Rectangle())
             .help(id)
+            .contextMenu {
+                if let cachedURL = info.url {
+                    Button {
+                        if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                            NSWorkspace.shared.activateFileViewerSelecting([liveURL])
+                        } else if FileManager.default.fileExists(atPath: cachedURL.path) {
+                            NSWorkspace.shared.activateFileViewerSelecting([cachedURL])
+                        } else {
+                            appInfoCache[id] = CachedAppInfo(displayName: id, url: nil)
+                        }
+                    } label: {
+                        Label("Reveal in Finder", systemImage: "folder")
+                    }
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(id, forType: .string)
+                } label: {
+                    Label("Copy Bundle ID", systemImage: "doc.on.doc")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    removeBundleID(id)
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
             .tag(id)
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
+        .onDeleteCommand(perform: selectedBundleID.map { id in { removeBundleID(id) } })
         .accessibilityLabel(Text("Excluded Apps"))
     }
 
@@ -143,9 +244,7 @@ struct WhitelistTab: View {
         HStack(spacing: 12) {
             Button {
                 guard let id = selectedBundleID else { return }
-                prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
-                suppression.clear(bundleID: id)
-                selectedBundleID = nil
+                removeBundleID(id)
             } label: {
                 Label("Remove selected", systemImage: "minus")
             }
@@ -200,10 +299,7 @@ struct WhitelistTab: View {
             }
             Spacer(minLength: 8)
             Button("Resume Halo") {
-                let id = recent.bundleID
-                prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
-                suppression.clear(bundleID: id)
-                if selectedBundleID == id { selectedBundleID = nil }
+                removeBundleID(recent.bundleID)
             }
             .compatGlassButtonStyle()
             Button {
@@ -222,14 +318,24 @@ struct WhitelistTab: View {
         .settingsCardSurface()
     }
 
+    private func removeBundleID(_ id: String) {
+        prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
+        suppression.clear(bundleID: id)
+        if selectedBundleID == id { selectedBundleID = nil }
+    }
+
     private func displayName(for bundleID: String) -> String {
-        if let cached = nameCache[bundleID] { return cached }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-        else { return bundleID }
-        let name = (url.lastPathComponent as NSString).deletingPathExtension
+        appInfo(for: bundleID).displayName
+    }
+
+    private func appInfo(for bundleID: String) -> CachedAppInfo {
+        if let cached = appInfoCache[bundleID] { return cached }
+        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        let name = url.map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
+        let info = CachedAppInfo(displayName: name, url: url)
         // @State writes inside view body trigger an immediate re-render
         // loop, so defer the cache update one runloop tick.
-        DispatchQueue.main.async { nameCache[bundleID] = name }
-        return name
+        DispatchQueue.main.async { appInfoCache[bundleID] = info }
+        return info
     }
 }

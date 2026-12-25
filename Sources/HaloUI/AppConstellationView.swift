@@ -4,16 +4,20 @@ import HaloCore
 
 /// 7-day App Constellation: wheel-slot apps on an inner orbit and runner-ups
 /// on an outer orbit, each drawn as an identity-colour star sized by usage.
-/// Hovering a star swaps the bottom legend for that app's details.
+/// Hovering previews an app's details in the bottom legend; clicking pins a
+/// star so its details stay visible after the pointer leaves.
 ///
 /// Static by design: no `TimelineView` or repeating animation, so the view
-/// only redraws when its inputs or the hovered star change. Layout and
-/// hit-testing live in `ConstellationGeometry`.
+/// only redraws when its inputs, hovered star, or selected star change.
+/// Layout and hit-testing live in `ConstellationGeometry`.
 public struct AppConstellationView: View {
     public let nodes: [ConstellationNodeInput]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: String?
+    @State private var selectedID: String?
+
+    private var activeID: String? { hoveredID ?? selectedID }
 
     private static let cornerRadius: CGFloat = 12
     private static let infoBarHeight: CGFloat = 38
@@ -36,9 +40,13 @@ public struct AppConstellationView: View {
         .overlay(stageRim(shape))
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: hoveredID)
+        .animation(reduceMotion ? nil : Animation.Halo.snap(), value: selectedID)
         .compatOnChange(of: nodes) { newNodes in
             if let hoveredID, !newNodes.contains(where: { $0.id == hoveredID }) {
                 self.hoveredID = nil
+            }
+            if let selectedID, !newNodes.contains(where: { $0.id == selectedID }) {
+                self.selectedID = nil
             }
         }
     }
@@ -67,9 +75,11 @@ public struct AppConstellationView: View {
                 .position(center)
 
             ForEach(layout) { node in
-                star(node, isHovered: node.id == hoveredID)
+                let isHovered = node.id == hoveredID
+                let isSelected = node.id == selectedID
+                star(node, isHovered: isHovered, isSelected: isSelected)
                     .position(node.center)
-                    .zIndex(node.id == hoveredID ? 1 : 0)
+                    .zIndex(isHovered ? 2 : (isSelected ? 1 : 0))
             }
         }
         .frame(width: size.width, height: size.height)
@@ -83,6 +93,16 @@ public struct AppConstellationView: View {
                 if hoveredID != nil { hoveredID = nil }
             }
         }
+        .gesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    if let hit = ConstellationGeometry.hitTest(point: value.location, nodes: layout) {
+                        selectedID = (hit.id == selectedID) ? nil : hit.id
+                    } else {
+                        selectedID = nil
+                    }
+                }
+        )
     }
 
     private func nebula(axes: CGSize) -> some View {
@@ -102,7 +122,7 @@ public struct AppConstellationView: View {
             .allowsHitTesting(false)
     }
 
-    private func star(_ node: ConstellationNodeLayout, isHovered: Bool) -> some View {
+    private func star(_ node: ConstellationNodeLayout, isHovered: Bool, isSelected: Bool) -> some View {
         let r = node.radius
         let color = node.input.color.swiftUIColor
         let lifted = isHovered && !reduceMotion
@@ -117,6 +137,13 @@ public struct AppConstellationView: View {
                     )
                 )
                 .frame(width: r * 3.4, height: r * 3.4)
+
+            if isSelected {
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                    .frame(width: r * 2 + 6, height: r * 2 + 6)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92)))
+            }
 
             Circle()
                 .fill(Color.black.opacity(0.38))
@@ -138,6 +165,10 @@ public struct AppConstellationView: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: accessibilitySummary(node.input)))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            selectedID = (node.id == selectedID) ? nil : node.id
+        }
     }
 
     @ViewBuilder
@@ -161,8 +192,8 @@ public struct AppConstellationView: View {
     @ViewBuilder
     private var infoBar: some View {
         ZStack {
-            if let hovered = nodes.first(where: { $0.id == hoveredID }) {
-                hoverDetails(hovered)
+            if let active = nodes.first(where: { $0.id == activeID }) {
+                hoverDetails(active)
                     .transition(.opacity)
             } else {
                 legend

@@ -134,6 +134,19 @@ struct ActionsTab: View {
         sheet = .editor(ActionEditorTarget(bundleID: id, index: index, existing: current[index]))
     }
 
+    private func duplicateAction(at index: Int, for id: String) {
+        prefs.duplicateAction(
+            at: index,
+            forBundleID: id,
+            copyLabel: {
+                String(
+                    format: NSLocalizedString("%@ Copy", comment: "Duplicated custom action label"),
+                    $0
+                )
+            }
+        )
+    }
+
     private func removeAction(at index: Int, for id: String) {
         let previous = prefs.actions(forBundleID: id)
         guard previous.indices.contains(index) else { return }
@@ -375,6 +388,7 @@ struct ActionsTab: View {
 
     private func customActionRow(_ action: HaloAction, index: Int, count: Int, bundleID id: String) -> some View {
         let shownOnArc = index < HaloAction.maxCustomChipsPerApp
+        let atLimit = count >= HaloAction.maxCustomChipsPerApp
         return HStack(spacing: 10) {
             HStack(spacing: 10) {
                 Text(verbatim: shownOnArc ? "\(index + 4)" : "–")
@@ -402,6 +416,18 @@ struct ActionsTab: View {
             reorderButtons(index: index, count: count, bundleID: id)
             Button("Edit") { editAction(at: index, for: id) }
                 .compatGlassButtonStyle()
+            Button {
+                duplicateAction(at: index, for: id)
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .disabled(atLimit)
+            .help("Duplicate")
+            .accessibilityLabel(Text("Duplicate"))
             Button(role: .destructive) {
                 removeAction(at: index, for: id)
             } label: {
@@ -414,6 +440,24 @@ struct ActionsTab: View {
         .padding(12)
         .background(rowBackground)
         .overlay(rowStroke)
+        .contextMenu {
+            Button("Edit") { editAction(at: index, for: id) }
+            Button("Duplicate") { duplicateAction(at: index, for: id) }
+                .disabled(atLimit)
+            Divider()
+            Button("Move up") {
+                prefs.moveAction(from: index, to: index - 1, forBundleID: id)
+            }
+            .disabled(index == 0)
+            Button("Move down") {
+                prefs.moveAction(from: index, to: index + 1, forBundleID: id)
+            }
+            .disabled(index >= count - 1)
+            Divider()
+            Button("Delete", role: .destructive) {
+                removeAction(at: index, for: id)
+            }
+        }
     }
 
     private var rowBackground: some View {
