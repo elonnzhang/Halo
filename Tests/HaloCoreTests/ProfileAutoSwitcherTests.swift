@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -494,5 +495,158 @@ final class ProfileAutoSwitcherTests: XCTestCase {
 
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.displayTrigger(for: profileID), .externalDisplay)
+    }
+
+    @MainActor
+    func test_setDisplayTrigger_enforcesExclusiveOwnership_andPersistsAcrossReload() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let profileA = prefs.addProfile(name: "Desk", cloning: nil)
+        let profileB = prefs.addProfile(name: "Studio", cloning: nil)
+        let profileC = prefs.addProfile(name: "Mobile", cloning: nil)
+
+        prefs.setDisplayTrigger(.externalDisplay, for: profileA.id)
+        prefs.setDisplayTrigger(.builtInOnly, for: profileC.id)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Assigning .externalDisplay to Profile B clears Profile A atomically
+        // while leaving Profile C's .builtInOnly untouched.
+        prefs.setDisplayTrigger(.externalDisplay, for: profileB.id)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.displayTrigger(for: profileA.id), .any)
+        XCTAssertEqual(prefs.displayTrigger(for: profileB.id), .externalDisplay)
+        XCTAssertEqual(prefs.displayTrigger(for: profileC.id), .builtInOnly)
+
+        // Persists across reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.displayTrigger(for: profileA.id), .any)
+        XCTAssertEqual(reloaded.displayTrigger(for: profileB.id), .externalDisplay)
+        XCTAssertEqual(reloaded.displayTrigger(for: profileC.id), .builtInOnly)
+    }
+
+    @MainActor
+    func test_setDisplayTrigger_anyLeavesOtherProfilesUntouched() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let profileA = prefs.addProfile(name: "Desk", cloning: nil)
+        let profileB = prefs.addProfile(name: "Studio", cloning: nil)
+        let profileC = prefs.addProfile(name: "Mobile", cloning: nil)
+
+        prefs.setDisplayTrigger(.externalDisplay, for: profileB.id)
+        prefs.setDisplayTrigger(.builtInOnly, for: profileC.id)
+
+        prefs.setDisplayTrigger(.any, for: profileB.id)
+        XCTAssertEqual(prefs.displayTrigger(for: profileA.id), .any)
+        XCTAssertEqual(prefs.displayTrigger(for: profileB.id), .any)
+        XCTAssertEqual(prefs.displayTrigger(for: profileC.id), .builtInOnly)
+    }
+
+    @MainActor
+    func test_otherProfileNameOwningDisplayTrigger_respectsAnyConflictsAndExclusion() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let profileA = prefs.addProfile(name: "Desk", cloning: nil)
+        let profileB = prefs.addProfile(name: "Studio", cloning: nil)
+
+        prefs.setDisplayTrigger(.externalDisplay, for: profileA.id)
+
+        // .any never reports an owner.
+        XCTAssertNil(prefs.otherProfileNameOwningDisplayTrigger(.any, excluding: profileB.id))
+        XCTAssertNil(prefs.otherProfileNameOwningDisplayTrigger(.any, excluding: profileA.id))
+
+        // Unclaimed non-.any trigger reports nil.
+        XCTAssertNil(prefs.otherProfileNameOwningDisplayTrigger(.builtInOnly, excluding: profileB.id))
+
+        // Conflicting non-.any trigger reports the owner's name for another profile.
+        XCTAssertEqual(
+            prefs.otherProfileNameOwningDisplayTrigger(.externalDisplay, excluding: profileB.id),
+            "Desk"
+        )
+
+        // Excludes the owning profile itself.
+        XCTAssertNil(prefs.otherProfileNameOwningDisplayTrigger(.externalDisplay, excluding: profileA.id))
+    }
+
+    @MainActor
+    func test_setDisplayTrigger_reselectingSameTriggerWithoutConflict_andMissingProfile_areNoOps() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let profileA = prefs.addProfile(name: "Desk", cloning: nil)
+
+        prefs.setDisplayTrigger(.externalDisplay, for: profileA.id)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Re-selecting the same trigger on the owning profile when no other profile conflicts is a no-op.
+        prefs.setDisplayTrigger(.externalDisplay, for: profileA.id)
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.displayTrigger(for: profileA.id), .externalDisplay)
+
+        // Missing profile ID is a no-op and does not clear existing owners.
+        prefs.setDisplayTrigger(.externalDisplay, for: UUID())
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.displayTrigger(for: profileA.id), .externalDisplay)
+    }
+
+    @MainActor
+    func test_importProfiles_deduplicatesConflictingDisplayTriggers() throws {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let existingID = prefs.activeProfileID
+        prefs.setDisplayTrigger(.externalDisplay, for: existingID)
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Imported Desk",
+                slotCount: 8,
+                pinnedBundleIDs: [],
+                displayTrigger: .externalDisplay
+            ),
+            ExportedProfile(
+                name: "Imported Mobile 1",
+                slotCount: 8,
+                pinnedBundleIDs: [],
+                displayTrigger: .builtInOnly
+            ),
+            ExportedProfile(
+                name: "Imported Mobile 2",
+                slotCount: 8,
+                pinnedBundleIDs: [],
+                displayTrigger: .builtInOnly
+            ),
+        ])
+
+        let imported = prefs.importProfiles(from: doc)
+        XCTAssertEqual(imported.count, 3)
+
+        // Existing profile keeps .externalDisplay untouched; conflicting import resets to .any.
+        XCTAssertEqual(prefs.displayTrigger(for: existingID), .externalDisplay)
+        XCTAssertEqual(prefs.displayTrigger(for: imported[0].id), .any)
+        // First imported .builtInOnly wins; second conflicting profile in same doc resets to .any.
+        XCTAssertEqual(prefs.displayTrigger(for: imported[1].id), .builtInOnly)
+        XCTAssertEqual(prefs.displayTrigger(for: imported[2].id), .any)
+    }
+
+    @MainActor
+    func test_otherProfileNamesOwningDisplayTrigger_reportsAllLegacyOwners_andSetDisplayTriggerClearsAll() throws {
+        let defaults = makeIsolatedDefaults()
+        let legacyA = BindingProfile(name: "LegacyDesk1", displayTrigger: .externalDisplay)
+        let legacyB = BindingProfile(name: "LegacyDesk2", displayTrigger: .externalDisplay)
+        let fresh = BindingProfile(name: "Studio", displayTrigger: .any)
+        let data = try JSONEncoder().encode([legacyA, legacyB, fresh])
+        defaults.set(data, forKey: "halo.prefs.profiles.v1")
+        defaults.set(fresh.id.uuidString, forKey: "halo.prefs.activeProfileID")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningDisplayTrigger(.externalDisplay, excluding: fresh.id),
+            ["LegacyDesk1", "LegacyDesk2"]
+        )
+
+        prefs.setDisplayTrigger(.externalDisplay, for: fresh.id)
+        XCTAssertEqual(prefs.displayTrigger(for: legacyA.id), .any)
+        XCTAssertEqual(prefs.displayTrigger(for: legacyB.id), .any)
+        XCTAssertEqual(prefs.displayTrigger(for: fresh.id), .externalDisplay)
     }
 }

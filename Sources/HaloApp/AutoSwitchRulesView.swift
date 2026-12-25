@@ -85,7 +85,31 @@ struct AutoSwitchRulesSection: View {
                     "Display trigger",
                     selection: Binding(
                         get: { prefs.displayTrigger(for: prefs.activeProfileID) },
-                        set: { prefs.setDisplayTrigger($0, for: prefs.activeProfileID) }
+                        set: { newValue in
+                            let previousOwners = prefs.otherProfileNamesOwningDisplayTrigger(
+                                newValue,
+                                excluding: prefs.activeProfileID
+                            )
+                            prefs.setDisplayTrigger(newValue, for: prefs.activeProfileID)
+                            if !previousOwners.isEmpty {
+                                let triggerLabel = Self.displayTriggerLabel(for: newValue)
+                                let ownersText = ListFormatter.localizedString(byJoining: previousOwners)
+                                let notice = String(
+                                    format: NSLocalizedString(
+                                        "Moved \"%@\" trigger from \"%@\" to this profile.",
+                                        comment: "Display trigger reassignment notice"
+                                    ),
+                                    triggerLabel,
+                                    ownersText
+                                )
+                                SettingsToastCenter.shared.show(
+                                    notice,
+                                    systemImage: "arrow.triangle.2.circlepath",
+                                    tone: .neutral,
+                                    duration: 4.5
+                                )
+                            }
+                        }
                     )
                 ) {
                     Text("Any display").tag(ProfileDisplayTrigger.any)
@@ -125,6 +149,17 @@ struct AutoSwitchRulesSection: View {
                     )
                 }
             }
+        }
+    }
+
+    private static func displayTriggerLabel(for trigger: ProfileDisplayTrigger) -> String {
+        switch trigger {
+        case .any:
+            return NSLocalizedString("Any display", comment: "")
+        case .builtInOnly:
+            return NSLocalizedString("Built-in display only", comment: "")
+        case .externalDisplay:
+            return NSLocalizedString("External display connected", comment: "")
         }
     }
 }

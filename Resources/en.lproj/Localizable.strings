@@ -841,3 +841,18 @@
 
 /* Profile import preview: empty pins in Spatial Memory Mode */
 "No pinned apps — unpinned slots stay open in spatial memory mode." = "No pinned apps — unpinned slots stay open in spatial memory mode.";
+
+/* Auto-switch display trigger reassignment notice */
+"Moved \"%@\" trigger from \"%@\" to this profile." = "Moved \"%@\" trigger from \"%@\" to this profile.";
+
+/* Summon hotkey conflict advisories & duplicate action shortcut warning */
+"⌘Space is usually reserved by Spotlight — macOS may intercept it." = "⌘Space is usually reserved by Spotlight — macOS may intercept it.";
+"⌃Space is usually reserved for switching input sources — macOS may intercept it." = "⌃Space is usually reserved for switching input sources — macOS may intercept it.";
+"⌘Tab is reserved by the macOS App Switcher and may conflict." = "⌘Tab is reserved by the macOS App Switcher and may conflict.";
+"This shortcut is commonly used by macOS apps and may conflict." = "This shortcut is commonly used by macOS apps and may conflict.";
+"Already used by \"%@\"." = "Already used by \"%@\".";
+
+/* Per-slot reorder controls in BindingWheelView popover and VoiceOver actions */
+"Position" = "Position";
+"Move slot counter-clockwise" = "Move slot counter-clockwise";
+"Move slot clockwise" = "Move slot clockwise";

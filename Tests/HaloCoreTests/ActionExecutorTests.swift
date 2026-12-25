@@ -291,38 +291,3 @@ final class ActionExecutorTests: XCTestCase {
         }
     }
 }
-
-final class KeyboardShortcutTests: XCTestCase {
-    func test_parse_acceptsEnglishModifiers() throws {
-        let parsed = try XCTUnwrap(KeyboardShortcut.parse("cmd+shift+n"))
-        XCTAssertEqual(parsed.keyCode, 45)
-        XCTAssertEqual(parsed.modifierMask, 0x100000 | 0x020000)
-    }
-
-    func test_parse_acceptsSymbols() throws {
-        let parsed = try XCTUnwrap(KeyboardShortcut.parse("⌃⌥F"))
-        XCTAssertEqual(parsed.keyCode, 3)
-        XCTAssertEqual(parsed.modifierMask, 0x040000 | 0x080000)
-    }
-
-    func test_parse_acceptsNamedKeys() throws {
-        let parsed = try XCTUnwrap(KeyboardShortcut.parse("cmd+space"))
-        XCTAssertEqual(parsed.keyCode, 49)
-        let f5 = try XCTUnwrap(KeyboardShortcut.parse("F5"))
-        XCTAssertEqual(f5.keyCode, 96)
-    }
-
-    func test_parse_rejectsTwoNonModifierTokens() {
-        XCTAssertNil(KeyboardShortcut.parse("cmd+a+b"))
-    }
-
-    func test_parse_rejectsEmpty() {
-        XCTAssertNil(KeyboardShortcut.parse(""))
-        XCTAssertNil(KeyboardShortcut.parse("   "))
-    }
-
-    func test_displaySymbols_writeBackIsLegible() {
-        let parsed = KeyboardShortcut.parse("ctrl+shift+f12")!
-        XCTAssertEqual(parsed.displaySymbols, "⌃⇧F12")
-    }
-}

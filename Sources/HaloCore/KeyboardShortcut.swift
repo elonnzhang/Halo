@@ -1,6 +1,19 @@
 import Foundation
 import CoreGraphics
 
+/// Well-known macOS system or ubiquitous app shortcuts that conflict with a
+/// global summon chord. Used by Settings to show a non-blocking advisory.
+public enum SummonHotkeyConflict: Equatable, Sendable {
+    /// `⌘Space` — Spotlight Search.
+    case spotlight
+    /// `⌃Space` — Switch Input Source.
+    case inputSource
+    /// `⌘Tab` — macOS App Switcher.
+    case appSwitcher
+    /// Common single-⌘ app shortcuts (`⌘Q/W/H/M/C/V/X/Z/A/S/N`).
+    case systemShortcut
+}
+
 /// Parsed representation of a user-typed key combo like `"cmd+shift+n"`,
 /// `"⌃⌥F"`, or `"ctrl+space"`. The executor pipes this to `CGEvent.post`
 /// to send the keystroke to a target app.
@@ -170,5 +183,57 @@ public struct KeyboardShortcut: Equatable, Sendable {
         case 109: return "F10"; case 103: return "F11"; case 111: return "F12"
         default: return "[kc:\(keyCode)]"
         }
+    }
+
+    private static let commonCommandShortcutKeyCodes: Set<UInt16> = [
+        12, // Q
+        13, // W
+        4,  // H
+        46, // M
+        8,  // C
+        9,  // V
+        7,  // X
+        6,  // Z
+        0,  // A
+        1,  // S
+        45, // N
+    ]
+
+    /// Returns a conflict advisory when `keyCode` + `modifiers` collides with
+    /// a reserved macOS chord or ubiquitous single-⌘ shortcut. Chords that add
+    /// extra modifiers (such as Halo's default `⌘⌥Space`) return `nil`.
+    public static func summonConflict(
+        keyCode: UInt16,
+        modifiers: HotkeyModifiers
+    ) -> SummonHotkeyConflict? {
+        if modifiers == [.command] {
+            if keyCode == 49 { return .spotlight }
+            if keyCode == 48 { return .appSwitcher }
+            if commonCommandShortcutKeyCodes.contains(keyCode) { return .systemShortcut }
+            return nil
+        }
+        if modifiers == [.control] && keyCode == 49 {
+            return .inputSource
+        }
+        return nil
+    }
+
+    /// Checks whether `payload` parses to the same normalized key combo as any
+    /// other `.keyboardShortcut` action in `actions`. Returns the first
+    /// conflicting action's label, or `nil` when unparseable or unique.
+    public static func duplicateActionName(
+        forShortcutPayload payload: String,
+        excluding actionID: UUID?,
+        in actions: [HaloAction]
+    ) -> String? {
+        guard let parsed = parse(payload) else { return nil }
+        for action in actions {
+            guard action.kind == .keyboardShortcut else { continue }
+            if let actionID, action.id == actionID { continue }
+            if parse(action.payload) == parsed {
+                return action.label
+            }
+        }
+        return nil
     }
 }

@@ -96,44 +96,82 @@ struct ControlsSettings: View {
     }
 
     private var hotkeyRow: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Summon hotkey")
-                Text("Hold to show Halo. Release to switch apps.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Group {
-                if capturing {
-                    Text("Press chord…")
-                } else {
-                    Text(verbatim: prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Summon hotkey")
+                    Text("Hold to show Halo. Release to switch apps.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Group {
+                    if capturing {
+                        Text("Press chord…")
+                    } else {
+                        Text(verbatim: prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode))
+                    }
+                }
+                .font(.system(.body, design: .monospaced, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(minWidth: 140, alignment: .center)
+                .modifier(KeyCapChip(active: capturing))
+                Button {
+                    capturing.toggle()
+                } label: {
+                    Text(capturing ? "Cancel" : "Rebind")
+                        .lineLimit(1)
+                        .frame(minWidth: 60)
+                }
+                .compatGlassButtonStyle()
+                Button("Reset") {
+                    capturing = false
+                    prefs.hotkeyKeyCode = 49
+                    prefs.hotkeyModifiers = [.command, .option]
+                }
+                .buttonStyle(.borderless)
+                .help("Reset to ⌘⌥Space")
             }
-            .font(.system(.body, design: .monospaced, weight: .medium))
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(minWidth: 140, alignment: .center)
-            .modifier(KeyCapChip(active: capturing))
-            Button {
-                capturing.toggle()
-            } label: {
-                Text(capturing ? "Cancel" : "Rebind")
-                    .lineLimit(1)
-                    .frame(minWidth: 60)
+
+            if !capturing,
+               let keyCode = UInt16(exactly: prefs.hotkeyKeyCode),
+               let conflict = KeyboardShortcut.summonConflict(
+                   keyCode: keyCode,
+                   modifiers: prefs.hotkeyModifiers
+               ) {
+                summonConflictAdvisory(conflict)
             }
-            .compatGlassButtonStyle()
-            Button("Reset") {
-                capturing = false
-                prefs.hotkeyKeyCode = 49
-                prefs.hotkeyModifiers = [.command, .option]
-            }
-            .buttonStyle(.borderless)
-            .help("Reset to ⌘⌥Space")
         }
         .padding(.vertical, 4)
+    }
+
+    private func summonConflictAdvisory(_ conflict: SummonHotkeyConflict) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(summonConflictMessage(for: conflict))
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func summonConflictMessage(for conflict: SummonHotkeyConflict) -> LocalizedStringKey {
+        switch conflict {
+        case .spotlight:
+            return "⌘Space is usually reserved by Spotlight — macOS may intercept it."
+        case .inputSource:
+            return "⌃Space is usually reserved for switching input sources — macOS may intercept it."
+        case .appSwitcher:
+            return "⌘Tab is reserved by the macOS App Switcher and may conflict."
+        case .systemShortcut:
+            return "This shortcut is commonly used by macOS apps and may conflict."
+        }
     }
 }
 

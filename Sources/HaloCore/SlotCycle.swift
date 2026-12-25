@@ -40,4 +40,17 @@ public enum SlotCycle {
         guard currentHover == nil else { return false }
         return scrollAnchor.map { $0 < slotCount } ?? false
     }
+
+    /// Wrap-around target slot for nudging `index` by `delta` steps in a
+    /// ring of `slotCount` slots. Returns `nil` when `slotCount <= 1`,
+    /// `index` is out of bounds, `delta == 0`, or the wrapped target
+    /// lands back on `index` (e.g. a full-turn multiple of `slotCount`).
+    public static func adjacentSlot(from index: Int, delta: Int, slotCount: Int) -> Int? {
+        guard slotCount > 1,
+              (0..<slotCount).contains(index),
+              delta != 0
+        else { return nil }
+        let target = ((index + (delta % slotCount)) % slotCount + slotCount) % slotCount
+        return target == index ? nil : target
+    }
 }

@@ -38,7 +38,7 @@
 
 | 配置项 | 控件 | 默认 | 说明 |
 |---|---|---|---|
-| 召唤快捷键 | Chord capture | `⌘⌥ Space` | 按下召唤、松开提交所在槽位 |
+| 召唤快捷键 | Chord capture | `⌘⌥ Space` | 按下召唤、松开提交所在槽位；若绑定到常见系统占用快捷键（如 `⌘Space`、`⌃Space`、`⌘Tab`、`⌘Q`/`⌘W`/`⌘C` 等），行下展示非阻塞琥珀色冲突提示 |
 | 重置到默认 | Button | — | 回到 `⌘⌥ Space` |
 | 双击触发键 | Popup | `⌘ Command` | 第二条触发路径所用的键，见下表五选一 |
 | 双击间隔 | Slider `0.15 – 0.50s` | `0.30s` | 两次点按之间必须落入的窗口；超出视为单击，不召唤 |
@@ -210,14 +210,14 @@ footer 必须明确："Restart Halo for the language change to take effect."
 - 中部：当前场景名称 + 摘要文案 `N pinned · M slots`
 - 右侧提供逆时针 / 顺时针固定槽位旋转按钮（`↺` / `↻`，仅在「常用排行与固定」模式且存在固定槽位时显示）及 destructive "Clear all" 按钮（弹确认 Alert）
 - **空间记忆模式（Spatial memory mode）**：在「常用排行与固定」来源下按场景开关；开启后未固定槽位保持空位不再按 7 天频次自动填充或重排，静息态轮盘也不渲染常显标签（悬停或演示模式开启时仍正常显示），设置随 `.haloprofile` 导出导入与复制场景保留。
-- **自动切换规则（Auto-Switch Rules）**：可为每个场景配置前台应用触发列表与 **显示器触发器（Display Trigger）**（`任意` / `仅内置屏幕` / `外接显示器`，对应 `BindingProfile.displayTrigger`）。开启全局自动切换后，外接显示器插拔（500ms 防抖）或触发应用激活时自动切到对应场景；显示器触发器随 `.haloprofile` 导出与导入保留。
+- **自动切换规则（Auto-Switch Rules）**：可为每个场景配置前台应用触发列表与 **显示器触发器（Display Trigger）**（`任意` / `仅内置屏幕` / `外接显示器`，对应 `BindingProfile.displayTrigger`）。同一非 `任意` 显示器触发器由单个场景独占，分配给新场景时会自动从原场景移出并弹出 Toast 提示（与前台应用触发器保持一致）。开启全局自动切换后，外接显示器插拔（500ms 防抖）或触发应用激活时自动切到对应场景；显示器触发器随 `.haloprofile` 导出与导入保留。
 
 ### 3.2 绑定轮盘
 
 `BindingWheelView` 居中渲染当前槽位预览：
 
 - 点击空槽 → 弹出 `AppPickerSheet`（搜索/列出 `/Applications` 与 `/System/Applications`）
-- 点击已 pin 槽位 → 弹出操作菜单（修改 identity color / 取消 pin）
+- 点击已 pin 槽位 → 弹出操作菜单（修改 identity color / 单步逆时针或顺时针调位 / 取消 pin）；同时支持拖放互换与 VoiceOver 旁白单步调位操作
 - 空槽在召唤时由频次模型自动填充
 
 ### 3.3 隐藏 Pin
@@ -229,7 +229,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
 点击「添加应用」后选择应用，右侧进入该应用的多动作管理列表：
 
 - **上限、容量与排序**：每个应用可绑定**最多 3 条自定义动作**（列表中展示 `N/3` 计数），在 Action Arc 上与 3 枚内置芯片组成 4–6 枚芯片并支持 `1–6` 数字键直选；列表中可通过上移 / 下移按钮直接调整自定义动作顺序（同步决定操作弧 `4`/`5`/`6` 键映射）；超出前 3 条的既有配置不会显示在操作弧上。非 AppleScript 动作会随 `.haloprofile` 隐私安全导出并无损导入（不覆盖目标机器已有自定义操作）。
-- **快速模板与即时试运行**：新建/编辑动作弹窗顶部提供自适应换行的常用模板（**Downloads**、**Desktop**、**Documents**、**New Window**），页脚提供 **Test** 试运行按钮与行内状态反馈（未授权 AX 时原地提示「需要辅助功能权限」，不会打断弹窗）。
+- **快速模板、重复快捷键提示与即时试运行**：新建/编辑动作弹窗顶部提供自适应换行的常用模板（**Downloads**、**Desktop**、**Documents**、**New Window**）；选择「键盘快捷键」且与同应用下其它自定义动作规范化等价（如 `cmd+shift+n` 与 `⇧⌘N`）时行内展示非阻塞冲突提示；页脚提供 **Test** 试运行按钮与行内状态反馈（未授权 AX 时原地提示「需要辅助功能权限」，不会打断弹窗）。
 - **动作类型（优先零 AX）**：
   - **Open Folder**（零 AX）：打开本地目录，支持 `~` 路径展开与原生目录选择器。
   - **Open URL**（零 AX）：打开网页或应用深链（需显式 scheme，如 `https://`、`obsidian://`）。

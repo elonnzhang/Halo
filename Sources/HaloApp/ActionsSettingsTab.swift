@@ -96,7 +96,10 @@ struct ActionsTab: View {
                     editAction(for: picked)
                 }
             case .editor(let target):
-                ActionEditorSheet(target: target) { saved in
+                ActionEditorSheet(
+                    target: target,
+                    existingActions: prefs.actions(forBundleID: target.bundleID)
+                ) { saved in
                     sheet = nil
                     guard let saved else { return }
                     if let index = target.index {
@@ -523,6 +526,7 @@ private struct ActionTemplate: Identifiable {
 /// Add / edit one custom chip for an app.
 struct ActionEditorSheet: View {
     let target: ActionEditorTarget
+    let existingActions: [HaloAction]
     let onFinish: (HaloAction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -566,8 +570,13 @@ struct ActionEditorSheet: View {
         }
     }
 
-    init(target: ActionEditorTarget, onFinish: @escaping (HaloAction?) -> Void) {
+    init(
+        target: ActionEditorTarget,
+        existingActions: [HaloAction] = [],
+        onFinish: @escaping (HaloAction?) -> Void
+    ) {
         self.target = target
+        self.existingActions = existingActions
         self.onFinish = onFinish
         let existing = target.existing
         _label = State(initialValue: existing?.label ?? "")
@@ -865,6 +874,25 @@ struct ActionEditorSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let duplicateName = duplicateConflictName {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(String(
+                            format: NSLocalizedString(
+                                "Already used by \"%@\".",
+                                comment: "Action editor warning when another shortcut action on the same app uses the same key combo; %@ is the conflicting action label"
+                            ),
+                            duplicateName
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
         case .runShortcut:
             VStack(alignment: .leading, spacing: 4) {
@@ -893,6 +921,15 @@ struct ActionEditorSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var duplicateConflictName: String? {
+        guard kind == .keyboardShortcut else { return nil }
+        return KeyboardShortcut.duplicateActionName(
+            forShortcutPayload: payload,
+            excluding: target.existing?.id,
+            in: existingActions
+        )
     }
 
     private var trimmedSymbol: String {

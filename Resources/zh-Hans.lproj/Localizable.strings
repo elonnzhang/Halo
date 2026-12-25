@@ -841,3 +841,18 @@
 
 /* 导入预览：空间记忆模式下的空固定槽位提示 */
 "No pinned apps — unpinned slots stay open in spatial memory mode." = "未固定应用，空间记忆模式下未固定的槽位将保持空置。";
+
+/* 显示器触发器跨场景迁移提示 */
+"Moved \"%@\" trigger from \"%@\" to this profile." = "已将「%@」触发从「%@」移至此场景。";
+
+/* 召唤快捷键冲突提示与动作编辑器重复快捷键警告 */
+"⌘Space is usually reserved by Spotlight — macOS may intercept it." = "⌘Space 通常被 Spotlight 占用，macOS 可能会拦截此快捷键。";
+"⌃Space is usually reserved for switching input sources — macOS may intercept it." = "⌃Space 通常用于切换输入法，macOS 可能会拦截此快捷键。";
+"⌘Tab is reserved by the macOS App Switcher and may conflict." = "⌘Tab 被 macOS 应用切换器占用，可能会产生冲突。";
+"This shortcut is commonly used by macOS apps and may conflict." = "此快捷键常被 macOS 应用使用，可能会产生冲突。";
+"Already used by \"%@\"." = "已被「%@」使用。";
+
+/* 应用轮盘槽位编辑弹窗与旁白中的单槽位位置调整 */
+"Position" = "位置";
+"Move slot counter-clockwise" = "逆时针移动槽位";
+"Move slot clockwise" = "顺时针移动槽位";

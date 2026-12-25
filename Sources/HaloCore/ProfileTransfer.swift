@@ -926,6 +926,7 @@ extension AppPreferences {
 
         var usedNames = profiles.map(\.name)
         var claimedTriggers = Set(profiles.flatMap(\.triggerBundleIDs))
+        var claimedDisplayTriggers = Set(profiles.map(\.displayTrigger).filter { $0 != .any })
         var created: [BindingProfile] = []
         created.reserveCapacity(document.profiles.count)
 
@@ -943,6 +944,10 @@ extension AppPreferences {
                 materialized.triggerBundleIDs = materialized.triggerBundleIDs.filter { bid in
                     claimedTriggers.insert(bid).inserted
                 }
+            }
+            if materialized.displayTrigger != .any,
+               !claimedDisplayTriggers.insert(materialized.displayTrigger).inserted {
+                materialized.displayTrigger = .any
             }
             created.append(materialized)
         }

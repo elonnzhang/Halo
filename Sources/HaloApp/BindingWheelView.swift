@@ -282,6 +282,7 @@ struct BindingWheelView: View {
         let canPin = slot < prefs.slotCount
         let pinnedID = canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
         let isPinned = pinnedID != nil
+        let canReorder = canPin && isPinned && prefs.slotCount > 1
         let autoApp = isPinned ? nil : resolved?.app
         let effectiveBundleID = pinnedID ?? autoApp?.bundleID
         let isDragSource = draggedSlot == slot
@@ -320,6 +321,7 @@ struct BindingWheelView: View {
             )
         }
         .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, canPin: canPin))
+        .modifier(SlotReorderAccessibilityActions(slot: slot, enabled: canReorder, prefs: prefs))
         // Only pinned slots can be drag sources — dragging an empty
         // slot would surprise users by clearing an unrelated pin via
         // the swap semantic.
@@ -479,6 +481,40 @@ struct BindingWheelView: View {
     }
 }
 
+/// Conditional VoiceOver rotor actions for nudging a pinned slot
+/// counter-clockwise or clockwise without opening `SlotEditorPopover`.
+private struct SlotReorderAccessibilityActions: ViewModifier {
+    let slot: Int
+    let enabled: Bool
+    let prefs: AppPreferences
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .accessibilityAction(named: Text("Move slot counter-clockwise")) {
+                    if let target = SlotCycle.adjacentSlot(
+                        from: slot,
+                        delta: -1,
+                        slotCount: prefs.slotCount
+                    ) {
+                        prefs.swapPins(at: slot, and: target)
+                    }
+                }
+                .accessibilityAction(named: Text("Move slot clockwise")) {
+                    if let target = SlotCycle.adjacentSlot(
+                        from: slot,
+                        delta: 1,
+                        slotCount: prefs.slotCount
+                    ) {
+                        prefs.swapPins(at: slot, and: target)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 /// Conditional `.onDrag` modifier. Only pinned slots may be drag
 /// sources — applying `.onDrag` to an empty slot would let the user
 /// initiate a swap with an empty payload, which under the swap semantic
@@ -566,6 +602,10 @@ private struct SlotEditorPopover: View {
     }
 
     private var isPinned: Bool { pinnedBundleID != nil }
+
+    private var canReorder: Bool {
+        canPin && isPinned && prefs.slotCount > 1
+    }
 
     private var bundleID: String? {
         pinnedBundleID ?? autoApp?.bundleID
@@ -660,6 +700,41 @@ private struct SlotEditorPopover: View {
                 .buttonStyle(.borderless)
             }
 
+            if canReorder {
+                Divider()
+
+                // Position row
+                HStack {
+                    Text("Position")
+                        .font(.callout)
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Button {
+                            moveSlot(by: -1)
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .compatGlassButtonStyle()
+                        .controlSize(.small)
+                        .help("Move slot counter-clockwise")
+                        .accessibilityLabel(Text("Move slot counter-clockwise"))
+
+                        Button {
+                            moveSlot(by: 1)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .compatGlassButtonStyle()
+                        .controlSize(.small)
+                        .help("Move slot clockwise")
+                        .accessibilityLabel(Text("Move slot clockwise"))
+                    }
+                    .compatGlassEffectContainer(spacing: 6)
+                }
+            }
+
             if canPin {
                 Divider()
 
@@ -693,6 +768,16 @@ private struct SlotEditorPopover: View {
 
     private var slotLabel: String {
         String(format: NSLocalizedString("Slot %d", comment: "Slot index label in editor"), slot + 1)
+    }
+
+    private func moveSlot(by delta: Int) {
+        guard let target = SlotCycle.adjacentSlot(
+            from: slot,
+            delta: delta,
+            slotCount: prefs.slotCount
+        ) else { return }
+        prefs.swapPins(at: slot, and: target)
+        onClose()
     }
 
     private func loadSwatch() {

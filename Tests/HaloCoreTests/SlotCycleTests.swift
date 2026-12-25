@@ -88,4 +88,49 @@ final class SlotCycleTests: XCTestCase {
         XCTAssertFalse(SlotCycle.consumedScrollAnchor(
             currentHover: nil, scrollAnchor: 12, slotCount: 8))
     }
+
+    // MARK: - adjacentSlot
+
+    func test_adjacentSlot_wrapsAtZeroAndLastIndex() {
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: -1, slotCount: 8), 7)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 7, delta: 1, slotCount: 8), 0)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: -1, slotCount: 4), 3)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 3, delta: 1, slotCount: 4), 0)
+    }
+
+    func test_adjacentSlot_stepsWithinBounds() {
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 3, delta: -1, slotCount: 8), 2)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 3, delta: 1, slotCount: 8), 4)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: 1, slotCount: 2), 1)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 1, delta: -1, slotCount: 2), 0)
+    }
+
+    func test_adjacentSlot_returnsNilForInvalidInputsAndFullTurns() {
+        // slotCount <= 1
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 0, delta: 1, slotCount: 1))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 0, delta: 1, slotCount: 0))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 0, delta: 1, slotCount: -4))
+
+        // out-of-range index
+        XCTAssertNil(SlotCycle.adjacentSlot(from: -1, delta: 1, slotCount: 8))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 8, delta: 1, slotCount: 8))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 12, delta: -1, slotCount: 8))
+
+        // zero delta and full-turn multiples
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 2, delta: 0, slotCount: 8))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 2, delta: 8, slotCount: 8))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 2, delta: -8, slotCount: 8))
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 2, delta: 16, slotCount: 8))
+    }
+
+    func test_adjacentSlot_handlesLargePositiveAndNegativeDeltas() {
+        // -9 on 8 slots is equivalent to -1 mod 8
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: -9, slotCount: 8), 7)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 3, delta: -9, slotCount: 8), 2)
+
+        // +11 on 8 slots is equivalent to +3 mod 8
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 6, delta: 11, slotCount: 8), 1)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: 25, slotCount: 8), 1)
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 1, delta: -19, slotCount: 8), 6)
+    }
 }

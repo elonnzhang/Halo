@@ -146,15 +146,53 @@ extension AppPreferences {
         profiles.first(where: { $0.id == profileID })?.displayTrigger ?? .any
     }
 
+    /// Return the names of all other profiles that currently own `trigger`,
+    /// or `[]` when `trigger == .any` or no other profile holds it.
+    public func otherProfileNamesOwningDisplayTrigger(
+        _ trigger: ProfileDisplayTrigger,
+        excluding profileID: UUID
+    ) -> [String] {
+        guard trigger != .any else { return [] }
+        return profiles
+            .filter { $0.id != profileID && $0.displayTrigger == trigger }
+            .map(\.name)
+    }
+
+    /// Return the name of another profile that already owns `trigger`, or `nil`
+    /// when `trigger == .any` or no other profile holds it.
+    public func otherProfileNameOwningDisplayTrigger(
+        _ trigger: ProfileDisplayTrigger,
+        excluding profileID: UUID
+    ) -> String? {
+        otherProfileNamesOwningDisplayTrigger(trigger, excluding: profileID).first
+    }
+
     /// Update the display topology trigger bound to `profileID` and persist.
+    /// When `trigger != .any`, clears any other profile holding `trigger` back
+    /// to `.any` inside the same atomic write.
     public func setDisplayTrigger(_ trigger: ProfileDisplayTrigger, for profileID: UUID) {
         mutateProfiles { list in
-            guard let idx = list.firstIndex(where: { $0.id == profileID }),
-                  list[idx].displayTrigger != trigger
-            else { return false }
-            list[idx].displayTrigger = trigger
+            guard let targetIdx = list.firstIndex(where: { $0.id == profileID }) else {
+                return false
+            }
+
+            var changed = false
+            if trigger != .any {
+                for idx in list.indices where idx != targetIdx && list[idx].displayTrigger == trigger {
+                    list[idx].displayTrigger = .any
+                    changed = true
+                }
+            }
+
+            if list[targetIdx].displayTrigger != trigger {
+                list[targetIdx].displayTrigger = trigger
+                changed = true
+            }
+
+            guard changed else { return false }
+
             HaloLog.settings.info(
-                "Set display trigger for profile '\(list[idx].name)' to \(trigger.rawValue)"
+                "Set display trigger for profile '\(list[targetIdx].name)' to \(trigger.rawValue)"
             )
             return true
         }
