@@ -247,9 +247,8 @@ final class ActionArcGeometryTests: XCTestCase {
                 ActionArcGeometry.arcSpanDegrees(forChipCount: count)
             )
         }
-        // On the smallest 280pt wheel, 4-chip widens for chord spacing while
-        // 5-chip and 6-chip widen to preserve both chord and vertical 3/9 o'clock
-        // label/badge clearance.
+        // On the smallest 280pt wheel, 4–6 chip arcs widen to preserve both
+        // chord spacing and vertical 3/9 o'clock label/badge clearance.
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 4, radius: smallest), 48)
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 5, radius: smallest), 70)
         XCTAssertGreaterThan(ActionArcGeometry.arcSpanDegrees(forChipCount: 6, radius: smallest), 102)
@@ -364,7 +363,7 @@ final class ActionArcGeometryTests: XCTestCase {
         let badgeOffset = chipD * 0.36
         let badgeRadius: CGFloat = 6.5             // 13×13pt digit badge
 
-        for diameter in [CGFloat(280), 320, 380, 440] {
+        for diameter in [CGFloat(280), 320, 360, 380, 440] {
             AppPreferences.shared.haloDiameter = diameter
             let canvas = HaloUI.Geometry.totalDiameter
             let halfCanvas = canvas / 2
@@ -552,5 +551,107 @@ final class ActionArcGeometryTests: XCTestCase {
         let expected = Double.pi / 2 + 24 * .pi / 180
         XCTAssertEqual(first.x, CGFloat(cos(expected)) * r, accuracy: 0.001)
         XCTAssertEqual(first.y, CGFloat(sin(expected)) * r, accuracy: 0.001)
+    }
+
+    func test_fourChipArc_atVerticalSlots_clearsLabelsAndStaysInCanvasAcrossWheelSizes() {
+        let chipD = ActionArcGeometry.chipDiameter
+        let labelOffsetFromCenter = chipD / 2 + 11 // 32pt below chip centre (unscaled outside hover scaleEffect)
+        let labelHalfHeight: CGFloat = 9           // 11pt semibold + 2pt vertical padding ≈ 18pt tall
+        let conservativeLabelHalfHeight: CGFloat = 10
+        let labelHalfWidth: CGFloat = 59           // maxWidth 104 + 7pt horizontal padding each side
+        let badgeOffset = chipD * 0.36
+        let badgeRadius: CGFloat = 6.5             // 13×13pt digit badge
+        let hoverScale: CGFloat = 1.06
+
+        for diameter in [CGFloat(280), 320, 360, 380, 440] {
+            AppPreferences.shared.haloDiameter = diameter
+            let canvas = HaloUI.Geometry.totalDiameter
+            let halfCanvas = canvas / 2
+            let canvasRect = CGRect(x: -halfCanvas, y: -halfCanvas, width: canvas, height: canvas)
+
+            // 3 o'clock (slot 2, 0°) and 9 o'clock (slot 6, 180°) on an 8-slot wheel.
+            for slot in [2, 6] {
+                let centers = (0..<4).map {
+                    ActionArcGeometry.chipCenter(
+                        chipIndex: $0,
+                        slotIndex: slot,
+                        sectorCount: 8,
+                        chipCount: 4
+                    )
+                }
+                for i in 0..<3 {
+                    let a = centers[i]
+                    let b = centers[i + 1]
+                    let upper = a.y >= b.y ? a : b
+                    let lower = a.y >= b.y ? b : a
+                    let verticalGap = upper.y - lower.y
+                    let context = "d=\(diameter) slot=\(slot) pair=\(i)->\(i + 1)"
+
+                    XCTAssertGreaterThanOrEqual(
+                        verticalGap,
+                        ActionArcGeometry.minVerticalChipSpacing,
+                        context
+                    )
+
+                    // Upper unscaled pill (hovered or idle) vs lower unhovered digit badge.
+                    let conservativePill = CGRect(
+                        x: upper.x - labelHalfWidth,
+                        y: upper.y - (labelOffsetFromCenter + conservativeLabelHalfHeight),
+                        width: labelHalfWidth * 2,
+                        height: conservativeLabelHalfHeight * 2
+                    )
+                    let nextDigitBadge = CGRect(
+                        x: lower.x - badgeOffset - badgeRadius,
+                        y: lower.y + badgeOffset - badgeRadius,
+                        width: badgeRadius * 2,
+                        height: badgeRadius * 2
+                    )
+                    XCTAssertGreaterThan(conservativePill.minY, nextDigitBadge.maxY, context)
+                    XCTAssertGreaterThan(conservativePill.minY, lower.y + chipD / 2, context)
+                    XCTAssertFalse(Self.rectsOverlap(conservativePill, nextDigitBadge), context)
+
+                    // Upper unscaled 18pt pill vs lower hovered (1.06×) digit badge.
+                    let nominalPillBottom = upper.y - (labelOffsetFromCenter + labelHalfHeight)
+                    let hoveredNextBadgeTop = lower.y + (badgeOffset + badgeRadius) * hoverScale
+                    XCTAssertGreaterThan(nominalPillBottom, hoveredNextBadgeTop, context)
+                }
+            }
+
+            // Every 4-chip footprint across all 8 slots stays inside the panel canvas.
+            for slot in 0..<8 {
+                for chip in 0..<4 {
+                    let c = ActionArcGeometry.chipCenter(
+                        chipIndex: chip,
+                        slotIndex: slot,
+                        sectorCount: 8,
+                        chipCount: 4
+                    )
+                    let footprint = ArcWindowShelfLayout.chipFootprint(center: c)
+                    let conservativeLabelBottom = c.y - (labelOffsetFromCenter + conservativeLabelHalfHeight)
+                    let context = "d=\(diameter) slot=\(slot) chip=\(chip)"
+                    XCTAssertTrue(canvasRect.contains(footprint), context)
+                    XCTAssertGreaterThanOrEqual(conservativeLabelBottom, canvasRect.minY, context)
+                }
+            }
+        }
+
+        // Default 380pt wheel preserves the exact classic 48° uniform 4-chip span (+24°, +8°, -8°, -24°).
+        AppPreferences.shared.haloDiameter = AppPreferences.defaultHaloDiameter
+        let standardRadius = ActionArcGeometry.arcRadius
+        XCTAssertEqual(
+            ActionArcGeometry.arcSpanDegrees(forChipCount: 4, radius: standardRadius),
+            48,
+            accuracy: 1e-9
+        )
+        let expectedOffsetsDeg: [Double] = [24, 8, -8, -24]
+        for (idx, expectedDeg) in expectedOffsetsDeg.enumerated() {
+            let angle = ActionArcGeometry.chipAngle(
+                chipIndex: idx,
+                chipCount: 4,
+                slotAngle: 0,
+                radius: standardRadius
+            )
+            XCTAssertEqual(angle * 180 / .pi, expectedDeg, accuracy: 1e-9, "chip \(idx)")
+        }
     }
 }

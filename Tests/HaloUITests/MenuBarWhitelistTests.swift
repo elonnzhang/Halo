@@ -107,6 +107,7 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertTrue(controller.focusToggleItem.isHidden)
         XCTAssertEqual(controller.statusItem.button?.alphaValue ?? -1, 1.0, accuracy: 0.0001)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo")
     }
 
     func testToggleItemSitsBetweenSummonAndProfile() {
@@ -269,24 +270,72 @@ final class MenuBarWhitelistTests: XCTestCase {
     func testPresenterModeUpdatesToolTipWithAndWithoutSuppression() {
         controller.setPresenterMode(true)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Presenter mode")
 
         controller.setFocusApp(figma)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Presenter mode")
 
         controller.setFocusApp(figmaSuppressed)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode · Suppressed in Figma")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Presenter mode · Suppressed in Figma")
 
         controller.setPresenterMode(false)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Suppressed in Figma")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Suppressed in Figma")
 
         controller.setPresenterMode(true)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode · Suppressed in Figma")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Presenter mode · Suppressed in Figma")
 
         controller.setFocusApp(nil)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo — Presenter mode")
 
         controller.setPresenterMode(false)
         XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo")
+        XCTAssertEqual(controller.statusItem.button?.accessibilityLabel(), "Halo")
+    }
+
+    func testAccessibilityLabelStaysSyncedAcrossAllFourStatesAndResets() {
+        let button = controller.statusItem.button
+        XCTAssertNotNil(button)
+
+        // 1. Normal (no focus, presenter off)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // Unsuppressed focus app still reports normal label
+        controller.setFocusApp(figma)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // 2. Suppressed (presenter off)
+        controller.setFocusApp(figmaSuppressed)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo — Suppressed in Figma")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // 4. Presenter + suppressed
+        controller.setPresenterMode(true)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo — Presenter mode · Suppressed in Figma")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // 3. Presenter-only when focus clears
+        controller.setFocusApp(nil)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo — Presenter mode")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // Reset back to normal when presenter turns off
+        controller.setPresenterMode(false)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
+
+        // Suppressed resets cleanly to normal when focus clears
+        controller.setFocusApp(figmaSuppressed)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo — Suppressed in Figma")
+        controller.setFocusApp(nil)
+        XCTAssertEqual(button?.accessibilityLabel(), "Halo")
+        XCTAssertEqual(button?.accessibilityLabel(), button?.toolTip)
     }
 
     // MARK: - Studio & Practice quick-launch

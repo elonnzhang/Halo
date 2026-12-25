@@ -190,6 +190,7 @@ public struct ActionArcView: View {
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
         let position = chipPosition(at: idx)
         let gated = isGated(chip)
+        let hoverLift = isHovered && !gated && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
             highContrast: effectiveHighContrast
@@ -201,7 +202,7 @@ public struct ActionArcView: View {
             accent: accent,
             chrome: chrome
         )
-        .scaleEffect(isHovered && !gated ? 1.06 : 1.0)
+        .scaleEffect(hoverLift ? 1.06 : 1.0)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
         .modifier(ChipEntryAnimation(
             origin: slotOrigin,
@@ -217,6 +218,7 @@ public struct ActionArcView: View {
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
         let position = chipPosition(at: idx)
         let gated = isGated(chip)
+        let hoverLift = isHovered && !gated && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
             highContrast: effectiveHighContrast
@@ -226,41 +228,49 @@ public struct ActionArcView: View {
         let label = labelFor(chip)
 
         return ZStack {
-            // Crisp glyph rendered outside GlassEffectContainer so Liquid Glass
-            // never frosts or washes it out.
-            Image(systemName: glyph)
-                .font(.system(size: 17, weight: isHovered ? .bold : .semibold))
-                .foregroundStyle(glyphColor(
-                    chip: chip,
-                    isHovered: isHovered,
-                    gated: gated,
-                    accent: accent,
-                    chrome: chrome
-                ))
-                .scaleEffect(isHovered && !gated ? 1.10 : 1.0)
+            // Circular disc foreground group (glyph, digit badge, AX amber
+            // indicator) scales 1.06× on hover to stay locked to `chipBaseItem`
+            // without shifting the pill label down into the next chip's badge.
+            ZStack {
+                // Crisp glyph rendered outside GlassEffectContainer so Liquid Glass
+                // never frosts or washes it out.
+                Image(systemName: glyph)
+                    .font(.system(size: 17, weight: isHovered ? .bold : .semibold))
+                    .foregroundStyle(glyphColor(
+                        chip: chip,
+                        isHovered: isHovered,
+                        gated: gated,
+                        accent: accent,
+                        chrome: chrome
+                    ))
+                    .scaleEffect(hoverLift ? 1.10 : 1.0)
 
-            // Quiet digit badge (top-left) for 1–6 direct selection. Lives
-            // in the foreground layer so Liquid Glass never frosts it.
-            if idx < digitBadgeLimit {
-                digitBadge(idx + 1, chrome: chrome)
-                    .offset(x: -chipDiameter * 0.36, y: -chipDiameter * 0.36)
-            }
+                // Quiet digit badge (top-left) for 1–6 direct selection. Lives
+                // in the foreground layer so Liquid Glass never frosts it.
+                if idx < digitBadgeLimit {
+                    digitBadge(idx + 1, chrome: chrome)
+                        .offset(x: -chipDiameter * 0.36, y: -chipDiameter * 0.36)
+                }
 
-            // AX needed indicator (top-right amber dot)
-            if chip.needsAX, !arc.axGranted {
-                Circle()
-                    .fill(Color(red: 0.97, green: 0.71, blue: 0))
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
-                    .frame(width: 8, height: 8)
-                    .offset(x: chipDiameter * 0.30, y: -chipDiameter * 0.30)
+                // AX needed indicator (top-right amber dot)
+                if chip.needsAX, !arc.axGranted {
+                    Circle()
+                        .fill(Color(red: 0.97, green: 0.71, blue: 0))
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
+                        .frame(width: 8, height: 8)
+                        .offset(x: chipDiameter * 0.30, y: -chipDiameter * 0.30)
+                }
             }
+            .frame(width: chipDiameter, height: chipDiameter)
+            .scaleEffect(hoverLift ? 1.06 : 1.0)
 
             // Always-legible pill-backed label so text stays sharp over bright
-            // desktops, dark Docks, and colorful app icons alike.
+            // desktops, dark Docks, and colorful app icons alike. Kept outside
+            // the disc's hover scaleEffect so its vertical offset stays fixed
+            // at +32pt and clears the next chip's top-left digit badge.
             chipLabel(label, isHovered: isHovered, accent: accent, chrome: chrome)
                 .offset(y: chipDiameter / 2 + 11)
         }
-        .scaleEffect(isHovered && !gated ? 1.06 : 1.0)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
         .modifier(ChipEntryAnimation(
             origin: slotOrigin,

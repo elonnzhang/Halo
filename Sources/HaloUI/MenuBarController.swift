@@ -241,14 +241,11 @@ public final class MenuBarController {
         }
     }
 
-    /// Sync the Presenter Mode item's check mark and tooltip with preferences.
+    /// Sync the Presenter Mode item's check mark, tooltip, and VoiceOver label with preferences.
     public func setPresenterMode(_ enabled: Bool) {
         presenterModeEnabled = enabled
         presenterModeItem.state = enabled ? .on : .off
-        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(
-            for: focusState,
-            presenterModeEnabled: presenterModeEnabled
-        )
+        syncButtonDescription()
     }
 
     /// Sync the focus-app toggle and the status icon's suppressed look.
@@ -271,10 +268,16 @@ public final class MenuBarController {
             focusToggleItem.representedObject = nil
         }
         statusItem.button?.alphaValue = MenuBarFocusPresentation.iconAlpha(for: state)
-        statusItem.button?.toolTip = MenuBarFocusPresentation.toolTip(
-            for: state,
+        syncButtonDescription()
+    }
+
+    private func syncButtonDescription() {
+        let tooltip = MenuBarFocusPresentation.toolTip(
+            for: focusState,
             presenterModeEnabled: presenterModeEnabled
         )
+        statusItem.button?.toolTip = tooltip
+        statusItem.button?.setAccessibilityLabel(tooltip)
     }
 }
 

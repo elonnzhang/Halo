@@ -147,21 +147,31 @@ public struct AXWindowRuntime: WindowRuntime {
 
     /// Runs synchronous AX IPC on a GCD global queue (keeping Swift's
     /// cooperative thread pool unblocked) and returns `fallback` if it has
-    /// not finished within `seconds`.
+    /// not finished within `seconds`, if `seconds` is non-positive or
+    /// non-finite, or if the enclosing task is cancelled.
     static func withHardTimeout<Value: Sendable>(
         _ seconds: TimeInterval,
         fallback: Value,
         work: @escaping @Sendable () -> Value
     ) async -> Value {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
-            let gate = ResumeOnce(continuation)
-            let queue = DispatchQueue.global(qos: .userInitiated)
-            queue.asyncAfter(deadline: .now() + seconds) {
-                gate.resume(returning: fallback)
+        guard !Task.isCancelled, seconds > 0, seconds.isFinite else { return fallback }
+        let gate = ResumeOnce<Value>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+                guard gate.install(continuation) else { return }
+                let queue = DispatchQueue.global(qos: .userInitiated)
+                let timeoutItem = DispatchWorkItem {
+                    gate.resume(returning: fallback)
+                }
+                guard gate.setTimeoutItem(timeoutItem) else { return }
+                queue.asyncAfter(deadline: .now() + seconds, execute: timeoutItem)
+                queue.async {
+                    guard !gate.isResolved else { return }
+                    gate.resume(returning: work())
+                }
             }
-            queue.async {
-                gate.resume(returning: work())
-            }
+        } onCancel: {
+            gate.resume(returning: fallback)
         }
     }
 }
@@ -172,21 +182,73 @@ private struct AXWindowHandle: @unchecked Sendable {
     let element: AXUIElement
 }
 
-/// Resumes a continuation exactly once; whichever of the work and the
-/// deadline finishes first wins.
+/// Resumes a continuation exactly once; whichever of the work, the
+/// deadline, or task cancellation finishes first wins.
 private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
+    private var pendingValue: Value?
+    private var timeoutItem: DispatchWorkItem?
+    private var hasResumed = false
 
-    init(_ continuation: CheckedContinuation<Value, Never>) {
+    var isResolved: Bool {
+        lock.lock()
+        let resolved = hasResumed || pendingValue != nil
+        lock.unlock()
+        return resolved
+    }
+
+    func install(_ continuation: CheckedContinuation<Value, Never>) -> Bool {
+        lock.lock()
+        if let value = pendingValue {
+            pendingValue = nil
+            hasResumed = true
+            let item = timeoutItem
+            timeoutItem = nil
+            lock.unlock()
+            item?.cancel()
+            continuation.resume(returning: value)
+            return false
+        }
         self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    func setTimeoutItem(_ item: DispatchWorkItem) -> Bool {
+        lock.lock()
+        if hasResumed || pendingValue != nil {
+            lock.unlock()
+            item.cancel()
+            return false
+        }
+        timeoutItem = item
+        lock.unlock()
+        return true
     }
 
     func resume(returning value: Value) {
         lock.lock()
-        let pending = continuation
-        continuation = nil
+        if hasResumed {
+            lock.unlock()
+            return
+        }
+        if let pending = continuation {
+            continuation = nil
+            hasResumed = true
+            let item = timeoutItem
+            timeoutItem = nil
+            lock.unlock()
+            item?.cancel()
+            pending.resume(returning: value)
+            return
+        }
+        if pendingValue == nil {
+            pendingValue = value
+        }
+        let item = timeoutItem
+        timeoutItem = nil
         lock.unlock()
-        pending?.resume(returning: value)
+        item?.cancel()
     }
 }

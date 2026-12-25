@@ -23,13 +23,13 @@ public enum ActionArcGeometry {
     /// default-wheel chord (`66.69pt` at `48°`, `r = 239.6pt`).
     public static let minChipSpacing: CGFloat = chipDiameter + 24
     /// Minimum vertical centre-to-centre distance between adjacent chips on
-    /// vertical (3 / 9 o'clock) 5–6 chip arcs: clears the upper chip's bottom
+    /// vertical (3 / 9 o'clock) 4–6 chip arcs: clears the upper chip's bottom
     /// pill label (`32pt + ~9–10pt half-height ≈ 41–42pt`) against the lower
     /// chip's top-left digit badge / disc top (`~21.6pt`) with positive margin.
     public static let minVerticalChipSpacing: CGFloat = 64
 
     /// Nominal span for `chipCount` chips: 4 → 48° (classic arc), 5 → 70°,
-    /// 6+ → 102°. Fewer than 4 keeps 48°. Chosen so 5–6 chip vertical arcs
+    /// 6+ → 102°. Fewer than 4 keeps 48°. Chosen so 4–6 chip vertical arcs
     /// (3 / 9 o'clock) keep ≥ 64pt vertical centre-to-centre clearance between
     /// every adjacent chip pair on the default wheel, preventing pill-label /
     /// digit-badge overlap.
@@ -44,11 +44,11 @@ public enum ActionArcGeometry {
     /// Span actually used at `radius`. Widens the nominal span when the
     /// arc radius is small enough (e.g. a 280pt wheel) that the nominal
     /// step would put adjacent chips closer than `minChipSpacing`, or when
-    /// a 5–6 chip vertical arc needs extra outer clearance to satisfy
+    /// a 4–6 chip vertical arc needs extra outer clearance to satisfy
     /// `minVerticalChipSpacing`.
     public static func arcSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
         let baseSpan = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius)
-        guard chipCount >= 5, radius > 0 else { return baseSpan }
+        guard chipCount >= 4, radius > 0 else { return baseSpan }
         let r = Double(radius)
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * r))
         let minStepChord = 2 * asin(halfChordRatio)
@@ -99,15 +99,15 @@ public enum ActionArcGeometry {
     /// Symmetric per-chip angular offsets (radians, positive → negative) around
     /// a slot's bearing at `radius`.
     ///
-    /// - 1–4 chips keep uniform spacing over the chord-safe span (preserving
-    ///   the classic 48° 4-chip arc on default wheels).
-    /// - 5–6+ chips keep uniform spacing whenever the outer pair at 3 / 9
-    ///   o'clock already clears `minVerticalChipSpacing` (true on default
-    ///   `380pt` and larger wheels). On compact wheels (`280–360pt`), outer
-    ///   chips sit steeply enough that equal angular steps pinch `|Δy|`; we
-    ///   smoothly tighten the inner step toward `minChipSpacing` (and widen
-    ///   the outer span only when required) so every adjacent pair meets both
-    ///   chord and vertical clearance without pushing chips outside the canvas.
+    /// - 1–3 chips keep uniform spacing over the chord-safe span.
+    /// - 4–6+ chips keep uniform spacing whenever every adjacent pair at
+    ///   3 / 9 o'clock already clears `minVerticalChipSpacing` (true on
+    ///   default `380pt` and larger wheels, preserving the classic `48°`
+    ///   4-chip arc). On compact wheels (`280–360pt`), outer chips sit steeply
+    ///   enough that equal angular steps pinch `|Δy|`; we smoothly tighten the
+    ///   inner step toward `minChipSpacing` (and widen the outer span only
+    ///   when required) so every adjacent pair meets both chord and vertical
+    ///   clearance without pushing chips outside the canvas.
     private static func chipAngleOffsets(forChipCount chipCount: Int, radius: CGFloat) -> [Double] {
         let baseSpanRad = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
         guard chipCount > 1 else {
@@ -116,7 +116,7 @@ public enum ActionArcGeometry {
 
         let uniformStep = baseSpanRad / Double(chipCount - 1)
         let uniform = (0..<chipCount).map { baseSpanRad / 2 - uniformStep * Double($0) }
-        guard chipCount >= 5, radius > 0 else { return uniform }
+        guard chipCount >= 4, radius > 0 else { return uniform }
 
         let targetDy = Double(minVerticalChipSpacing) + 0.1
         let r = Double(radius)
