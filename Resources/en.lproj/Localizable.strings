@@ -1,27 +1,19 @@
 /* Settings tab labels */
-"General" = "General";
-"Hotkey" = "Hotkey";
 "Apps" = "Apps";
 "Actions" = "Actions";
 "About" = "About";
 
 /* General tab */
-"Layout" = "Layout";
 "Slot count" = "Slot count";
 "Summon position" = "Summon position";
 "At cursor" = "At cursor";
 "Screen center" = "Screen center";
 "Ranking" = "Ranking";
-"Frequency profile" = "Frequency profile";
-"MFU only" = "MFU only";
 "Balanced" = "Balanced";
-"MRU only" = "MRU only";
 "MFU" = "MFU";
 "MRU" = "MRU";
 "Startup" = "Startup";
 "Launch Halo at login" = "Launch Halo at login";
-"Replay welcome guide" = "Replay welcome guide";
-"Reset onboarding overlay" = "Reset onboarding overlay";
 "Export diagnostic log…" = "Export diagnostic log…";
 "Could not export diagnostic log" = "Could not export diagnostic log";
 "OK" = "OK";
@@ -37,21 +29,10 @@
 "Rebind" = "Rebind";
 "Press chord…" = "Press chord…";
 "Reset to ⌘⌥Space" = "Reset to ⌘⌥Space";
-"Press the hotkey to summon instantly; release to commit the highlighted slot." = "Press the hotkey to summon instantly; release to commit the highlighted slot.";
-"Double-tap ⌘ window" = "Double-tap ⌘ window";
-"Second trigger: double-tap ⌘ alone — the second press must land within this window. Hold the second ⌘ to navigate, release to commit." = "Second trigger: double-tap ⌘ alone — the second press must land within this window. Hold the second ⌘ to navigate, release to commit.";
 
-/* Apps tab (v1.0 Colors tab leftovers — Pin… / Change / Reset color are
-   referenced from BindingWheelView's SlotEditorPopover, not the dead
-   Colors tab. "Clear" was duplicated against the destructive alert
-   button further down; removed here so the alert string wins.) */
+/* Apps tab */
 "Auto" = "Auto";
-"Pin…" = "Pin…";
-"Change" = "Change";
-"Reset color" = "Reset color";
-"Each slot is either Auto (frequency picks the app) or pinned to a specific app. Pinned apps can have their identity colour overridden inline." = "Each slot is either Auto (frequency picks the app) or pinned to a specific app. Pinned apps can have their identity colour overridden inline.";
 "Hidden pins (slot count too low)" = "Hidden pins (slot count too low)";
-"Tap a slot to pin an app or manage its identity colour. Empty slots are filled by frequency at summon time." = "Tap a slot to pin an app or manage its identity colour. Empty slots are filled by frequency at summon time.";
 "Wheel layout" = "Wheel layout";
 "Halo diameter" = "Halo diameter";
 "Icon size" = "Icon size";
@@ -62,7 +43,6 @@
 "Identity colour" = "Identity colour";
 "Change…" = "Change…";
 "Clear pin" = "Clear pin";
-"Default binding" = "Default binding";
 "%d pinned · %d slots" = "%d pinned · %d slots";
 "Clear all" = "Clear all";
 "Clear all pinned apps?" = "Clear all pinned apps?";
@@ -76,21 +56,16 @@
 "All applications" = "All applications";
 "No matching apps" = "No matching apps";
 "Try a different name or bundle ID." = "Try a different name or bundle ID.";
-"Running" = "Running";
-"Press Return to open" = "Press Return to open";
-"Edge tilt" = "Edge tilt";
 "Edge curve" = "Edge curve";
 "Match screen proportions" = "Match screen proportions";
 "Ellipse ratio" = "Ellipse ratio";
 "Edge fade" = "Edge fade";
 "Reset ALL grid" = "Reset ALL grid";
 "ALL grid" = "ALL grid";
-"Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle." = "Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle.";
 "Edge curve controls how strongly icons shrink and tuck along the curved bezel; 0° is a flat grid. The ellipse ratio sets the viewport proportions (1 : 1 is a circular watch face). Edge fade dims icons near the horizon." = "Edge curve controls how strongly icons shrink and tuck along the curved bezel; 0° is a flat grid. The ellipse ratio sets the viewport proportions (1 : 1 is a circular watch face). Edge fade dims icons near the horizon.";
 "Type to search" = "Type to search";
 "Clear search" = "Clear search";
 "Try a different name or initials" = "Try a different name or initials";
-"App Center" = "App Center";
 "%d apps" = "%d apps";
 "Pin to slot %d" = "Pin to slot %d";
 
@@ -99,38 +74,25 @@
 "GitHub" = "GitHub";
 "License (MIT)" = "License (MIT)";
 
-/* Settings sidebar v1.1 */
-"Whitelist" = "Whitelist";
-
 /* General — v1.1 sections */
-"Summon position & ranking" = "Summon position & ranking";
 "Summon & triggers" = "Summon & triggers";
-"Trigger" = "Trigger";
-"Hold the chord to summon, release to commit. Or double-tap the auxiliary key — the second press must land within the gap window." = "Hold the chord to summon, release to commit. Or double-tap the auxiliary key — the second press must land within the gap window.";
 "Double-tap trigger" = "Double-tap trigger";
 "Double-tap gap" = "Double-tap gap";
 "Reset" = "Reset";
 
 "Navigation" = "Navigation";
-"Scroll wheel cycles slots with the highlighted one as anchor. Digit keys 1–9 0 - = jump directly. Highlight frontmost falls back to 12 o'clock when the frontmost app isn't pinned." = "Scroll wheel cycles slots with the highlighted one as anchor. Digit keys 1–9 0 - = jump directly. Highlight frontmost falls back to 12 o'clock when the frontmost app isn't pinned.";
 "Scroll to switch slots" = "Scroll to switch slots";
 "Digit-key commit" = "Digit-key commit";
 "Highlight frontmost on summon" = "Highlight frontmost on summon";
 
-"Sound" = "Sound";
 "Enable sound effects" = "Enable sound effects";
 "Plays on summon, slot slide, and commit. Uses system sounds." = "Plays on summon, slot slide, and commit. Uses system sounds.";
 
-"Appearance & wheel layout" = "Appearance & wheel layout";
-"Panel size is a renderer-time uniform scale (0.80–1.50x). Summon Halo to see the change take effect." = "Panel size is a renderer-time uniform scale (0.80–1.50x). Summon Halo to see the change take effect.";
-"Theme applies app-wide — Settings, Halo wheel, welcome card, and alerts all follow." = "Theme applies app-wide — Settings, Halo wheel, welcome card, and alerts all follow.";
 "Theme" = "Theme";
 "Light" = "Light";
 "Dark" = "Dark";
 "Panel size" = "Panel size";
-"Reset layout" = "Reset layout";
 
-"Startup & diagnostics" = "Startup & diagnostics";
 "Diagnostics" = "Diagnostics";
 "Welcome guide" = "Welcome guide";
 "Replay" = "Replay";
@@ -148,11 +110,7 @@
 
 /* Whitelist tab */
 "Halo won't summon while these apps are frontmost." = "Halo won't summon while these apps are frontmost.";
-"Best for IDEs, games, remote desktop, design tools — anywhere ⌥ chords matter." = "Best for IDEs, games, remote desktop, design tools — anywhere ⌥ chords matter.";
-"Whitelist is empty." = "Whitelist is empty.";
-"Halo will summon in every app. Add one above, or apply the recommended set below." = "Halo will summon in every app. Add one above, or apply the recommended set below.";
 "Apply recommended" = "Apply recommended";
-"Replace whitelist with recommended apps?" = "Replace whitelist with recommended apps?";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop).";
 "Replace" = "Replace";
 "Add app" = "Add app";
@@ -160,21 +118,9 @@
 
 /* Welcome window */
 "Welcome to Halo" = "Welcome to Halo";
-"Summon" = "Summon";
-"Press ⌘⌥Space or double-tap ⌘ to bring up Halo." = "Press ⌘⌥Space or double-tap ⌘ to bring up Halo.";
-"Navigate" = "Navigate";
-"Point the cursor at a slot and release the hotkey to switch. ESC cancels." = "Point the cursor at a slot and release the hotkey to switch. ESC cancels.";
-"Customize" = "Customize";
-"Click the Halo icon in the menu bar to open Settings — pin apps, rebind the hotkey, switch language." = "Click the Halo icon in the menu bar to open Settings — pin apps, rebind the hotkey, switch language.";
-"Get Started" = "Get Started";
-"Hotkey detected ✓" = "Hotkey detected ✓";
-"Try it: press %@ now" = "Try it: press %@ now";
-"Point a direction, release to switch" = "Point a direction, release to switch";
-"cancels · digit keys jump" = "cancels · digit keys jump";
 
 /* Profile bar — Apps tab (v1.2 multi-profile) */
 "New profile" = "New profile";
-"New profile…" = "New profile…";
 "New" = "New";
 "Name" = "Name";
 "Create" = "Create";
@@ -191,25 +137,17 @@
 "%d profiles" = "%d profiles";
 
 /* v1.3.0 Profile deepening */
-"Profile settings for %@" = "Profile settings for %@";
-"Scenes" = "Scenes";
 "Active scene" = "Active scene";
-"Slots for this profile" = "Slots for this profile";
 "Tint" = "Tint";
 "No tint" = "No tint";
-"Slots, tint, and ranking are per profile — set under Apps" = "Slots, tint, and ranking are per profile — set under Apps";
 "Switch to the Apps tab" = "Open Apps & Profiles";
 "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles." = "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles.";
 "Active profile · double-click to rename · drag to reorder" = "Active profile · double-click to rename · drag to reorder";
 "Click to switch · double-click to rename · drag to reorder" = "Click to switch · double-click to rename · drag to reorder";
-"%@ · drag to swap slots" = "%@ · drag to swap slots";
-"Auto · drop an app here to move it" = "Auto · drop an app here to move it";
-"Summon, triggers, and appearance" = "Summon, triggers, and appearance";
 "Profiles, slots, and app bindings" = "Profiles, slots, and app bindings";
 "Keep Halo out of selected apps" = "Keep Halo out of selected apps";
 "Customize Action Arc chips" = "Customize Action Arc chips";
 "Version, diagnostics, and links" = "Version, diagnostics, and links";
-"Choose which apps should keep Halo out of the way." = "Choose which apps should keep Halo out of the way.";
 
 /* Settings navigation and readability */
 "Apps & Profiles" = "Apps & Profiles";
@@ -241,10 +179,8 @@
 "Magenta tint" = "Magenta tint";
 "1 2 3 … 9 0 - = jump directly to the matching slot." = "1 2 3 … 9 0 - = jump directly to the matching slot.";
 "Falls back to 12 o'clock when the frontmost app isn't pinned." = "Falls back to 12 o'clock when the frontmost app isn't pinned.";
-"Scroll wheel cycles slots with the highlighted one as anchor." = "Scroll wheel cycles slots with the highlighted one as anchor.";
 "Show ALL" = "Show ALL";
 "Adds a built-in profile that opens a watchOS-style grid of every installed app. Tab to switch to it." = "Adds a built-in profile that opens a watchOS-style grid of every installed app. Tab to switch to it.";
-"Tap a slot on the wheel to pin an app or adjust its identity colour. Empty slots are filled by frequency at summon time." = "Tap a slot on the wheel to pin an app or adjust its identity colour. Empty slots are filled by frequency at summon time.";
 
 "Profiles" = "Profiles";
 
@@ -275,7 +211,6 @@
 "Config health" = "Config health";
 "Config Doctor…" = "Config Doctor…";
 "Config Doctor" = "Config Doctor";
-"Inspects profiles, actions, and whitelist for broken references on this Mac." = "Inspects profiles, actions, and whitelist for broken references on this Mac.";
 "All healthy" = "All healthy";
 "No missing apps, duplicate pins, or stale references were found." = "No missing apps, duplicate pins, or stale references were found.";
 "%d issue found" = "%d issue found";
@@ -295,7 +230,6 @@
 "Duplicate pins" = "Duplicate pins";
 "Stale overflow pins" = "Stale overflow pins";
 "Orphaned action bindings" = "Orphaned action bindings";
-"Missing whitelist apps" = "Missing whitelist apps";
 "%@ · Slot %d" = "%@ · Slot %d";
 "%@ · Slots %@" = "%@ · Slots %@";
 "%@ · Overflow" = "%@ · Overflow";
@@ -350,10 +284,8 @@
 "Quit Halo" = "Quit Halo";
 "Indexing applications..." = "Indexing applications...";
 "Switch to %@ profile" = "Switch to %@ profile";
-"No apps configured.\nTap + to bind a custom action." = "No apps configured.\nTap + to bind a custom action.";
 "Add app…" = "Add app…";
 "Pick an app on the left, or add one" = "Pick an app on the left, or add one";
-"Remove app" = "Remove app";
 "Remove this app's custom action" = "Remove this app's custom action";
 "Arc chips" = "Arc chips";
 "Three system chips are fixed across every app. The fourth is yours." = "Three system chips are fixed across every app. The fourth is yours.";
@@ -368,7 +300,6 @@
 "Run Shortcut" = "Run Shortcut";
 "AppleScript" = "AppleScript";
 "SF Symbol (optional)" = "SF Symbol (optional)";
-"Default: %@" = "Default: %@";
 "Save" = "Save";
 "e.g. cmd+n  or  ⌃⌥F" = "e.g. cmd+n  or  ⌃⌥F";
 "Sends %@ to the target app. Needs Accessibility permission." = "Sends %@ to the target app. Needs Accessibility permission.";
@@ -414,7 +345,6 @@
 // MARK: - Practice Arena
 "Gesture practice" = "Gesture practice";
 "Open Practice…" = "Open Practice…";
-"Try Practice…" = "Try Practice…";
 "Practice Arena — Halo" = "Practice Arena — Halo";
 "Mode" = "Mode";
 "Guided" = "Guided";
@@ -574,7 +504,6 @@
 "Updated %@" = "Updated %@";
 "Wheel" = "Wheel";
 "Wheel color" = "Wheel color";
-"Wheel size" = "Wheel size";
 "Widget size" = "Widget size";
 "Widgets" = "Widgets";
 "sd-cli" = "sd-cli";
@@ -582,7 +511,6 @@
 "Theme presets" = "Theme presets";
 "Wheel shape" = "Wheel shape";
 "Spring" = "Spring";
-"Refresh preview" = "Refresh preview";
 "studio.cli.detail.agyOfflineUnverified" = "agy detected. Offline inference is unverified. Choose Codex with a local Ollama model.";
 "studio.cli.detail.claudeOfflineUnverified" = "Claude Code detected. Offline inference is unverified. Choose Codex with a local Ollama model.";
 "studio.cli.detail.codexLocalReady" = "Codex supports local Ollama. Enter an installed model and run a test.";
@@ -633,16 +561,11 @@
 "Control" = "Control";
 "Middle Mouse" = "Middle Mouse";
 "Double-tap %@ → hold → select → release" = "Double-tap %@ → hold → select → release";
-"Hold the second press while selecting — or press %@." = "Hold the second press while selecting — or press %@.";
-"Navigate & Cancel" = "Navigate & Cancel";
-"Point at an app and release to switch, or press a number key. Release in the center or press ESC to cancel." = "Point at an app and release to switch, or press a number key. Release in the center or press ESC to cancel.";
-"Practice the gesture…" = "Practice the gesture…";
 "Center / ESC" = "Center / ESC";
 "cancel · digit keys jump · hold 2nd press" = "cancel · digit keys jump · hold 2nd press";
 "%d pinned · %d auto · %d slots" = "%d pinned · %d auto · %d slots";
 "Pinned (locked)" = "Pinned (locked)";
 "Auto-filled (click to pin)" = "Auto-filled (click to pin)";
-"Pinned" = "Pinned";
 "Auto-filled" = "Auto-filled";
 "Filled automatically from your recent usage. Pin it to keep it locked in this direction." = "Filled automatically from your recent usage. Pin it to keep it locked in this direction.";
 "Pin to this slot" = "Pin to this slot";
@@ -662,7 +585,6 @@
 "Switch to %@, running" = "Switch to %@, running";
 "Launch %@, not running" = "Launch %@, not running";
 "%@, failed to open" = "%@, failed to open";
-"Switch to %@" = "Switch to %@";
 "Empty slot — tap to pin an app" = "Empty slot — tap to pin an app";
 "Profile: %@" = "Profile: %@";
 
@@ -677,8 +599,6 @@
 "Usage" = "Usage";
 "Open apps" = "Open apps";
 "Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump." = "Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.";
-"%d open · %d slots" = "%d open · %d slots";
-"%d pinned · %d open · %d slots" = "%d pinned · %d open · %d slots";
 "Open in Dock (click to pin)" = "Open in Dock (click to pin)";
 "Open" = "Open";
 "Open in Dock" = "Open in Dock";
@@ -743,3 +663,4 @@
 "Halo lives in the menu bar. Click its icon any time for Settings." = "Halo lives in the menu bar. Click its icon any time for Settings.";
 "Or press %@" = "Or press %@";
 "Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab for ALL · ⇧ for actions · Esc to cancel";
+"ALL" = "ALL";

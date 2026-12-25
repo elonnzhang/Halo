@@ -44,6 +44,14 @@ public enum AppIconResolver {
     /// Return a pre-decoded fixed-resolution `CGImage` ready for zero-stall
     /// GPU drawing in `Canvas`. Falls back to synchronous rasterization on
     /// first access and caches the result.
+    ///
+    /// Safe off the main thread, and the ALL grid only calls it there
+    /// (`GridState` decode batches): both tiers are `NSCache`, which is
+    /// thread-safe; `NSWorkspace` URL and icon lookups are thread-safe; and
+    /// `rasterize` draws the shared, never-mutated `NSImage` into a private
+    /// `CGContext`, installing it only as the calling thread's
+    /// `NSGraphicsContext`. Two threads racing on the same cold icon both
+    /// decode it and the last cache write wins, which is harmless.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
         let key = bundleID as NSString
         if let cached = cgCache.object(forKey: key) {
@@ -51,11 +59,13 @@ public enum AppIconResolver {
         }
         let nsImage: NSImage
         if let cachedNS = cache.object(forKey: key) {
-            nsImage = cachedNS
+            // Copy before off-main rasterization so concurrent draws never
+            // mutate the shared NSImage representation cache across threads.
+            nsImage = (cachedNS.copy() as? NSImage) ?? cachedNS
         } else if let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
             cache.setObject(loaded, forKey: key)
-            nsImage = loaded
+            nsImage = (loaded.copy() as? NSImage) ?? loaded
         } else {
             return nil
         }

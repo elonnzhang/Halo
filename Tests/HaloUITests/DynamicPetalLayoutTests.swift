@@ -218,11 +218,18 @@ final class DynamicPetalLayoutTests: XCTestCase {
                 XCTAssertLessThanOrEqual(areaRatio, 1.15, "\(config.name) n=\(n) areas=\(areas)")
 
                 // Unified icon size across all rings, with chord and radial clearance.
-                // Live wheels (`maxDisc == nil`) preserve exact `baseIconSize` across
-                // every ring count so icons never shrink on multi-ring wheels.
+                // Live wheels (`maxDisc == nil`) preserve exact `baseIconSize` on
+                // 2-ring wheels; denser 3-ring wheels shrink icons uniformly only
+                // as far as the screen-safe `maxLiveTotalDiameter` requires.
                 let unifiedIcon = rings[0].iconSize
                 if config.maxDisc == nil {
-                    XCTAssertEqual(unifiedIcon, config.icon, accuracy: 0.001, "\(config.name) n=\(n)")
+                    if n <= 20 {
+                        XCTAssertEqual(unifiedIcon, config.icon, accuracy: 0.001, "\(config.name) n=\(n)")
+                    } else {
+                        XCTAssertLessThanOrEqual(unifiedIcon, config.icon, "\(config.name) n=\(n)")
+                        XCTAssertGreaterThanOrEqual(unifiedIcon, RadialGeometry.minLiveIconSize, "\(config.name) n=\(n)")
+                    }
+                    XCTAssertLessThanOrEqual(layout.totalDiameter, RadialGeometry.maxLiveTotalDiameter, "\(config.name) n=\(n)")
                 }
                 for ring in rings {
                     XCTAssertEqual(ring.iconSize, unifiedIcon, accuracy: 0.001, "\(config.name) n=\(n) ring=\(ring.ringIndex)")
@@ -246,6 +253,70 @@ final class DynamicPetalLayoutTests: XCTestCase {
                         slot,
                         "\(config.name) n=\(n) slot=\(slot)"
                     )
+                }
+            }
+        }
+    }
+
+    // MARK: - 3c. Screen-safe envelope on small displays
+
+    /// 1280×800 and 1440×900 visible frames (menu bar 25pt, Dock 75pt).
+    static let smallVisibleFrames: [(name: String, visible: CGRect)] = [
+        ("1280x800", CGRect(x: 0, y: 75, width: 1280, height: 700)),
+        ("1440x900", CGRect(x: 0, y: 75, width: 1440, height: 800)),
+    ]
+
+    /// Vertical extent of the profile tab strip (38pt inset + ~34pt capsule)
+    /// inside a placed panel, in Cocoa y-up screen coordinates.
+    static func profileStripRange(for placement: RadialPanelPlacement) -> ClosedRange<CGFloat> {
+        let inset: CGFloat = 38
+        let stripHeight: CGFloat = 36
+        if placement.edgeAnchor == .top {
+            return (placement.frame.minY + inset)...(placement.frame.minY + inset + stripHeight)
+        }
+        return (placement.frame.maxY - inset - stripHeight)...(placement.frame.maxY - inset)
+    }
+
+    func test_liveMultiRing_discAndProfileStripStayInsideSmallDisplays() {
+        let configs: [(name: String, disc: CGFloat, icon: CGFloat)] = [
+            ("default-380-48", 380, 48),
+            ("max-440-48", 440, 48),
+            ("max-440-64", 440, 64),
+            ("min-280-36", 280, 36),
+        ]
+        for config in configs {
+            for n in 1...36 {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: n,
+                    baseDiscDiameter: config.disc,
+                    baseTotalDiameter: config.disc + 280,
+                    deadzoneRadius: 56,
+                    baseIconSize: config.icon,
+                    baseIconRadius: (config.disc / 2 * 0.84 + 56) / 2
+                )
+                XCTAssertLessThanOrEqual(layout.totalDiameter, RadialGeometry.maxLiveTotalDiameter, "\(config.name) n=\(n)")
+                if n <= 20 && config.icon == 48 {
+                    XCTAssertEqual(layout.rings[0].iconSize, 48, accuracy: 0.001, "\(config.name) n=\(n)")
+                }
+
+                for screen in Self.smallVisibleFrames {
+                    let visible = screen.visible
+                    for anchorY in stride(from: visible.minY - 40, through: visible.maxY + 40, by: 20) {
+                        let placement = RadialPanelFrame.placement(
+                            forAnchor: CGPoint(x: visible.midX, y: anchorY),
+                            in: visible,
+                            panelSize: layout.totalDiameter,
+                            discSize: layout.discDiameter
+                        )
+                        let center = placement.center
+                        let discRadius = layout.discDiameter / 2
+                        let context = "\(config.name) n=\(n) \(screen.name) anchorY=\(anchorY)"
+                        XCTAssertGreaterThanOrEqual(center.y - discRadius, visible.minY - 0.5, context)
+                        XCTAssertLessThanOrEqual(center.y + discRadius, visible.maxY + 0.5, context)
+                        let strip = Self.profileStripRange(for: placement)
+                        XCTAssertGreaterThanOrEqual(strip.lowerBound, visible.minY - 0.5, "strip \(context)")
+                        XCTAssertLessThanOrEqual(strip.upperBound, visible.maxY + 0.5, "strip \(context)")
+                    }
                 }
             }
         }

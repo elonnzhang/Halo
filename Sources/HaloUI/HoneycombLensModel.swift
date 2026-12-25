@@ -250,16 +250,6 @@ public final class HoneycombLensModel: ObservableObject {
         bumpInput()
     }
 
-    /// Keep the VSync loop alive for one more frame when the Canvas throttled
-    /// cold icon decoding to stay within the 8.3 ms frame budget.
-    public func requestDecodeContinuation() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.bumpInput()
-            self.wakeDisplay()
-        }
-    }
-
     // MARK: - Allocation-free hit testing
 
     /// Hit-test a SwiftUI view-coordinate point directly against rendered

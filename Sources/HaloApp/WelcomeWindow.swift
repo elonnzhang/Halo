@@ -53,6 +53,9 @@ final class WelcomeWindowController {
                     existing.animator().alphaValue = 1
                 }
             }
+            // The permission step may have dropped it to `.normal` for
+            // System Settings; a replay must come back on top.
+            existing.level = .modalPanel
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -89,9 +92,12 @@ final class WelcomeWindowController {
             panel?.level = .normal
             panel?.orderBack(nil)
         }
-        model.onRestoreLevel = { [weak panel] in
+        model.onRestoreLevel = { [weak self, weak panel] in
             guard let panel, panel.level != .modalPanel else { return }
             panel.level = .modalPanel
+            // Skip bringing the panel forward / stealing focus when Esc or
+            // Skip already initiated dismissal from the permission step.
+            guard self?.isDismissing != true else { return }
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }

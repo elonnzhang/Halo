@@ -497,6 +497,10 @@ private struct SummonStep: View {
     private var trigger: DoubleTapTrigger { prefs.doubleTapTrigger }
     private var tint: Color { model.paletteColors[0] }
 
+    /// Room between the header and the status pill in the 500pt-tall step area.
+    private static let wheelArea = CGSize(width: 420, height: 284)
+    private static let wheelDiameter = OnboardingGeometry.fittedWheelDiameter(containerSize: wheelArea)
+
     var body: some View {
         VStack(spacing: 18) {
             StepHeader(
@@ -511,13 +515,13 @@ private struct SummonStep: View {
                 if model.summonPhase == .waiting {
                     keyDemo.transition(.scale(scale: 0.8).combined(with: .opacity))
                 } else {
-                    RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: 420, interactive: false))
-                        .frame(width: 420, height: 280)
+                    RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: Self.wheelDiameter, interactive: false))
+                        .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
                         .allowsHitTesting(false)
                         .transition(.scale(scale: 0.4).combined(with: .opacity))
                 }
             }
-            .frame(height: 260)
+            .frame(width: Self.wheelArea.width, height: Self.wheelArea.height)
 
             statusPill
             Spacer(minLength: 0)
@@ -628,6 +632,10 @@ private struct AimStep: View {
         self.wheel = model.wheelState
     }
 
+    /// Room between the target chip and the stars row in the 500pt-tall step area.
+    private static let wheelArea = CGSize(width: 430, height: 276)
+    private static let wheelDiameter = OnboardingGeometry.fittedWheelDiameter(containerSize: wheelArea)
+
     var body: some View {
         VStack(spacing: 12) {
             StepHeader(
@@ -640,11 +648,11 @@ private struct AimStep: View {
             targetChip
 
             ZStack {
-                RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: 430, interactive: true))
-                    .frame(width: 430, height: 286)
+                RadialView(state: model.wheelState, practice: model.wheelOverlay(fitDiameter: Self.wheelDiameter, interactive: true))
+                    .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
                     .modifier(OnboardingShake(shakes: CGFloat(model.missCount)))
             }
-            .frame(height: 286)
+            .frame(width: Self.wheelArea.width, height: Self.wheelArea.height)
 
             HStack(spacing: 8) {
                 ForEach(0..<OnboardingFlow.aimHitsRequired, id: \.self) { i in

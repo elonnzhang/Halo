@@ -104,7 +104,7 @@ v0.1 只做以下能力，其余明确推后：
 4. 鼠标方向 + 键盘方向 + 数字键直选（1–9/0，N>10 时仅前 10 槽可直选）
 5. 独立 macOS App + 菜单栏图标 + LaunchAgent 自启
 6. 极简 Settings 窗口：hotkey、**槽位数 N**、Pin、配色覆盖、MFU / Balanced / MRU 三档
-7. 首次运行教学层（叠加一次性 8 秒说明）
+7. 首次运行教学层（原规划为一次性 8 秒说明；当前已演进为 7 步全屏互动引导 + 首次召唤 8 秒浮动提示芯片，详见 [Onboarding 设计稿](superpowers/specs/2026-12-24-onboarding-redesign.md)）
 
 ## 9. 明确非目标
 

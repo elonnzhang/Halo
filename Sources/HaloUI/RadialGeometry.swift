@@ -449,6 +449,15 @@ public enum RadialGeometry {
         )
     }
 
+    /// Screen-safe ceiling for an unscaled live multi-ring canvas. 760pt keeps
+    /// the disc (≤ 560pt) plus the profile tab strip inside a 1280×800
+    /// display's ~700pt visible frame; 2-ring wheels at the default 48pt icon
+    /// stay below it, so only dense 3-ring wheels or oversized icons shrink.
+    public static let maxLiveTotalDiameter: CGFloat = 760
+    /// Smallest icon a live multi-ring wheel shrinks to while honouring
+    /// `maxLiveTotalDiameter`.
+    public static let minLiveIconSize: CGFloat = 28
+
     /// Partitions `slotCount` slots into balanced concentric ring capacities:
     /// - `1...12` -> `[N]` (1 ring, exact legacy layout)
     /// - `13...20` -> 2 balanced rings with `inner <= outer` (e.g. `13->[6,7]`, `18->[8,10]`, `20->[8,12]`)
@@ -612,8 +621,11 @@ public enum RadialGeometry {
         } else {
             // Live multi-ring wheels keep every icon at the exact user-configured
             // `baseIconSize` — identical to single-ring wheels — and size the
-            // equal-area concentric bands just wide enough to house `baseIconSize`
-            // with clean radial & chord clearance on every ring.
+            // equal-area concentric bands just wide enough to house that icon
+            // with clean radial & chord clearance on every ring. When the
+            // resulting wheel would outgrow `maxLiveTotalDiameter` (small
+            // displays such as 1280×800), icons shrink uniformly in whole
+            // points until the wheel fits the screen-safe envelope.
             func equalAreaRadii(innerBand: CGFloat) -> [(inner: CGFloat, outer: CGFloat)] {
                 let firstOuter = deadzoneRadius + innerBand
                 let areaConstant = (firstOuter * firstOuter - deadzoneRadius * deadzoneRadius) / CGFloat(counts[0])
@@ -629,9 +641,9 @@ public enum RadialGeometry {
                 return result
             }
 
-            let requiredBand = baseIconSize + 12.0
-            let requiredChord = baseIconSize * 1.12
-            func fitsUniformIcon(innerBand: CGFloat) -> Bool {
+            func fitsUniformIcon(_ icon: CGFloat, innerBand: CGFloat) -> Bool {
+                let requiredBand = icon + 12.0
+                let requiredChord = icon * 1.12
                 let candidate = equalAreaRadii(innerBand: innerBand)
                 for (count, bounds) in zip(counts, candidate) {
                     let band = bounds.outer - bounds.inner
@@ -645,32 +657,84 @@ public enum RadialGeometry {
                 return true
             }
 
-            var innerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
-            if !fitsUniformIcon(innerBand: innerBand) {
-                var lo = innerBand
-                var hi = max(innerBand * 2.0, baseIconSize * 3.0)
-                while !fitsUniformIcon(innerBand: hi) {
+            let preferredInnerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
+            func uncappedInnerBand(icon: CGFloat) -> CGFloat {
+                guard !fitsUniformIcon(icon, innerBand: preferredInnerBand) else { return preferredInnerBand }
+                var lo = preferredInnerBand
+                var hi = max(preferredInnerBand * 2.0, icon * 3.0)
+                while !fitsUniformIcon(icon, innerBand: hi) {
                     hi *= 1.5
                 }
                 for _ in 0..<28 {
                     let mid = (lo + hi) * 0.5
-                    if fitsUniformIcon(innerBand: mid) {
+                    if fitsUniformIcon(icon, innerBand: mid) {
                         hi = mid
                     } else {
                         lo = mid
                     }
                 }
-                innerBand = hi
+                return hi
+            }
+            func tightestInnerBand(icon: CGFloat, upperBound: CGFloat) -> CGFloat {
+                var lo = icon + 12.0
+                guard !fitsUniformIcon(icon, innerBand: lo) else { return lo }
+                var hi = upperBound
+                for _ in 0..<28 {
+                    let mid = (lo + hi) * 0.5
+                    if fitsUniformIcon(icon, innerBand: mid) {
+                        hi = mid
+                    } else {
+                        lo = mid
+                    }
+                }
+                return hi
+            }
+            func evenDiscDiameter(forVisibleOuter outer: CGFloat) -> CGFloat {
+                let raw = ceil((outer / max(softEdgeStart, 0.1)) * 2)
+                return raw.truncatingRemainder(dividingBy: 2) == 0 ? raw : raw + 1
             }
 
+            let liveCanvasMargin: CGFloat = 200
+            let totalCap = max(maxLiveTotalDiameter, baseTotalDiameter)
+            func fitsCap(innerBand: CGFloat) -> Bool {
+                let outer = equalAreaRadii(innerBand: innerBand).last?.outer ?? baseVisibleOuter
+                return evenDiscDiameter(forVisibleOuter: outer) + liveCanvasMargin <= totalCap
+            }
+
+            var icon = baseIconSize
+            var innerBand = uncappedInnerBand(icon: icon)
+            while !fitsCap(innerBand: innerBand) {
+                // Over the screen-safe envelope: narrow the innermost band as
+                // far as the icon allows, then shrink icons one point at a time.
+                let tightest = tightestInnerBand(icon: icon, upperBound: innerBand)
+                if fitsCap(innerBand: tightest) {
+                    var lo = tightest
+                    var hi = innerBand
+                    for _ in 0..<28 {
+                        let mid = (lo + hi) * 0.5
+                        if fitsCap(innerBand: mid) {
+                            lo = mid
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    innerBand = lo
+                    break
+                }
+                guard icon > minLiveIconSize else {
+                    innerBand = tightest
+                    break
+                }
+                icon = max(minLiveIconSize, ceil(icon) - 1)
+                innerBand = uncappedInnerBand(icon: icon)
+            }
             let computed = equalAreaRadii(innerBand: innerBand)
             ringRadii = computed
 
             let visibleOuter = computed.last?.outer ?? baseVisibleOuter
-            let rawDiameter = ceil((visibleOuter / max(softEdgeStart, 0.1)) * 2)
-            discDiameter = rawDiameter.truncatingRemainder(dividingBy: 2) == 0 ? rawDiameter : rawDiameter + 1
-            totalDiameter = discDiameter + 200
-            unifiedIconSize = baseIconSize
+            discDiameter = evenDiscDiameter(forVisibleOuter: visibleOuter)
+            totalDiameter = discDiameter + liveCanvasMargin
+            unifiedIconSize = icon
         }
 
         var rings: [RadialRing] = []
@@ -707,10 +771,12 @@ public enum RadialGeometry {
     }
 
     /// Convenience factory computing the live radial wheel's `RadialRingLayout`
-    /// from current `HaloUI.Geometry` user preferences.
+    /// from current `HaloUI.Geometry` user preferences. Results are memoized
+    /// per input tuple because views and window placement call this many
+    /// times per frame and the screen-capped multi-ring solve iterates.
     @MainActor
     public static func liveRingLayout(slotCount: Int) -> RadialRingLayout {
-        ringLayout(
+        let key = LiveRingLayoutKey(
             slotCount: slotCount,
             baseDiscDiameter: HaloUI.Geometry.haloDiameter,
             baseTotalDiameter: HaloUI.Geometry.totalDiameter,
@@ -721,7 +787,42 @@ public enum RadialGeometry {
             softEdgeStart: HaloUI.Geometry.softEdgeStart,
             baseGapDegrees: HaloUI.Geometry.slotGapDegrees
         )
+        if let cached = liveRingLayoutCache[key] {
+            return cached
+        }
+        let layout = ringLayout(
+            slotCount: key.slotCount,
+            baseDiscDiameter: key.baseDiscDiameter,
+            baseTotalDiameter: key.baseTotalDiameter,
+            deadzoneRadius: key.deadzoneRadius,
+            baseIconSize: key.baseIconSize,
+            baseIconRadius: key.baseIconRadius,
+            visibleOuterFactor: key.visibleOuterFactor,
+            softEdgeStart: key.softEdgeStart,
+            baseGapDegrees: key.baseGapDegrees
+        )
+        if liveRingLayoutCache.count >= 128 {
+            liveRingLayoutCache.removeAll(keepingCapacity: true)
+        }
+        liveRingLayoutCache[key] = layout
+        return layout
     }
+
+    private struct LiveRingLayoutKey: Hashable {
+        let slotCount: Int
+        let baseDiscDiameter: CGFloat
+        let baseTotalDiameter: CGFloat
+        let deadzoneRadius: CGFloat
+        let baseIconSize: CGFloat
+        let baseIconRadius: CGFloat
+        let visibleOuterFactor: CGFloat
+        let softEdgeStart: CGFloat
+        let baseGapDegrees: Double
+    }
+
+    /// Bounded memo of pure `ringLayout` results keyed by every input, so a
+    /// preference change simply produces a new key.
+    @MainActor private static var liveRingLayoutCache: [LiveRingLayoutKey: RadialRingLayout] = [:]
 
     /// Returns true when `point` (wheel-center y-up coordinates) sits past the
     /// visible disc rim on the side occupied by the profile tab strip.
@@ -816,9 +917,17 @@ public enum RadialPanelFrame {
         in visibleFrame: CGRect,
         tolerance: CGFloat = edgeAnchorTolerance
     ) -> SummonEdgeAnchor {
-        if frame.maxY >= visibleFrame.maxY - tolerance {
+        let flushTop = frame.maxY >= visibleFrame.maxY - tolerance
+        let flushBottom = frame.minY <= visibleFrame.minY + tolerance
+        if flushTop && flushBottom {
+            // A panel taller than the visible frame touches both edges. Put the
+            // profile strip on the side that pokes less past the screen.
+            let topOverhang = frame.maxY - visibleFrame.maxY
+            let bottomOverhang = visibleFrame.minY - frame.minY
+            return topOverhang <= bottomOverhang ? .bottom : .top
+        } else if flushTop {
             return .top
-        } else if frame.minY <= visibleFrame.minY + tolerance {
+        } else if flushBottom {
             return .bottom
         } else {
             return .none

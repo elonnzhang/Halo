@@ -76,4 +76,36 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertFalse(flow.isCompleted(.aim))
         XCTAssertEqual(flow.aimHits, 0)
     }
+
+    // MARK: Fallback wheel (no app delegate)
+
+    /// An unresolved snapshot reports 0 slots, which `HaloState.slotCount`
+    /// rejects; onboarding must never pass this through unclamped.
+    func testEmptySnapshotHasNoSlots() {
+        XCTAssertEqual(WheelSlotSnapshot(configuredSlotCount: 8, slots: []).displaySlotCount, 0)
+    }
+
+    /// Onboarding's fallback resolves a wheel from prefs alone (no usage,
+    /// no running apps); every slot source must still yield 1...36 slots.
+    func testFallbackResolveWithoutDataYieldsUsableSlotCount() {
+        for source in [ProfileSlotSource.usageAndPins, .runningDockApps] {
+            for configured in [0, 4, 8, 12, 99] {
+                for pins in [[String?](), ["com.apple.finder", nil]] {
+                    let snapshot = WheelSlotResolver.resolve(
+                        slotCount: configured,
+                        frequencyProfile: .balanced,
+                        pinnedBundleIDs: pins,
+                        usageRecords: [],
+                        identityOverride: { _ in nil },
+                        appRef: { AppRef(bundleID: $0, name: $0) },
+                        extractColor: { _ in nil },
+                        slotSource: source
+                    )
+                    XCTAssertTrue((1...WheelSlotResolver.maxDynamicSlotCount).contains(snapshot.displaySlotCount),
+                                  "source=\(source) configured=\(configured) pins=\(pins)")
+                    XCTAssertEqual(snapshot.slots.map(\.index), Array(0..<snapshot.displaySlotCount))
+                }
+            }
+        }
+    }
 }

@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import AppKit
 @testable import HaloUI
 
 @MainActor
@@ -123,5 +124,106 @@ final class GridStateTests: XCTestCase {
         XCTAssertTrue(state.isPointerSelectionPaused, "active scroll pauses pointer selection")
         state.lens.stop()
         XCTAssertFalse(state.isPointerSelectionPaused)
+    }
+
+    // MARK: - Zoom anchor includes the menu bar band
+
+    func test_cursorOffset_anchorsOnViewportCentreBelowMenuBarInset() {
+        let panel = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        for menuBarInset in [CGFloat(0), 24, 38] {
+            for pillCount in [1, 3] {
+                let inset = GridState.viewportTopSafeInset(profilePillCount: pillCount, menuBarInset: menuBarInset)
+                // Same inset HoneycombGridView and HaloGridWindow hover hit-testing use.
+                XCTAssertEqual(inset, (pillCount > 1 ? 86 : 52) + menuBarInset, "inset=\(menuBarInset) pills=\(pillCount)")
+
+                // The visual viewport centre (y-down) maps to a zero zoom anchor.
+                let centreYDown = inset + (panel.height - inset) / 2
+                let centreMouse = CGPoint(x: panel.midX, y: panel.maxY - centreYDown)
+                let atCentre = GridState.cursorOffsetFromViewportCenter(
+                    mouse: centreMouse,
+                    panelFrame: panel,
+                    topSafeInset: inset
+                )
+                XCTAssertEqual(atCentre.width, 0, accuracy: 0.001)
+                XCTAssertEqual(atCentre.height, 0, accuracy: 0.001, "inset=\(menuBarInset) pills=\(pillCount)")
+
+                // A cursor 100pt above that centre anchors exactly -100pt (y-down).
+                let above = GridState.cursorOffsetFromViewportCenter(
+                    mouse: CGPoint(x: centreMouse.x + 40, y: centreMouse.y + 100),
+                    panelFrame: panel,
+                    topSafeInset: inset
+                )
+                XCTAssertEqual(above.width, 40, accuracy: 0.001)
+                XCTAssertEqual(above.height, -100, accuracy: 0.001)
+            }
+        }
+        XCTAssertEqual(
+            GridState.cursorOffsetFromViewportCenter(
+                mouse: CGPoint(x: -5, y: 10),
+                panelFrame: panel,
+                topSafeInset: 52
+            ),
+            .zero
+        )
+    }
+
+    // MARK: - Icon decode stays off the main actor
+
+    private static let finderID = "com.apple.finder"
+
+    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 5) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    func test_requestIconDecode_returnsImmediatelyAndDecodesInBackground() async throws {
+        let url = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.finderID))
+        AppIconResolver._resetCacheForTests()
+        let state = GridState()
+        let revision = state.iconCacheRevision
+
+        state.requestIconDecode(bundleID: Self.finderID, url: url)
+        XCTAssertNil(AppIconResolver.cachedCGIcon(for: Self.finderID), "request must not decode synchronously")
+        XCTAssertEqual(state.iconCacheRevision, revision)
+        XCTAssertTrue(state.isDecodingIcons)
+
+        await waitUntil { state.iconCacheRevision != revision && !state.isDecodingIcons }
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
+        XCTAssertEqual(state.iconCacheRevision, revision + 1, "one revision bump per decoded batch")
+
+        // Already cached: no new decode work.
+        state.requestIconDecode(bundleID: Self.finderID, url: url)
+        XCTAssertFalse(state.isDecodingIcons)
+
+        // After an NSCache eviction, requesting the same bundle ID must
+        // re-decode instead of staying stuck on a placeholder.
+        AppIconResolver._resetCacheForTests()
+        let postEvictionRevision = state.iconCacheRevision
+        state.requestIconDecode(bundleID: Self.finderID, url: url)
+        XCTAssertTrue(state.isDecodingIcons)
+        await waitUntil { state.iconCacheRevision != postEvictionRevision && !state.isDecodingIcons }
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
+        XCTAssertEqual(state.iconCacheRevision, postEvictionRevision + 1)
+    }
+
+    func test_identityColor_cacheMissNeverDecodesIconOnMainActor() async {
+        AppIconResolver._resetCacheForTests()
+        let state = GridState()
+        let revision = state.identityColorRevision
+
+        XCTAssertNil(state.identityColor(for: Self.finderID))
+        XCTAssertNil(
+            AppIconResolver.cachedCGIcon(for: Self.finderID),
+            "identityColor(for:) must not call cgIcon on the main actor"
+        )
+        // A repeated lookup while extraction is in flight stays a cheap no-op.
+        XCTAssertNil(state.identityColor(for: Self.finderID))
+
+        await waitUntil { state.identityColorRevision != revision }
+        XCTAssertEqual(state.identityColorRevision, revision + 1)
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID), "background task decoded and cached the icon")
+        XCTAssertNotNil(state.identityColor(for: Self.finderID))
     }
 }

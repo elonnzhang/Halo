@@ -81,7 +81,6 @@ public final class GridState: ObservableObject {
     /// Bumped as background CGImage icon prefetching finishes batches so the
     /// Canvas picks up newly decoded icons cleanly.
     @Published public private(set) var iconCacheRevision: Int = 0
-    private var iconPrefetchTask: Task<Void, Never>?
 
     /// True while the pointer must not retarget selection.
     public var isPointerSelectionPaused: Bool {
@@ -89,8 +88,10 @@ public final class GridState: ObservableObject {
     }
 
     /// Non-blocking identity color lookup for rendering hot paths.
-    /// Returns user override or cached value immediately; triggers an off-main
-    /// extraction on cache miss and bumps `identityColorRevision` once ready.
+    /// Returns user override or cached value immediately. On a cache miss it
+    /// never decodes on the main actor: icon decode (when the BGRA bitmap is
+    /// not cached yet) and color extraction run in a detached utility task,
+    /// which bumps `identityColorRevision` once ready.
     public func identityColor(for bundleID: String) -> IdentityColor? {
         if let override = AppPreferences.shared.activeProfile.identityOverrides[bundleID] {
             return override
@@ -98,25 +99,115 @@ public final class GridState: ObservableObject {
         if let cached = identityColorCache[bundleID] {
             return cached
         }
-        guard !identityColorInFlight.contains(bundleID) else { return nil }
-        identityColorInFlight.insert(bundleID)
-        let cg = AppIconResolver.cachedCGIcon(for: bundleID)
-            ?? AppIconResolver.cgIcon(for: bundleID)
-        guard let cg else {
-            identityColorInFlight.remove(bundleID)
-            identityColorCache[bundleID] = nil
-            return nil
-        }
-        Task.detached(priority: .utility) {
-            let extracted = DominantColorExtractor().extract(from: cg)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.identityColorInFlight.remove(bundleID)
-                self.identityColorCache[bundleID] = extracted
-                self.identityColorRevision &+= 1
-            }
+        guard identityColorInFlight.insert(bundleID).inserted else { return nil }
+        let cachedIcon = AppIconResolver.cachedCGIcon(for: bundleID)
+        Task.detached(priority: .utility) { [weak self] in
+            let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID)
+            let extracted = icon.flatMap { DominantColorExtractor().extract(from: $0) }
+            await self?.finishIdentityColor(extracted, for: bundleID, iconDecoded: cachedIcon == nil && icon != nil)
         }
         return nil
+    }
+
+    private func finishIdentityColor(_ color: IdentityColor?, for bundleID: String, iconDecoded: Bool) {
+        identityColorInFlight.remove(bundleID)
+        identityColorCache.updateValue(color, forKey: bundleID)
+        identityColorRevision &+= 1
+        if iconDecoded {
+            iconCacheRevision &+= 1
+        }
+    }
+
+    // MARK: - Off-main icon decoding
+
+    private struct IconRequest: Sendable {
+        let bundleID: String
+        let url: URL?
+    }
+
+    /// Icons the Canvas asked for on a cache miss; drained before prefetch.
+    private var urgentIconQueue: [IconRequest] = []
+    /// Bundle IDs currently queued or decoding so duplicate frame requests coalesce.
+    private var urgentIconInFlight: Set<String> = []
+    /// Bundle IDs that failed to decode since the last forced scan; skipped on
+    /// subsequent frames instead of retrying every VSync tick. Successfully
+    /// decoded icons are removed from `urgentIconInFlight` on completion so an
+    /// `NSCache` eviction can re-decode them cleanly.
+    private var iconDecodeFailed: Set<String> = []
+    /// Remaining usage-ordered warm-up requests from `scheduleGentleIconPrefetch`.
+    private var prefetchIconQueue: [IconRequest] = []
+    private var iconDecodeTask: Task<Void, Never>?
+    static let iconDecodeBatchSize = 6
+
+    /// Queue a background decode for an icon missing from
+    /// `AppIconResolver`'s bitmap cache. Rendering paths call this instead of
+    /// decoding synchronously; `iconCacheRevision` bumps once per decoded
+    /// batch so the Canvas redraws with the new bitmaps.
+    public func requestIconDecode(bundleID: String, url: URL?) {
+        guard AppIconResolver.cachedCGIcon(for: bundleID) == nil,
+              !iconDecodeFailed.contains(bundleID),
+              urgentIconInFlight.insert(bundleID).inserted
+        else { return }
+        urgentIconQueue.append(IconRequest(bundleID: bundleID, url: url))
+        startIconDecodeLoopIfNeeded()
+    }
+
+    /// True while queued or in-flight icon decodes remain. Test seam.
+    var isDecodingIcons: Bool { iconDecodeTask != nil }
+
+    private func nextIconBatch() -> [IconRequest] {
+        var batch: [IconRequest] = []
+        while batch.count < Self.iconDecodeBatchSize, !urgentIconQueue.isEmpty {
+            batch.append(urgentIconQueue.removeFirst())
+        }
+        while batch.count < Self.iconDecodeBatchSize, !prefetchIconQueue.isEmpty {
+            let request = prefetchIconQueue.removeFirst()
+            if AppIconResolver.cachedCGIcon(for: request.bundleID) == nil {
+                batch.append(request)
+            }
+        }
+        return batch
+    }
+
+    private func startIconDecodeLoopIfNeeded() {
+        guard iconDecodeTask == nil else { return }
+        iconDecodeTask = Task { @MainActor [weak self] in
+            while true {
+                guard let self else { return }
+                let batch = self.nextIconBatch()
+                guard !batch.isEmpty else {
+                    self.iconDecodeTask = nil
+                    return
+                }
+                let result = await Task.detached(priority: .utility) {
+                    PerfSignpost.measure("GridState.decodeIconBatch") {
+                        Self.decodeIcons(batch)
+                    }
+                }.value
+                for request in batch {
+                    self.urgentIconInFlight.remove(request.bundleID)
+                }
+                for failedID in result.failed {
+                    self.iconDecodeFailed.insert(failedID)
+                }
+                if result.decoded > 0 {
+                    self.iconCacheRevision &+= 1
+                }
+            }
+        }
+    }
+
+    nonisolated private static func decodeIcons(_ batch: [IconRequest]) -> (decoded: Int, failed: [String]) {
+        var decoded = 0
+        var failed: [String] = []
+        for request in batch where AppIconResolver.cachedCGIcon(for: request.bundleID) == nil {
+            if AppIconResolver.cgIcon(for: request.bundleID, url: request.url) != nil {
+                decoded += 1
+            } else {
+                failed.append(request.bundleID)
+            }
+        }
+        return (decoded, failed)
     }
 
     /// Resolve the hovered app using allocation-free geometry hit-testing
@@ -319,6 +410,33 @@ public final class GridState: ObservableObject {
         filteredAppsCacheQuery = nil
     }
 
+    // MARK: - Viewport geometry
+
+    /// Height reserved above the honeycomb viewport: the ProfileTabBar row
+    /// (when more than one profile exists) or the search pill, plus the menu
+    /// bar band the full-screen ALL panel covers. Matches the inset used by
+    /// `HoneycombGridView` and `HaloGridWindow` hover hit-testing.
+    nonisolated public static func viewportTopSafeInset(profilePillCount: Int, menuBarInset: CGFloat) -> CGFloat {
+        (profilePillCount > 1 ? 86 : 52) + max(0, menuBarInset)
+    }
+
+    /// Cursor offset from the honeycomb viewport centre in SwiftUI view
+    /// coordinates (y-down), used as the zoom anchor. `mouse` and
+    /// `panelFrame` are Cocoa screen coordinates (y-up). Returns `.zero` when
+    /// the cursor is outside the panel.
+    nonisolated public static func cursorOffsetFromViewportCenter(
+        mouse: CGPoint,
+        panelFrame frame: CGRect,
+        topSafeInset: CGFloat
+    ) -> CGSize {
+        guard frame.contains(mouse) else { return .zero }
+        let localX = mouse.x - frame.minX
+        let localY = frame.maxY - mouse.y
+        let centreX = frame.width / 2
+        let centreY = topSafeInset + max(1, frame.height - topSafeInset) / 2
+        return CGSize(width: localX - centreX, height: localY - centreY)
+    }
+
     public init() {}
 
     // MARK: - App loading & ordering
@@ -336,6 +454,8 @@ public final class GridState: ObservableObject {
             return
         }
         isLoading = true
+        urgentIconInFlight.removeAll()
+        iconDecodeFailed.removeAll()
         resetViewport()
         self.runningBundleIDs = runningBundleIDs
 
@@ -366,32 +486,13 @@ public final class GridState: ObservableObject {
         loadApps(force: false, usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
     }
 
-    /// Pre-decode icons into `AppIconResolver`'s BGRA `CGImage` cache in tiny,
-    /// cooperative slices (2 icons per tick with a brief yield) so IconServices
-    /// and the main actor stay completely responsive for instant hotkey summons.
+    /// Pre-decode icons into `AppIconResolver`'s BGRA `CGImage` cache off the
+    /// main actor, in small usage-ordered batches on a detached utility task.
+    /// Canvas cache misses (`requestIconDecode`) jump ahead of this queue.
     private func scheduleGentleIconPrefetch(_ apps: [GridApp]) {
-        iconPrefetchTask?.cancel()
-        guard !apps.isEmpty else { return }
-        iconPrefetchTask = Task { @MainActor [weak self] in
-            var decodedInBatch = 0
-            for app in apps {
-                guard !Task.isCancelled, let self else { return }
-                if AppIconResolver.cachedCGIcon(for: app.bundleID) == nil {
-                    _ = AppIconResolver.cgIcon(for: app.bundleID, url: app.url)
-                    decodedInBatch += 1
-                    if decodedInBatch >= 2 {
-                        decodedInBatch = 0
-                        self.iconCacheRevision &+= 1
-                        // Yield back to the run loop so summons and 120 Hz frames
-                        // are never starved by IconServices work.
-                        try? await Task.sleep(nanoseconds: 12_000_000)
-                    }
-                }
-            }
-            if decodedInBatch > 0, let self, !Task.isCancelled {
-                self.iconCacheRevision &+= 1
-            }
-        }
+        prefetchIconQueue = apps.map { IconRequest(bundleID: $0.bundleID, url: $0.url) }
+        guard !prefetchIconQueue.isEmpty else { return }
+        startIconDecodeLoopIfNeeded()
     }
 
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {

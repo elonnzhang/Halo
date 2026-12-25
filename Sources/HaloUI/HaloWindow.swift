@@ -116,6 +116,9 @@ public final class HaloWindow {
                     guard let self, self.isWheelActivelyPresented else { return }
                     if let screen = self.activeScreen(for: self.currentAnchorPoint()) {
                         self.applyPanelPlacement(forAnchor: self.currentAnchorPoint(), on: screen, forceFrameUpdate: false)
+                        if self.isBackdropPresented {
+                            self.backdrop.syncGeometry(behind: self.panel, on: screen)
+                        }
                     }
                 }
             }

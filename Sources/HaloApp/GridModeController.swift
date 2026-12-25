@@ -289,15 +289,14 @@ final class GridModeController {
     /// Cursor offset relative to the honeycomb viewport center in SwiftUI view
     /// coordinates (y-down). Returns `.zero` if the cursor is outside the panel.
     private func cursorOffsetFromViewportCenter() -> CGSize {
-        let mouse = NSEvent.mouseLocation
-        let frame = gridWindow.panel.frame
-        guard frame.contains(mouse) else { return .zero }
-        let topSafeInset: CGFloat = state.profilePills.count > 1 ? 86 : 52
-        let localX = mouse.x - frame.minX
-        let localY = frame.maxY - mouse.y
-        let centreX = frame.width / 2
-        let centreY = topSafeInset + max(1, frame.height - topSafeInset) / 2
-        return CGSize(width: localX - centreX, height: localY - centreY)
+        GridState.cursorOffsetFromViewportCenter(
+            mouse: NSEvent.mouseLocation,
+            panelFrame: gridWindow.panel.frame,
+            topSafeInset: GridState.viewportTopSafeInset(
+                profilePillCount: state.profilePills.count,
+                menuBarInset: state.gridState.menuBarInset
+            )
+        )
     }
 
     /// Mirror of the column formula in `HoneycombGridView`: 7-9 columns most

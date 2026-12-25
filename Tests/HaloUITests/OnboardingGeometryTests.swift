@@ -1,4 +1,5 @@
 import XCTest
+import HaloCore
 @testable import HaloUI
 
 final class OnboardingGeometryTests: XCTestCase {
@@ -70,5 +71,44 @@ final class OnboardingGeometryTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(d, 80 - accuracy)
             XCTAssertLessThanOrEqual(d, 220 + accuracy)
         }
+    }
+
+    func testFittedWheelDiameterUsesShorterSideMinusInset() {
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: CGSize(width: 420, height: 284)), 276, accuracy: accuracy)
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: CGSize(width: 200, height: 500), inset: 10), 180, accuracy: accuracy)
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: CGSize(width: 300, height: 300), inset: 0), 300, accuracy: accuracy)
+    }
+
+    func testFittedWheelDiameterNeverNegative() {
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: .zero), 0)
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: CGSize(width: 4, height: 400), inset: 8), 0)
+        XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: CGSize(width: CGFloat.infinity, height: .infinity)), 0)
+    }
+
+    /// Mirrors `RadialView`'s practice sizing (`total * min(1, fit / total)`)
+    /// for every ring layout: the rendered square never exceeds the
+    /// container's shorter side, so it can't cover the rows around it.
+    @MainActor
+    func testScaledWheelFitsOnboardingContainers() {
+        let containers = [CGSize(width: 420, height: 284), CGSize(width: 430, height: 276), CGSize(width: 600, height: 120)]
+        for container in containers {
+            let fit = OnboardingGeometry.fittedWheelDiameter(containerSize: container)
+            for slots in 1...WheelSlotResolver.maxDynamicSlotCount {
+                let total = max(RadialGeometry.liveRingLayout(slotCount: slots).totalDiameter, 1)
+                let rendered = total * min(1, fit / total)
+                XCTAssertLessThanOrEqual(rendered, min(container.width, container.height) + accuracy,
+                                         "slots=\(slots) container=\(container)")
+                XCTAssertLessThanOrEqual(rendered, fit + accuracy)
+            }
+        }
+    }
+
+    func testSafeSlotCountClampsToWheelRange() {
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(0), 1, "empty snapshot still gets one slot")
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(-3), 1)
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(8), 8)
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(36), 36)
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(99), WheelSlotResolver.maxDynamicSlotCount)
+        XCTAssertEqual(OnboardingGeometry.safeSlotCount(5, maxSlots: 0), 1)
     }
 }

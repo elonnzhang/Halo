@@ -1,27 +1,19 @@
 /* Settings tab labels */
-"General" = "通用";
-"Hotkey" = "快捷键";
 "Apps" = "应用";
 "Actions" = "操作";
 "About" = "关于";
 
 /* General tab */
-"Layout" = "布局";
 "Slot count" = "槽位数";
 "Summon position" = "召唤位置";
 "At cursor" = "光标位置";
 "Screen center" = "屏幕中心";
 "Ranking" = "排序";
-"Frequency profile" = "排序策略";
-"MFU only" = "最常用";
 "Balanced" = "平衡";
-"MRU only" = "最近用";
 "MFU" = "最常用";
 "MRU" = "最近用";
 "Startup" = "启动";
 "Launch Halo at login" = "登录时启动 Halo";
-"Replay welcome guide" = "再看一次欢迎引导";
-"Reset onboarding overlay" = "重置首次使用提示";
 "Export diagnostic log…" = "导出诊断日志…";
 "Could not export diagnostic log" = "无法导出诊断日志";
 "OK" = "好";
@@ -37,19 +29,10 @@
 "Rebind" = "重新绑定";
 "Press chord…" = "请按下组合键…";
 "Reset to ⌘⌥Space" = "重置为 ⌘⌥Space";
-"Press the hotkey to summon instantly; release to commit the highlighted slot." = "按下快捷键即召唤;松开则提交当前高亮的槽位。";
-"Double-tap ⌘ window" = "双击 ⌘ 间隔";
-"Second trigger: double-tap ⌘ alone — the second press must land within this window. Hold the second ⌘ to navigate, release to commit." = "第二触发方式:单独双击 ⌘——两次按下需在此时间窗内完成。按住第二次 ⌘ 选择槽位,松开提交。";
 
-/* Apps tab (v1.0 Colors-tab leftover keys; "Clear" 与下方 destructive
-   alert 的 "Clear" 重复定义,移除此处保留 alert 那行的 "清空") */
+/* Apps tab */
 "Auto" = "自动";
-"Pin…" = "选择…";
-"Change" = "更改";
-"Reset color" = "重置颜色";
-"Each slot is either Auto (frequency picks the app) or pinned to a specific app. Pinned apps can have their identity colour overridden inline." = "每个槽位可设为「自动」(按使用频率挑选应用) 或手动选择指定应用。已选择的应用可在右侧覆盖识别色。";
 "Hidden pins (slot count too low)" = "已选择但隐藏的应用 (当前槽位不足)";
-"Tap a slot to pin an app or manage its identity colour. Empty slots are filled by frequency at summon time." = "点击槽位选择应用或调整识别色。空槽位会在召唤时由频率算法自动填充。";
 "Wheel layout" = "圆盘布局";
 "Halo diameter" = "Halo 直径";
 "Icon size" = "图标大小";
@@ -60,7 +43,6 @@
 "Identity colour" = "识别色";
 "Change…" = "更换…";
 "Clear pin" = "清除选择";
-"Default binding" = "默认绑定";
 "%d pinned · %d slots" = "已选 %d 个 · 共 %d 槽位";
 "Clear all" = "全部清空";
 "Clear all pinned apps?" = "确认清空所有已选择的应用?";
@@ -74,21 +56,16 @@
 "All applications" = "全部应用";
 "No matching apps" = "没有匹配的应用";
 "Try a different name or bundle ID." = "请尝试其他名称或 Bundle ID。";
-"Running" = "运行中";
-"Press Return to open" = "按 Return 打开";
-"Edge tilt" = "边缘倾角";
 "Edge curve" = "边缘收拢";
 "Match screen proportions" = "匹配屏幕比例";
 "Ellipse ratio" = "椭圆比例";
 "Edge fade" = "边缘透明度";
 "Reset ALL grid" = "重置 ALL 网格";
 "ALL grid" = "ALL 网格";
-"Edge tilt is how far icons turn away at the screen edge. The ellipse ratio stretches the lens along the screen's long side; 1 : 1 is a circle. Edge fade dims icons away from the middle." = "边缘倾角是图标在屏幕边缘转离视线的角度。椭圆比例沿屏幕长边拉伸透镜，1 : 1 为正圆。边缘透明度让离中心越远的图标越淡。";
 "Edge curve controls how strongly icons shrink and tuck along the curved bezel; 0° is a flat grid. The ellipse ratio sets the viewport proportions (1 : 1 is a circular watch face). Edge fade dims icons near the horizon." = "边缘收拢控制图标靠近曲面边界时的缩小与收拢程度，0° 为平铺网格。椭圆比例设定视口比例（1 : 1 为圆形表盘）。边缘透明度让边界处的图标更柔和。";
 "Type to search" = "键入即可搜索";
 "Clear search" = "清除搜索";
 "Try a different name or initials" = "试试其他名称或首字母缩写";
-"App Center" = "应用中心";
 "%d apps" = "%d 个应用";
 "Pin to slot %d" = "选择到槽位 %d";
 
@@ -97,38 +74,25 @@
 "GitHub" = "GitHub";
 "License (MIT)" = "许可证 (MIT)";
 
-/* Settings sidebar v1.1 */
-"Whitelist" = "白名单";
-
 /* General — v1.1 sections */
-"Summon position & ranking" = "召唤位置与排序";
 "Summon & triggers" = "召唤与触发";
-"Trigger" = "触发键";
-"Hold the chord to summon, release to commit. Or double-tap the auxiliary key — the second press must land within the gap window." = "按住组合键召唤,松开提交。或单独双击辅助键——两次按下需在间隔窗口内完成。";
 "Double-tap trigger" = "双击触发键";
 "Double-tap gap" = "双击间隔";
 "Reset" = "重置";
 
 "Navigation" = "导航与切换";
-"Scroll wheel cycles slots with the highlighted one as anchor. Digit keys 1–9 0 - = jump directly. Highlight frontmost falls back to 12 o'clock when the frontmost app isn't pinned." = "滚轮以当前高亮槽为锚点顺/逆时针切换;数字键 1–9 0 - = 直接跳转。当前 App 未被 pin 时回落 12 点方向。";
 "Scroll to switch slots" = "滚轮切换槽位";
 "Digit-key commit" = "数字键提交";
 "Highlight frontmost on summon" = "召唤时高亮当前 App";
 
-"Sound" = "音效";
 "Enable sound effects" = "启用音效";
 "Plays on summon, slot slide, and commit. Uses system sounds." = "召唤、切换、滑动时播放系统音效。";
 
-"Appearance & wheel layout" = "外观与轮盘布局";
-"Panel size is a renderer-time uniform scale (0.80–1.50x). Summon Halo to see the change take effect." = "面板大小是渲染期统一缩放 (0.80–1.50x),召唤一次 Halo 即可看到效果。";
-"Theme applies app-wide — Settings, Halo wheel, welcome card, and alerts all follow." = "主题作用于整个应用——设置面板、Halo 轮盘、欢迎卡和提示框都会跟随。";
 "Theme" = "主题";
 "Light" = "明亮";
 "Dark" = "暗色";
 "Panel size" = "面板大小";
-"Reset layout" = "重置布局";
 
-"Startup & diagnostics" = "启动与诊断";
 "Diagnostics" = "诊断";
 "Welcome guide" = "欢迎引导";
 "Replay" = "重新播放";
@@ -146,34 +110,17 @@
 
 /* Whitelist tab */
 "Halo won't summon while these apps are frontmost." = "在这些 App 中不会召唤 Halo。";
-"Best for IDEs, games, remote desktop, design tools — anywhere ⌥ chords matter." = "适合 IDE、游戏、远程桌面、设计软件——任何依赖 ⌥ 组合键的场景。";
-"Whitelist is empty." = "白名单为空。";
-"Halo will summon in every app. Add one above, or apply the recommended set below." = "Halo 会在所有 App 内召唤。可上方添加,或应用下方的推荐白名单。";
 "Apply recommended" = "应用推荐";
-"Replace whitelist with recommended apps?" = "用推荐白名单替换当前列表?";
 "Your current list will be replaced with installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop)." = "当前白名单会被替换为系统中已安装的推荐 App (IDE / 设计工具 / 3D 引擎 / 远程桌面)。";
 "Replace" = "替换";
 "Add app" = "添加应用";
 "Remove selected" = "移除所选";
 
-
 /* Welcome window */
 "Welcome to Halo" = "欢迎使用 Halo";
-"Summon" = "召唤";
-"Press ⌘⌥Space or double-tap ⌘ to bring up Halo." = "按 ⌘⌥Space 或双击 ⌘ 即可打开 Halo。";
-"Navigate" = "选择";
-"Point the cursor at a slot and release the hotkey to switch. ESC cancels." = "把光标移到某个槽位,松开快捷键即切换;按 ESC 取消。";
-"Customize" = "定制";
-"Click the Halo icon in the menu bar to open Settings — pin apps, rebind the hotkey, switch language." = "点击菜单栏的 Halo 图标打开「设置」——可选择应用、重绑快捷键、切换语言。";
-"Get Started" = "开始使用";
-"Hotkey detected ✓" = "已检测到快捷键 ✓";
-"Try it: press %@ now" = "现在试试:按 %@";
-"Point a direction, release to switch" = "指方向后松开即切换";
-"cancels · digit keys jump" = "取消 · 数字键直选";
 
 /* Profile bar — Apps tab (v1.2 多 profile / 场景环) */
 "New profile" = "新建场景";
-"New profile…" = "新建场景…";
 "New" = "新建";
 "Name" = "名称";
 "Create" = "创建";
@@ -190,25 +137,17 @@
 "%d profiles" = "%d 个场景";
 
 /* v1.3.0 Profile deepening — 多 profile 字段下沉 */
-"Profile settings for %@" = "%@ 的设置";
-"Scenes" = "场景";
 "Active scene" = "当前场景";
-"Slots for this profile" = "本场景的槽位数";
 "Tint" = "环境色";
 "No tint" = "无";
-"Slots, tint, and ranking are per profile — set under Apps" = "槽位数、环境色和排序方式按场景独立，请到「应用」页调整";
 "Switch to the Apps tab" = "打开「应用与场景」";
 "Each profile remembers its own slot count, tint, and ranking. Tab / ⇧Tab during summon switches profiles." = "每个场景独立记忆槽位数、环境色和排序方式。Halo 召出时按 Tab / ⇧Tab 切换场景。";
 "Active profile · double-click to rename · drag to reorder" = "当前场景 · 双击重命名 · 拖动可重排";
 "Click to switch · double-click to rename · drag to reorder" = "点击切换 · 双击重命名 · 拖动可重排";
-"%@ · drag to swap slots" = "%@ · 拖到其它槽位可互换";
-"Auto · drop an app here to move it" = "自动 · 把另一个槽位拖到这里完成移动";
-"Summon, triggers, and appearance" = "召唤、触发与外观";
 "Profiles, slots, and app bindings" = "场景、槽位与应用绑定";
 "Keep Halo out of selected apps" = "在选定应用中暂停 Halo";
 "Customize Action Arc chips" = "自定义 Action Arc 操作芯片";
 "Version, diagnostics, and links" = "版本、诊断与链接";
-"Choose which apps should keep Halo out of the way." = "选择需要暂时避开 Halo 的应用。";
 
 /* Settings navigation and readability */
 "Apps & Profiles" = "应用与场景";
@@ -240,10 +179,8 @@
 "Magenta tint" = "品红色";
 "1 2 3 … 9 0 - = jump directly to the matching slot." = "按 1–9、0、-、= 直接选中并启动对应槽位的应用。";
 "Falls back to 12 o'clock when the frontmost app isn't pinned." = "当前应用未固定到槽位时，默认选中正上方的槽位。";
-"Scroll wheel cycles slots with the highlighted one as anchor." = "以当前选中的槽位为起点，用滚轮依次切换轮盘中的应用。";
 "Show ALL" = "显示 ALL";
 "Adds a built-in profile that opens a watchOS-style grid of every installed app. Tab to switch to it." = "显示包含所有已安装应用的蜂窝面板，可用 Tab 切换进入。";
-"Tap a slot on the wheel to pin an app or adjust its identity colour. Empty slots are filled by frequency at summon time." = "点击轮盘槽位固定应用或调整应用配色。空槽会在召唤时按使用频率自动填充。";
 
 "Profiles" = "场景";
 
@@ -274,7 +211,6 @@
 "Config health" = "配置健康";
 "Config Doctor…" = "配置体检…";
 "Config Doctor" = "配置体检";
-"Inspects profiles, actions, and whitelist for broken references on this Mac." = "检查场景、自定义操作和白名单中在本机失效的应用引用。";
 "All healthy" = "一切正常";
 "No missing apps, duplicate pins, or stale references were found." = "未发现缺失应用、重复固定或失效引用。";
 "%d issue found" = "发现 %d 个问题";
@@ -294,7 +230,6 @@
 "Duplicate pins" = "重复固定的应用";
 "Stale overflow pins" = "失效的溢出固定";
 "Orphaned action bindings" = "失效的操作绑定";
-"Missing whitelist apps" = "缺失的白名单应用";
 "%@ · Slot %d" = "%@ · 槽位 %d";
 "%@ · Slots %@" = "%@ · 槽位 %@";
 "%@ · Overflow" = "%@ · 溢出槽";
@@ -349,10 +284,8 @@
 "Quit Halo" = "退出 Halo";
 "Indexing applications..." = "正在索引应用…";
 "Switch to %@ profile" = "切换到「%@」场景";
-"No apps configured.\nTap + to bind a custom action." = "尚未配置应用。\n点击 + 绑定自定义操作。";
 "Add app…" = "添加应用…";
 "Pick an app on the left, or add one" = "请在左侧选择一个应用，或添加新应用";
-"Remove app" = "移除应用";
 "Remove this app's custom action" = "移除该应用的自定义操作";
 "Arc chips" = "操作芯片";
 "Three system chips are fixed across every app. The fourth is yours." = "前三枚系统芯片对所有应用固定，第四枚由你自定义。";
@@ -367,7 +300,6 @@
 "Run Shortcut" = "运行快捷指令";
 "AppleScript" = "AppleScript";
 "SF Symbol (optional)" = "SF 符号（可选）";
-"Default: %@" = "默认：%@";
 "Save" = "保存";
 "e.g. cmd+n  or  ⌃⌥F" = "例如 cmd+n 或 ⌃⌥F";
 "Sends %@ to the target app. Needs Accessibility permission." = "向目标应用发送 %@。需要辅助功能权限。";
@@ -413,7 +345,6 @@
 // MARK: - Practice Arena
 "Gesture practice" = "手感练习";
 "Open Practice…" = "打开训练场…";
-"Try Practice…" = "试试训练场…";
 "Practice Arena — Halo" = "训练场 — Halo";
 "Mode" = "模式";
 "Guided" = "基础引导";
@@ -573,7 +504,6 @@
 "Updated %@" = "已修改%@";
 "Wheel" = "轮盘";
 "Wheel color" = "轮盘主色";
-"Wheel size" = "轮盘大小";
 "Widget size" = "组件大小";
 "Widgets" = "小组件";
 "sd-cli" = "sd-cli";
@@ -581,7 +511,6 @@
 "Theme presets" = "主题预设";
 "Wheel shape" = "轮盘形状";
 "Spring" = "春樱";
-"Refresh preview" = "刷新预览";
 "studio.cli.detail.agyOfflineUnverified" = "已检测到 agy。离线推理能力尚未验证，可选择 Codex 和本机 Ollama 模型。";
 "studio.cli.detail.claudeOfflineUnverified" = "已检测到 Claude Code。离线推理能力尚未验证，可选择 Codex 和本机 Ollama 模型。";
 "studio.cli.detail.codexLocalReady" = "Codex 支持本机 Ollama。请输入已安装的模型名称并测试。";
@@ -632,16 +561,11 @@
 "Control" = "Control";
 "Middle Mouse" = "鼠标中键";
 "Double-tap %@ → hold → select → release" = "双击%@ → 按住 → 选择 → 松开";
-"Hold the second press while selecting — or press %@." = "第二次按下请保持按住来选择，或直接按 %@。";
-"Navigate & Cancel" = "选择与取消";
-"Point at an app and release to switch, or press a number key. Release in the center or press ESC to cancel." = "滑向目标应用松开即可切换，或按数字键直选；在中心松开或按 ESC 取消。";
-"Practice the gesture…" = "去训练场练习手势…";
 "Center / ESC" = "中心 / ESC";
 "cancel · digit keys jump · hold 2nd press" = "取消 · 数字键直选 · 第二次需按住";
 "%d pinned · %d auto · %d slots" = "固定 %d · 自动 %d · 共 %d 槽";
 "Pinned (locked)" = "固定（锁定位置）";
 "Auto-filled (click to pin)" = "自动填充（点击可固定）";
-"Pinned" = "固定";
 "Auto-filled" = "自动填充";
 "Filled automatically from your recent usage. Pin it to keep it locked in this direction." = "按近期使用频率自动填充。点击固定可将它锁定在此方向。";
 "Pin to this slot" = "固定到此槽";
@@ -661,7 +585,6 @@
 "Switch to %@, running" = "切换到 %@（运行中）";
 "Launch %@, not running" = "启动 %@（未启动）";
 "%@, failed to open" = "%@（打开失败）";
-"Switch to %@" = "切换到 %@";
 "Empty slot — tap to pin an app" = "空槽位 — 点击固定应用";
 "Profile: %@" = "当前场景：%@";
 
@@ -676,8 +599,6 @@
 "Usage" = "常用排行";
 "Open apps" = "已打开应用";
 "Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump." = "未固定槽位会按固定顺序实时同步 Dock 中已打开的应用，切换应用时位置不会跳动。";
-"%d open · %d slots" = "已打开 %d · 共 %d 槽";
-"%d pinned · %d open · %d slots" = "固定 %d · 已打开 %d · 共 %d 槽";
 "Open in Dock (click to pin)" = "Dock 已打开（点击可固定）";
 "Open" = "已开";
 "Open in Dock" = "Dock 已打开";
@@ -742,3 +663,4 @@
 "Halo lives in the menu bar. Click its icon any time for Settings." = "Halo 常驻菜单栏，随时点它的图标打开设置。";
 "Or press %@" = "或按 %@";
 "Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab 切到 ALL · ⇧ 打开操作 · Esc 取消";
+"ALL" = "ALL";

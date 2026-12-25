@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HaloCore
 
 /// Pure layout math for the onboarding illustrations: the ring the intro
 /// icons assemble into, the scattered points they fly in from, the mini
@@ -88,6 +89,23 @@ public enum OnboardingGeometry {
             let distance = Double(lo) + Double(hi - lo) * t
             return CGPoint(x: distance * cos(angle), y: distance * sin(angle))
         }
+    }
+
+    /// `fitDiameter` for a practice `RadialView` embedded in an onboarding
+    /// step. The view lays itself out as a square of up to this diameter,
+    /// so it must fit the container's shorter side (minus `inset` on each
+    /// edge) or it spills over the header and status rows around it.
+    public static func fittedWheelDiameter(containerSize: CGSize, inset: CGFloat = 4) -> CGFloat {
+        let side = min(containerSize.width, containerSize.height) - 2 * max(0, inset)
+        guard side.isFinite else { return 0 }
+        return max(0, side)
+    }
+
+    /// Slot count safe to assign to `HaloState.slotCount`, whose setter
+    /// traps outside `1...maxSlots`. An empty snapshot (no apps yet, or no
+    /// app delegate) reports 0 slots; the wheel still needs one.
+    public static func safeSlotCount(_ count: Int, maxSlots: Int = WheelSlotResolver.maxDynamicSlotCount) -> Int {
+        min(max(1, count), max(1, maxSlots))
     }
 
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {

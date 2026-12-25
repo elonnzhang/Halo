@@ -591,10 +591,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// same slot placement, dynamic slot count, and frequency-ranked OKLCH
     /// conflict resolution shown on the live wheel. Read-only: does not mutate
     /// `UsageStore` or switch apps.
-    func wheelSnapshot(profile: BindingProfile? = nil) -> WheelSlotSnapshot {
+    /// Pass `runningDockBundleIDs` to reuse a scan the caller already made.
+    func wheelSnapshot(
+        profile: BindingProfile? = nil,
+        runningDockBundleIDs: [String]? = nil
+    ) -> WheelSlotSnapshot {
         let selected = profile ?? prefs.activeProfile
         let runningBundleIDs = selected.slotSource == .runningDockApps
-            ? Self.orderedRunningDockBundleIDs()
+            ? (runningDockBundleIDs ?? Self.orderedRunningDockBundleIDs())
             : []
         return WheelSlotResolver.resolve(
             slotCount: selected.slotCount,
@@ -627,13 +631,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the work so the activation observer doesn't churn through
         // identity-color extraction during a grid session.
         guard !state.isGridMode else { return }
-        let snapshot = wheelSnapshot()
+        // Scan running apps once and share it between the active wheel and
+        // the cross-profile layout envelope.
+        let needsRunningScan = prefs.activeProfile.slotSource == .runningDockApps
+            || prefs.profiles.contains { $0.slotSource == .runningDockApps }
+        let runningDockBundleIDs = needsRunningScan ? Self.orderedRunningDockBundleIDs() : []
+        let snapshot = wheelSnapshot(runningDockBundleIDs: runningDockBundleIDs)
         let displayN = snapshot.displaySlotCount
 
         if state.slotCount != displayN {
             state.slotCount = displayN
         }
-        refreshLayoutEnvelope(activeDisplayCount: displayN)
+        refreshLayoutEnvelope(activeDisplayCount: displayN, runningDockBundleIDs: runningDockBundleIDs)
 
         // Per-slot lookups: reading bundleIdentifier off every running app
         // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
@@ -647,9 +656,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func refreshLayoutEnvelope(activeDisplayCount: Int? = nil) {
+    private func refreshLayoutEnvelope(activeDisplayCount: Int? = nil, runningDockBundleIDs: [String]? = nil) {
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        let runningIDs = hasDynamicProfile ? Self.orderedRunningDockBundleIDs() : []
+        let runningIDs = hasDynamicProfile ? (runningDockBundleIDs ?? Self.orderedRunningDockBundleIDs()) : []
         let computed = WheelSlotResolver.maxEnvelopeSlotCount(
             across: prefs.profiles,
             runningBundleIDs: runningIDs,

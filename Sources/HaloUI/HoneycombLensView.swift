@@ -190,12 +190,6 @@ struct HoneycombLensView: View {
 
         let pitch = metrics.spacing * zoom
         let showSearchLabels = !gridState.searchQuery.isEmpty && visible.count <= 14
-        // Cap synchronous cold icon decodes per frame so even the very first
-        // frame stays within the 120 Hz budget (< 8 ms); remaining icons stream
-        // in center-out across the next few VSync frames during the entry bloom.
-        var coldDecodesLeft = 6
-        var needsMoreDecodes = false
-
         for item in visible {
             let entry = entryP >= 0.999
                 ? (center: item.placement.center, scale: CGFloat(1), opacity: CGFloat(1))
@@ -308,7 +302,8 @@ struct HoneycombLensView: View {
                 )
             }
 
-            // 3. Pre-decoded native macOS icon bitmap (budgeted cold decode)
+            // 3. Pre-decoded native macOS icon bitmap. Cache misses queue an
+            // off-main decode and draw a placeholder until the batch lands.
             let iconRect = CGRect(
                 x: drawCenter.x - drawSide / 2,
                 y: drawCenter.y - drawSide / 2,
@@ -317,15 +312,9 @@ struct HoneycombLensView: View {
             )
             var iconCtx = context
             iconCtx.opacity = finalAlpha
-            let resolvedCG: CGImage?
-            if let cached = AppIconResolver.cachedCGIcon(for: item.app.bundleID) {
-                resolvedCG = cached
-            } else if coldDecodesLeft > 0 {
-                coldDecodesLeft -= 1
-                resolvedCG = AppIconResolver.cgIcon(for: item.app.bundleID, url: item.app.url)
-            } else {
-                needsMoreDecodes = true
-                resolvedCG = nil
+            let resolvedCG = AppIconResolver.cachedCGIcon(for: item.app.bundleID)
+            if resolvedCG == nil {
+                gridState.requestIconDecode(bundleID: item.app.bundleID, url: item.app.url)
             }
             if let cg = resolvedCG {
                 iconCtx.draw(Image(decorative: cg, scale: 2.0), in: iconRect)
@@ -403,10 +392,6 @@ struct HoneycombLensView: View {
                 )
                 labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
             }
-        }
-
-        if needsMoreDecodes {
-            lens.requestDecodeContinuation()
         }
     }
 

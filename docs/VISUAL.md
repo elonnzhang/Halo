@@ -205,22 +205,20 @@
 - commit 时：Halo 整体 80ms 水平摇晃 × 2（不变形，仅 transform: translateX(±3pt)）
 - 频率计数不增加
 
-### 3.9 Tutorial overlay（仅首次召唤）
+### 3.9 首启引导与首次召唤提示（Onboarding）
 
-```
-   ╭──────────────────────────╮
-   │  ↑                       │
-   │ ←   N 瓣 Halo 透出 18%   →│
-   │  ↓                       │
-   │  移动鼠标 / 按方向键 → 选择 │
-   │  松开 → 切换 · ESC → 取消  │
-   ╰──────────────────────────╯
-```
+首启引导已由原单卡/全屏黑蒙层演进为两阶段（详见 [Onboarding 设计稿](superpowers/specs/2026-12-24-onboarding-redesign.md)）：
 
-- 半透明黑覆盖 `rgba(0,0,0,0.55)`，让 Halo 透出 18%
-- 中心 4 个方向箭头（柔和动画指示）
-- 底部 Geist 中文说明文字
-- 8s 后自动消失；点击任意位置立即消失
+1. **首次启动 7 步全屏互动引导**（`WelcomeWindowController` / `OnboardingView`）
+   - **极光背景**：4 枚大圆光斑 + `blur` + `drawingGroup`，取色自当前轮盘的身份色（至少 3 个彩色槽位时采用，否则回退蓝/紫/青/粉）；最近召唤或命中的 App 身份色会把主光斑拉向该色相，只在换步时以 spring 迁移，无全屏 `TimelineView` / `repeatForever`。
+   - **材质**：macOS 26 使用 Liquid Glass `glassEffect` 叠加主题色底板；macOS 13–25 沿用「主题色底板 + `hudWindow`（`.behindWindow`）」兜底。
+   - **步骤视觉**：`intro` 真实图标旋入成环 → `trigger` 5 张触发键卡片 → `summon` / `aim` 直接复用真实 `RadialView`（`RadialPracticeOverlay`）与绽放 ripple → `tour` 轮盘折成 ALL 蜂窝与 Action Arc 扇出插画 → `permission`（已授权时跳过）→ `finish` 粒子爆散与手势回顾。
+   - **无障碍与交互**：点击背景蒙层不关闭，支持 `Esc` / 跳过按钮退出；Reduce Motion 开启时动画收窄至 `0.05s`，演示停在结束态，粒子不渲染。
+
+2. **首次真实召唤浮动提示芯片**（`OnboardingOverlay` / `OnboardingChip`）
+   - 非全屏遮罩，而是定位在 Halo 轮盘下方（近底边自动翻至上方）的 `368×86pt` 圆角胶囊芯片（`cornerRadius: 12pt`，双层柔和投影，鼠标穿透 `ignoresMouseEvents = true`）。
+   - **内容**：首行以图标展示当前触发键的四步手势流（如「双击左 Option → 按住 → 选择 → 松开」），次行展示 `Center / ESC` 胶囊标签与「取消 · 数字键直选 · 第二次需按住」。
+   - **材质与退场**：macOS 26 使用 `.glassEffect(.regular)`，macOS 13–25 使用 `hudWindow` + 主题 tint；高对比模式下增强底板不透明度与描边；8s 后自动淡出（`0.11s` ease-in），或在 Halo 提交/取消时立即淡出；Reduce Motion 下缩短入/退场时长并移除位移。
 
 ## 4. 调色与身份色
 

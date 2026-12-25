@@ -12,8 +12,8 @@ All notable changes to Halo.
 
 ### Wheel, Action Arc & ALL Launchpad
 
-- **Motionless profile strip & uniform icon size across rings**: Switching between single-ring profiles and multi-ring open-Dock-app wheels now holds one fixed panel envelope so the profile tab bar never jumps or shifts horizontally, and every live ring keeps the exact configured `iconSize` (default `48 pt`) without shrinking on multi-ring wheels.
-- **Full-screen ALL coverage & translucent backdrops**: ALL Launchpad now covers the full screen including the macOS menu bar while offsetting top chrome cleanly below the menu-bar/notch band. Theme and ALL backdrops default to `78%` opacity and follow the new **Backdrop opacity** setting; fixed blur-backdrop flicker on profile switch by using native `NSVisualEffectView.alphaValue` without scale transforms or offscreen SwiftUI opacity groups.
+- **Motionless profile strip & screen-safe multi-ring sizing**: Switching between single-ring profiles and multi-ring open-Dock-app wheels now holds one fixed panel envelope so the profile tab bar never jumps or shifts horizontally. Rings up to 20 apps keep the exact configured `iconSize` (default `48 pt`), while 21–36 app wheels cap the outer diameter to stay inside compact laptop displays (1280×800 / 1440×900) so the wheel and profile strip never clip off-screen.
+- **Full-screen ALL coverage, accurate zoom anchor & off-main icon decoding**: ALL Launchpad now covers the full screen including the macOS menu bar while offsetting top chrome and pointer-anchored wheel/pinch zoom cleanly below the menu-bar/notch band. Theme and ALL backdrops default to `78%` opacity and follow the new **Backdrop opacity** setting, sync geometry smoothly when multi-ring envelopes resize mid-session, and offload cold icon decoding and dominant-colour extraction off the main actor.
 - **Crisp Action Arc chips & pill-backed labels**: Separated Action Arc glyphs and labels from `GlassEffectContainer` so Liquid Glass no longer frosts icons, strengthened chip backing contrast with semantic icon colours, and gave every chip label a legible adaptive pill plate over busy Docks and desktops.
 
 ### Halo Studio

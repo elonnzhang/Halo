@@ -191,6 +191,112 @@ final class BackdropTransitionTests: XCTestCase {
     // MARK: - HaloWindow profile switching & dismiss sync
 
     @MainActor
+    func test_backdropPanel_syncGeometry_followsWheelFrameWithoutReplayingEntrance() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+
+        let generation = backdrop.transitionGeneration
+        let dwell = backdrop.model.dwellToken
+        let enterScale = backdrop.model.enterScale
+        let alpha = backdrop.currentAlphaValue
+        let oldReserved = backdrop.model.reserved
+
+        let grown = NSRect(
+            x: screen.visibleFrame.midX - 380,
+            y: screen.visibleFrame.midY - 300,
+            width: 760,
+            height: 760
+        )
+        wheel.setFrame(grown, display: false)
+        backdrop.syncGeometry(behind: wheel, on: screen)
+
+        let expected = StudioBackdropGeometry(
+            wheelFrame: grown,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame
+        )
+        XCTAssertNotEqual(backdrop.model.reserved, oldReserved)
+        XCTAssertEqual(backdrop.model.reserved, expected.reserved)
+        XCTAssertEqual(backdrop.model.center, expected.center)
+        XCTAssertEqual(backdrop.model.frameSize, screen.frame.size)
+        XCTAssertEqual(backdrop.transitionGeneration, generation, "geometry sync must not start a new transition")
+        XCTAssertEqual(backdrop.model.dwellToken, dwell, "geometry sync must not reset the dwell timer")
+        XCTAssertEqual(backdrop.model.enterScale, enterScale, accuracy: 0.0001)
+        XCTAssertEqual(backdrop.currentAlphaValue, alpha, accuracy: 0.0001)
+        XCTAssertTrue(backdrop.isWindowVisible)
+
+        // Hidden backdrops ignore geometry sync.
+        backdrop.hide(animated: false)
+        wheel.setFrame(NSRect(x: grown.minX + 40, y: grown.minY, width: 500, height: 500), display: false)
+        backdrop.syncGeometry(behind: wheel, on: screen)
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertNil(backdrop.model.state)
+    }
+
+    @MainActor
+    func test_haloWindow_envelopeGrowth_resyncsBackdropGeometryWithoutReplay() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .idle
+        state.summonProgress = 1
+        state.dismissProgress = 0
+
+        let window = HaloWindow(state: state)
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let singleLayout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let placement = RadialPanelFrame.placement(
+            forAnchor: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY),
+            in: screen.visibleFrame,
+            panelSize: singleLayout.totalDiameter * state.wheelScale,
+            discSize: singleLayout.discDiameter * state.wheelScale
+        )
+        window.panel.setFrame(placement.frame, display: false)
+        state.center = placement.center
+        state.edgeAnchor = placement.edgeAnchor
+        window.panel.orderFrontRegardless()
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        let generation = window.backdrop.transitionGeneration
+        let dwell = window.backdrop.model.dwellToken
+        let initialFrame = window.panel.frame
+
+        state.layoutEnvelopeSlotCount = 18
+        try await Task.sleep(for: .milliseconds(80))
+
+        let grownFrame = window.panel.frame
+        XCTAssertGreaterThan(grownFrame.width, initialFrame.width + 1, "envelope growth should resize the wheel panel")
+        let expected = StudioBackdropGeometry(
+            wheelFrame: grownFrame,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame
+        )
+        XCTAssertEqual(window.backdrop.model.reserved, expected.reserved)
+        XCTAssertEqual(window.backdrop.model.center, expected.center)
+        XCTAssertEqual(window.backdrop.transitionGeneration, generation)
+        XCTAssertEqual(window.backdrop.model.dwellToken, dwell)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+    }
+
+    @MainActor
     func test_haloWindow_profileSwitchBackdropToPlainToBackdrop_updatesIsBackdropPresentedSynchronously() throws {
         let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
         _ = NSApplication.shared

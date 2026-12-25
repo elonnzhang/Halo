@@ -46,6 +46,33 @@ internal enum StudioBackdropTransitionPolicy {
     }
 }
 
+/// Pure placement of the full-screen backdrop relative to the wheel panel:
+/// the radial-gradient `center` (unit point, y-down) and the dwell-widget
+/// `reserved` rect (visible-frame coordinates, y-down) that widgets avoid.
+internal struct StudioBackdropGeometry: Equatable {
+    let center: UnitPoint
+    let reserved: CGRect
+    let frameSize: CGSize
+    let visibleSize: CGSize
+    let visibleOffset: CGPoint
+
+    init(wheelFrame: CGRect, screenFrame frame: CGRect, visibleFrame visible: CGRect) {
+        reserved = CGRect(
+            x: wheelFrame.minX - visible.minX,
+            y: visible.maxY - wheelFrame.maxY,
+            width: wheelFrame.width,
+            height: wheelFrame.height
+        )
+        center = UnitPoint(
+            x: frame.width > 0 ? (wheelFrame.midX - frame.minX) / frame.width : 0.5,
+            y: frame.height > 0 ? (frame.maxY - wheelFrame.midY) / frame.height : 0.5
+        )
+        frameSize = frame.size
+        visibleSize = visible.size
+        visibleOffset = CGPoint(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY)
+    }
+}
+
 /// Persistent view model hosted by `StudioBackdropPanel`'s single `NSHostingView`,
 /// allowing smooth backdrop cross-fades and dwell-timer resets without rebuilding
 /// the SwiftUI tree on each presentation.
@@ -110,31 +137,11 @@ final class StudioBackdropPanel {
         let generation = transitionGeneration
         isHiding = false
 
-        let frame = screen.frame
-        let visible = screen.visibleFrame
-        let reserved = CGRect(
-            x: wheel.frame.minX - visible.minX,
-            y: visible.maxY - wheel.frame.maxY,
-            width: wheel.frame.width,
-            height: wheel.frame.height
-        )
-        let center = UnitPoint(
-            x: frame.width > 0 ? (wheel.frame.midX - frame.minX) / frame.width : 0.5,
-            y: frame.height > 0 ? (frame.maxY - wheel.frame.midY) / frame.height : 0.5
-        )
-
         model.artwork = state.artwork
         model.state = state
-        model.center = center
-        model.reserved = reserved
-        model.frameSize = frame.size
-        model.visibleSize = visible.size
-        model.visibleOffset = CGPoint(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY)
+        applyGeometry(wheelFrame: wheel.frame, screen: screen, to: window)
         model.dwellToken &+= 1
 
-        if window.frame != frame {
-            window.setFrame(frame, display: false)
-        }
         window.level = NSWindow.Level(rawValue: wheel.level.rawValue - 1)
 
         let rm = reduceMotion
@@ -211,6 +218,31 @@ final class StudioBackdropPanel {
         }
     }
 
+    /// Re-aligns the backdrop with a wheel panel whose frame changed during a
+    /// visible session (for example the slot envelope crossing a ring
+    /// boundary). Updates only geometry: no entrance animation, alpha,
+    /// generation, or dwell-timer change. No-op while hidden or fading out.
+    func syncGeometry(behind wheel: NSPanel, on screen: NSScreen) {
+        guard let window = panel, window.isVisible, !isHiding, model.state != nil else { return }
+        applyGeometry(wheelFrame: wheel.frame, screen: screen, to: window)
+    }
+
+    private func applyGeometry(wheelFrame: CGRect, screen: NSScreen, to window: NSPanel) {
+        let geometry = StudioBackdropGeometry(
+            wheelFrame: wheelFrame,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame
+        )
+        if model.center != geometry.center { model.center = geometry.center }
+        if model.reserved != geometry.reserved { model.reserved = geometry.reserved }
+        if model.frameSize != geometry.frameSize { model.frameSize = geometry.frameSize }
+        if model.visibleSize != geometry.visibleSize { model.visibleSize = geometry.visibleSize }
+        if model.visibleOffset != geometry.visibleOffset { model.visibleOffset = geometry.visibleOffset }
+        if window.frame != screen.frame {
+            window.setFrame(screen.frame, display: false)
+        }
+    }
+
     func hide(animated: Bool = true) {
         guard let window = panel else {
             clearModelContent()
@@ -249,13 +281,25 @@ final class StudioBackdropPanel {
             window.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.transitionGeneration == generation else { return }
-                self.isHiding = false
-                self.panel?.orderOut(nil)
-                self.panel?.alphaValue = 1
-                self.clearModelContent()
+                self?.finishHide(generation: generation)
             }
         })
+        // AppKit can drop the group's completion handler (observed when the
+        // window server never commits the fade), which would leave the panel
+        // stuck in `isHiding`. A deadline shortly after the fade guarantees the
+        // hide completes; whichever fires first wins via the generation guard.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((exitDuration + 0.06) * 1_000_000_000))
+            self?.finishHide(generation: generation)
+        }
+    }
+
+    private func finishHide(generation: UInt) {
+        guard isHiding, transitionGeneration == generation else { return }
+        isHiding = false
+        panel?.orderOut(nil)
+        panel?.alphaValue = 1
+        clearModelContent()
     }
 
     private func ensurePanel(behind wheel: NSPanel, on screen: NSScreen) -> NSPanel {

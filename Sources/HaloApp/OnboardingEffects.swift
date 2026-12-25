@@ -69,7 +69,9 @@ struct AuroraBackdrop: View {
                         .position(x: layout[i].x * size.width, y: layout[i].y * size.height)
                         .opacity(isDark ? 0.42 : 0.34)
                 }
-                .blur(radius: blob * 0.28)
+                // Capped: on 5K displays blob * 0.28 passes 300pt, which
+                // costs far more GPU time than it adds softness.
+                .blur(radius: min(blob * 0.28, 120))
                 // Vignette keeps the card's surroundings dark enough to read.
                 RadialGradient(
                     colors: [.clear, .black.opacity(isDark ? 0.55 : 0.35)],
@@ -399,7 +401,8 @@ struct AllGridDemo: View {
             HStack(spacing: 10) {
                 Keycap(label: "Tab", width: 70, height: 38, pressed: tabDown, lit: expanded, tint: colors.first ?? .accentColor)
                 Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.primary.opacity(0.5))
-                Text("ALL").font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
+                Text(verbatim: NSLocalizedString("ALL", comment: "Onboarding tour: name of the built-in ALL profile"))
+                    .font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
             }
         }
         .onAppear { if reduceMotion { expanded = true } }

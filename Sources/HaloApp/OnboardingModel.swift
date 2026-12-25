@@ -60,6 +60,7 @@ final class OnboardingModel: ObservableObject {
     private var axPoll: Timer?
     private var burstCounter = 0
     private var aimResetTask: Task<Void, Never>?
+    private var aimResetGeneration = 0
     private var isRunning = false
 
     init(prefs: AppPreferences) {
@@ -126,8 +127,9 @@ final class OnboardingModel: ObservableObject {
         tapMonitor = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
-        stopAXPolling()
-        aimResetTask?.cancel()
+        // Tear the current step down (aim reset task, AX polling, lowered
+        // window level) so Esc / Skip from any step leaves nothing behind.
+        leave(flow.step)
         (NSApp.delegate as? AppDelegate)?.resumeHotkey()
     }
 
@@ -182,7 +184,10 @@ final class OnboardingModel: ObservableObject {
     private func leave(_ step: OnboardingStep) {
         switch step {
         case .aim:
+            // A cancelled task returns before clearing itself, and a
+            // non-nil task makes `choose(slot:)` ignore every click.
             aimResetTask?.cancel()
+            aimResetTask = nil
             wheelState.phase = .idle
         case .permission:
             stopAXPolling()
@@ -280,10 +285,16 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func scheduleAimReset(after seconds: Double, pickNext: Bool) {
+        aimResetTask?.cancel()
+        aimResetGeneration &+= 1
+        let generation = aimResetGeneration
         aimResetTask = Task { @MainActor [weak self] in
+            // Clear only our own handle: a newer reset may already be queued.
+            defer {
+                if let self, self.aimResetGeneration == generation { self.aimResetTask = nil }
+            }
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
-            self.aimResetTask = nil
             withAnimation(.easeInOut(duration: 0.2)) {
                 self.wheelState.phase = .idle
                 if pickNext { self.pickTarget() } else { self.aimTarget = nil }
@@ -361,7 +372,9 @@ final class OnboardingModel: ObservableObject {
             return true
         }
         let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
-        if UInt32(code) == prefs.hotkeyKeyCode, mods == prefs.hotkeyModifiers {
+        // The chord only means something on the summon step; elsewhere let
+        // it through instead of swallowing it.
+        if flow.step == .summon, UInt32(code) == prefs.hotkeyKeyCode, mods == prefs.hotkeyModifiers {
             chordPressed()
             return true
         }
@@ -408,11 +421,23 @@ final class OnboardingModel: ObservableObject {
             snapshot = delegate.wheelSnapshot()
             wheelState.artwork = delegate.activeArtwork
         } else {
-            snapshot = WheelSlotSnapshot(configuredSlotCount: prefs.slotCount, slots: [])
+            // No live wheel to mirror: resolve one from prefs alone, which
+            // always yields at least one (empty) slot.
+            snapshot = WheelSlotResolver.resolve(
+                slotCount: prefs.slotCount,
+                frequencyProfile: prefs.frequencyProfile,
+                pinnedBundleIDs: prefs.pinnedBundleIDs,
+                usageRecords: [],
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { _ in nil },
+                slotSource: prefs.slotSource
+            )
         }
         let built = PracticeArenaModel.buildVisuals(from: snapshot)
         targets = built.targets
-        wheelState.slotCount = snapshot.displaySlotCount
+        // `slotCount` traps outside 1...36; never hand it an empty count.
+        wheelState.slotCount = OnboardingGeometry.safeSlotCount(snapshot.displaySlotCount)
         wheelState.profileTint = prefs.activeProfile.tint
         wheelState.slots = built.haloSlots
         wheelState.scrollAnchor = nil

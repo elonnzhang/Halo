@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import SwiftUI
+import HaloCore
 @testable import HaloUI
 
 /// The wheel's profile strip lives inside RadialView's hit-test shape. A wide
@@ -163,5 +164,61 @@ final class ProfileStripHitTestTests: XCTestCase {
             ),
             0
         )
+    }
+
+    /// A Dock-apps envelope of 21...36 slots used to stretch even single-ring
+    /// profiles to a 952pt canvas, pushing the tab strip off 1280×800 and
+    /// 1440×900 displays. The capped envelope keeps the strip row on screen
+    /// for every summon height.
+    func test_denseEnvelopeCanvas_keepsProfileStripOnSmallDisplays() {
+        let prefs = AppPreferences.shared
+        let previous = (prefs.haloDiameter, prefs.iconSize, prefs.iconRadius, prefs.panelScale)
+        defer {
+            prefs.haloDiameter = previous.0
+            prefs.iconSize = previous.1
+            prefs.iconRadius = previous.2
+            prefs.panelScale = previous.3
+        }
+        prefs.haloDiameter = AppPreferences.defaultHaloDiameter
+        prefs.iconSize = AppPreferences.defaultIconSize
+        prefs.iconRadius = prefs.defaultIconRadius
+        prefs.panelScale = 1.0
+
+        let visibleFrames: [(name: String, visible: CGRect)] = [
+            ("1280x800", CGRect(x: 0, y: 75, width: 1280, height: 700)),
+            ("1440x900", CGRect(x: 0, y: 75, width: 1440, height: 800)),
+        ]
+        for envelope in [21, 24, 30, 36] {
+            let state = HaloState()
+            state.slotCount = 8
+            state.layoutEnvelopeSlotCount = envelope
+            let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+            let panelSize = layout.totalDiameter * state.wheelScale
+            XCTAssertLessThanOrEqual(panelSize, RadialGeometry.maxLiveTotalDiameter, "envelope=\(envelope)")
+
+            for screen in visibleFrames {
+                let visible = screen.visible
+                for anchorY in stride(from: visible.minY, through: visible.maxY, by: 25) {
+                    let placement = RadialPanelFrame.placement(
+                        forAnchor: CGPoint(x: visible.midX, y: anchorY),
+                        in: visible,
+                        panelSize: panelSize,
+                        discSize: layout.discDiameter * state.wheelScale
+                    )
+                    let stripTop: CGFloat
+                    let stripBottom: CGFloat
+                    if placement.edgeAnchor == .top {
+                        stripBottom = placement.frame.minY + 38
+                        stripTop = stripBottom + 36
+                    } else {
+                        stripTop = placement.frame.maxY - 38
+                        stripBottom = stripTop - 36
+                    }
+                    let context = "envelope=\(envelope) \(screen.name) anchorY=\(anchorY)"
+                    XCTAssertLessThanOrEqual(stripTop, visible.maxY + 0.5, context)
+                    XCTAssertGreaterThanOrEqual(stripBottom, visible.minY - 0.5, context)
+                }
+            }
+        }
     }
 }
