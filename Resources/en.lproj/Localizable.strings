@@ -917,3 +917,9 @@
 
 /* Toast when revealing an uninstalled excluded app in Finder */
 "This app is no longer installed on this Mac." = "This app is no longer installed on this Mac.";
+
+/* Diagnostic Viewer log footer error count badge */
+"%d error" = "%d error";
+"%d errors" = "%d errors";
+"Filter errors only" = "Filter errors only";
+"Show all log levels" = "Show all log levels";

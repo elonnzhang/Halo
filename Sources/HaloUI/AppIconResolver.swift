@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import os
 
 /// Process-lifetime icon cache.
 ///
@@ -11,33 +12,158 @@ import CoreGraphics
 ///    blits 140+ icons at 120 Hz with zero main-thread ICNS decode or
 ///    resampling stalls.
 ///
-/// Both caches are thread-safe `NSCache` instances with explicit limits.
+/// Both caches use a lock-protected bounded LRU store instead of `NSCache`:
+/// under macOS VM memory pressure (`WARN` / `CRITICAL`), `NSCache` (`libcache`)
+/// can evict cost-bearing `CGImage` entries immediately on insertion, which
+/// causes the 120 Hz ALL `Canvas` to thrash in a repeated decode loop and
+/// flakes background-decode tests on loaded hosts.
 public enum AppIconResolver {
     /// Pixel side length for pre-decoded honeycomb bitmaps (Retina 2× for 80pt icons).
     public static let bitmapPixelSide: Int = 160
 
-    nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
-        c.countLimit = 256
-        return c
-    }()
+    /// Lock-protected, deterministic LRU cache bounded by entry count and
+    /// optional total cost. Uses `OSAllocatedUnfairLock` so priority
+    /// inheritance protects `@MainActor` `.userInteractive` readers from
+    /// `.utility` background decode writers.
+    final class BoundedCache<Value>: @unchecked Sendable {
+        private struct Entry {
+            var value: Value
+            var cost: Int
+            var lastAccess: UInt64
+        }
 
-    nonisolated(unsafe) private static let cgCache: NSCache<NSString, CGImage> = {
-        let c = NSCache<NSString, CGImage>()
-        c.countLimit = 256
-        c.totalCostLimit = 36 * 1024 * 1024 // ~36 MB ceiling
-        return c
-    }()
+        private struct State {
+            var entries: [String: Entry] = [:]
+            var totalCost: Int = 0
+            var clock: UInt64 = 0
+        }
+
+        let countLimit: Int
+        let totalCostLimit: Int
+        private let lock = OSAllocatedUnfairLock(uncheckedState: State())
+
+        init(countLimit: Int, totalCostLimit: Int = 0) {
+            self.countLimit = countLimit
+            self.totalCostLimit = totalCostLimit
+        }
+
+        func value(forKey key: String) -> Value? {
+            lock.withLockUnchecked { state in
+                guard let index = state.entries.index(forKey: key) else { return nil }
+                state.clock &+= 1
+                state.entries.values[index].lastAccess = state.clock
+                return state.entries.values[index].value
+            }
+        }
+
+        func setValue(_ value: Value, forKey key: String, cost: Int = 0) {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            lock.withLockUnchecked { state in
+                state.clock &+= 1
+                if let existing = state.entries.removeValue(forKey: key) {
+                    state.totalCost -= existing.cost
+                    displaced.append(existing.value)
+                }
+                if totalCostLimit > 0, clampedCost > totalCostLimit {
+                    return
+                }
+                state.entries[key] = Entry(
+                    value: value,
+                    cost: clampedCost,
+                    lastAccess: state.clock
+                )
+                state.totalCost += clampedCost
+                evictIfNeeded(&state, keeping: key, evicted: &displaced)
+            }
+            _ = displaced
+        }
+
+        /// Insert `value` only when `key` is not already cached. Keeps an
+        /// existing `@MainActor` `NSImage` identity intact while still letting
+        /// background pre-warm paths populate cold entries safely.
+        func setValueIfAbsent(_ value: Value, forKey key: String, cost: Int = 0) {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            lock.withLockUnchecked { state in
+                guard state.entries[key] == nil else { return }
+                if totalCostLimit > 0, clampedCost > totalCostLimit {
+                    return
+                }
+                state.clock &+= 1
+                state.entries[key] = Entry(
+                    value: value,
+                    cost: clampedCost,
+                    lastAccess: state.clock
+                )
+                state.totalCost += clampedCost
+                evictIfNeeded(&state, keeping: key, evicted: &displaced)
+            }
+            _ = displaced
+        }
+
+        func removeAll() {
+            var removed: [Value] = []
+            lock.withLockUnchecked { state in
+                removed = state.entries.values.map(\.value)
+                state.entries.removeAll(keepingCapacity: false)
+                state.totalCost = 0
+            }
+            _ = removed
+        }
+
+        var count: Int {
+            lock.withLockUnchecked { $0.entries.count }
+        }
+
+        var totalCost: Int {
+            lock.withLockUnchecked { $0.totalCost }
+        }
+
+        private func evictIfNeeded(
+            _ state: inout State,
+            keeping protectedKey: String,
+            evicted: inout [Value]
+        ) {
+            while needsEviction(state) {
+                guard let victim = state.entries
+                    .lazy
+                    .filter({ $0.key != protectedKey })
+                    .min(by: { $0.value.lastAccess < $1.value.lastAccess })
+                else { break }
+                if let removed = state.entries.removeValue(forKey: victim.key) {
+                    state.totalCost -= removed.cost
+                    evicted.append(removed.value)
+                }
+            }
+        }
+
+        private func needsEviction(_ state: State) -> Bool {
+            if countLimit > 0, state.entries.count > countLimit {
+                return true
+            }
+            if totalCostLimit > 0, state.totalCost > totalCostLimit {
+                return true
+            }
+            return false
+        }
+    }
+
+    private static let cache = BoundedCache<NSImage>(countLimit: 256)
+
+    private static let cgCache = BoundedCache<CGImage>(
+        countLimit: 256,
+        totalCostLimit: 36 * 1024 * 1024 // ~36 MB ceiling
+    )
 
     public static func icon(for bundleID: String) -> NSImage? {
-        let key = bundleID as NSString
-        if let cached = cache.object(forKey: key) {
+        if let cached = cache.value(forKey: bundleID) {
             return cached
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
-        cache.setObject(image, forKey: key)
+        cache.setValue(image, forKey: bundleID)
         return image
     }
 
@@ -46,37 +172,31 @@ public enum AppIconResolver {
     /// first access and caches the result.
     ///
     /// Safe off the main thread, and the ALL grid only calls it there
-    /// (`GridState` decode batches): both tiers are `NSCache`, which is
-    /// thread-safe; `NSWorkspace` URL and icon lookups are thread-safe; and
-    /// `rasterize` draws the shared, never-mutated `NSImage` into a private
-    /// `CGContext`, installing it only as the calling thread's
-    /// `NSGraphicsContext`. Two threads racing on the same cold icon both
-    /// decode it and the last cache write wins, which is harmless.
+    /// (`GridState` decode batches): both tiers are lock-protected bounded
+    /// caches; `NSWorkspace` URL and icon lookups are thread-safe; and
+    /// `cgIcon` always loads a thread-private `NSImage` instead of copying a
+    /// live `@MainActor` `NSImage` out of `cache` (avoiding cross-thread
+    /// `_reps` races while SwiftUI views draw). `rasterize` draws a private
+    /// copy into a private `CGContext`, installing it only as the calling
+    /// thread's `NSGraphicsContext`. Two threads racing on the same cold icon
+    /// both decode it and the last cache write wins, which is harmless.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
-        let key = bundleID as NSString
-        if let cached = cgCache.object(forKey: key) {
+        if let cached = cgCache.value(forKey: bundleID) {
             return cached
         }
-        let nsImage: NSImage
-        if let cachedNS = cache.object(forKey: key) {
-            // Copy before off-main rasterization so concurrent draws never
-            // mutate the shared NSImage representation cache across threads.
-            nsImage = (cachedNS.copy() as? NSImage) ?? cachedNS
-        } else if let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
-            cache.setObject(loaded, forKey: key)
-            nsImage = (loaded.copy() as? NSImage) ?? loaded
-        } else {
-            return nil
-        }
-        guard let cg = rasterize(nsImage, pixelSide: bitmapPixelSide) else { return nil }
-        cgCache.setObject(cg, forKey: key, cost: bitmapPixelSide * bitmapPixelSide * 4)
+        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else { return nil }
+        let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
+        let privateImage = (loaded.copy() as? NSImage) ?? loaded
+        cache.setValueIfAbsent(loaded, forKey: bundleID)
+        guard let cg = rasterize(privateImage, pixelSide: bitmapPixelSide) else { return nil }
+        cgCache.setValue(cg, forKey: bundleID, cost: bitmapPixelSide * bitmapPixelSide * 4)
         return cg
     }
 
     /// Non-blocking cache lookup for rendering hot paths.
     public static func cachedCGIcon(for bundleID: String) -> CGImage? {
-        cgCache.object(forKey: bundleID as NSString)
+        cgCache.value(forKey: bundleID)
     }
 
     public static func frontmostIcon() -> NSImage? {
@@ -145,8 +265,8 @@ public enum AppIconResolver {
 
     /// Test seam.
     public static func _resetCacheForTests() {
-        cache.removeAllObjects()
-        cgCache.removeAllObjects()
+        cache.removeAll()
+        cgCache.removeAll()
     }
 
     public static func _cacheCountLimit() -> Int { cache.countLimit }

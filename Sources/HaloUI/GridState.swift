@@ -152,8 +152,8 @@ public final class GridState: ObservableObject {
     private var urgentIconInFlight: Set<String> = []
     /// Bundle IDs that failed to decode since the last forced scan; skipped on
     /// subsequent frames instead of retrying every VSync tick. Successfully
-    /// decoded icons are removed from `urgentIconInFlight` on completion so an
-    /// `NSCache` eviction can re-decode them cleanly.
+    /// decoded icons are removed from `urgentIconInFlight` on completion so a
+    /// cache eviction can re-decode them cleanly.
     private var iconDecodeFailed: Set<String> = []
     /// Remaining usage-ordered warm-up requests from `scheduleGentleIconPrefetch`.
     private var prefetchIconQueue: [IconRequest] = []

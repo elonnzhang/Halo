@@ -27,7 +27,11 @@ private final class AppCatalogLoader: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.apps = scanned
-                self.runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+                self.runningBundleIDs = Set(
+                    NSWorkspace.shared.runningApplications
+                        .filter { !$0.isTerminated && $0.activationPolicy == .regular }
+                        .compactMap(\.bundleIdentifier)
+                )
                 self.isLoading = false
                 // Warm the icon cache so the first visible rows hit memory
                 // instead of NSWorkspace.icon on the main thread.
@@ -61,7 +65,9 @@ struct AppListPicker: View {
         }
         .onAppear {
             loader.load()
-            searchFocused = true
+            DispatchQueue.main.async {
+                searchFocused = true
+            }
         }
         .task(id: loader.isLoading) {
             guard loader.isLoading else {
@@ -88,9 +94,10 @@ struct AppListPicker: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            let running = filtered.filter { loader.runningBundleIDs.contains($0.bundleID) }
-            let installed = filtered.filter { !loader.runningBundleIDs.contains($0.bundleID) }
-            if filtered.isEmpty {
+            let filteredApps = filtered
+            let running = filteredApps.filter { loader.runningBundleIDs.contains($0.bundleID) }
+            let installed = filteredApps.filter { !loader.runningBundleIDs.contains($0.bundleID) }
+            if filteredApps.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 24, weight: .light))
@@ -198,8 +205,14 @@ struct AppListPicker: View {
                 .textFieldStyle(.plain)
                 .font(HaloFont.body)
                 .focused($searchFocused)
-                // Return commits the first filtered match — fast keyboard pin.
-                .onSubmit { if let first = displayedApps.first { onPick(first.bundleID) } }
+                // Return commits the top visible match when searching — fast keyboard pin.
+                .onSubmit {
+                    guard !trimmedSearch.isEmpty else { return }
+                    let matches = filtered
+                    if let top = matches.first(where: { loader.runningBundleIDs.contains($0.bundleID) }) ?? matches.first {
+                        onPick(top.bundleID)
+                    }
+                }
             if !search.isEmpty {
                 Button {
                     search = ""
@@ -208,30 +221,37 @@ struct AppListPicker: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
                 .accessibilityLabel(Text(NSLocalizedString("Clear search", comment: "App picker clear search")))
             }
             Button("Cancel") { onPick(nil) }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
+                .keyboardShortcut(search.isEmpty ? .cancelAction : nil)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
-    private var filtered: [GridState.GridApp] {
-        guard !search.isEmpty else { return loader.apps }
-        let q = search.lowercased()
-        return loader.apps.filter {
-            $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q)
-        }
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Mirrors the visual order: running applications are promoted above
-    /// the full installed catalogue so Return always chooses the first row
-    /// the user is looking at.
-    private var displayedApps: [GridState.GridApp] {
-        filtered.filter { loader.runningBundleIDs.contains($0.bundleID) }
-            + filtered.filter { !loader.runningBundleIDs.contains($0.bundleID) }
+    private var filtered: [GridState.GridApp] {
+        let query = trimmedSearch
+        guard !query.isEmpty else { return loader.apps }
+        return loader.apps
+            .compactMap { app -> (app: GridState.GridApp, score: Int)? in
+                guard let score = GridState.fuzzyScore(query: query, name: app.name, bundleID: app.bundleID) else {
+                    return nil
+                }
+                return (app, score)
+            }
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
+            }
+            .map(\.app)
     }
 }
 

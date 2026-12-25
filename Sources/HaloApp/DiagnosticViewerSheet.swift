@@ -51,6 +51,8 @@ struct DiagnosticViewerSheet: View {
 
     // Log viewer state
     @State private var logEntries: [DiagnosticLogEntry] = []
+    @State private var logSummary = DiagnosticLogSummary(total: 0, errorCount: 0, infoCount: 0, debugCount: 0)
+    @State private var logFileExists = false
     @State private var logRefreshToken = 0
     @State private var logLoadGeneration: UInt64 = 0
     @State private var logLoadTask: Task<Void, Never>?
@@ -729,17 +731,68 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func logFooterBar(filtered: [DiagnosticLogEntry]) -> some View {
-        HStack(spacing: 10) {
+        let logFileURL = HaloLog.logFileURL
+
+        return HStack(spacing: 10) {
             Text(logCountSummary(shown: filtered.count, total: logEntries.count))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
 
+            if logSummary.errorCount > 0 {
+                let isErrorFilterActive = levelFilter == .errorOnly
+                let actionHint = isErrorFilterActive
+                    ? NSLocalizedString("Show all log levels", comment: "Error count badge tooltip when active")
+                    : NSLocalizedString("Filter errors only", comment: "Error count badge tooltip when inactive")
+                Button {
+                    levelFilter = isErrorFilterActive ? .all : .errorOnly
+                } label: {
+                    Text(errorCountLabel(logSummary.errorCount))
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(isErrorFilterActive ? Color.white : Color.red)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(isErrorFilterActive ? Color.red.opacity(0.85) : Color.red.opacity(0.12))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    Color.red.opacity(isErrorFilterActive ? 0.95 : 0.24),
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(actionHint)
+                .accessibilityHint(Text(actionHint))
+                .accessibilityAddTraits(isErrorFilterActive ? .isSelected : [])
+            }
+
             Text("·").foregroundStyle(.tertiary)
 
-            Text(HaloLog.logFileURL.lastPathComponent)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            Button {
+                let exists = FileManager.default.fileExists(atPath: logFileURL.path)
+                logFileExists = exists
+                if exists {
+                    NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10))
+                    Text(logFileURL.lastPathComponent)
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .opacity(logFileExists ? 1 : 0.45)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!logFileExists)
+            .help("Reveal in Finder")
+            .accessibilityLabel(Text("Reveal in Finder"))
 
             Spacer()
 
@@ -898,12 +951,17 @@ struct DiagnosticViewerSheet: View {
         let generation = logLoadGeneration
         isLoadingLogs = true
         let limit = Self.tailLimit
+        let logPath = HaloLog.logFileURL.path
         logLoadTask = Task.detached(priority: .userInitiated) {
             let parsed = DiagnosticLogParser.readTail(limit: limit)
+            let summary = DiagnosticLogParser.summarize(parsed)
+            let exists = FileManager.default.fileExists(atPath: logPath)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard logLoadGeneration == generation else { return }
                 logEntries = parsed
+                logSummary = summary
+                logFileExists = exists
                 logRefreshToken &+= 1
                 isLoadingLogs = false
             }
@@ -1025,5 +1083,12 @@ struct DiagnosticViewerSheet: View {
             shown,
             total
         )
+    }
+
+    private func errorCountLabel(_ count: Int) -> String {
+        let format = count == 1
+            ? NSLocalizedString("%d error", comment: "Log viewer singular error count badge")
+            : NSLocalizedString("%d errors", comment: "Log viewer plural error count badge")
+        return String(format: format, count)
     }
 }

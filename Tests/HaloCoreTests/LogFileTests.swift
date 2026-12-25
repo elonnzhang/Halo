@@ -81,4 +81,47 @@ final class LogFileTests: XCTestCase {
         XCTAssertFalse(HaloLog.logFileURL.standardizedFileURL.path.hasPrefix(userLogs),
                        HaloLog.logFileURL.path)
     }
+
+    // MARK: - DiagnosticLogParser.summarize
+
+    func test_summarize_emptyInput() {
+        let summary = DiagnosticLogParser.summarize([])
+        XCTAssertEqual(summary, DiagnosticLogSummary(total: 0, errorCount: 0, infoCount: 0, debugCount: 0))
+    }
+
+    func test_summarize_mixedLevels() {
+        let entries = DiagnosticLogParser.parse("""
+        2026-04-12T10:00:00.000Z [DEBUG] [hotkey] key down
+        2026-04-12T10:00:01.000Z [INFO ] [summon] wheel opened
+        2026-04-12T10:00:02.000Z [INFO ] [switcher] activated Safari
+        2026-04-12T10:00:03.000Z [WARN ] [identity] fallback color
+        2026-04-12T10:00:04.000Z [ERROR] [switcher] activation failed
+        2026-04-12T10:00:05.000Z [DEBUG] [perf] refreshSlots 1.2ms
+        2026-04-12T10:00:06.000Z [ERROR] [lifecycle] failed to persist state
+        unstructured continuation or raw line
+        """)
+        let summary = DiagnosticLogParser.summarize(entries)
+        XCTAssertEqual(summary, DiagnosticLogSummary(total: 7, errorCount: 2, warningCount: 1, infoCount: 2, debugCount: 2))
+    }
+
+    func test_summarize_mixedLevelsWithLeadingUnknown() {
+        let entries = DiagnosticLogParser.parse("""
+        orphan raw line
+        2026-04-12T10:00:00.000Z [DEBUG] [hotkey] key down
+        2026-04-12T10:00:01.000Z [INFO ] [summon] wheel opened
+        2026-04-12T10:00:02.000Z [ERROR] [switcher] activation failed
+        """)
+        let summary = DiagnosticLogParser.summarize(entries)
+        XCTAssertEqual(summary, DiagnosticLogSummary(total: 4, errorCount: 1, infoCount: 1, debugCount: 1))
+    }
+
+    func test_summarize_errorOnly() {
+        let entries = DiagnosticLogParser.parse("""
+        2026-04-12T10:00:00.000Z [ERROR] [hotkey] register failed
+        2026-04-12T10:00:01.000Z [FAULT] [lifecycle] unexpected nil store
+        2026-04-12T10:00:02.000Z [ERROR] [switcher] permission denied
+        """)
+        let summary = DiagnosticLogParser.summarize(entries)
+        XCTAssertEqual(summary, DiagnosticLogSummary(total: 3, errorCount: 3, infoCount: 0, debugCount: 0))
+    }
 }

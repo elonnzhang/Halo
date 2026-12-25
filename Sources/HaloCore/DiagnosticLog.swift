@@ -92,3 +92,59 @@ public enum DiagnosticLog {
         return String(decoding: bytes, as: UTF8.self)
     }
 }
+
+/// Single-pass level breakdown of parsed `DiagnosticLogEntry` rows.
+/// Unstructured `.unknown` entries count toward `total` only, so
+/// `errorCount + warningCount + infoCount + debugCount <= total`.
+public struct DiagnosticLogSummary: Equatable, Sendable {
+    public let total: Int
+    public let errorCount: Int
+    public let warningCount: Int
+    public let infoCount: Int
+    public let debugCount: Int
+
+    public init(
+        total: Int,
+        errorCount: Int,
+        warningCount: Int = 0,
+        infoCount: Int,
+        debugCount: Int
+    ) {
+        self.total = total
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+        self.infoCount = infoCount
+        self.debugCount = debugCount
+    }
+}
+
+extension DiagnosticLogParser {
+    /// Count entries across severity levels in a single pass.
+    public static func summarize(_ entries: [DiagnosticLogEntry]) -> DiagnosticLogSummary {
+        var errorCount = 0
+        var warningCount = 0
+        var infoCount = 0
+        var debugCount = 0
+        for entry in entries {
+            switch entry.level {
+            case .error:
+                errorCount += 1
+            case .warning:
+                warningCount += 1
+            case .info:
+                infoCount += 1
+            case .debug:
+                debugCount += 1
+            case .unknown:
+                break
+            }
+        }
+        return DiagnosticLogSummary(
+            total: entries.count,
+            errorCount: errorCount,
+            warningCount: warningCount,
+            infoCount: infoCount,
+            debugCount: debugCount
+        )
+    }
+}

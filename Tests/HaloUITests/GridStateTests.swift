@@ -253,7 +253,7 @@ final class GridStateTests: XCTestCase {
         state.requestIconDecode(bundleID: Self.finderID, url: url)
         XCTAssertFalse(state.isDecodingIcons)
 
-        // After an NSCache eviction, requesting the same bundle ID must
+        // After a cache eviction, requesting the same bundle ID must
         // re-decode instead of staying stuck on a placeholder.
         AppIconResolver._resetCacheForTests()
         let postEvictionRevision = state.iconCacheRevision
@@ -262,6 +262,61 @@ final class GridStateTests: XCTestCase {
         await waitUntil { state.iconCacheRevision != postEvictionRevision && !state.isDecodingIcons }
         XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
         XCTAssertEqual(state.iconCacheRevision, postEvictionRevision + 1)
+    }
+
+    func test_boundedCache_enforcesCountAndCostLRUAndSurvivesConcurrentAccess() async {
+        // Count-limit LRU eviction preserves recently accessed entries.
+        let countCache = AppIconResolver.BoundedCache<Int>(countLimit: 2)
+        countCache.setValue(1, forKey: "a")
+        countCache.setValue(2, forKey: "b")
+        XCTAssertEqual(countCache.value(forKey: "a"), 1, "touching 'a' refreshes its recency")
+        countCache.setValue(3, forKey: "c")
+        XCTAssertEqual(countCache.count, 2)
+        XCTAssertEqual(countCache.value(forKey: "a"), 1)
+        XCTAssertNil(countCache.value(forKey: "b"), "least-recently-used key must evict")
+        XCTAssertEqual(countCache.value(forKey: "c"), 3)
+
+        // Cost-limit eviction tracks replacements without double-counting.
+        let costCache = AppIconResolver.BoundedCache<Int>(countLimit: 10, totalCostLimit: 100)
+        costCache.setValue(1, forKey: "x", cost: 60)
+        costCache.setValue(2, forKey: "x", cost: 40)
+        XCTAssertEqual(costCache.totalCost, 40)
+        costCache.setValue(3, forKey: "y", cost: 50)
+        XCTAssertEqual(costCache.totalCost, 90)
+        costCache.setValue(4, forKey: "z", cost: 30)
+        XCTAssertNil(costCache.value(forKey: "x"), "oldest key evicts when total cost exceeds limit")
+        XCTAssertEqual(costCache.value(forKey: "y"), 3)
+        XCTAssertEqual(costCache.value(forKey: "z"), 4)
+        XCTAssertEqual(costCache.totalCost, 80)
+
+        // Oversized entry exceeding totalCostLimit removes any prior entry and
+        // is not cached, preserving other valid entries and the cost ceiling.
+        costCache.setValue(99, forKey: "y", cost: 150)
+        XCTAssertNil(costCache.value(forKey: "y"))
+        XCTAssertEqual(costCache.value(forKey: "z"), 4)
+        XCTAssertEqual(costCache.totalCost, 30)
+
+        // setValueIfAbsent keeps existing entries untouched.
+        costCache.setValueIfAbsent(42, forKey: "z", cost: 10)
+        XCTAssertEqual(costCache.value(forKey: "z"), 4)
+        costCache.setValueIfAbsent(42, forKey: "w", cost: 10)
+        XCTAssertEqual(costCache.value(forKey: "w"), 42)
+
+        // Concurrent readers, writers, and eviction respect count and cost limits.
+        let shared = AppIconResolver.BoundedCache<Int>(countLimit: 16, totalCostLimit: 16 * 1024)
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<64 {
+                group.addTask {
+                    shared.setValue(i, forKey: "k\(i)", cost: 1024)
+                }
+                group.addTask {
+                    _ = shared.value(forKey: "k\(i / 2)")
+                }
+            }
+        }
+        XCTAssertLessThanOrEqual(shared.count, 16)
+        XCTAssertLessThanOrEqual(shared.totalCost, 16 * 1024)
+        XCTAssertGreaterThan(shared.count, 0)
     }
 
     func test_identityColor_cacheMissNeverDecodesIconOnMainActor() async {

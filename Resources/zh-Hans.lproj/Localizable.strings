@@ -917,3 +917,9 @@
 
 /* 排除应用在访达中显示但应用已卸载时的提示 */
 "This app is no longer installed on this Mac." = "该应用已不再安装在此 Mac 上。";
+
+/* 诊断查看器日志底栏错误计数徽标 */
+"%d error" = "%d 条错误";
+"%d errors" = "%d 条错误";
+"Filter errors only" = "仅筛选错误";
+"Show all log levels" = "显示全部日志级别";
