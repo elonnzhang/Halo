@@ -624,4 +624,57 @@ final class RadialGeometryHitTestTests: XCTestCase {
         XCTAssertEqual(window.panel.frame, initialFrame)
         XCTAssertEqual(state.edgeAnchor, initialEdge)
     }
+
+    // MARK: - Action Arc 2.0: 4–6 chips on single- and multi-ring wheels
+
+    @MainActor
+    func test_actionArc_fourToSixChips_hitTestMatchesRenderOnSingleAndMultiRing() {
+        for n in [8, 12, 18, 36] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: n)
+            let radius = ActionArcGeometry.arcRadius(for: layout)
+            let probeSlots = layout.rings.flatMap { ring -> [Int] in
+                ring.count > 1 ? [ring.startIndex, ring.endIndex - 1] : [ring.startIndex]
+            }
+            for slot in probeSlots {
+                for count in 4...6 {
+                    let centers = (0..<count).map {
+                        ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, layout: layout, chipCount: count)
+                    }
+                    for (idx, center) in centers.enumerated() {
+                        let context = "n=\(n) slot=\(slot) count=\(count) chip=\(idx)"
+                        XCTAssertEqual(hypot(center.x, center.y), radius, accuracy: 0.001, context)
+                        XCTAssertEqual(
+                            ActionArcGeometry.chipIndex(forCenteredPoint: center, slotIndex: slot, layout: layout, chipCount: count),
+                            idx,
+                            context
+                        )
+                        XCTAssertEqual(
+                            ActionArcGeometry.chipIndex(forCenteredPoint: center, slotIndex: slot, sectorCount: n, chipCount: count),
+                            idx,
+                            context
+                        )
+                        for other in centers.indices where other != idx {
+                            let distance = hypot(center.x - centers[other].x, center.y - centers[other].y)
+                            XCTAssertGreaterThan(distance, ActionArcGeometry.minChipSpacing, context)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func test_actionArc_sixChips_outsideHitRadiusReturnsNil() {
+        let layout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let radius = ActionArcGeometry.arcRadius(for: layout)
+        let hitR = ActionArcGeometry.chipDiameter / 2 + ActionArcGeometry.hitPadding
+        // Directly opposite the anchored slot: far from every chip.
+        let opposite = CGPoint(x: 0, y: -radius)
+        XCTAssertNil(ActionArcGeometry.chipIndex(forCenteredPoint: opposite, slotIndex: 0, layout: layout, chipCount: 6))
+        // Radially just past the hit radius of the first chip.
+        let first = ActionArcGeometry.chipCenter(chipIndex: 0, slotIndex: 0, layout: layout, chipCount: 6)
+        let scale = (radius + hitR + 1) / radius
+        let beyond = CGPoint(x: first.x * scale, y: first.y * scale)
+        XCTAssertNil(ActionArcGeometry.chipIndex(forCenteredPoint: beyond, slotIndex: 0, layout: layout, chipCount: 6))
+    }
 }

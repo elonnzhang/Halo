@@ -69,6 +69,7 @@ public final class MenuBarController {
     let menu = NSMenu()
     private let profileMenu = NSMenu()
     private let profileItem: NSMenuItem
+    private let launchSceneItem: NSMenuItem
     let focusToggleItem: NSMenuItem
     private let menuBox: MenuBox
     public private(set) var focusState: MenuBarFocusState?
@@ -77,6 +78,7 @@ public final class MenuBarController {
                 onSettings: @escaping () -> Void,
                 onProfileSelect: @escaping (UUID) -> Void,
                 onToggleSuppressFocusApp: @escaping (String) -> Void,
+                onLaunchActiveScene: (() -> Void)? = nil,
                 onQuit: @escaping () -> Void)
     {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -92,6 +94,7 @@ public final class MenuBarController {
             onSettings: onSettings,
             onProfileSelect: onProfileSelect,
             onToggleSuppressFocusApp: onToggleSuppressFocusApp,
+            onLaunchActiveScene: onLaunchActiveScene,
             onQuit: onQuit
         )
         menuBox = box
@@ -117,6 +120,15 @@ public final class MenuBarController {
         )
         profileItem.submenu = profileMenu
 
+        launchSceneItem = NSMenuItem(
+            title: NSLocalizedString("Launch Scene", bundle: .main, comment: "Menu bar item: launch pinned apps in active scene"),
+            action: #selector(MenuBox.fire(_:)),
+            keyEquivalent: ""
+        )
+        launchSceneItem.target = box
+        launchSceneItem.representedObject = HaloMenuAction.launchScene
+        launchSceneItem.isHidden = true
+
         let settings = NSMenuItem(
             title: NSLocalizedString("Settings…", bundle: .main, comment: "Menu bar item"),
             action: #selector(MenuBox.fire(_:)),
@@ -137,6 +149,7 @@ public final class MenuBarController {
         menu.addItem(focusToggleItem)
         menu.addItem(.separator())
         menu.addItem(profileItem)
+        menu.addItem(launchSceneItem)
         menu.addItem(.separator())
         menu.addItem(settings)
         menu.addItem(.separator())
@@ -167,6 +180,16 @@ public final class MenuBarController {
         profileItem.isHidden = entries.count <= 1
     }
 
+    /// Show or hide the menu-bar "Launch Scene" action for the active profile.
+    public func setLaunchScene(profileName: String, hasPinnedApps: Bool) {
+        launchSceneItem.isHidden = !hasPinnedApps
+        if hasPinnedApps {
+            let format = NSLocalizedString("Launch “%@”", bundle: .main,
+                                           comment: "Menu bar item: launch all pinned apps in the active profile")
+            launchSceneItem.title = String(format: format, profileName)
+        }
+    }
+
     /// Sync the focus-app toggle and the status icon's suppressed look.
     /// `nil` means there's no frontmost app worth offering (hides the item).
     public func setFocusApp(_ state: MenuBarFocusState?) {
@@ -192,7 +215,7 @@ public final class MenuBarController {
 }
 
 private enum HaloMenuAction {
-    case summon, settings, quit
+    case summon, launchScene, settings, quit
 }
 
 @MainActor
@@ -201,18 +224,21 @@ private final class MenuBox: NSObject {
     let onSettings: () -> Void
     let onProfileSelect: (UUID) -> Void
     let onToggleSuppressFocusApp: (String) -> Void
+    let onLaunchActiveScene: (() -> Void)?
     let onQuit: () -> Void
 
     init(onSummon: @escaping () -> Void,
          onSettings: @escaping () -> Void,
          onProfileSelect: @escaping (UUID) -> Void,
          onToggleSuppressFocusApp: @escaping (String) -> Void,
+         onLaunchActiveScene: (() -> Void)?,
          onQuit: @escaping () -> Void)
     {
         self.onSummon = onSummon
         self.onSettings = onSettings
         self.onProfileSelect = onProfileSelect
         self.onToggleSuppressFocusApp = onToggleSuppressFocusApp
+        self.onLaunchActiveScene = onLaunchActiveScene
         self.onQuit = onQuit
     }
 
@@ -220,6 +246,7 @@ private final class MenuBox: NSObject {
         guard let action = sender.representedObject as? HaloMenuAction else { return }
         switch action {
         case .summon: onSummon()
+        case .launchScene: onLaunchActiveScene?()
         case .settings: onSettings()
         case .quit: onQuit()
         }

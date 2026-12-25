@@ -502,6 +502,108 @@ extension RadialView {
     }
 }
 
+// MARK: - Hue directional beam
+
+extension RadialView {
+    /// Soft identity-coloured beam projected from the centre hub toward the
+    /// hovered slot's icon. Rendered only when the preference is on, Reduce
+    /// Motion is off, and the cursor is over a populated slot. Cross-fades
+    /// on slot-to-slot change so the wedge never spins the long way round the
+    /// wheel.
+    @ViewBuilder
+    var directionalBeamLayer: some View {
+        let slot = hoveredSlot
+        let geometry = slot.flatMap { beamGeometry(for: $0) }
+        ZStack {
+            if prefs.directionalBeamEnabled,
+               !reduceMotion,
+               let slot,
+               slot.app != nil,
+               let geometry {
+                DirectionalBeam(
+                    bearingRadians: geometry.bearing,
+                    color: slot.identityColor.swiftUIColor,
+                    hubRadius: HaloUI.Geometry.deadzoneDiameter / 2,
+                    tipRadius: geometry.tipRadius,
+                    isDark: colorScheme == .dark,
+                    highContrast: isHighContrast
+                )
+                .id(slot.id)
+                .transition(.opacity)
+            }
+        }
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: state.currentHoverSlot)
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: prefs.directionalBeamEnabled)
+        .allowsHitTesting(false)
+    }
+
+    /// Bearing (math convention, y-up, 0 at 3 o'clock) and beam tip radius for
+    /// `slot`. Works for single-ring and concentric multi-ring layouts: the
+    /// beam follows the slot's own ring radius and stops just short of the
+    /// icon's inner edge so it never covers the glyph.
+    func beamGeometry(for slot: HaloSlot) -> (bearing: Double, tipRadius: CGFloat)? {
+        let layout = ringLayout
+        guard let ring = layout.ring(forSlot: slot.id) else { return nil }
+        let iconCenter = layout.iconCenter(forSlot: slot.id)
+        let distance = hypot(iconCenter.x, iconCenter.y)
+        guard distance > 0 else { return nil }
+        let hubRadius = HaloUI.Geometry.deadzoneDiameter / 2
+        let tip = max(hubRadius + 4, distance - ring.iconSize / 2 - 4)
+        return (atan2(Double(iconCenter.y), Double(iconCenter.x)), tip)
+    }
+}
+
+/// GPU-cheap directional beam: a radial identity-colour fade masked by a
+/// narrow angular-gradient wedge. No blur passes, so it stays light at
+/// 120 Hz and renders identically on macOS 13–25 and macOS 26. Drawn pointing
+/// right (3 o'clock) and rotated so the math-convention bearing maps onto
+/// SwiftUI's y-down screen — slot 0 lands at 12 o'clock.
+struct DirectionalBeam: View {
+    let bearingRadians: Double
+    let color: Color
+    let hubRadius: CGFloat
+    let tipRadius: CGFloat
+    let isDark: Bool
+    let highContrast: Bool
+
+    /// Half-width of the wedge. Narrow enough to read as a beam rather than a
+    /// second sector fill; tightened in high contrast so it stays restrained.
+    private var halfAngleRadians: Double {
+        (highContrast ? 12.0 : 14.0) * .pi / 180
+    }
+
+    var body: some View {
+        let diameter = max(tipRadius * 2, 1)
+        let peak: Double = highContrast ? 0.34 : (isDark ? 0.32 : 0.25)
+        let fill = RadialGradient(
+            stops: [
+                .init(color: color.opacity(peak), location: 0.0),
+                .init(color: color.opacity(peak * 0.55), location: 0.45),
+                .init(color: color.opacity(0), location: 1.0),
+            ],
+            center: .center,
+            startRadius: hubRadius * 0.96,
+            endRadius: tipRadius
+        )
+        let wedgeMask = AngularGradient(
+            gradient: Gradient(stops: [
+                .init(color: .clear, location: 0.0),
+                .init(color: .black, location: 0.5),
+                .init(color: .clear, location: 1.0),
+            ]),
+            center: .center,
+            startAngle: .radians(-halfAngleRadians),
+            endAngle: .radians(halfAngleRadians)
+        )
+        Circle()
+            .fill(fill)
+            .frame(width: diameter, height: diameter)
+            .mask(wedgeMask)
+            .rotationEffect(.radians(-bearingRadians))
+            .blendMode(isDark ? .plusLighter : .normal)
+    }
+}
+
 // MARK: - Slot content (icon / empty mark / status)
 
 private struct SlotContent: View {

@@ -21,10 +21,42 @@ final class BindingProfileTests: XCTestCase {
         p.identityOverrides = [
             "com.apple.Terminal": IdentityColor(lightness: 0.5, chroma: 0.4, hue: 200)
         ]
+        p.displayTrigger = .externalDisplay
 
         let data = try JSONEncoder().encode(p)
         let decoded = try JSONDecoder().decode(BindingProfile.self, from: data)
         XCTAssertEqual(decoded, p)
+        XCTAssertEqual(decoded.displayTrigger, .externalDisplay)
+    }
+
+    func test_legacyJSONWithoutDisplayTrigger_decodesAsAny() throws {
+        let id = UUID()
+        let legacyJSON = """
+        {
+          "id": "\(id.uuidString)",
+          "name": "Legacy",
+          "pinnedBundleIDs": ["com.apple.Safari", null, null, null],
+          "overflowPinnedBundleIDs": [],
+          "identityOverrides": {},
+          "slotCount": 4,
+          "frequencyProfile": "balanced",
+          "triggerBundleIDs": [],
+          "slotSource": "usageAndPins"
+        }
+        """
+        let decoded = try JSONDecoder().decode(BindingProfile.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.id, id)
+        XCTAssertEqual(decoded.name, "Legacy")
+        XCTAssertEqual(decoded.displayTrigger, .any)
+    }
+
+    func test_displayTrigger_roundTripAllCases() throws {
+        for trigger in ProfileDisplayTrigger.allCases {
+            let profile = BindingProfile(name: "Scene-\(trigger.rawValue)", displayTrigger: trigger)
+            let data = try JSONEncoder().encode(profile)
+            let decoded = try JSONDecoder().decode(BindingProfile.self, from: data)
+            XCTAssertEqual(decoded.displayTrigger, trigger)
+        }
     }
 
     func test_resizingSmaller_spillsTailPinsIntoOverflow() {

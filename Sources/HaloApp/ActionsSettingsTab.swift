@@ -3,12 +3,13 @@ import AppKit
 import HaloCore
 import HaloUI
 
-/// Settings → Actions: bind ONE custom Action Arc chip per app.
+/// Settings → Actions: bind up to `HaloAction.maxCustomChipsPerApp` custom
+/// Action Arc chips per app.
 ///
-/// The arc is built into Halo as 3 fixed builtins (close / fullscreen / hide)
-/// plus a 4th user-bound custom. This tab manages that 4th chip per app.
-/// `AppPreferences.actions(forBundleID:)` still stores `[HaloAction]` but
-/// the arc renderer reads only `.first`; users can only have one here.
+/// The arc always shows 3 fixed builtins (quit / fullscreen / hide), then
+/// the app's custom chips in stored order (or a `+ Add` chip when it has
+/// none). Older profiles may store more than 3; the arc shows the first 3
+/// and this tab lists them all so extras can still be edited or removed.
 struct ActionsTab: View {
     @ObservedObject var prefs: AppPreferences
     @Binding var focusBundleID: String?
@@ -98,11 +99,10 @@ struct ActionsTab: View {
                 ActionEditorSheet(target: target) { saved in
                     sheet = nil
                     guard let saved else { return }
-                    if target.existing != nil {
-                        // The Arc uses the first action. Older profiles can store more.
-                        prefs.updateAction(saved, at: 0, forBundleID: target.bundleID)
+                    if let index = target.index {
+                        prefs.updateAction(saved, at: index, forBundleID: target.bundleID)
                     } else {
-                        prefs.setActions([saved], forBundleID: target.bundleID)
+                        prefs.appendAction(saved, forBundleID: target.bundleID)
                     }
                     selectedBundleID = target.bundleID
                 }
@@ -110,9 +110,50 @@ struct ActionsTab: View {
         }
     }
 
+    /// Picker / empty-chip entry: add a new action while below the cap,
+    /// otherwise just select the app so its list is shown.
     private func editAction(for id: String) {
-        let current = prefs.actions(forBundleID: id).first
-        sheet = .editor(ActionEditorTarget(bundleID: id, existing: current))
+        selectedBundleID = id
+        guard prefs.actions(forBundleID: id).count < HaloAction.maxCustomChipsPerApp else {
+            sheet = nil
+            return
+        }
+        addAction(for: id)
+    }
+
+    private func addAction(for id: String) {
+        sheet = .editor(ActionEditorTarget(bundleID: id, index: nil, existing: nil))
+    }
+
+    private func editAction(at index: Int, for id: String) {
+        let current = prefs.actions(forBundleID: id)
+        guard current.indices.contains(index) else { return }
+        sheet = .editor(ActionEditorTarget(bundleID: id, index: index, existing: current[index]))
+    }
+
+    private func removeAction(at index: Int, for id: String) {
+        let previous = prefs.actions(forBundleID: id)
+        guard previous.indices.contains(index) else { return }
+        let removedLabel = previous[index].label
+        prefs.removeAction(at: index, forBundleID: id)
+        let message = String(
+            format: NSLocalizedString(
+                "Removed custom action %@",
+                comment: "Toast message shown after removing one custom action; %@ is its label"
+            ),
+            removedLabel
+        )
+        SettingsToastCenter.shared.show(
+            message,
+            systemImage: "trash",
+            tone: .neutral,
+            duration: 5.0,
+            actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
+        ) {
+            prefs.setActions(previous, forBundleID: id)
+            selectedBundleID = id
+            SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
+        }
     }
 
     private func appList(_ apps: [String]) -> some View {
@@ -140,7 +181,7 @@ struct ActionsTab: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         chipExplainer
-                        currentCustomRow(for: id)
+                        customActionsSection(for: id)
                     }
                     .padding(.vertical, 14)
                     .padding(.horizontal, 16)
@@ -181,8 +222,8 @@ struct ActionsTab: View {
                     selectedBundleID = sortedBundleIDs.first { $0 != id }
                     let message = String(
                         format: NSLocalizedString(
-                            "Removed custom action for %@",
-                            comment: "Toast message shown after removing an app's custom action"
+                            "Removed custom actions for %@",
+                            comment: "Toast message shown after removing all of an app's custom actions"
                         ),
                         appName
                     )
@@ -198,10 +239,10 @@ struct ActionsTab: View {
                         SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
                     }
                 } label: {
-                    Label("Remove this app's custom action", systemImage: "trash")
+                    Label("Remove all custom actions for this app", systemImage: "trash")
                         .labelStyle(.iconOnly)
                 }
-                .help("Remove this app's custom action")
+                .help("Remove all custom actions for this app")
                 .buttonStyle(.borderless)
             }
         }
@@ -209,7 +250,7 @@ struct ActionsTab: View {
         .padding(.vertical, 10)
     }
 
-    /// Show the arc layout so the user knows where the custom chip sits.
+    /// Show the arc layout so the user knows where the custom chips sit.
     private var chipExplainer: some View {
         VStack(spacing: 12) {
             Text("Arc chips")
@@ -222,7 +263,7 @@ struct ActionsTab: View {
                 chipPreview(symbol: "moon", color: Color(red: 0.23, green: 0.51, blue: 0.96), label: "Hide", builtin: true)
                 chipPreview(symbol: "wand.and.stars", color: Color(red: 0.11, green: 0.73, blue: 0.33), label: "Custom", builtin: false, isCustomSlot: true)
             }
-            Text("Three system chips are fixed across every app. The fourth is yours.")
+            Text("Three system chips are fixed across every app. Add up to 3 of your own after them; press 1–6 on an open arc to pick a chip.")
                 .multilineTextAlignment(.center)
                 .font(HaloFont.caption)
                 .foregroundStyle(.secondary)
@@ -263,61 +304,91 @@ struct ActionsTab: View {
         }
     }
 
-    private func currentCustomRow(for id: String) -> some View {
-        let current = prefs.actions(forBundleID: id).first
+    private func customActionsSection(for id: String) -> some View {
+        let actions = prefs.actions(forBundleID: id)
+        let atLimit = actions.count >= HaloAction.maxCustomChipsPerApp
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Your custom chip")
-                .font(HaloFont.microSemibold)
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-            if let action = current {
-                HStack(spacing: 10) {
-                    Image(systemName: action.effectiveSFSymbol)
-                        .frame(width: 22, height: 22)
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(action.label)
-                            .font(HaloFont.sectionTitle)
-                            .lineLimit(1)
-                        Text(payloadPreview(action))
-                            .font(HaloFont.monoCaption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer()
-                    Button("Edit") { editAction(for: id) }
-                        .compatGlassButtonStyle()
-                }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .fill(SettingsLayout.controlFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
-                )
-            } else {
-                Button {
-                    editAction(for: id)
-                } label: {
-                    Label("Add custom action…", systemImage: "plus.circle.fill")
-                        .font(HaloFont.bodyMedium)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.borderless)
-                .background(
-                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .fill(SettingsLayout.controlFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                        .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
-                )
+            HStack {
+                Text("Your custom chips")
+                    .font(HaloFont.microSemibold)
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                Text(verbatim: "\(min(actions.count, HaloAction.maxCustomChipsPerApp))/\(HaloAction.maxCustomChipsPerApp)")
+                    .font(HaloFont.monoCaption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                customActionRow(action, index: index, bundleID: id)
+            }
+            Button {
+                addAction(for: id)
+            } label: {
+                Label("Add custom action…", systemImage: "plus.circle.fill")
+                    .font(HaloFont.bodyMedium)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+            .disabled(atLimit)
+            .background(rowBackground)
+            .overlay(rowStroke)
+            if atLimit {
+                Text("Up to 3 custom chips per app. Remove one to add another.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func customActionRow(_ action: HaloAction, index: Int, bundleID id: String) -> some View {
+        let shownOnArc = index < HaloAction.maxCustomChipsPerApp
+        return HStack(spacing: 10) {
+            Text(verbatim: shownOnArc ? "\(index + 4)" : "–")
+                .font(HaloFont.monoCaption)
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+                .help(shownOnArc ? "Number key on the open Action Arc" : "Not shown on the Action Arc")
+            Image(systemName: action.effectiveSFSymbol)
+                .frame(width: 22, height: 22)
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.label)
+                    .font(HaloFont.sectionTitle)
+                    .lineLimit(1)
+                Text(payloadPreview(action))
+                    .font(HaloFont.monoCaption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button("Edit") { editAction(at: index, for: id) }
+                .compatGlassButtonStyle()
+            Button(role: .destructive) {
+                removeAction(at: index, for: id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+                    .labelStyle(.iconOnly)
+            }
+            .help("Delete")
+            .buttonStyle(.borderless)
+        }
+        .padding(12)
+        .contentShape(Rectangle())
+        .onTapGesture { editAction(at: index, for: id) }
+        .background(rowBackground)
+        .overlay(rowStroke)
+    }
+
+    private var rowBackground: some View {
+        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+            .fill(SettingsLayout.controlFill)
+    }
+
+    private var rowStroke: some View {
+        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+            .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
     }
 
     /// A deep link from an empty Arc slot selects an app before its first save.
@@ -347,19 +418,51 @@ struct ActionsTab: View {
         case .appleScript:
             return action.payload.split(separator: "\n").first.map(String.init)
                 ?? NSLocalizedString("(empty)", comment: "Empty AppleScript preview")
+        case .openFolder, .openURL:
+            return action.payload
         }
     }
 }
 
-/// Identifies which custom-chip the editor is targeting. `existing: nil`
-/// means "add new".
+/// Identifies which custom chip the editor is targeting. `index: nil`
+/// (with `existing: nil`) means "append new".
 struct ActionEditorTarget: Identifiable {
     let id = UUID()
     let bundleID: String
+    let index: Int?
     let existing: HaloAction?
 }
 
-/// Add / edit the single user-custom chip for an app.
+/// One-click starting points offered in the editor.
+private struct ActionTemplate: Identifiable {
+    let id: String
+    let label: String
+    let kind: HaloActionKind
+    let payload: String
+
+    static let all: [ActionTemplate] = [
+        ActionTemplate(
+            id: "downloads",
+            label: NSLocalizedString("Downloads", comment: "Action template: Downloads folder"),
+            kind: .openFolder,
+            payload: "~/Downloads"
+        ),
+        ActionTemplate(
+            id: "desktop",
+            label: NSLocalizedString("Desktop", comment: "Action template: Desktop folder"),
+            kind: .openFolder,
+            payload: "~/Desktop"
+        ),
+        ActionTemplate(
+            id: "new-window",
+            label: NSLocalizedString("New Window", comment: "Action template: send Command-N"),
+            kind: .keyboardShortcut,
+            payload: "cmd+n"
+        ),
+    ]
+}
+
+/// Add / edit one custom chip for an app.
 struct ActionEditorSheet: View {
     let target: ActionEditorTarget
     let onFinish: (HaloAction?) -> Void
@@ -374,7 +477,7 @@ struct ActionEditorSheet: View {
         self.onFinish = onFinish
         let existing = target.existing
         _label = State(initialValue: existing?.label ?? "")
-        _kind = State(initialValue: existing?.kind ?? .keyboardShortcut)
+        _kind = State(initialValue: existing?.kind ?? .openFolder)
         _payload = State(initialValue: existing?.payload ?? "")
         _symbol = State(initialValue: existing?.sfSymbol ?? "")
     }
@@ -395,6 +498,8 @@ struct ActionEditorSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 16) {
+                templatesRow
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Label").font(HaloFont.sectionTitle)
                     TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
@@ -403,6 +508,8 @@ struct ActionEditorSheet: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Kind", selection: $kind) {
+                        Text("Open Folder").tag(HaloActionKind.openFolder)
+                        Text("Open URL").tag(HaloActionKind.openURL)
                         Text("Keyboard shortcut").tag(HaloActionKind.keyboardShortcut)
                         Text("Run Shortcut").tag(HaloActionKind.runShortcut)
                         Text("AppleScript").tag(HaloActionKind.appleScript)
@@ -445,12 +552,82 @@ struct ActionEditorSheet: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Payload editor branches on kind: single TextField for the
-    /// shortcut name + keyboard combo, multi-line TextEditor for
-    /// AppleScript source.
+    private var templatesRow: some View {
+        HStack(spacing: 8) {
+            Text("Templates")
+                .font(HaloFont.body)
+                .foregroundStyle(.secondary)
+            ForEach(ActionTemplate.all) { template in
+                Button {
+                    apply(template)
+                } label: {
+                    Label(template.label, systemImage: template.kind.defaultSFSymbol)
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func apply(_ template: ActionTemplate) {
+        label = template.label
+        kind = template.kind
+        payload = template.payload
+        symbol = ""
+    }
+
+    /// Directory-only picker for Open Folder; stores the path with `~`
+    /// abbreviated so it stays portable across profile exports.
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = NSLocalizedString("Choose", comment: "Open Folder picker confirm button")
+        let current = (payload.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        if !current.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        payload = (url.path as NSString).abbreviatingWithTildeInPath
+        if label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            label = FileManager.default.displayName(atPath: url.path)
+        }
+    }
+
+    /// Payload editor branches on kind: path field + folder picker, URL
+    /// field, single TextField for the shortcut name + keyboard combo,
+    /// multi-line TextEditor for AppleScript source.
     @ViewBuilder
     private var payloadEditor: some View {
         switch kind {
+        case .openFolder:
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    TextField("Folder path", text: $payload, prompt: Text(verbatim: "~/Downloads"))
+                        .labelsHidden()
+                    Button("Choose…") { chooseFolder() }
+                        .compatGlassButtonStyle()
+                }
+                Text("Opens the folder or file in Finder. No Accessibility permission needed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .openURL:
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("URL", text: $payload, prompt: Text(verbatim: "https://…  vscode://…  obsidian://…"))
+                    .labelsHidden()
+                if !payload.isEmpty, ActionExecutor.linkURL(from: payload) == nil {
+                    Text("Include a scheme, e.g. https:// or obsidian://.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Opens the link or app deep link. No Accessibility permission needed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         case .keyboardShortcut:
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
@@ -505,7 +682,8 @@ struct ActionEditorSheet: View {
     private var isValid: Bool {
         !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (kind != .keyboardShortcut || KeyboardShortcut.parse(payload) != nil)
+        (kind != .keyboardShortcut || KeyboardShortcut.parse(payload) != nil) &&
+        (kind != .openURL || ActionExecutor.linkURL(from: payload) != nil)
     }
 
     private func buildAction() -> HaloAction {

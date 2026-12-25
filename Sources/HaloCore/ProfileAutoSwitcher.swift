@@ -1,20 +1,53 @@
 import Foundation
 
-/// Pure state machine governing automatic profile switching by frontmost app.
+/// Snapshot of the Mac's current display setup used by display-aware
+/// automatic profile switching.
+public struct DisplayTopology: Equatable, Sendable {
+    public let screenCount: Int
+    public let hasExternalDisplay: Bool
+
+    public init(screenCount: Int, hasExternalDisplay: Bool) {
+        self.screenCount = screenCount
+        self.hasExternalDisplay = hasExternalDisplay
+    }
+
+    /// Returns whether this display topology satisfies `trigger`.
+    /// `.any` never triggers an automatic switch on its own.
+    public func matches(_ trigger: ProfileDisplayTrigger) -> Bool {
+        switch trigger {
+        case .any:
+            return false
+        case .builtInOnly:
+            return !hasExternalDisplay
+        case .externalDisplay:
+            return hasExternalDisplay
+        }
+    }
+}
+
+/// Pure state machine governing automatic profile switching by frontmost app
+/// and display topology.
 ///
 /// When the user manually switches profiles (via Tab, pill click, or menu bar)
 /// while app X is frontmost, Halo latches `manualOverrideAppBundleID = X` so
 /// it won't fight the user by switching back while they stay in app X. As soon
-/// as a *different* regular app Y activates, the override clears and bound
-/// auto-switch rules apply again.
+/// as a *different* regular app Y activates, or the display topology changes,
+/// the override clears and bound auto-switch rules apply again.
 public struct ProfileAutoSwitcher: Sendable, Equatable {
     /// Bundle ID of the frontmost app during which the user last made an
     /// explicit manual profile switch. Cleared automatically on the next
-    /// activation of any different app.
+    /// activation of any different app or when the display topology changes.
     public private(set) var manualOverrideAppBundleID: String?
+    /// Last observed display topology. Duplicate notifications reporting the
+    /// same topology are ignored so wake events do not re-trigger switching.
+    public private(set) var lastTopology: DisplayTopology?
 
-    public init(manualOverrideAppBundleID: String? = nil) {
+    public init(
+        manualOverrideAppBundleID: String? = nil,
+        lastTopology: DisplayTopology? = nil
+    ) {
         self.manualOverrideAppBundleID = manualOverrideAppBundleID
+        self.lastTopology = lastTopology
     }
 
     /// Record that the user explicitly switched profiles while `bundleID`
@@ -71,5 +104,59 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
             return nil
         }
         return match.id
+    }
+
+    /// Resolve whether a change in display topology should auto-switch to a
+    /// different profile.
+    ///
+    /// - Returns: The first matching profile's UUID whose `displayTrigger` is
+    ///   not `.any`, matches `topology`, and differs from `activeProfileID`;
+    ///   otherwise `nil`. Duplicate notifications with `topology == lastTopology`
+    ///   return `nil` without mutating state.
+    public mutating func targetProfile(
+        forDisplayTopology topology: DisplayTopology,
+        profiles: [BindingProfile],
+        activeProfileID: UUID,
+        isEnabled: Bool
+    ) -> UUID? {
+        if topology == lastTopology {
+            return nil
+        }
+
+        lastTopology = topology
+        manualOverrideAppBundleID = nil
+
+        guard isEnabled else { return nil }
+
+        guard let match = profiles.first(where: {
+            $0.displayTrigger != .any && topology.matches($0.displayTrigger)
+        }), match.id != activeProfileID
+        else {
+            return nil
+        }
+        return match.id
+    }
+}
+
+// MARK: - AppPreferences display trigger helpers
+
+extension AppPreferences {
+    /// Return the display topology trigger bound to `profileID`.
+    public func displayTrigger(for profileID: UUID) -> ProfileDisplayTrigger {
+        profiles.first(where: { $0.id == profileID })?.displayTrigger ?? .any
+    }
+
+    /// Update the display topology trigger bound to `profileID` and persist.
+    public func setDisplayTrigger(_ trigger: ProfileDisplayTrigger, for profileID: UUID) {
+        mutateProfiles { list in
+            guard let idx = list.firstIndex(where: { $0.id == profileID }),
+                  list[idx].displayTrigger != trigger
+            else { return false }
+            list[idx].displayTrigger = trigger
+            HaloLog.settings.info(
+                "Set display trigger for profile '\(list[idx].name)' to \(trigger.rawValue)"
+            )
+            return true
+        }
     }
 }

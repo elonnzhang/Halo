@@ -13,10 +13,49 @@ public enum ActionArcGeometry {
     public static var arcRadius: CGFloat {
         HaloUI.Geometry.visibleOuterRadius + 80
     }
-    /// Total angular span of the 4 chips, in degrees.
+    /// Total angular span of the classic 4-chip arc, in degrees.
     public static let arcSpanDegrees: Double = 48
     /// Diameter (≈ hit radius * 2) for each chip.
     public static let chipDiameter: CGFloat = 42
+    /// Minimum centre-to-centre distance between adjacent chips: one chip
+    /// diameter plus a 12pt gutter, so 4–6 chip arcs never touch.
+    public static let minChipSpacing: CGFloat = chipDiameter + 12
+
+    /// Nominal span for `chipCount` chips: 4 → 48° (classic arc), 5 → 60°,
+    /// 6+ → 72°. Fewer than 4 keeps 48°.
+    public static func arcSpanDegrees(forChipCount chipCount: Int) -> Double {
+        switch chipCount {
+        case ...4: return arcSpanDegrees
+        case 5:    return 60
+        default:   return 72
+        }
+    }
+
+    /// Span actually used at `radius`. Widens the nominal span when the
+    /// arc radius is small enough (e.g. a 280pt wheel) that the nominal
+    /// step would put adjacent chips closer than `minChipSpacing`.
+    public static func arcSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
+        let nominal = arcSpanDegrees(forChipCount: chipCount)
+        guard chipCount > 1, radius > 0 else { return nominal }
+        let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * Double(radius)))
+        let minStepDegrees = 2 * asin(halfChordRatio) * 180 / .pi
+        return max(nominal, minStepDegrees * Double(chipCount - 1))
+    }
+
+    /// Bearing (radians, math convention) of chip `chipIndex` fanned around
+    /// `slotAngle`. Shared by hit-testing and `ActionArcView` so render and
+    /// hit-test cannot drift apart.
+    public static func chipAngle(
+        chipIndex: Int,
+        chipCount: Int,
+        slotAngle: Double,
+        radius: CGFloat
+    ) -> Double {
+        let spanRad = arcSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
+        let step = spanRad / Double(max(chipCount - 1, 1))
+        let start = slotAngle + spanRad / 2
+        return start - step * Double(chipIndex)
+    }
     /// Cursor cushion past the visual chip rim so a cursor "near" the chip
     /// still counts as hover.
     public static let hitPadding: CGFloat = 10
@@ -53,12 +92,13 @@ public enum ActionArcGeometry {
         layout: RadialRingLayout,
         chipCount: Int
     ) -> CGPoint {
-        let slot = slotAngle(slotIndex: slotIndex, in: layout)
-        let spanRad = arcSpanDegrees * .pi / 180
-        let step = spanRad / Double(max(chipCount - 1, 1))
-        let start = slot + spanRad / 2
-        let a = start - step * Double(chipIndex)
         let r = arcRadius(for: layout)
+        let a = chipAngle(
+            chipIndex: chipIndex,
+            chipCount: chipCount,
+            slotAngle: slotAngle(slotIndex: slotIndex, in: layout),
+            radius: r
+        )
         return CGPoint(x: cos(a) * r, y: sin(a) * r)
     }
 
@@ -80,15 +120,17 @@ public enum ActionArcGeometry {
                 chipCount: chipCount
             )
         }
-        let slot = slotAngle(slotIndex: slotIndex, sectorCount: sectorCount)
-        let spanRad = arcSpanDegrees * .pi / 180
-        let step = spanRad / Double(max(chipCount - 1, 1))
         // SwiftUI's offset y goes down, but our chipPosition negates sin
         // for that; here we return math-convention y-up for the hit-test
         // helper to consume.
-        let start = slot + spanRad / 2
-        let a = start - step * Double(chipIndex)
-        return CGPoint(x: cos(a) * arcRadius, y: sin(a) * arcRadius)
+        let r = arcRadius
+        let a = chipAngle(
+            chipIndex: chipIndex,
+            chipCount: chipCount,
+            slotAngle: slotAngle(slotIndex: slotIndex, sectorCount: sectorCount),
+            radius: r
+        )
+        return CGPoint(x: cos(a) * r, y: sin(a) * r)
     }
 
     /// Closest chip to `point` for a specific ring layout, or nil if no chip

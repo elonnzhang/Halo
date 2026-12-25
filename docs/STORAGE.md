@@ -20,6 +20,8 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `AppleLanguages` | [String] | Mirrored from `languageOverride` so Foundation picks up the override on next launch |
 | `halo.prefs.appearanceMode` | String | App-wide theme override (`system` / `light` / `dark`, default `system`) |
 | `halo.prefs.soundEffectsEnabled` | Bool | Master switch for summon / slide / commit system sound effects (default `true`) |
+| `halo.prefs.hapticFeedbackEnabled` | Bool | Master switch for Force Touch trackpad haptics (slot ticks, Action Arc toggle, commit, ALL boundary bumps; default `true`) |
+| `halo.prefs.directionalBeamEnabled` | Bool | Project a soft identity-colour light beam from the hub toward the hovered slot (default `true`) |
 | `halo.prefs.doubleTapTrigger` | String | Auxiliary double-tap key (`leftOption` / `rightOption` / `command` / `control` / `middleMouse`, default `command`) |
 | `halo.prefs.scrollToSwitch` | Bool | Scroll-wheel cycles highlighted slot (default `true`) |
 | `halo.prefs.numberKeyCommit` | Bool | Digit keys `1–9 0 - =` commit a slot directly (default `true`) |

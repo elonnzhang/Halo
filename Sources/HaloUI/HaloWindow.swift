@@ -46,6 +46,16 @@ public final class HaloWindow {
     private var summonAnchor: CGPoint?
     private var summonEdgeAnchor: SummonEdgeAnchor?
     private var slotCountObserver: AnyCancellable?
+    private var hapticPhaseObserver: AnyCancellable?
+    private var hapticArcObserver: AnyCancellable?
+    private var hapticArcChipObserver: AnyCancellable?
+    /// Last hovered slot reported to haptics, so `hovering → previewing`
+    /// transitions on the same slot don't double-tick.
+    private var lastHapticSlot: Int?
+    /// Last Action Arc anchor slot that produced an `arcToggle()` tick.
+    private var lastHapticArcSlot: Int?
+    /// Last hovered Action Arc chip that produced a `selectionTick()`.
+    private var lastHapticArcChip: Int?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
 
@@ -122,6 +132,83 @@ public final class HaloWindow {
                     }
                 }
             }
+
+        // Haptics. `HaloState.phase` carries every selection source — the
+        // 60 Hz cursor poll, scroll wheel, arrow keys, digit commit, and
+        // Action Arc chip commits — so observing it here covers them all
+        // without touching the HaloApp call sites. Values are mapped to
+        // Sendable structs before hopping back onto the main actor.
+        self.hapticPhaseObserver = state.$phase
+            .map { phase -> HapticPhaseEvent in
+                switch phase {
+                case .hovering(let i), .previewing(let i):
+                    return HapticPhaseEvent(slot: i, isCommitting: false)
+                case .committing(let i):
+                    return HapticPhaseEvent(slot: i, isCommitting: true)
+                case .idle, .hidden:
+                    return HapticPhaseEvent(slot: nil, isCommitting: false)
+                }
+            }
+            .sink { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.handleHapticPhase(event)
+                }
+            }
+        self.hapticArcObserver = state.$activeArc
+            .map { HapticArcEvent(slotIndex: $0?.slotIndex) }
+            .sink { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.handleHapticArc(event)
+                }
+            }
+        self.hapticArcChipObserver = state.$arcHoverChip
+            .sink { [weak self] chip in
+                MainActor.assumeIsolated {
+                    self?.handleHapticArcChip(chip)
+                }
+            }
+    }
+
+    // MARK: - Haptic routing
+
+    private struct HapticPhaseEvent: Sendable {
+        let slot: Int?
+        let isCommitting: Bool
+    }
+
+    private struct HapticArcEvent: Sendable {
+        let slotIndex: Int?
+    }
+
+    private func handleHapticPhase(_ event: HapticPhaseEvent) {
+        if event.isCommitting {
+            HapticFeedback.commit()
+        }
+        guard event.slot != lastHapticSlot else { return }
+        lastHapticSlot = event.slot
+        if event.slot != nil, !event.isCommitting {
+            HapticFeedback.selectionTick()
+        }
+    }
+
+    private func handleHapticArc(_ event: HapticArcEvent) {
+        guard let slotIndex = event.slotIndex else {
+            lastHapticArcSlot = nil
+            return
+        }
+        guard slotIndex != lastHapticArcSlot else { return }
+        lastHapticArcSlot = slotIndex
+        HapticFeedback.arcToggle()
+    }
+
+    private func handleHapticArcChip(_ chip: Int?) {
+        guard let chip else {
+            lastHapticArcChip = nil
+            return
+        }
+        guard chip != lastHapticArcChip else { return }
+        lastHapticArcChip = chip
+        HapticFeedback.selectionTick()
     }
 
     // MARK: - Summon / dismiss

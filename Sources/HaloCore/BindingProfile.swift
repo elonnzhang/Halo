@@ -8,6 +8,16 @@ public enum ProfileSlotSource: String, Codable, CaseIterable, Sendable {
     case runningDockApps
 }
 
+/// Display-topology condition under which Halo automatically switches to a profile.
+public enum ProfileDisplayTrigger: String, Codable, CaseIterable, Sendable {
+    /// No display-based auto-switching (default).
+    case any
+    /// Trigger when only the built-in display is active (no external display).
+    case builtInOnly
+    /// Trigger when an external display is connected.
+    case externalDisplay
+}
+
 /// One named profile's worth of bindings. v1.2 scope: pinned slots,
 /// overflow pins, identity-colour overrides. v1.3 deepening:
 /// `slotCount`, `tint`, and `frequencyProfile` moved per-profile so each
@@ -42,6 +52,10 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// Source used to populate unpinned wheel slots. Decoder defaults to
     /// `.usageAndPins` so existing v1.2/v1.3 plists decode cleanly.
     public var slotSource: ProfileSlotSource
+    /// Display topology condition that automatically switches Halo to this
+    /// profile when global auto-switch is enabled. Decoder defaults to
+    /// `.any` so existing stored profiles load without migration.
+    public var displayTrigger: ProfileDisplayTrigger
 
     public init(
         id: UUID = UUID(),
@@ -53,7 +67,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         tint: IdentityColor? = nil,
         frequencyProfile: FrequencyProfile = .balanced,
         triggerBundleIDs: [String] = [],
-        slotSource: ProfileSlotSource = .usageAndPins
+        slotSource: ProfileSlotSource = .usageAndPins,
+        displayTrigger: ProfileDisplayTrigger = .any
     ) {
         self.id = id
         self.name = name
@@ -65,16 +80,19 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         self.frequencyProfile = frequencyProfile
         self.triggerBundleIDs = triggerBundleIDs
         self.slotSource = slotSource
+        self.displayTrigger = displayTrigger
     }
 
     /// Custom decoder so v1.2/v1.3 plists (which lack `slotCount`, `tint`,
-    /// `frequencyProfile`, `triggerBundleIDs`, or `slotSource`) still load.
+    /// `frequencyProfile`, `triggerBundleIDs`, `slotSource`, or
+    /// `displayTrigger`) still load.
     /// Missing `slotCount` inherits the pin-array length so the profile keeps
     /// rendering at whatever width it was last sized to; missing `tint`
     /// stays `nil`; missing `frequencyProfile` defaults to `.balanced`
     /// and gets overwritten by `AppPreferences.migrateFrequencyIntoProfilesIfNeeded()`
     /// on first launch after upgrade; missing `triggerBundleIDs` defaults to `[]`;
-    /// missing `slotSource` defaults to `.usageAndPins`.
+    /// missing `slotSource` defaults to `.usageAndPins`; missing
+    /// `displayTrigger` defaults to `.any`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(UUID.self, forKey: .id)
@@ -88,6 +106,7 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         let frequency = (try c.decodeIfPresent(FrequencyProfile.self, forKey: .frequencyProfile)) ?? .balanced
         let triggers = (try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)) ?? []
         let slotSource = (try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)) ?? .usageAndPins
+        let displayTrigger = (try c.decodeIfPresent(ProfileDisplayTrigger.self, forKey: .displayTrigger)) ?? .any
         self.init(
             id: id,
             name: name,
@@ -98,7 +117,8 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             tint: tint,
             frequencyProfile: frequency,
             triggerBundleIDs: triggers,
-            slotSource: slotSource
+            slotSource: slotSource,
+            displayTrigger: displayTrigger
         )
     }
 }

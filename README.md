@@ -39,7 +39,7 @@ The top **N** slots (4 / 6 / 8 / 10 / 12) are filled by the apps you've activate
 
 ### Action Arc (layer 2)
 
-While the wheel is summoned, tap **⇧** or right-click to fan out four chips around the slot under the cursor: **Quit · Fullscreen · Hide · Custom**. Hover a chip and release the trigger to run it; click anywhere else to dismiss. The custom chip is one user-defined action per app (keyboard shortcut, Run Shortcut, or AppleScript), edited under Settings → Actions.
+While the wheel is summoned, tap **⇧** or right-click to fan out chips around the slot under the cursor: **Quit · Fullscreen · Hide** plus up to **3 custom actions** per app. Hover a chip and release the trigger — or press **`1`–`6`** — to run it; click anywhere else to dismiss. Custom actions support Accessibility-free **Open Folder** and **Open URL** (including deep links), **Run Shortcut**, **AppleScript**, and **Keyboard Shortcut**, edited under Settings → Actions.
 
 Fullscreen / keyboard-shortcut chips require Accessibility; the chip dims with a yellow indicator until granted. The rest of Halo stays AX-free.
 
@@ -65,9 +65,9 @@ Click the menu-bar item for keyboard-less summon, profile switching, or Settings
 The sidebar opens seven pages directly. The window starts at 960 × 760 and resizes down to 900 × 640.
 
 - **Controls** — set the summon hotkey, position and double-tap timing, choose how to navigate the wheel, or open the active profile. Escape cancels hotkey recording.
-- **Appearance** — adjust the theme, sound effects, wheel size and ALL grid lens.
-- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), and optional frontmost-app auto-switch rules. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
-- **Actions** — per-app custom chip for the Action Arc (keyboard shortcut / Run Shortcut / AppleScript).
+- **Appearance** — adjust the theme, backdrop opacity, sound & haptic feedback, directional light beam, wheel size and ALL grid lens.
+- **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), optional frontmost-app and display-setup auto-switch rules, and one-click **Launch Scene**. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
+- **Actions** — up to 3 per-app custom chips for the Action Arc (Open Folder / Open URL / Keyboard Shortcut / Run Shortcut / AppleScript) with quick templates.
 - **Excluded Apps** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
 - **System** — manage login startup, language, onboarding, interactive Practice Arena, Config Doctor and log export.
 - **About** — version, GitHub / License links, runtime metadata, diagnostic-log & ranking-insights viewer, and log export.

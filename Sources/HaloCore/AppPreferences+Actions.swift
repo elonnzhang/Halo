@@ -37,8 +37,8 @@ extension AppPreferences {
     /// JSON-encoded map of bundleID → ordered list of HaloAction. Stored as
     /// a single Data blob so the existing `objectWillChange` plumbing fires
     /// on any edit and so we don't pollute UserDefaults with one key per
-    /// bundle. Cap-free at storage; the renderer takes the first
-    /// `slotCount` entries (spec §7).
+    /// bundle. Cap-free at storage; the Action Arc shows the first
+    /// `HaloAction.maxCustomChipsPerApp` entries.
     public func actions(forBundleID bundleID: String) -> [HaloAction] {
         loadActionMap()[bundleID] ?? []
     }
@@ -79,6 +79,18 @@ extension AppPreferences {
         guard current.indices.contains(index) else { return }
         current.remove(at: index)
         setActions(current, forBundleID: bundleID)
+    }
+
+    /// Appends `action` to the bundle's list. Returns false without writing
+    /// when the bundle already has `HaloAction.maxCustomChipsPerApp`
+    /// actions, so Settings cannot add chips the arc would never show.
+    @discardableResult
+    public func appendAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
+        var current = actions(forBundleID: bundleID)
+        guard current.count < HaloAction.maxCustomChipsPerApp else { return false }
+        current.append(action)
+        setActions(current, forBundleID: bundleID)
+        return true
     }
 
     private func loadActionMap() -> [String: [HaloAction]] {

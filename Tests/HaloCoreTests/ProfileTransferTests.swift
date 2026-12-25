@@ -328,4 +328,59 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, nil, "com.apple.Notes"])
         XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Terminal"])
     }
+
+    // MARK: - Display trigger export / import
+
+    func test_roundTrip_preservesDisplayTrigger_andOmitsAny() throws {
+        let desk = BindingProfile(
+            name: "Desk",
+            pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil],
+            slotCount: 4,
+            displayTrigger: .externalDisplay
+        )
+        let mobile = BindingProfile(
+            name: "Mobile",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            displayTrigger: .builtInOnly
+        )
+        let general = BindingProfile(
+            name: "General",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            displayTrigger: .any
+        )
+
+        let data = try ProfileTransfer.encode(profiles: [desk, mobile, general], exportedAt: nil)
+        let decoded = try ProfileTransfer.decode(data)
+
+        XCTAssertEqual(decoded.profiles.count, 3)
+        XCTAssertEqual(decoded.profiles[0].displayTrigger, .externalDisplay)
+        XCTAssertEqual(decoded.profiles[1].displayTrigger, .builtInOnly)
+        XCTAssertNil(decoded.profiles[2].displayTrigger)
+
+        XCTAssertEqual(decoded.profiles[0].makeBindingProfile(name: "Desk").displayTrigger, .externalDisplay)
+        XCTAssertEqual(decoded.profiles[1].makeBindingProfile(name: "Mobile").displayTrigger, .builtInOnly)
+        XCTAssertEqual(decoded.profiles[2].makeBindingProfile(name: "General").displayTrigger, .any)
+    }
+
+    func test_decode_legacyHaloProfileWithoutDisplayTrigger_defaultsToAny() throws {
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Legacy Scene",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null]
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(legacyJSON.utf8))
+        let exported = try XCTUnwrap(doc.profiles.first)
+        XCTAssertNil(exported.displayTrigger)
+        let materialized = exported.makeBindingProfile(name: exported.name)
+        XCTAssertEqual(materialized.displayTrigger, .any)
+    }
 }

@@ -1,7 +1,8 @@
 import SwiftUI
 import HaloCore
 
-/// Action Arc — 4 chips fanning outside a single app slot. Drawn on top of
+/// Action Arc — 4–6 chips (3 built-ins + up to 3 custom) fanning outside a
+/// single app slot. Drawn on top of
 /// the existing `RadialView` (which keeps its 8 slot icons visible
 /// underneath, so the user retains spatial reference).
 ///
@@ -30,8 +31,11 @@ public struct ActionArcView: View {
     /// in lockstep — touching one constant in `ActionArcGeometry`
     /// updates both.
     private var arcRadius: CGFloat { ActionArcGeometry.arcRadius(for: ringLayout) }
-    private var arcSpanDegrees: Double { ActionArcGeometry.arcSpanDegrees }
     private var chipDiameter: CGFloat { ActionArcGeometry.chipDiameter }
+    /// Long custom labels truncate instead of colliding with neighbours.
+    private let chipLabelMaxWidth: CGFloat = 104
+    /// Digit keys 1–6 pick chips directly (`InputMonitorCoordinator`).
+    private let digitBadgeLimit = 6
 
     private var effectiveHighContrast: Bool {
         isHighContrastOverride
@@ -72,7 +76,7 @@ public struct ActionArcView: View {
         .allowsHitTesting(false)
     }
 
-    /// On macOS 26+, wrap only the four glass discs in a shared
+    /// On macOS 26+, wrap only the glass discs in a shared
     /// `GlassEffectContainer` so their Liquid Glass surfaces sample and
     /// separate cleanly as they fan out from `slotOrigin` without frosting
     /// the icons or labels above them.
@@ -160,6 +164,13 @@ public struct ActionArcView: View {
                 ))
                 .scaleEffect(isHovered && !gated ? 1.10 : 1.0)
 
+            // Quiet digit badge (top-left) for 1–6 direct selection. Lives
+            // in the foreground layer so Liquid Glass never frosts it.
+            if idx < digitBadgeLimit {
+                digitBadge(idx + 1, chrome: chrome)
+                    .offset(x: -chipDiameter * 0.36, y: -chipDiameter * 0.36)
+            }
+
             // AX needed indicator (top-right amber dot)
             if chip.needsAX, !arc.axGranted {
                 Circle()
@@ -240,7 +251,10 @@ public struct ActionArcView: View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
-            .fixedSize()
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: chipLabelMaxWidth)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(
@@ -252,6 +266,20 @@ public struct ActionArcView: View {
                     )
             )
             .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
+    }
+
+    private func digitBadge(_ number: Int, chrome: ArcChipChrome) -> some View {
+        Text(verbatim: "\(number)")
+            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(chrome.labelIdle.opacity(chrome.highContrast ? 0.9 : 0.62))
+            .frame(width: 13, height: 13)
+            .background(
+                Circle()
+                    .fill(chrome.labelPlateFill)
+                    .overlay(Circle().strokeBorder(chrome.labelPlateStroke, lineWidth: 0.5))
+            )
+            .accessibilityHidden(true)
     }
 
     // MARK: - Geometry
@@ -269,11 +297,12 @@ public struct ActionArcView: View {
     }
 
     private func chipPosition(at idx: Int) -> CGPoint {
-        let spanRad = arcSpanDegrees * .pi / 180
-        let count = arc.chips.count
-        let step = spanRad / Double(max(count - 1, 1))
-        let start = slotAngleRadians + spanRad / 2  // arc fans clockwise-of-slot first
-        let a = start - step * Double(idx)
+        let a = ActionArcGeometry.chipAngle(
+            chipIndex: idx,
+            chipCount: arc.chips.count,
+            slotAngle: slotAngleRadians,
+            radius: arcRadius
+        )
         return CGPoint(
             x: cos(a) * arcRadius,
             y: -sin(a) * arcRadius
@@ -358,8 +387,11 @@ public struct ActionArcView: View {
 
 private extension ArcChip {
     var needsAX: Bool {
-        if case .builtin(let kind) = self { return kind.requiresAX }
-        return false
+        switch self {
+        case .builtin(let kind): return kind.requiresAX
+        case .custom(let action): return action.kind.requiresAX
+        case .emptyCustom: return false
+        }
     }
 }
 

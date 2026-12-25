@@ -3,7 +3,7 @@ import HaloCore
 import HaloUI
 
 /// Owns the Action Arc (layer 2 — tap-toggle, not hold): building the
-/// 4-chip snapshot for a slot, the ⇧ / right-click toggle and re-anchor
+/// 4–6 chip snapshot for a slot, the ⇧ / right-click toggle and re-anchor
 /// logic, and executing a committed chip.
 ///
 /// This is the only launcher path that touches Accessibility: the
@@ -82,13 +82,18 @@ final class ActionArcController {
     /// trigger time; it only re-anchors through `toggle()`.
     private func buildArc(forSlot slotIdx: Int, slot: HaloSlot) -> ActiveArc? {
         guard let app = slot.app else { return nil }
-        let customAction = prefs.actions(forBundleID: app.bundleID).first
-        let chips: [ArcChip] = [
+        let customActions = prefs.actions(forBundleID: app.bundleID)
+            .prefix(HaloAction.maxCustomChipsPerApp)
+        var chips: [ArcChip] = [
             .builtin(.quit),
             .builtin(.fullscreenToggle),
             .builtin(.hide),
-            customAction.map { .custom($0) } ?? .emptyCustom,
         ]
+        if customActions.isEmpty {
+            chips.append(.emptyCustom)
+        } else {
+            chips.append(contentsOf: customActions.map { ArcChip.custom($0) })
+        }
         let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first
         let isFs: Bool = {
             guard let runningApp = runningApp else { return false }
@@ -127,8 +132,9 @@ final class ActionArcController {
 
     /// Execute the chip at `chipIdx`. Callers must have verified the index
     /// is in-bounds. Empty custom chip routes to Settings → Actions;
-    /// AX-gated fullscreen chip (without permission) starts the
-    /// Accessibility authorization guide instead of executing.
+    /// AX-gated chips (Fullscreen, keyboard-shortcut customs) without
+    /// permission start the Accessibility authorization guide instead of
+    /// executing. Every other custom kind runs without AX.
     func commitChip(_ chipIdx: Int, arc: ActiveArc) {
         let chip = arc.chips[chipIdx]
 
@@ -136,7 +142,7 @@ final class ActionArcController {
         // to grant it. Restore the previous frontmost app first; the guide
         // opens System Settings once that focus change has settled, so its
         // close button can hand focus back to that app instead of to Halo.
-        if case .builtin(let kind) = chip, kind.requiresAX, !AXPermissionGate.isTrusted {
+        if Self.requiresAX(chip), !AXPermissionGate.isTrusted {
             state.hideArc()
             wheel.dismiss(animated: true, restorePreviousFront: true)
             accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
@@ -164,6 +170,14 @@ final class ActionArcController {
             HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
         }
         state.hideArc()
+    }
+
+    private static func requiresAX(_ chip: ArcChip) -> Bool {
+        switch chip {
+        case .builtin(let kind): return kind.requiresAX
+        case .custom(let action): return action.kind.requiresAX
+        case .emptyCustom: return false
+        }
     }
 
     /// Chip's accent for the ripple. Built-ins have fixed colours so

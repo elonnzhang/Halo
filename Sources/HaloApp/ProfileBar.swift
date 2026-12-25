@@ -228,6 +228,12 @@ struct ProfileBar<Page: View>: View {
             .accessibilityLabel(Text(profile.name))
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { select(profile) }
+            .accessibilityAction(named: Text("Launch Scene")) {
+                let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+                if !pinned.isEmpty {
+                    launchScene(for: profile, bundleIDs: pinned)
+                }
+            }
             .accessibilityAction(named: Text("Rename…")) { startRename(profile) }
             .accessibilityAction(named: Text("Duplicate")) { duplicate(profile) }
             .accessibilityAction(named: Text("Delete")) {
@@ -281,11 +287,19 @@ struct ProfileBar<Page: View>: View {
 
     @ViewBuilder
     private func pillMenu(_ profile: BindingProfile, isActive: Bool, includeExportAll: Bool = false) -> some View {
+        let pinnedIDs = profile.pinnedBundleIDs.compactMap { $0 }
         if !isActive {
             Button("Switch to \(profile.name)") {
                 select(profile)
             }
         }
+        Button {
+            launchScene(for: profile, bundleIDs: pinnedIDs)
+        } label: {
+            Label("Launch Scene", systemImage: "play.circle")
+        }
+        .disabled(pinnedIDs.isEmpty)
+        Divider()
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
         Divider()
@@ -338,6 +352,91 @@ struct ProfileBar<Page: View>: View {
     private func duplicate(_ profile: BindingProfile) {
         let copy = prefs.addProfile(name: "\(profile.name) copy", cloning: profile.id)
         prefs.switchToProfile(copy.id)
+    }
+
+    @State private var isLaunchingScene = false
+
+    private func launchScene(for profile: BindingProfile, bundleIDs: [String]) {
+        guard !isLaunchingScene, !bundleIDs.isEmpty else { return }
+        isLaunchingScene = true
+        let profileName = profile.name
+        Task { @MainActor in
+            defer { isLaunchingScene = false }
+            let summary = await Switcher.live().launchScene(bundleIDs: bundleIDs)
+            presentLaunchSummary(summary, profileName: profileName)
+        }
+    }
+
+    private func presentLaunchSummary(_ summary: SceneLaunchSummary, profileName: String) {
+        let toast = SettingsToastCenter.shared
+        if summary.launched.isEmpty && summary.failed.isEmpty {
+            guard !summary.alreadyRunning.isEmpty else { return }
+            let message = String(
+                format: NSLocalizedString(
+                    "All apps in \"%@\" are already running.",
+                    comment: "Scene launch toast when every pinned app is already running"
+                ),
+                profileName
+            )
+            toast.show(
+                message,
+                systemImage: "checkmark.circle.fill",
+                tone: .neutral,
+                duration: 3.5
+            )
+            return
+        }
+
+        var parts: [String] = []
+        if !summary.launched.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "Launched %d",
+                        comment: "Scene launch count of newly launched apps"
+                    ),
+                    summary.launched.count
+                )
+            )
+        }
+        if !summary.alreadyRunning.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "%d already running",
+                        comment: "Scene launch count of already running apps"
+                    ),
+                    summary.alreadyRunning.count
+                )
+            )
+        }
+        if !summary.failed.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "%d failed",
+                        comment: "Scene launch count of failed app launches"
+                    ),
+                    summary.failed.count
+                )
+            )
+        }
+
+        let message = String(
+            format: NSLocalizedString(
+                "%@: %@",
+                comment: "Scene launch toast summary format"
+            ),
+            profileName,
+            parts.joined(separator: " · ")
+        )
+        let hasFailure = !summary.failed.isEmpty
+        toast.show(
+            message,
+            systemImage: hasFailure ? "exclamationmark.triangle.fill" : "play.circle.fill",
+            tone: hasFailure ? .warning : .success,
+            duration: 4.0
+        )
     }
 
     private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {

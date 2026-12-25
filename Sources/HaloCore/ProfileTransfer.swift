@@ -41,6 +41,10 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
     /// optional field). Older `.haloprofile` files decode this as `nil`
     /// (interpreted as `.usageAndPins`).
     public let slotSource: ProfileSlotSource?
+    /// Optional display topology trigger (added in v1 schema as a
+    /// backwards-compatible optional field). Older `.haloprofile` files
+    /// decode this as `nil` (interpreted as `.any`).
+    public let displayTrigger: ProfileDisplayTrigger?
 
     public init(
         name: String,
@@ -51,7 +55,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         overflowPins: [String] = [],
         identityOverrides: [String: IdentityColor] = [:],
         triggerBundleIDs: [String]? = nil,
-        slotSource: ProfileSlotSource? = nil
+        slotSource: ProfileSlotSource? = nil,
+        displayTrigger: ProfileDisplayTrigger? = nil
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = trimmedName.isEmpty ? "Imported Profile" : trimmedName
@@ -111,6 +116,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             self.triggerBundleIDs = nil
         }
         self.slotSource = slotSource
+        self.displayTrigger = displayTrigger
     }
 
     public init(from profile: BindingProfile) {
@@ -123,7 +129,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             overflowPins: profile.overflowPinnedBundleIDs,
             identityOverrides: profile.identityOverrides,
             triggerBundleIDs: profile.triggerBundleIDs.isEmpty ? nil : profile.triggerBundleIDs,
-            slotSource: profile.slotSource == .usageAndPins ? nil : profile.slotSource
+            slotSource: profile.slotSource == .usageAndPins ? nil : profile.slotSource,
+            displayTrigger: profile.displayTrigger == .any ? nil : profile.displayTrigger
         )
     }
 
@@ -137,6 +144,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         case identityOverrides
         case triggerBundleIDs
         case slotSource
+        case displayTrigger
     }
 
     public init(from decoder: Decoder) throws {
@@ -150,6 +158,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let identityOverrides = try c.decodeIfPresent([String: IdentityColor].self, forKey: .identityOverrides) ?? [:]
         let triggerBundleIDs = try c.decodeIfPresent([String].self, forKey: .triggerBundleIDs)
         let slotSource = try c.decodeIfPresent(ProfileSlotSource.self, forKey: .slotSource)
+        let displayTrigger = try c.decodeIfPresent(ProfileDisplayTrigger.self, forKey: .displayTrigger)
 
         self.init(
             name: name,
@@ -160,7 +169,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             overflowPins: overflowPins,
             identityOverrides: identityOverrides,
             triggerBundleIDs: triggerBundleIDs,
-            slotSource: slotSource
+            slotSource: slotSource,
+            displayTrigger: displayTrigger
         )
     }
 
@@ -199,7 +209,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             tint: ambientTint,
             frequencyProfile: frequencyProfile,
             triggerBundleIDs: finalTriggers,
-            slotSource: slotSource ?? .usageAndPins
+            slotSource: slotSource ?? .usageAndPins,
+            displayTrigger: displayTrigger ?? .any
         )
     }
 }

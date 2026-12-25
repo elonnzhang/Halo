@@ -128,6 +128,11 @@ public struct RadialView: View {
                 StudioBotanicalWheel(artwork: state.artwork, layout: ringLayout,
                                      slots: state.slots.filter { !isIdentityHidden(for: $0.id) })
             }
+            // Hue-style directional beam: a soft identity-coloured wedge from
+            // the hub toward the hovered slot's icon. Sits above the disc /
+            // botanical backdrop and below the sector icons, hub, and label
+            // chip so outer-ring beams never wash over inner-ring icons.
+            directionalBeamLayer
             ForEach(state.slots) { slot in
                 sectorView(slot: slot)
             }

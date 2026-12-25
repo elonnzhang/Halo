@@ -664,3 +664,45 @@
 "Or press %@" = "Or press %@";
 "Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab for ALL · ⇧ for actions · Esc to cancel";
 "ALL" = "ALL";
+
+/* Haptic feedback & Directional light beam */
+"Haptic feedback" = "Haptic feedback";
+"Subtle trackpad ticks when sliding across slots, toggling the Action Arc, and committing. Needs a Force Touch trackpad." = "Subtle trackpad ticks when sliding across slots, toggling the Action Arc, and committing. Needs a Force Touch trackpad.";
+"Directional light beam" = "Directional light beam";
+"Projects a soft identity-colour beam from the hub toward the hovered slot." = "Projects a soft identity-colour beam from the hub toward the hovered slot.";
+
+/* Action Arc 2.0 */
+"Removed custom action %@" = "Removed custom action %@";
+"Removed custom actions for %@" = "Removed custom actions for %@";
+"Remove all custom actions for this app" = "Remove all custom actions for this app";
+"Three system chips are fixed across every app. Add up to 3 of your own after them; press 1–6 on an open arc to pick a chip." = "Three system chips are fixed across every app. Add up to 3 of your own after them; press 1–6 on an open arc to pick a chip.";
+"Your custom chips" = "Your custom chips";
+"Up to 3 custom chips per app. Remove one to add another." = "Up to 3 custom chips per app. Remove one to add another.";
+"Number key on the open Action Arc" = "Number key on the open Action Arc";
+"Not shown on the Action Arc" = "Not shown on the Action Arc";
+"Downloads" = "Downloads";
+"Desktop" = "Desktop";
+"New Window" = "New Window";
+"Templates" = "Templates";
+"Choose" = "Choose";
+"Open Folder" = "Open Folder";
+"Open URL" = "Open URL";
+"Folder path" = "Folder path";
+"URL" = "URL";
+"Opens the folder or file in Finder. No Accessibility permission needed." = "Opens the folder or file in Finder. No Accessibility permission needed.";
+"Include a scheme, e.g. https:// or obsidian://." = "Include a scheme, e.g. https:// or obsidian://.";
+"Opens the link or app deep link. No Accessibility permission needed." = "Opens the link or app deep link. No Accessibility permission needed.";
+
+/* Display trigger & Scene Portal */
+"Display trigger" = "Display trigger";
+"Automatically switch to this profile when your display setup changes." = "Automatically switch to this profile when your display setup changes.";
+"Any display" = "Any display";
+"Built-in display only" = "Built-in display only";
+"External display connected" = "External display connected";
+"Launch Scene" = "Launch Scene";
+"Launch “%@”" = "Launch “%@”";
+"All apps in \"%@\" are already running." = "All apps in \"%@\" are already running.";
+"Launched %d" = "Launched %d";
+"%d already running" = "%d already running";
+"%d failed" = "%d failed";
+"%@: %@" = "%@: %@";

@@ -83,6 +83,8 @@ public final class AppPreferences: ObservableObject {
         static let doubleTapTrigger = "halo.prefs.doubleTapTrigger"
         static let whitelist       = "halo.prefs.whitelist.v1"
         static let soundEffects    = "halo.prefs.soundEffectsEnabled"
+        static let hapticFeedback  = "halo.prefs.hapticFeedbackEnabled"
+        static let directionalBeam = "halo.prefs.directionalBeamEnabled"
         static let alwaysShowSlotLabels = "halo.prefs.alwaysShowSlotLabels"
         static let largeSlotNumbers     = "halo.prefs.largeSlotNumbers"
         static let highContrastWheel    = "halo.prefs.highContrastWheel"
@@ -154,6 +156,8 @@ public final class AppPreferences: ObservableObject {
             Keys.highlightFront: true,
             Keys.doubleTapTrigger: DoubleTapTrigger.command.rawValue,
             Keys.soundEffects: true,
+            Keys.hapticFeedback: true,
+            Keys.directionalBeam: true,
             Keys.alwaysShowSlotLabels: false,
             Keys.largeSlotNumbers: false,
             Keys.highContrastWheel: false,
@@ -316,6 +320,28 @@ public final class AppPreferences: ObservableObject {
         set {
             objectWillChange.send()
             defaults.set(newValue, forKey: Keys.soundEffects)
+        }
+    }
+
+    /// Master switch for zero-permission trackpad haptics (slot ticks,
+    /// Action Arc toggles, commits, ALL-grid boundary bumps). Defaults on,
+    /// mirroring `soundEffectsEnabled`; silently inert on Macs without a
+    /// Force Touch trackpad.
+    public var hapticFeedbackEnabled: Bool {
+        get { defaults.bool(forKey: Keys.hapticFeedback) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.hapticFeedback)
+        }
+    }
+
+    /// When true, hovering a populated slot projects a soft identity-coloured
+    /// light beam from the centre hub toward that slot's icon. Defaults on.
+    public var directionalBeamEnabled: Bool {
+        get { defaults.bool(forKey: Keys.directionalBeam) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Keys.directionalBeam)
         }
     }
 

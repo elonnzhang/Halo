@@ -138,13 +138,21 @@ final class InputMonitorCoordinator {
         // first press, matching the scroll-wheel path.
         if keyCode == 123 || keyCode == 126 { state.advanceSelection(by: -1); return nil }
         if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
+        // Action Arc up: digits 1–6 pick the chip at that index directly
+        // (matching the chip badges), independent of the Navigation
+        // setting, and never fall through to a slot switch.
+        if let activeArc = state.activeArc, let chipIdx = Self.arcChipIndex(forKeyCode: keyCode) {
+            guard activeArc.chips.indices.contains(chipIdx) else { return nil }
+            state.arcHoverChip = chipIdx
+            handlers.commit()
+            return nil
+        }
         // Digit-key commit gated by Settings → Navigation. KeyCode
         // table covers `1–9 0 - =` so the layout is stable across
         // international keyboards (no `characters` lookup).
         //
-        // While the Action Arc is up, digits 1–4 commit the arc chip
-        // at that index instead of a slot. The 5–12 keys are silently
-        // ignored in arc mode (no chip at that index).
+        // While the Action Arc is up, chips were handled above; the
+        // remaining 7–12 keys are swallowed so they never switch apps.
         if prefs.numberKeyCommit {
             let target: Int?
             switch keyCode {
@@ -163,11 +171,7 @@ final class InputMonitorCoordinator {
             default: target = nil
             }
             if let target = target {
-                if let arc = state.activeArc {
-                    // Arc mode: route 0..3 to chip commit, swallow the rest.
-                    guard arc.chips.indices.contains(target) else { return nil }
-                    state.arcHoverChip = target
-                    handlers.commit()
+                if state.activeArc != nil {
                     return nil
                 } else if target < state.slotCount {
                     state.phase = .previewing(target)
@@ -182,6 +186,19 @@ final class InputMonitorCoordinator {
             return nil
         }
         return event
+    }
+
+    /// Layout-stable keyCodes for the top-row digits `1`–`6`.
+    private static func arcChipIndex(forKeyCode keyCode: Int) -> Int? {
+        switch keyCode {
+        case 18: return 0   // 1
+        case 19: return 1   // 2
+        case 20: return 2   // 3
+        case 21: return 3   // 4
+        case 23: return 4   // 5
+        case 22: return 5   // 6
+        default: return nil
+        }
     }
 
     // MARK: - Action Arc triggers

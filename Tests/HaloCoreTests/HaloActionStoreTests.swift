@@ -86,4 +86,83 @@ final class HaloActionStoreTests: XCTestCase {
         let c = HaloAction(label: "x", kind: .appleScript, payload: "say \"hi\"", sfSymbol: "")
         XCTAssertEqual(c.effectiveSFSymbol, "applescript")
     }
+
+    // MARK: - Multiple custom actions (Action Arc 2.0)
+
+    func test_appendAction_acceptsUpToCapThenRefuses() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let a = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let b = HaloAction(label: "Docs", kind: .openURL, payload: "https://developer.apple.com")
+        let c = HaloAction(label: "New Window", kind: .keyboardShortcut, payload: "cmd+n")
+        let d = HaloAction(label: "Extra", kind: .runShortcut, payload: "Daily")
+        XCTAssertEqual(HaloAction.maxCustomChipsPerApp, 3)
+        XCTAssertTrue(prefs.appendAction(a, forBundleID: "x"))
+        XCTAssertTrue(prefs.appendAction(b, forBundleID: "x"))
+        XCTAssertTrue(prefs.appendAction(c, forBundleID: "x"))
+        XCTAssertFalse(prefs.appendAction(d, forBundleID: "x"))
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["Downloads", "Docs", "New Window"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "x"), [a, b, c])
+    }
+
+    func test_multipleActions_editAndDeleteKeepOrderAndIDs() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let a = HaloAction(label: "A", kind: .openFolder, payload: "~/A")
+        let b = HaloAction(label: "B", kind: .openURL, payload: "obsidian://open")
+        let c = HaloAction(label: "C", kind: .appleScript, payload: "beep")
+        for action in [a, b, c] { prefs.appendAction(action, forBundleID: "x") }
+
+        var edited = b
+        edited.label = "B2"
+        edited.payload = "vscode://file/tmp"
+        prefs.updateAction(edited, at: 1, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["A", "B2", "C"])
+        XCTAssertEqual(prefs.actions(forBundleID: "x")[1].id, b.id)
+
+        prefs.removeAction(at: 0, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["B2", "C"])
+        XCTAssertTrue(prefs.appendAction(a, forBundleID: "x"))
+        XCTAssertEqual(prefs.actions(forBundleID: "x").map(\.label), ["B2", "C", "A"])
+    }
+
+    func test_appendAction_isScopedPerBundle() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        for i in 0..<3 {
+            prefs.appendAction(HaloAction(label: "x\(i)", kind: .openURL, payload: "https://x"), forBundleID: "x")
+        }
+        XCTAssertTrue(prefs.appendAction(HaloAction(label: "y", kind: .openFolder, payload: "~"), forBundleID: "y"))
+        XCTAssertEqual(prefs.actions(forBundleID: "y").count, 1)
+        XCTAssertEqual(Set(prefs.actionBoundBundleIDs), ["x", "y"])
+    }
+
+    func test_codable_newKindsRoundTripAndLegacyPayloadDecodes() throws {
+        let actions = [
+            HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads"),
+            HaloAction(label: "Repo", kind: .openURL, payload: "https://github.com", sfSymbol: "globe"),
+        ]
+        let data = try JSONEncoder().encode(actions)
+        XCTAssertEqual(try JSONDecoder().decode([HaloAction].self, from: data), actions)
+
+        let legacy = """
+        [{"id":"7D1D4F7E-2C1B-4B53-9E07-5A0F0C1D2E3F","label":"New Window","kind":"keyboardShortcut","payload":"cmd+n"}]
+        """
+        let decoded = try JSONDecoder().decode([HaloAction].self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.first?.kind, .keyboardShortcut)
+        XCTAssertNil(decoded.first?.sfSymbol)
+
+        let raw = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(raw.contains("\"openFolder\""))
+        XCTAssertTrue(raw.contains("\"openURL\""))
+    }
+
+    func test_storedListBeyondCap_isPreservedForLegacyProfiles() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let four = (0..<4).map { HaloAction(label: "\($0)", kind: .openURL, payload: "https://x/\($0)") }
+        prefs.setActions(four, forBundleID: "x")
+        XCTAssertEqual(prefs.actions(forBundleID: "x").count, 4)
+        XCTAssertFalse(prefs.appendAction(four[0], forBundleID: "x"))
+        XCTAssertEqual(prefs.actions(forBundleID: "x").prefix(HaloAction.maxCustomChipsPerApp).count, 3)
+    }
 }

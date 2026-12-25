@@ -36,6 +36,49 @@ final class SwitcherTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed)
     }
+
+    func test_launchScene_dedupesSkipsRunningAndReportsLaunchedAndFailed() async {
+        let runtime = StubRuntime()
+        runtime.running = ["com.apple.Safari", "com.apple.Mail"]
+        runtime.launchSucceedsFor = ["com.apple.Terminal", "com.microsoft.VSCode"]
+        let switcher = Switcher(runtime: runtime)
+
+        let summary = await switcher.launchScene(bundleIDs: [
+            "",
+            "   ",
+            "com.apple.Safari",
+            "com.apple.Terminal",
+            "com.apple.Safari",
+            "com.missing.Broken",
+            "com.microsoft.VSCode",
+            "com.apple.Terminal",
+            "com.apple.Mail",
+            "com.missing.Broken",
+        ])
+
+        XCTAssertEqual(
+            summary,
+            SceneLaunchSummary(
+                launched: ["com.apple.Terminal", "com.microsoft.VSCode"],
+                alreadyRunning: ["com.apple.Safari", "com.apple.Mail"],
+                failed: ["com.missing.Broken"]
+            )
+        )
+        // Running apps are never activated or relaunched.
+        XCTAssertEqual(runtime.activated, [])
+        XCTAssertEqual(runtime.launched, ["com.apple.Terminal", "com.microsoft.VSCode"])
+    }
+
+    func test_launchScene_emptyOrWhitespaceOnly_isNoOp() async {
+        let runtime = StubRuntime()
+        let switcher = Switcher(runtime: runtime)
+
+        let summary = await switcher.launchScene(bundleIDs: ["", "  \n\t "])
+
+        XCTAssertEqual(summary, SceneLaunchSummary())
+        XCTAssertEqual(runtime.activated, [])
+        XCTAssertEqual(runtime.launched, [])
+    }
 }
 
 private final class StubRuntime: AppRuntime, @unchecked Sendable {

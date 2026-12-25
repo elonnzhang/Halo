@@ -313,4 +313,153 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         // Second imported profile skips VSCode (claimed by first imported profile); keeps Figma.
         XCTAssertEqual(prefs.triggerBundleIDs(for: imported[1].id), ["com.figma.Desktop"])
     }
+
+    // MARK: - Display topology auto-switching
+
+    func test_displayTopology_matchesRules() {
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let desk = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+
+        XCTAssertFalse(builtIn.matches(.any))
+        XCTAssertTrue(builtIn.matches(.builtInOnly))
+        XCTAssertFalse(builtIn.matches(.externalDisplay))
+
+        XCTAssertFalse(desk.matches(.any))
+        XCTAssertFalse(desk.matches(.builtInOnly))
+        XCTAssertTrue(desk.matches(.externalDisplay))
+    }
+
+    func test_displayTopology_switchesBetweenBuiltInAndExternal_andDedupesUnchangedTopology() {
+        let general = BindingProfile(name: "General", displayTrigger: .any)
+        let mobile = BindingProfile(name: "Mobile", displayTrigger: .builtInOnly)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+        let profiles = [general, mobile, desk]
+
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let external = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+        var switcher = ProfileAutoSwitcher()
+
+        // First observation with external display switches from General to Desk.
+        let toDesk = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(toDesk, desk.id)
+        XCTAssertEqual(switcher.lastTopology, external)
+
+        // Duplicate notification with the same topology is ignored (even if user switched away).
+        let duplicate = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertNil(duplicate)
+
+        // Unplugging external display switches to Mobile.
+        let toMobile = switcher.targetProfile(
+            forDisplayTopology: builtIn,
+            profiles: profiles,
+            activeProfileID: desk.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(toMobile, mobile.id)
+        XCTAssertEqual(switcher.lastTopology, builtIn)
+
+        // Re-plugging external display while already on Desk returns nil.
+        let alreadyOnDesk = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: desk.id,
+            isEnabled: true
+        )
+        XCTAssertNil(alreadyOnDesk)
+        XCTAssertEqual(switcher.lastTopology, external)
+    }
+
+    func test_displayTopology_changeClearsManualOverride_whileDuplicatePreservesIt() {
+        let general = BindingProfile(name: "General", displayTrigger: .any)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+        let profiles = [general, desk]
+
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let external = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+        var switcher = ProfileAutoSwitcher(lastTopology: builtIn)
+        switcher.noteManualSwitch(whileFrontmost: "com.apple.dt.Xcode")
+
+        // Same topology does not clear the manual override.
+        let dup = switcher.targetProfile(
+            forDisplayTopology: builtIn,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertNil(dup)
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Real topology change clears the manual override and matches Desk.
+        let switched = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(switched, desk.id)
+        XCTAssertNil(switcher.manualOverrideAppBundleID)
+    }
+
+    func test_displayTopology_returnsNilWhenDisabled_andAnyTriggerNeverTriggers() {
+        let onlyAny = BindingProfile(name: "AnyA", displayTrigger: .any)
+        let onlyAny2 = BindingProfile(name: "AnyB", displayTrigger: .any)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let external = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+
+        var disabledSwitcher = ProfileAutoSwitcher(manualOverrideAppBundleID: "com.apple.Safari")
+        let disabledResult = disabledSwitcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: [onlyAny, desk],
+            activeProfileID: onlyAny.id,
+            isEnabled: false
+        )
+        XCTAssertNil(disabledResult)
+        XCTAssertEqual(disabledSwitcher.lastTopology, external)
+        XCTAssertNil(disabledSwitcher.manualOverrideAppBundleID)
+
+        var anySwitcher = ProfileAutoSwitcher()
+        XCTAssertNil(
+            anySwitcher.targetProfile(
+                forDisplayTopology: builtIn,
+                profiles: [onlyAny, onlyAny2],
+                activeProfileID: onlyAny.id,
+                isEnabled: true
+            )
+        )
+        XCTAssertNil(
+            anySwitcher.targetProfile(
+                forDisplayTopology: external,
+                profiles: [onlyAny, onlyAny2],
+                activeProfileID: onlyAny.id,
+                isEnabled: true
+            )
+        )
+    }
+
+    @MainActor
+    func test_appPreferences_displayTrigger_persistsAcrossReload() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let profileID = prefs.activeProfileID
+
+        XCTAssertEqual(prefs.displayTrigger(for: profileID), .any)
+
+        prefs.setDisplayTrigger(.externalDisplay, for: profileID)
+        XCTAssertEqual(prefs.displayTrigger(for: profileID), .externalDisplay)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.displayTrigger(for: profileID), .externalDisplay)
+    }
 }

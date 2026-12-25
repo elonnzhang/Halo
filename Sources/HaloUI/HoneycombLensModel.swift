@@ -91,6 +91,13 @@ public final class HoneycombLensModel: ObservableObject {
     private var dragVelocity: CGPoint = .zero
     private var lastDragTime: TimeInterval = 0
 
+    /// Edge-triggered haptic state: true while the live pan sits in the
+    /// rubber-band overscroll zone / while the live zoom sits past the soft
+    /// min or max limit. `boundaryBump()` fires only on the false → true
+    /// edge, so holding at the boundary never buzzes continuously.
+    private var isPanOverscrolled = false
+    private var isZoomOverscrolled = false
+
     public var isDragging: Bool { dragLast != nil }
 
     /// True while the honeycomb is actively panning, coasting, gliding,
@@ -182,6 +189,8 @@ public final class HoneycombLensModel: ObservableObject {
         guard !ids.isEmpty else {
             stop()
             at = .zero
+            isPanOverscrolled = false
+            isZoomOverscrolled = false
             bumpInput()
             return
         }
@@ -201,6 +210,7 @@ public final class HoneycombLensModel: ObservableObject {
         } else if !isDragging {
             at = HoneycombLensGeometry.clamp(at, to: nextBounds)
         }
+        notePanOverscrollIfNeeded()
 
         if isReflowingCells { wakeDisplay() }
         bumpInput()
@@ -337,6 +347,7 @@ public final class HoneycombLensModel: ObservableObject {
         let invZoom = 1 / max(zoom, 0.1)
         let worldDelta = CGSize(width: -dx * invZoom, height: -dy * invZoom)
         at = HoneycombLensGeometry.pan(at, by: worldDelta, within: bounds)
+        notePanOverscrollIfNeeded()
 
         let dt = CGFloat(time - lastDragTime)
         if dt > 0.0005 {
@@ -364,6 +375,7 @@ public final class HoneycombLensModel: ObservableObject {
         let speed = hypot(dragVelocity.x, dragVelocity.y)
         if reduceMotion {
             at = HoneycombLensGeometry.clamp(at, to: bounds)
+            notePanOverscrollIfNeeded()
             bumpInput()
             return false
         }
@@ -418,6 +430,7 @@ public final class HoneycombLensModel: ObservableObject {
             } else {
                 at = HoneycombLensGeometry.pan(at, by: worldDelta, within: bounds)
             }
+            notePanOverscrollIfNeeded()
             bumpInput()
         }
 
@@ -517,6 +530,7 @@ public final class HoneycombLensModel: ObservableObject {
             zoomTarget = nil
             zoomVelocity = 0
             zoom = 1.0
+            isZoomOverscrolled = false
             at = cells.first ?? .zero
             bumpInput()
             return
@@ -549,6 +563,8 @@ public final class HoneycombLensModel: ObservableObject {
         activeHoverCenter = nil
         lastHoveredID = nil
         zoomBadgePercent = nil
+        isPanOverscrolled = false
+        isZoomOverscrolled = false
         bumpInput()
     }
 
@@ -705,6 +721,12 @@ public final class HoneycombLensModel: ObservableObject {
                 active = true
             }
         }
+        // Inertial coasting can overshoot into the rubber band, and the
+        // boundary / glide springs can carry `at` back inside; keep the
+        // edge-triggered haptic state in lockstep either way.
+        if panTarget != nil || isCoasting || isPanOverscrolled {
+            notePanOverscrollIfNeeded()
+        }
 
         // 4. Smooth per-cell search reflow interpolation
         if isReflowingCells && displayCells.count == cells.count {
@@ -790,12 +812,34 @@ public final class HoneycombLensModel: ObservableObject {
         if reduceMotion {
             cancelPanMotion()
             at = clamped
+            notePanOverscrollIfNeeded()
             bumpInput()
             return
         }
         isCoasting = false
         panTarget = clamped
         wakeDisplay()
+    }
+
+    /// Fires `boundaryBump()` exactly once when the pan enters the
+    /// rubber-band overscroll zone, and clears the edge latch as soon as a
+    /// spring or reduced-motion snap returns `at` inside the bounds.
+    private func notePanOverscrollIfNeeded() {
+        let overscrolled = !cells.isEmpty && isOutsideBounds(at)
+        guard overscrolled != isPanOverscrolled else { return }
+        isPanOverscrolled = overscrolled
+        if overscrolled { HapticFeedback.boundaryBump() }
+    }
+
+    /// Fires `boundaryBump()` exactly once when the live zoom crosses past
+    /// `minZoom` / `maxZoom` into the rubber-band zone, and clears the latch
+    /// when the spring pulls it back into range.
+    private func noteZoomOverscrollIfNeeded() {
+        let overscrolled = zoom < HoneycombLensGeometry.minZoom - 0.0005
+            || zoom > HoneycombLensGeometry.maxZoom + 0.0005
+        guard overscrolled != isZoomOverscrolled else { return }
+        isZoomOverscrolled = overscrolled
+        if overscrolled { HapticFeedback.boundaryBump() }
     }
 
     private func cancelPanMotion() {
@@ -814,6 +858,7 @@ public final class HoneycombLensModel: ObservableObject {
             anchorOffset: anchorOffset
         )
         zoom = nextZoom
+        noteZoomOverscrollIfNeeded()
     }
 
     private func bumpZoomBadge(target: CGFloat? = nil) {

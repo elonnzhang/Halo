@@ -167,6 +167,14 @@ struct AppearanceSettings: View {
                     Text("Enable sound effects")
                     Text("Plays on summon, slot slide, and commit. Uses system sounds.")
                 }
+                Toggle(isOn: $prefs.hapticFeedbackEnabled) {
+                    Text("Haptic feedback")
+                    Text("Subtle trackpad ticks when sliding across slots, toggling the Action Arc, and committing. Needs a Force Touch trackpad.")
+                }
+                Toggle(isOn: $prefs.directionalBeamEnabled) {
+                    Text("Directional light beam")
+                    Text("Projects a soft identity-colour beam from the hub toward the hovered slot.")
+                }
             }
 
             Section("Readability") {

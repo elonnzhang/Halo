@@ -15,64 +15,90 @@ struct AutoSwitchRulesSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Auto-switch on app focus")
-                        .font(HaloFont.body)
-                        .foregroundStyle(.primary)
-                    if triggerBundleIDs.isEmpty {
-                        Text("Automatically switch to this profile when any chosen app becomes active. Manual Tab switches stay sticky until you switch apps.")
-                            .font(HaloFont.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if !prefs.autoSwitchProfileEnabled {
-                        Text("Auto-switch is currently turned off for all profiles.")
-                            .font(HaloFont.caption)
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-switch on app focus")
+                            .font(HaloFont.body)
+                            .foregroundStyle(.primary)
+                        if triggerBundleIDs.isEmpty {
+                            Text("Automatically switch to this profile when any chosen app becomes active. Manual Tab switches stay sticky until you switch apps.")
+                                .font(HaloFont.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if !prefs.autoSwitchProfileEnabled {
+                            Text("Auto-switch is currently turned off for all profiles.")
+                                .font(HaloFont.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 10)
+                    Button {
+                        showingPicker = true
+                    } label: {
+                        Label("Add app", systemImage: "plus")
+                    }
+                    .compatGlassButtonStyle()
+                    .controlSize(.small)
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { prefs.autoSwitchProfileEnabled },
+                            set: { prefs.autoSwitchProfileEnabled = $0 }
+                        )
+                    ) {
+                        EmptyView()
+                    }
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.regular)
+                    .help("Enable automatic profile switching when bound apps gain focus")
+                    .accessibilityLabel(Text("Enable automatic profile switching when bound apps gain focus"))
+                }
+
+                if !triggerBundleIDs.isEmpty {
+                    FlowLayout(spacing: 8, lineSpacing: 8) {
+                        ForEach(triggerBundleIDs, id: \.self) { bundleID in
+                            TriggerAppChip(
+                                bundleID: bundleID,
+                                isDimmed: !prefs.autoSwitchProfileEnabled,
+                                onRemove: {
+                                    prefs.removeTriggerApp(bundleID, from: prefs.activeProfileID)
+                                }
+                            )
+                        }
                     }
                 }
-                Spacer(minLength: 10)
-                Button {
-                    showingPicker = true
-                } label: {
-                    Label("Add app", systemImage: "plus")
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
+            }
+            .padding(.horizontal, SettingsLayout.cardHorizontalPadding)
+            .padding(.vertical, SettingsLayout.rowVerticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                Toggle(
-                    isOn: Binding(
-                        get: { prefs.autoSwitchProfileEnabled },
-                        set: { prefs.autoSwitchProfileEnabled = $0 }
+            SettingsRowDivider()
+
+            SettingsCardRow(
+                "Display trigger",
+                subtitle: "Automatically switch to this profile when your display setup changes."
+            ) {
+                Picker(
+                    "Display trigger",
+                    selection: Binding(
+                        get: { prefs.displayTrigger(for: prefs.activeProfileID) },
+                        set: { prefs.setDisplayTrigger($0, for: prefs.activeProfileID) }
                     )
                 ) {
-                    EmptyView()
+                    Text("Any display").tag(ProfileDisplayTrigger.any)
+                    Text("Built-in display only").tag(ProfileDisplayTrigger.builtInOnly)
+                    Text("External display connected").tag(ProfileDisplayTrigger.externalDisplay)
                 }
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.regular)
-                .help("Enable automatic profile switching when bound apps gain focus")
-                .accessibilityLabel(Text("Enable automatic profile switching when bound apps gain focus"))
-            }
-
-            if !triggerBundleIDs.isEmpty {
-                FlowLayout(spacing: 8, lineSpacing: 8) {
-                    ForEach(triggerBundleIDs, id: \.self) { bundleID in
-                        TriggerAppChip(
-                            bundleID: bundleID,
-                            isDimmed: !prefs.autoSwitchProfileEnabled,
-                            onRemove: {
-                                prefs.removeTriggerApp(bundleID, from: prefs.activeProfileID)
-                            }
-                        )
-                    }
-                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                .opacity(prefs.autoSwitchProfileEnabled ? 1 : 0.55)
+                .accessibilityLabel(Text("Display trigger"))
             }
         }
-        .padding(.horizontal, SettingsLayout.cardHorizontalPadding)
-        .padding(.vertical, SettingsLayout.rowVerticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $showingPicker) {
             AppPickerSheet { picked in
                 showingPicker = false

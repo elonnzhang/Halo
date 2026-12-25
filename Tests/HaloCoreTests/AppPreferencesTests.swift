@@ -106,6 +106,32 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(reloaded.soundEffectsEnabled)
     }
 
+    func test_hapticAndBeamToggles_defaultOn_andPersist() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.hapticFeedbackEnabled)
+        XCTAssertTrue(prefs.directionalBeamEnabled)
+
+        prefs.hapticFeedbackEnabled = false
+        prefs.directionalBeamEnabled = false
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertFalse(reloaded.hapticFeedbackEnabled)
+        XCTAssertFalse(reloaded.directionalBeamEnabled)
+    }
+
+    func test_hapticAndBeamToggles_useStableUserDefaultsKeys() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: "halo.prefs.hapticFeedbackEnabled"))
+        XCTAssertTrue(defaults.bool(forKey: "halo.prefs.directionalBeamEnabled"))
+
+        defaults.set(false, forKey: "halo.prefs.hapticFeedbackEnabled")
+        defaults.set(false, forKey: "halo.prefs.directionalBeamEnabled")
+        XCTAssertFalse(prefs.hapticFeedbackEnabled)
+        XCTAssertFalse(prefs.directionalBeamEnabled)
+    }
+
     func test_navigationToggles_persist() {
         let defaults = freshDefaults()
         let prefs = AppPreferences(defaults: defaults)

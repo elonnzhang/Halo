@@ -1,9 +1,8 @@
 import Foundation
 
-/// What the user-bound custom Action Arc chip does when triggered. v2
-/// keeps the surface to three local mechanisms; all of them target a
-/// specific app (the one the arc is anchored to) so the chip lives inside
-/// the per-app context the arc establishes.
+/// What a user-bound custom Action Arc chip does when triggered. Every
+/// kind is a local mechanism; chips live inside the per-app context the
+/// arc establishes. Only `.keyboardShortcut` needs Accessibility.
 public enum HaloActionKind: String, Codable, Sendable, CaseIterable {
     /// Send a key combo (e.g. ⌘N) to the target app. Halo activates the
     /// app first, then posts the keystroke via `CGEvent`. Requires
@@ -17,6 +16,11 @@ public enum HaloActionKind: String, Codable, Sendable, CaseIterable {
     /// script as-is; if the script controls other apps the user will see
     /// each app's Apple Events permission prompt on first use.
     case appleScript
+    /// Open a local folder or file path (`~` expanded) via `NSWorkspace`.
+    case openFolder
+    /// Open a URL or app deep link (`https://`, `vscode://`, `obsidian://`…)
+    /// via `NSWorkspace`.
+    case openURL
 
     /// Default SF Symbol drawn on the chip when the user hasn't picked one.
     public var defaultSFSymbol: String {
@@ -24,14 +28,30 @@ public enum HaloActionKind: String, Codable, Sendable, CaseIterable {
         case .keyboardShortcut: return "keyboard"
         case .runShortcut:      return "wand.and.stars"
         case .appleScript:      return "applescript"
+        case .openFolder:       return "folder"
+        case .openURL:          return "link"
+        }
+    }
+
+    /// True when executing this kind needs Accessibility permission. Only
+    /// synthesized keystrokes do; every other kind runs AX-free.
+    public var requiresAX: Bool {
+        switch self {
+        case .keyboardShortcut:
+            return true
+        case .runShortcut, .appleScript, .openFolder, .openURL:
+            return false
         }
     }
 }
 
-/// One bound action displayed on Halo's Action Arc as the per-app custom
+/// One bound action displayed on Halo's Action Arc as a per-app custom
 /// chip. `id` is stable across edits so the renderer can animate slot
 /// reordering without flicker.
 public struct HaloAction: Identifiable, Codable, Equatable, Sendable {
+    /// Custom chips the Action Arc shows per app, after the three built-ins.
+    public static let maxCustomChipsPerApp = 3
+
     public var id: UUID
     public var label: String
     public var kind: HaloActionKind

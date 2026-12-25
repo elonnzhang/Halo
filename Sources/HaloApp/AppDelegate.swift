@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var prefsObserver: AnyCancellable?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var screenObserver: NSObjectProtocol?
+    private var displaySwitchTask: Task<Void, Never>?
+    private var isLaunchingScene = false
     private var nameCache: [String: String] = [:]
     /// `nil` entries record icons with no chromatic pixels, so the observer
     /// does not re-extract them on every app activation.
@@ -72,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applicationDidFinishLaunchingBody() {
         HaloLog.lifecycle.info("Halo \(Halo.version) launching")
         installActivationObserver()
+        installDisplayObserver()
 
         state.slotCount = prefs.slotCount
         state.onCommit = { [weak self] in self?.commitSelection() }
@@ -156,6 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onToggleSuppressFocusApp: { [weak self] bundleID in
                 self?.toggleSuppressApp(bundleID)
             },
+            onLaunchActiveScene: { [weak self] in
+                self?.launchActiveScene()
+            },
             onQuit: { NSApp.terminate(nil) }
         )
 
@@ -218,6 +225,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             workspaceCenter.removeObserver(token)
         }
         workspaceObservers.removeAll()
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        displaySwitchTask?.cancel()
+        displaySwitchTask = nil
         HaloLog.flush()
         usageStore.flush()
     }
@@ -328,8 +341,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.setProfiles(prefs.profiles.map {
             (id: $0.id, name: $0.name, isActive: $0.id == prefs.activeProfileID)
         })
+        let activeProfile = prefs.activeProfile
+        menuBar.setLaunchScene(
+            profileName: activeProfile.name,
+            hasPinnedApps: activeProfile.pinnedBundleIDs.contains { $0 != nil }
+        )
         refreshSlots()
         updateMenuBarFocusState()
+    }
+
+    // MARK: - Display-aware auto-switch & Scene Portal
+
+    /// Observe macOS screen configuration changes (external monitor plug/unplug)
+    /// with a 500ms debounce so wake-from-sleep burst notifications coalesce
+    /// before checking display-triggered profile rules. Purely local, AX-free.
+    private func installDisplayObserver() {
+        // Seed initial topology and apply any matching display rule right away.
+        applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.displaySwitchTask?.cancel()
+                self.displaySwitchTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+                }
+            }
+        }
+    }
+
+    private func applyDisplayAutoSwitch(for topology: DisplayTopology) {
+        // Don't mutate `autoSwitcher.lastTopology` while the wheel or ALL grid
+        // is visible, otherwise a display change during summon would be marked
+        // seen and permanently skipped.
+        guard state.phase == .hidden else { return }
+        guard let targetID = autoSwitcher.targetProfile(
+            forDisplayTopology: topology,
+            profiles: prefs.profiles,
+            activeProfileID: prefs.activeProfileID,
+            isEnabled: prefs.autoSwitchProfileEnabled
+        ) else { return }
+        prefs.switchToProfile(targetID)
+        if let name = prefs.profiles.first(where: { $0.id == targetID })?.name {
+            HaloLog.settings.info("Display auto-switched to profile '\(name)' (screens=\(topology.screenCount), external=\(topology.hasExternalDisplay))")
+        }
+    }
+
+    private static func currentDisplayTopology() -> DisplayTopology {
+        let screens = NSScreen.screens
+        let hasExternal = screens.contains { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
+                return false
+            }
+            return CGDisplayIsBuiltin(id) == 0
+        }
+        return DisplayTopology(screenCount: screens.count, hasExternalDisplay: hasExternal)
+    }
+
+    /// Launch every non-running pinned app in the currently active profile.
+    private func launchActiveScene() {
+        guard !isLaunchingScene else { return }
+        let profile = prefs.activeProfile
+        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+        guard !pinned.isEmpty else { return }
+        isLaunchingScene = true
+        let sw = switcher
+        Task { @MainActor [weak self] in
+            defer { self?.isLaunchingScene = false }
+            let summary = await sw.launchScene(bundleIDs: pinned)
+            HaloLog.switcher.info("Menu bar launchScene '\(profile.name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
+        }
     }
 
     // MARK: - Focus-aware menu bar

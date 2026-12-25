@@ -26,6 +26,95 @@ final class ActionExecutorTests: XCTestCase {
         }
     }
 
+    // MARK: - Open Folder
+
+    func test_openFolder_expandsTildeAndOpensFileURL() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let action = HaloAction(label: "Downloads", kind: .openFolder, payload: "  ~/Downloads \n")
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .executed)
+        let url = fake.openedURL
+        XCTAssertEqual(url?.isFileURL, true)
+        XCTAssertEqual(url?.path, NSHomeDirectory() + "/Downloads")
+        XCTAssertNil(fake.postedShortcut)
+    }
+
+    func test_openFolder_absolutePathOpensAsIs() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let action = HaloAction(label: "Apps", kind: .openFolder, payload: "/Applications")
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .executed)
+        XCTAssertEqual(fake.openedURL, URL(fileURLWithPath: "/Applications"))
+    }
+
+    func test_openFolder_emptyPayloadFailsWithoutOpening() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        for payload in ["", "   ", "\n"] {
+            let action = HaloAction(label: "x", kind: .openFolder, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed)
+        }
+        XCTAssertNil(fake.openedURL)
+    }
+
+    func test_openFolder_runtimeFailureBubblesUp() {
+        let fake = FakeRuntime()
+        fake.openShouldSucceed = false
+        let exec = ActionExecutor(runtime: fake)
+        let action = HaloAction(label: "x", kind: .openFolder, payload: "~/Nope")
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed)
+    }
+
+    // MARK: - Open URL
+
+    func test_openURL_opensHttpsAndDeepLinks() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let payloads = [
+            "https://github.com/halo",
+            "  vscode://file/Users/me/project  ",
+            "obsidian://open?vault=Notes",
+            "mailto:me@example.com",
+        ]
+        for payload in payloads {
+            fake.openedURL = nil
+            let action = HaloAction(label: "x", kind: .openURL, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .executed, payload)
+            XCTAssertEqual(
+                fake.openedURL?.absoluteString,
+                payload.trimmingCharacters(in: .whitespacesAndNewlines),
+                payload
+            )
+        }
+    }
+
+    func test_openURL_rejectsMissingSchemeOrEmpty() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        for payload in ["", "   ", "github.com", "/tmp/folder", "https://", "obsidian:"] {
+            let action = HaloAction(label: "x", kind: .openURL, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed, payload)
+        }
+        XCTAssertNil(fake.openedURL)
+    }
+
+    func test_openURL_runtimeFailureBubblesUp() {
+        let fake = FakeRuntime()
+        fake.openShouldSucceed = false
+        let exec = ActionExecutor(runtime: fake)
+        let action = HaloAction(label: "x", kind: .openURL, payload: "https://example.com")
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed)
+    }
+
+    func test_requiresAX_onlyKeyboardShortcut() {
+        XCTAssertTrue(HaloActionKind.keyboardShortcut.requiresAX)
+        for kind in HaloActionKind.allCases where kind != .keyboardShortcut {
+            XCTAssertFalse(kind.requiresAX, kind.rawValue)
+        }
+        XCTAssertEqual(HaloActionKind.openFolder.defaultSFSymbol, "folder")
+        XCTAssertEqual(HaloActionKind.openURL.defaultSFSymbol, "link")
+    }
+
     // MARK: - Keyboard shortcut
 
     func test_keyboardShortcut_parsesAndPostsToBundle() {

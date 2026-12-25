@@ -35,6 +35,24 @@ public enum SwitchOutcome: Equatable, Sendable {
     case failed
 }
 
+/// Result summary for batch-launching a profile's pinned apps via
+/// `Switcher.launchScene(bundleIDs:)`.
+public struct SceneLaunchSummary: Equatable, Sendable {
+    public let launched: [String]
+    public let alreadyRunning: [String]
+    public let failed: [String]
+
+    public init(
+        launched: [String] = [],
+        alreadyRunning: [String] = [],
+        failed: [String] = []
+    ) {
+        self.launched = launched
+        self.alreadyRunning = alreadyRunning
+        self.failed = failed
+    }
+}
+
 public struct Switcher: Sendable {
     private let runtime: AppRuntime
 
@@ -74,5 +92,40 @@ public struct Switcher: Sendable {
         let ok = await runtime.launchAsync(bundleID: bundleID)
         HaloLog.switcher.info("launch \(bundleID) → \(ok ? "ok" : "FAILED")")
         return ok ? .launched : .failed
+    }
+
+    /// Launch every non-running app in `bundleIDs` (deduplicated in order,
+    /// ignoring empty/whitespace strings). Apps already running are recorded
+    /// in `alreadyRunning` without disturbing them. Purely local and AX-free.
+    public func launchScene(bundleIDs: [String]) async -> SceneLaunchSummary {
+        var seen: Set<String> = []
+        var launched: [String] = []
+        var alreadyRunning: [String] = []
+        var failed: [String] = []
+
+        for raw in bundleIDs {
+            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, seen.insert(bundleID).inserted else { continue }
+
+            if runtime.isRunning(bundleID: bundleID) {
+                alreadyRunning.append(bundleID)
+            } else {
+                let ok = await runtime.launchAsync(bundleID: bundleID)
+                if ok {
+                    launched.append(bundleID)
+                } else {
+                    failed.append(bundleID)
+                }
+            }
+        }
+
+        HaloLog.switcher.info(
+            "launchScene → launched: \(launched.count), alreadyRunning: \(alreadyRunning.count), failed: \(failed.count)"
+        )
+        return SceneLaunchSummary(
+            launched: launched,
+            alreadyRunning: alreadyRunning,
+            failed: failed
+        )
     }
 }

@@ -5,8 +5,9 @@ import Foundation
 /// in HaloUI alongside `NSWorkspaceRuntime`.
 public protocol ActionRuntime: Sendable {
     /// Open any URL via `NSWorkspace.open`. Used by the shortcuts:// scheme
-    /// that drives `runShortcut`. Returns false when `NSWorkspace.open`
-    /// reports failure.
+    /// that drives `runShortcut`, plus `openFolder` file URLs and
+    /// `openURL` links. Returns false when `NSWorkspace.open` reports
+    /// failure.
     func openURL(_ url: URL) -> Bool
 
     /// Activate `bundleID` and then post a `CGEvent` keystroke at the
@@ -84,6 +85,39 @@ public struct ActionExecutor: Sendable {
             let ok = runtime.runAppleScript(trimmed)
             HaloLog.switcher.info("action appleScript → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
+
+        case .openFolder:
+            let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = (trimmed as NSString).expandingTildeInPath
+            guard !path.isEmpty else {
+                HaloLog.switcher.info("action openFolder empty payload → FAILED")
+                return .failed
+            }
+            let ok = runtime.openURL(URL(fileURLWithPath: path))
+            HaloLog.switcher.info("action openFolder → \(ok ? "ok" : "FAILED")")
+            return ok ? .executed : .failed
+
+        case .openURL:
+            guard let url = Self.linkURL(from: action.payload) else {
+                HaloLog.switcher.info("action openURL → FAILED (invalid)")
+                return .failed
+            }
+            let ok = runtime.openURL(url)
+            HaloLog.switcher.info("action openURL \(url.scheme ?? "") → \(ok ? "ok" : "FAILED")")
+            return ok ? .executed : .failed
         }
+    }
+
+    /// Parses an `openURL` payload. Requires an explicit scheme and a
+    /// non-empty remainder, so bare hosts (`example.com`) and `https://`
+    /// alone are rejected instead of being guessed at.
+    public static func linkURL(from payload: String) -> URL? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme, !scheme.isEmpty
+        else { return nil }
+        let remainder = trimmed.dropFirst(scheme.count + 1).drop { $0 == "/" }
+        return remainder.isEmpty ? nil : url
     }
 }

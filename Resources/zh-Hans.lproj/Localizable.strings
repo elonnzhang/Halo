@@ -664,3 +664,45 @@
 "Or press %@" = "或按 %@";
 "Tab for ALL · ⇧ for actions · Esc to cancel" = "Tab 切到 ALL · ⇧ 打开操作 · Esc 取消";
 "ALL" = "ALL";
+
+/* 触觉反馈 & 方向光束 */
+"Haptic feedback" = "触觉反馈";
+"Subtle trackpad ticks when sliding across slots, toggling the Action Arc, and committing. Needs a Force Touch trackpad." = "跨瓣滑动、切换 Action Arc 与提交时提供细腻的触控板反馈；需要 Force Touch 触控板。";
+"Directional light beam" = "方向光束";
+"Projects a soft identity-colour beam from the hub toward the hovered slot." = "从中心 hub 向悬停槽位投射一道柔和的身份色光束。";
+
+/* Action Arc 2.0 */
+"Removed custom action %@" = "已移除自定义操作 %@";
+"Removed custom actions for %@" = "已移除 %@ 的全部自定义操作";
+"Remove all custom actions for this app" = "移除此应用的全部自定义操作";
+"Three system chips are fixed across every app. Add up to 3 of your own after them; press 1–6 on an open arc to pick a chip." = "前三枚系统芯片在所有应用中固定不变，其后最多可添加 3 枚自定义芯片；操作弧展开时按 1–6 可直接选择芯片。";
+"Your custom chips" = "你的自定义芯片";
+"Up to 3 custom chips per app. Remove one to add another." = "每个应用最多 3 枚自定义芯片。移除一枚后才能再添加。";
+"Number key on the open Action Arc" = "操作弧展开时对应的数字键";
+"Not shown on the Action Arc" = "不会显示在操作弧上";
+"Downloads" = "下载";
+"Desktop" = "桌面";
+"New Window" = "新建窗口";
+"Templates" = "模板";
+"Choose" = "选择";
+"Open Folder" = "打开文件夹";
+"Open URL" = "打开链接";
+"Folder path" = "文件夹路径";
+"URL" = "链接";
+"Opens the folder or file in Finder. No Accessibility permission needed." = "在访达中打开该文件夹或文件，无需辅助功能权限。";
+"Include a scheme, e.g. https:// or obsidian://." = "请包含协议头，例如 https:// 或 obsidian://。";
+"Opens the link or app deep link. No Accessibility permission needed." = "打开网页链接或 App 深链，无需辅助功能权限。";
+
+/* 显示器触发 & 一键启动场景 */
+"Display trigger" = "显示器触发";
+"Automatically switch to this profile when your display setup changes." = "显示器连接状态变化时自动切换到此场景。";
+"Any display" = "不限显示器";
+"Built-in display only" = "仅内建显示器";
+"External display connected" = "连接外接显示器";
+"Launch Scene" = "启动此场景";
+"Launch “%@”" = "启动「%@」场景";
+"All apps in \"%@\" are already running." = "「%@」中的固定应用均已在运行。";
+"Launched %d" = "已启动 %d 个";
+"%d already running" = "%d 个已在运行";
+"%d failed" = "%d 个失败";
+"%@: %@" = "%@：%@";
