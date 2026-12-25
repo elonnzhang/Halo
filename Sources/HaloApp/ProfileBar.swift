@@ -399,7 +399,11 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func duplicate(_ profile: BindingProfile) {
-        let copy = prefs.addProfile(name: "\(profile.name) copy", cloning: profile.id)
+        let name = String(
+            format: NSLocalizedString("%@ copy", comment: "Default name when duplicating a profile"),
+            profile.name
+        )
+        let copy = prefs.addProfile(name: name, cloning: profile.id)
         prefs.switchToProfile(copy.id)
     }
 
@@ -574,7 +578,10 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func defaultNewProfileName() -> String {
-        "Profile \(prefs.profiles.count + 1)"
+        String(
+            format: NSLocalizedString("Profile %d", comment: "Default name for a newly created profile"),
+            prefs.profiles.count + 1
+        )
     }
 }
 

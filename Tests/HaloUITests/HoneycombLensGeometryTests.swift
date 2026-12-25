@@ -898,6 +898,10 @@ final class HoneycombLensGeometryTests: XCTestCase {
         NSApp.setActivationPolicy(.accessory)
 
         let state = HaloState()
+        state.isGridMode = false
+        state.gridState.committingBundleID = "com.apple.Finder"
+        state.gridState.hoveredBundleID = "com.apple.Finder"
+        state.gridState.isContextMenuOpen = true
         let gridWindow = HaloGridWindow(state: state)
         addTeardownBlock { gridWindow.dismiss(animated: false) }
 
@@ -907,6 +911,9 @@ final class HoneycombLensGeometryTests: XCTestCase {
 
         XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.001)
         XCTAssertFalse(gridWindow.panel.isVisible)
+        XCTAssertNil(state.gridState.committingBundleID)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertFalse(state.gridState.isContextMenuOpen)
 
         // Wait past the 0.16s fade duration to verify the invalidated
         // completion handler cannot bleed alpha onto the panel.

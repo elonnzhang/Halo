@@ -654,4 +654,126 @@ final class ActionArcGeometryTests: XCTestCase {
             XCTAssertEqual(angle * 180 / .pi, expectedDeg, accuracy: 1e-9, "chip \(idx)")
         }
     }
+
+    func test_forEachChipAngleOffset_visitsEveryIndexOnce_andMidpointTieBreaksToSmallerIndex() {
+        let compactRadius: CGFloat = 197.6
+        let defaultRadius: CGFloat = 239.6
+        let slotAngle = Double.pi / 2
+
+        for radius in [compactRadius, defaultRadius] {
+            for count in 0...7 {
+                var seen: [Int: Double] = [:]
+                var visitCount = 0
+                ActionArcGeometry.forEachChipAngleOffset(forChipCount: count, radius: radius) { idx, offset in
+                    visitCount += 1
+                    XCTAssertNil(seen[idx], "duplicate index \(idx) for count=\(count) r=\(radius)")
+                    seen[idx] = offset
+                }
+                XCTAssertEqual(visitCount, count, "visitCount mismatch for count=\(count) r=\(radius)")
+                XCTAssertEqual(Set(seen.keys), Set(0..<count), "index set mismatch for count=\(count) r=\(radius)")
+                for idx in 0..<count {
+                    let expectedAngle = ActionArcGeometry.chipAngle(
+                        chipIndex: idx,
+                        chipCount: count,
+                        slotAngle: slotAngle,
+                        radius: radius
+                    )
+                    XCTAssertEqual(
+                        slotAngle + seen[idx]!,
+                        expectedAngle,
+                        accuracy: 1e-12,
+                        "offset mismatch for idx=\(idx) count=\(count) r=\(radius)"
+                    )
+                }
+                if count >= 2 {
+                    for idx in 0..<(count - 1) {
+                        XCTAssertGreaterThan(
+                            seen[idx]!,
+                            seen[idx + 1]!,
+                            "offsets must decrease monotonically for idx=\(idx) count=\(count) r=\(radius)"
+                        )
+                    }
+                    for idx in 0..<count {
+                        XCTAssertEqual(
+                            seen[idx]! + seen[count - 1 - idx]!,
+                            0,
+                            accuracy: 1e-12,
+                            "offsets must be mirrored symmetrically for idx=\(idx) count=\(count) r=\(radius)"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact wheel (280pt -> r = 197.6) with 6 chips uses non-uniform mirrored
+        // iteration order ([2, 3, 1, 4, 0, 5]), so testing equidistant midpoints
+        // exercises small-index tie-breaking in `closestChipIndex` even when the
+        // larger index is visited before the smaller index.
+        AppPreferences.shared.haloDiameter = 280
+        XCTAssertEqual(ActionArcGeometry.arcRadius, compactRadius, accuracy: 1e-9)
+
+        var compactSixOrder: [Int] = []
+        ActionArcGeometry.forEachChipAngleOffset(forChipCount: 6, radius: compactRadius) { idx, _ in
+            compactSixOrder.append(idx)
+        }
+        XCTAssertEqual(compactSixOrder, [2, 3, 1, 4, 0, 5])
+
+        let hitR = ActionArcGeometry.chipDiameter / 2 + ActionArcGeometry.hitPadding
+        let slot = 2 // 3 o'clock (slotAngle == 0): symmetric across y == 0
+        let centers = (0..<6).map {
+            ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, sectorCount: 8, chipCount: 6)
+        }
+
+        // Pair (2, 3): symmetric across y == 0 at 3 o'clock (slotAngle == 0),
+        // exact bitwise tie at (c2.x, 0). Index 2 is visited before 3; tie keeps 2.
+        let mid23 = CGPoint(x: centers[2].x, y: 0)
+        let d2To2 = (centers[2].x - mid23.x) * (centers[2].x - mid23.x)
+            + (centers[2].y - mid23.y) * (centers[2].y - mid23.y)
+        let d2To3 = (centers[3].x - mid23.x) * (centers[3].x - mid23.x)
+            + (centers[3].y - mid23.y) * (centers[3].y - mid23.y)
+        XCTAssertEqual(d2To2, d2To3)
+        XCTAssertLessThanOrEqual(d2To2.squareRoot(), hitR)
+        XCTAssertEqual(
+            ActionArcGeometry.chipIndex(forCenteredPoint: mid23, slotIndex: slot, sectorCount: 8, chipCount: 6),
+            2
+        )
+
+        // Pair (1, 2): index 2 is visited BEFORE index 1 in non-uniform order
+        // ([2, 3, 1, 4, 0, 5]). Check every slot where the midpoint has an exact
+        // bitwise squared-distance tie so the `d2 == current.d2 && i < current.idx`
+        // branch must replace 2 with 1.
+        var verifiedReverseOrderTies = 0
+        for sectorCount in [8, 12] {
+            for candidateSlot in 0..<sectorCount {
+                let c1 = ActionArcGeometry.chipCenter(
+                    chipIndex: 1,
+                    slotIndex: candidateSlot,
+                    sectorCount: sectorCount,
+                    chipCount: 6
+                )
+                let c2 = ActionArcGeometry.chipCenter(
+                    chipIndex: 2,
+                    slotIndex: candidateSlot,
+                    sectorCount: sectorCount,
+                    chipCount: 6
+                )
+                let mid12 = CGPoint(x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2)
+                let d1 = (c1.x - mid12.x) * (c1.x - mid12.x) + (c1.y - mid12.y) * (c1.y - mid12.y)
+                let d2 = (c2.x - mid12.x) * (c2.x - mid12.x) + (c2.y - mid12.y) * (c2.y - mid12.y)
+                guard d1 == d2, d1.squareRoot() <= hitR else { continue }
+                verifiedReverseOrderTies += 1
+                XCTAssertEqual(
+                    ActionArcGeometry.chipIndex(
+                        forCenteredPoint: mid12,
+                        slotIndex: candidateSlot,
+                        sectorCount: sectorCount,
+                        chipCount: 6
+                    ),
+                    1,
+                    "reverse-order tie-break failed for sectorCount=\(sectorCount) slot=\(candidateSlot)"
+                )
+            }
+        }
+        XCTAssertGreaterThan(verifiedReverseOrderTies, 0, "expected at least one exact (1, 2) midpoint tie")
+    }
 }

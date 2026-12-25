@@ -936,3 +936,7 @@
 "Opens slot options to pin this app or change its colour" = "Opens slot options to pin this app or change its colour";
 "Opens slot options to change its identity colour" = "Opens slot options to change its identity colour";
 "Choose an app to pin to this slot" = "Choose an app to pin to this slot";
+
+/* ProfileBar default duplicate & new profile names */
+"%@ copy" = "%@ copy";
+"Profile %d" = "Profile %d";

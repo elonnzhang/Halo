@@ -156,7 +156,7 @@
 
 指向任意已占槽位后按下 `⇧`（或右键该槽位）展开第二层操作弧，轮盘保持在底层可见，操作芯片沿该槽位外缘扇出：
 
-- **芯片容量与布局**：3 枚内置芯片（隐藏 / 退出 / 全屏，其中仅全屏需要可选 AX 权限）+ **最多 3 枚自定义芯片**（单应用总计 4–6 枚芯片；半径自适应展开，保证相邻芯片中心距 `≥ 54pt`）。
+- **芯片容量与布局**：3 枚内置芯片（隐藏 / 退出 / 全屏，其中仅全屏需要可选 AX 权限）+ **最多 3 枚自定义芯片**（单应用总计 4–6 枚芯片；`ActionArcGeometry` 保证相邻芯片弦距 `minChipSpacing = 66pt`，并在 4–6 枚芯片的紧凑轮盘 3/9 点方向维持 `minVerticalChipSpacing = 64pt` 的垂直间距，同时在默认 380pt 轮盘上保留经典的 `48°` 四芯片弧度；悬停时的 1.06× 抬升缩放仅作用于芯片圆盘本身，与底部胶囊标签解耦，避免标签与数字徽标重叠）。
 - **数字键 `1`–`6` 直选**：Action Arc 打开期间，按 `1`–`6` 直接触发对应操作芯片；同时自动隐藏层 1 的槽位数字提示，避免按键含义歧义。
 - **零 AX 自定义动作类型**：除 `keyboardShortcut`（需 AX）、`runShortcut`、`appleScript` 外，新增两类无需辅助功能权限的动作：
   - `openFolder`：展开 `~` 并通过 `NSWorkspace` 打开本地目录（支持在设置页直接用目录选择器选取）。
@@ -311,7 +311,7 @@ ALL 使用 watchOS Launchpad 风格曲面蜂窝：中央视口平台保持大片
 
 - 应用图标、版本号、GitHub / 许可证链接、运行时元数据、**诊断与排序洞察（Diagnostics & Insights）**（含活动日志、7 日排序洞察、7 日**应用星图 / App Constellation** 与查看器内 **Export Debug Snapshot…** 匿名调试快照导出）及 "导出诊断日志" 按钮
 
-**Accessibility 权限**: 两条触发路径都**不需要 AX**. 主组合键走 Carbon `RegisterEventHotKey`; 双击辅助键盘路径轮询 `CGEventSource.keyState` (HID 级别, 左右 Option / Control 可区分), 中键路径读 `NSEvent.pressedMouseButtons` bitmask. 均为被动状态查询, 与 `NSEvent.modifierFlags` 同一信任级别.
+**Accessibility 权限**: 两条触发路径都**不需要 AX**. 主组合键走 Carbon `RegisterEventHotKey`; 双击辅助路径由 `DoubleTapMonitor` 以 25 Hz 被动轮询硬件状态——左/右 Option（含修饰键冲突判定）从单次 `CGEventSource.flagsState(.combinedSessionState)` 原子快照读取，`⌘` / `⌃`（含修饰键冲突判定）从单次 `NSEvent.modifierFlags` 快照读取，中键读 `NSEvent.pressedMouseButtons` bitmask，计时统一采用单调时钟 `ProcessInfo.processInfo.systemUptime`. 三者均为被动状态查询，无需事件 tap 或辅助功能权限.
 
 ## 12. 首次运行
 

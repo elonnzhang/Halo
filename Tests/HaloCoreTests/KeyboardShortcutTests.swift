@@ -58,6 +58,73 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(KeyboardShortcut(keyCode: 999, modifierMask: 0x100000).displaySymbols, "⌘[kc:999]")
     }
 
+    func test_displaySymbols_ansiPunctuationNavigationF13ToF20AndUnknown() {
+        // All 11 ANSI punctuation keys parse and render cleanly instead of `[kc:NN]`.
+        let punctuationCases: [(String, UInt16, String)] = [
+            ("cmd+minus", 27, "⌘-"),
+            ("cmd+equal", 24, "⌘="),
+            ("cmd+leftbracket", 33, "⌘["),
+            ("cmd+rightbracket", 30, "⌘]"),
+            ("cmd+backslash", 42, "⌘\\"),
+            ("cmd+semicolon", 41, "⌘;"),
+            ("cmd+quote", 39, "⌘'"),
+            ("cmd+comma", 43, "⌘,"),
+            ("cmd+period", 47, "⌘."),
+            ("cmd+dot", 47, "⌘."),
+            ("cmd+slash", 44, "⌘/"),
+            ("cmd+grave", 50, "⌘`"),
+        ]
+        for (input, expectedCode, expectedDisplay) in punctuationCases {
+            let parsed = KeyboardShortcut.parse(input)
+            XCTAssertEqual(parsed?.keyCode, expectedCode, input)
+            XCTAssertEqual(parsed?.displaySymbols, expectedDisplay, input)
+        }
+
+        // Navigation keys.
+        let navCases: [(UInt16, String)] = [
+            (115, "⌘Home"),
+            (119, "⌘End"),
+            (116, "⌘Page Up"),
+            (121, "⌘Page Down"),
+        ]
+        for (code, expectedDisplay) in navCases {
+            XCTAssertEqual(
+                KeyboardShortcut(keyCode: code, modifierMask: 0x100000).displaySymbols,
+                expectedDisplay,
+                "keyCode \(code)"
+            )
+        }
+
+        // Extended function keys F13–F20.
+        let extendedFunctionKeys: [(UInt16, String)] = [
+            (105, "⌘F13"), (107, "⌘F14"), (113, "⌘F15"), (106, "⌘F16"),
+            (64, "⌘F17"),  (79, "⌘F18"),  (80, "⌘F19"),  (90, "⌘F20"),
+        ]
+        for (code, expectedDisplay) in extendedFunctionKeys {
+            XCTAssertEqual(
+                KeyboardShortcut(keyCode: code, modifierMask: 0x100000).displaySymbols,
+                expectedDisplay,
+                "keyCode \(code)"
+            )
+        }
+
+        // Compact symbol overrides stay intact, and unmapped keyCodes stay backward-compatible.
+        let compactOverrides: [(UInt16, String)] = [
+            (36, "⌘↩"), (48, "⌘⇥"), (53, "⌘⎋"), (51, "⌘⌫"), (117, "⌘⌦"),
+        ]
+        for (code, expectedDisplay) in compactOverrides {
+            XCTAssertEqual(
+                KeyboardShortcut(keyCode: code, modifierMask: 0x100000).displaySymbols,
+                expectedDisplay,
+                "keyCode \(code)"
+            )
+        }
+        XCTAssertEqual(
+            KeyboardShortcut(keyCode: 999, modifierMask: 0x100000).displaySymbols,
+            "⌘[kc:999]"
+        )
+    }
+
     func test_parse_invalidInputsReturnNil() {
         for invalid in ["", "   ", "\n", "cmd", "⌘⇧", "cmd+unknownkey", "cmd+a+b", "+++"] {
             XCTAssertNil(KeyboardShortcut.parse(invalid), "Expected nil for \(invalid.debugDescription)")

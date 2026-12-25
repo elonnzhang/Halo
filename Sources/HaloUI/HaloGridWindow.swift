@@ -227,6 +227,9 @@ public final class HaloGridWindow {
                 panel.animator().alphaValue = 1
             }
             panel.alphaValue = 1
+            if !state.isGridMode {
+                state.gridState.endVisit()
+            }
         }
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
         for win in hiddenForSummon { win.orderFront(nil) }

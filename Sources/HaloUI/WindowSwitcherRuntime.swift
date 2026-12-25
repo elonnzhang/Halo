@@ -114,7 +114,8 @@ public struct AXWindowRuntime: WindowRuntime {
     }
 
     private static func applicationElement(bundleID: String, timeout: TimeInterval) -> AXUIElement? {
-        guard let pid = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier else {
+        guard let pid = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier,
+              pid > 0 else {
             return nil
         }
         let app = AXUIElementCreateApplication(pid)

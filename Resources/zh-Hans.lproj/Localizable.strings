@@ -936,3 +936,7 @@
 "Opens slot options to pin this app or change its colour" = "打开槽位选项以固定此应用或修改颜色";
 "Opens slot options to change its identity colour" = "打开槽位选项以修改识别色";
 "Choose an app to pin to this slot" = "选择一个应用固定到此槽位";
+
+/* 场景复制与新建默认名称 (ProfileBar) */
+"%@ copy" = "%@ 副本";
+"Profile %d" = "场景 %d";
