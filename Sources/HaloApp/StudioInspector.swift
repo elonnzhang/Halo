@@ -5,11 +5,14 @@ import HaloUI
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
     @ObservedObject private var prefs = AppPreferences.shared
+    @State private var forgeHue: Double = 0
+    @State private var forgeStep = 0
     private var theme: StudioTheme { model.theme }
 
     var body: some View {
         VStack(spacing: 12) {
             presets
+            forge
             Divider()
             Picker("Design layer", selection: $model.tab) {
                 Text("Wheel").tag(StudioModel.Tab.wheel)
@@ -87,6 +90,65 @@ struct StudioInspector: View {
                 }
             }
         }
+    }
+
+    private var forge: some View {
+        VStack(spacing: 7) {
+            HStack(spacing: 6) {
+                Text("Theme Forge").font(HaloFont.sectionTitle)
+                Spacer(minLength: 4)
+                Button { forgeNextHue() } label: {
+                    Label("Forge random hue", systemImage: "die.face.5")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.link)
+                .font(HaloFont.caption)
+                .help("Forge a fresh OKLCH theme in the current shape. Undo with ⌘Z.")
+            }
+            HStack(spacing: 8) {
+                ForEach(StudioForgePreset.allCases) { preset in
+                    forgeSwatch(preset)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func forgeSwatch(_ preset: StudioForgePreset) -> some View {
+        let sample = StudioThemeForge.theme(for: preset)
+        let selected = theme == sample
+        let badge = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+        return Button { model.set(sample) } label: {
+            badge
+                .fill(LinearGradient(
+                    colors: [Color(studioHex: sample.color), Color(studioHex: sample.backgroundColor)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+                .frame(width: 26, height: 26)
+                .overlay(badge.strokeBorder(.white.opacity(0.32), lineWidth: 0.75))
+                .overlay {
+                    if selected {
+                        badge.strokeBorder(Color.accentColor, lineWidth: 2).padding(-2.5)
+                    }
+                }
+                .contentShape(badge)
+        }
+        .buttonStyle(.plain)
+        .help(Text(preset.name))
+        .accessibilityLabel(Text(preset.name))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Steps the forge hue by the golden angle so consecutive clicks spread
+    /// around the colour wheel; cycles moods for extra variety and keeps the
+    /// current wheel shape. Routed through `model.set` so ⌘Z undoes it.
+    private func forgeNextHue() {
+        forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
+        let moods = StudioForgeMood.allCases
+        let mood = moods[forgeStep % moods.count]
+        forgeStep += 1
+        model.set(StudioThemeForge.forge(hueDegrees: forgeHue, shape: theme.shape, mood: mood))
     }
 
     @ViewBuilder private var wheel: some View {
@@ -442,6 +504,18 @@ private extension StudioPreset {
         case .pond: "Pond"
         case .spring: "Spring"
         case .night: "Starry sky"
+        }
+    }
+}
+
+private extension StudioForgePreset {
+    var name: LocalizedStringKey {
+        switch self {
+        case .vaporwave: "Vaporwave"
+        case .solarizedDusk: "Solarized Dusk"
+        case .terminalGreen: "Terminal Green"
+        case .glassCandy: "Glass Candy"
+        case .warmAmber: "Warm Amber"
         }
     }
 }

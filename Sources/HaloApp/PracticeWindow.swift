@@ -286,7 +286,9 @@ final class PracticeArenaModel: ObservableObject {
         statsRecord = statsStore.record(for: mode)
 
         // Populate the isolated real `HaloState` to mirror live Halo.
-        wheelState.slotCount = wheel.displaySlotCount
+        let safeSlots = OnboardingGeometry.safeSlotCount(wheel.displaySlotCount)
+        wheelState.slotCount = safeSlots
+        wheelState.layoutEnvelopeSlotCount = safeSlots
         wheelState.artwork = (NSApp.delegate as? AppDelegate)?.activeArtwork ?? .init()
         wheelState.profileTint = tint
         wheelState.slots = haloSlots
@@ -480,10 +482,13 @@ final class PracticeArenaModel: ObservableObject {
         // Fallback for previews/standalone hosts: uses the exact same
         // `WheelSlotResolver` and read-only `UsageStore` records.
         let records = UsageStore().allRecords()
+        let runningBundleIDs = activeProfile.slotSource == .runningDockApps
+            ? AppDelegate.orderedRunningDockBundleIDs()
+            : []
         let snapshot = WheelSlotResolver.resolve(
-            slotCount: prefs.slotCount,
-            frequencyProfile: prefs.frequencyProfile,
-            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            slotCount: activeProfile.slotCount,
+            frequencyProfile: activeProfile.frequencyProfile,
+            pinnedBundleIDs: activeProfile.pinnedBundleIDs,
             usageRecords: records,
             identityOverride: { [prefs] bundleID in
                 prefs.identityOverride(for: bundleID)
@@ -493,7 +498,9 @@ final class PracticeArenaModel: ObservableObject {
             },
             extractColor: { [extractor] bundleID in
                 AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
-            }
+            },
+            slotSource: activeProfile.slotSource,
+            runningBundleIDs: runningBundleIDs
         )
         return (activeProfile.name, activeProfile.tint, snapshot)
     }
@@ -509,10 +516,16 @@ final class PracticeArenaModel: ObservableObject {
         let emptySlotTitle = NSLocalizedString("Empty slot", comment: "Practice hub label for an empty wheel slot")
         let targets = snapshot.practiceTargets { _ in emptySlotTitle }
         let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let isMultiRing = n > 12
 
         let visuals = targets.map { target in
-            let direction = PracticeSession.compassLabel(slot: target.slotIndex, slotCount: n)
-                ?? "\(target.slotIndex + 1)"
+            let direction: String
+            if isMultiRing {
+                direction = "\(target.slotIndex + 1)"
+            } else {
+                direction = PracticeSession.compassLabel(slot: target.slotIndex, slotCount: n)
+                    ?? "\(target.slotIndex + 1)"
+            }
             let icon = target.bundleID.flatMap { AppIconResolver.icon(for: $0) }
             return PracticeSlotVisual(
                 target: target,
@@ -663,7 +676,13 @@ private struct PracticeWheelStage: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let fit = min(proxy.size.width, proxy.size.height)
+            // Strictly fit the container's shorter side (including multi-ring
+            // 13–36 slot wheels whose unscaled `totalDiameter` exceeds the
+            // Practice stage height) with margin for miss-shake travel.
+            let fitDiameter = OnboardingGeometry.fittedWheelDiameter(
+                containerSize: proxy.size,
+                inset: 8
+            )
             ZStack {
                 HaloWheelStageSurface(
                     tint: model.wheelState.profileTint?.swiftUIColor,
@@ -671,18 +690,20 @@ private struct PracticeWheelStage: View {
                 )
 
                 if let burst = model.rippleBurst {
-                    PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fit * 0.92)
+                    PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fitDiameter * 0.92)
                         .id(burst.id)
                         .allowsHitTesting(false)
                 }
 
                 RadialView(
                     state: model.wheelState,
-                    practice: model.practiceOverlay(fitDiameter: fit - 8, interactive: interactive)
+                    practice: model.practiceOverlay(fitDiameter: fitDiameter, interactive: interactive)
                 )
+                .frame(width: fitDiameter, height: fitDiameter)
                 .modifier(ShakeEffect(shakes: CGFloat(model.missCount)))
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous))
         }
     }
 }
@@ -891,6 +912,11 @@ private struct PracticeTargetCard: View {
 
     private var targetAngle: Double {
         guard let target, model.slotCount > 0 else { return 0 }
+        let layout = RadialGeometry.liveRingLayout(slotCount: model.wheelState.slotCount)
+        if let ring = layout.ring(forSlot: target.slotIndex), ring.count > 0 {
+            let local = target.slotIndex - ring.startIndex
+            return Double(local) * 360 / Double(ring.count)
+        }
         return Double(target.slotIndex) * 360 / Double(model.slotCount)
     }
 
@@ -937,6 +963,13 @@ private enum PracticePalette {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(calibratedRed: 0.88, green: 0.72, blue: 0.38, alpha: 1)
             : NSColor(calibratedRed: 0.55, green: 0.38, blue: 0.08, alpha: 1)
+    })
+    /// Adaptive green for speed-improvement pills; keeps contrast on both
+    /// Light and Dark appearances.
+    static let speedGain = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(calibratedRed: 0.26, green: 0.84, blue: 0.50, alpha: 1)
+            : NSColor(calibratedRed: 0.09, green: 0.52, blue: 0.27, alpha: 1)
     })
 }
 
@@ -1166,11 +1199,49 @@ private struct ShakeEffect: GeometryEffect {
     }
 }
 
+/// Compact green capsule shown on the Median reaction tile when a run shaved
+/// milliseconds off the previous personal-best median reaction time.
+private struct PracticeSpeedDeltaBadge: View {
+    let improvementMs: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.down.right")
+                .font(.system(size: 9, weight: .bold))
+            Text(verbatim: String(
+                format: NSLocalizedString(
+                    "%d ms faster",
+                    comment: "Practice summary speed improvement over previous best median"
+                ),
+                improvementMs
+            ))
+            .font(HaloFont.microSemibold)
+            .monospacedDigit()
+        }
+        .foregroundStyle(PracticePalette.speedGain)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(PracticePalette.speedGain.opacity(0.14)))
+        .overlay(Capsule().strokeBorder(PracticePalette.speedGain.opacity(0.32), lineWidth: 0.75))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - Summary
 
 private struct PracticeSummaryView: View {
     let summary: PracticeSummary
     @ObservedObject var model: PracticeArenaModel
+
+    private var speedImprovementMs: Int? {
+        guard let delta = model.lastRunDelta,
+              delta.isNewBestSpeed,
+              let prev = delta.previousBestMedianMs,
+              summary.medianReactionMs > 0,
+              prev > summary.medianReactionMs
+        else { return nil }
+        return prev - summary.medianReactionMs
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1190,7 +1261,15 @@ private struct PracticeSummaryView: View {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
                 stat("Accuracy", value: practicePercentText(summary.accuracy),
                      detail: "\(summary.correctCount)/\(summary.totalRounds)")
-                stat("Median reaction", value: practiceMsText(summary.medianReactionMs), detail: nil)
+                stat("Median reaction", value: practiceMsText(summary.medianReactionMs)) {
+                    if let saved = speedImprovementMs {
+                        PracticeSpeedDeltaBadge(improvementMs: saved)
+                    } else {
+                        Text(verbatim: " ")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
                 stat("Fastest", value: practiceMsText(summary.bestReactionMs), detail: nil)
                 stat("Longest streak", value: "\(summary.longestStreak)", detail: nil)
             }
@@ -1225,6 +1304,20 @@ private struct PracticeSummaryView: View {
     }
 
     private func stat(_ title: LocalizedStringKey, value: String, detail: String?) -> some View {
+        stat(title, value: value) {
+            // Keep every tile the same height whether or not it has a detail.
+            Text(verbatim: detail ?? " ")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+        }
+    }
+
+    private func stat<Footer: View>(
+        _ title: LocalizedStringKey,
+        value: String,
+        @ViewBuilder footer: () -> Footer
+    ) -> some View {
         VStack(spacing: 4) {
             Text(title)
                 .font(.caption)
@@ -1232,11 +1325,8 @@ private struct PracticeSummaryView: View {
             Text(verbatim: value)
                 .font(.system(size: 26, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-            // Keep every tile the same height whether or not it has a detail.
-            Text(verbatim: detail ?? " ")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
+            footer()
+                .frame(minHeight: 16)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)

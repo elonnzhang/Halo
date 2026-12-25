@@ -305,4 +305,147 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(model.slots.count, 8)
         XCTAssertTrue(model.slots.allSatisfy { $0.isEmpty && !$0.isPinned && $0.displayName == nil && $0.identityColor == nil })
     }
+
+    // MARK: - Live Wheel Snapshot
+
+    private func liveSnapshot(
+        for profile: BindingProfile,
+        usage: [String] = [],
+        running: [String] = [],
+        names: [String: String] = [:],
+        colors: [String: IdentityColor] = [:]
+    ) -> WheelSlotSnapshot {
+        let now = Date()
+        let records = usage.enumerated().map { offset, bundleID in
+            UsageRecord(
+                app: AppRef(bundleID: bundleID, name: names[bundleID] ?? bundleID),
+                activations: 100 - offset,
+                lastUsed: now.addingTimeInterval(-Double(offset))
+            )
+        }
+        return WheelSlotResolver.resolve(
+            slotCount: profile.slotCount,
+            frequencyProfile: profile.frequencyProfile,
+            pinnedBundleIDs: profile.pinnedBundleIDs,
+            usageRecords: records,
+            identityOverride: { profile.identityOverrides[$0] },
+            appRef: { AppRef(bundleID: $0, name: names[$0] ?? $0) },
+            extractColor: { colors[$0] },
+            blocklist: [],
+            slotSource: profile.slotSource,
+            runningBundleIDs: running
+        )
+    }
+
+    func test_buildFromSnapshot_usageAutoFilledSlotsArePopulatedButNotPinned() {
+        let profile = BindingProfile(
+            name: "Daily",
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            slotCount: 8,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        let names = ["com.apple.Safari": "Safari", "com.apple.mail": "Mail", "com.apple.Notes": "Notes"]
+        let safariColor = IdentityColor(lightness: 0.66, chroma: 0.15, hue: 230)
+        let snapshot = liveSnapshot(
+            for: profile,
+            usage: ["com.apple.Safari", "com.apple.mail", "com.apple.Notes"],
+            names: names,
+            colors: ["com.apple.Safari": safariColor]
+        )
+
+        let model = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+
+        XCTAssertEqual(model.slotCount, snapshot.displaySlotCount)
+        XCTAssertEqual(model.slots.count, snapshot.slots.count)
+        XCTAssertEqual(model.pinnedCount, 0)
+        XCTAssertEqual(model.populatedCount, 3)
+        XCTAssertFalse(model.isMultiRing)
+        XCTAssertEqual(model.slots.prefix(3).map(\.displayName), ["Safari", "Mail", "Notes"])
+        XCTAssertTrue(model.slots.allSatisfy { !$0.isPinned })
+        XCTAssertNotNil(model.slots[0].identityColor)
+        XCTAssertEqual(model.slots[0].identityColor, snapshot.slots[0].identityColor)
+        XCTAssertNil(model.slots[1].identityColor, "Apps without a candidate colour must not carry the neutral fallback")
+        XCTAssertTrue(model.slots[3].isEmpty)
+    }
+
+    func test_buildFromSnapshot_marksOnlyProfilePinsAsPinned() {
+        let profile = BindingProfile(
+            name: "Mixed",
+            pinnedBundleIDs: [nil, "com.apple.Safari", nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+        let snapshot = liveSnapshot(
+            for: profile,
+            usage: ["com.apple.mail", "com.apple.Safari", "com.apple.Notes"],
+            names: ["com.apple.Safari": "Safari", "com.apple.mail": "Mail", "com.apple.Notes": "Notes"]
+        )
+
+        let model = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+
+        XCTAssertEqual(model.slotCount, 4)
+        XCTAssertEqual(model.pinnedCount, 1)
+        XCTAssertEqual(model.populatedCount, 3)
+        XCTAssertEqual(model.slots[1].displayName, "Safari")
+        XCTAssertTrue(model.slots[1].isPinned)
+        XCTAssertEqual(model.slots[0].displayName, "Mail")
+        XCTAssertFalse(model.slots[0].isPinned)
+        XCTAssertEqual(model.slots[2].displayName, "Notes")
+        XCTAssertFalse(model.slots[2].isPinned)
+    }
+
+    func test_buildFromSnapshot_eighteenOpenDockAppsProduceMultiRingCard() {
+        let profile = BindingProfile(
+            name: "Open Apps",
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            slotCount: 8,
+            slotSource: .runningDockApps
+        )
+        let running = (1...18).map { "com.example.app\($0)" }
+        var names: [String: String] = [:]
+        for (offset, bundleID) in running.enumerated() {
+            names[bundleID] = "App \(offset + 1)"
+        }
+        let snapshot = liveSnapshot(for: profile, running: running, names: names)
+
+        let model = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+
+        XCTAssertEqual(model.slotCount, 18)
+        XCTAssertTrue(model.isMultiRing)
+        XCTAssertEqual(model.populatedCount, 18)
+        XCTAssertEqual(model.pinnedCount, 0)
+        XCTAssertEqual(model.slots.map(\.index), Array(0..<18))
+        XCTAssertEqual(model.slots.map(\.displayName), (1...18).map { "App \($0)" })
+    }
+
+    func test_buildFromSnapshot_sanitizesPathAndReverseDNSNames() {
+        let profile = BindingProfile(
+            name: "Private",
+            pinnedBundleIDs: ["com.secret.internal.Tool", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+        let names = [
+            "com.secret.internal.Tool": "/Users/alice/Applications/Secret Tool.app",
+            "com.acme.private.Agent": "com.acme.private.Agent",
+            "org.example.Helper": "org.example.Helper",
+        ]
+        let snapshot = liveSnapshot(
+            for: profile,
+            usage: ["com.acme.private.Agent", "org.example.Helper"],
+            names: names
+        )
+
+        let model = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        let displayed = model.slots.compactMap(\.displayName)
+
+        XCTAssertEqual(displayed, ["Secret Tool", "Agent", "Helper"])
+        for name in displayed {
+            XCTAssertFalse(name.contains("/"), "Card must not leak local paths: \(name)")
+            XCTAssertFalse(name.contains("com."), "Card must not leak bundle IDs: \(name)")
+            XCTAssertFalse(name.contains("org."), "Card must not leak bundle IDs: \(name)")
+            XCTAssertFalse(name.contains(".app"), "Card must not leak app bundle names: \(name)")
+        }
+    }
 }

@@ -114,4 +114,26 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertEqual(draft.theme.picture, picID)
         XCTAssertFalse(draft.modified)
     }
+
+    func testDraftHistorySharesBoundedStudioHistorySemantics() {
+        var draft = StudioDraft(theme: .init())
+        for step in 1...65 {
+            var next = StudioTheme()
+            next.color = String(format: "#%02X%02X%02X", step, step, step)
+            draft.edit(next)
+        }
+        XCTAssertTrue(draft.canUndo)
+        XCTAssertFalse(draft.canRedo)
+
+        // StudioHistory keeps at most 60 entries: the oldest edits are evicted.
+        for _ in 0..<60 { draft.undo() }
+        XCTAssertFalse(draft.canUndo)
+        XCTAssertTrue(draft.canRedo)
+        XCTAssertEqual(draft.theme.color, "#050505")
+
+        draft.redo()
+        XCTAssertEqual(draft.theme.color, "#060606")
+        draft.edit(StudioTheme())
+        XCTAssertFalse(draft.canRedo)
+    }
 }

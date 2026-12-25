@@ -348,4 +348,171 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertEqual(state.lens.zoom, 1.0)
         XCTAssertTrue(state.lens.cells.isEmpty)
     }
+
+    // MARK: - Large dataset (200 apps) stress & regression
+
+    func testLargeDataset200AppsProjectionZoomClampAndCenterHitTest() {
+        let count = 200
+        let metrics = m
+        let ids = (0..<count).map { String(format: "com.stress.app.%03d", $0) }
+        let start = ProcessInfo.processInfo.systemUptime
+
+        let cells = HoneycombLensGeometry.cells(
+            count: count,
+            spacing: metrics.spacing,
+            stretch: metrics.stretch
+        )
+        XCTAssertEqual(cells.count, count)
+        XCTAssertEqual(cells[0], .zero)
+        for cell in cells {
+            XCTAssertTrue(cell.x.isFinite && cell.y.isFinite)
+        }
+
+        let bounds = HoneycombLensGeometry.bounds(of: cells)
+        XCTAssertTrue(bounds.minX.isFinite && bounds.maxX.isFinite)
+        XCTAssertTrue(bounds.minY.isFinite && bounds.maxY.isFinite)
+        XCTAssertGreaterThan(bounds.width, 0)
+        XCTAssertGreaterThan(bounds.height, 0)
+
+        // Pan boundary clamping keeps arbitrary far coordinates strictly inside bounds.
+        let extremePoints: [CGPoint] = [
+            CGPoint(x: -100_000, y: -100_000),
+            CGPoint(x: 100_000, y: -100_000),
+            CGPoint(x: -100_000, y: 100_000),
+            CGPoint(x: 100_000, y: 100_000),
+        ]
+        for pt in extremePoints {
+            let clamped = HoneycombLensGeometry.clamp(pt, to: bounds)
+            XCTAssertTrue(clamped.x.isFinite && clamped.y.isFinite)
+            XCTAssertGreaterThanOrEqual(clamped.x, bounds.minX)
+            XCTAssertLessThanOrEqual(clamped.x, bounds.maxX)
+            XCTAssertGreaterThanOrEqual(clamped.y, bounds.minY)
+            XCTAssertLessThanOrEqual(clamped.y, bounds.maxY)
+
+            let overscrolled = HoneycombLensGeometry.pan(
+                clamped,
+                by: CGSize(width: pt.x > 0 ? 500 : -500, height: pt.y > 0 ? 500 : -500),
+                within: bounds
+            )
+            XCTAssertTrue(overscrolled.x.isFinite && overscrolled.y.isFinite)
+            let snapped = HoneycombLensGeometry.clamp(overscrolled, to: bounds)
+            XCTAssertEqual(snapped.x, clamped.x, accuracy: 0.001)
+            XCTAssertEqual(snapped.y, clamped.y, accuracy: 0.001)
+        }
+
+        let zoomLevels: [CGFloat] = [
+            HoneycombLensGeometry.minZoom, // 0.45×
+            1.0,
+            HoneycombLensGeometry.maxZoom, // 1.65×
+        ]
+        let panAnchors: [CGPoint] = [
+            .zero,
+            CGPoint(x: bounds.minX, y: bounds.minY),
+            CGPoint(x: bounds.maxX, y: bounds.maxY),
+            CGPoint(x: bounds.midX + bounds.width * 0.25, y: bounds.midY - bounds.height * 0.25),
+        ]
+        let viewCenter = CGPoint(x: view.width / 2, y: view.height / 2)
+
+        for zoom in zoomLevels {
+            for panAt in panAnchors {
+                let placements: [(index: Int, placement: HoneycombLensGeometry.Placement)] = cells
+                    .enumerated()
+                    .map { idx, cell in
+                        let p = HoneycombLensGeometry.place(
+                            cell: cell,
+                            at: panAt,
+                            viewSize: view,
+                            metrics: metrics,
+                            zoom: zoom
+                        )
+                        return (idx, p)
+                    }
+
+                // Determinism check against a second pass at the same pan/zoom.
+                for (idx, p) in placements {
+                    XCTAssertTrue(p.center.x.isFinite && p.center.y.isFinite)
+                    XCTAssertTrue(p.size.isFinite && p.size >= 0)
+                    XCTAssertTrue(p.opacity.isFinite && p.opacity >= 0 && p.opacity <= 1)
+                    XCTAssertTrue(p.scale.isFinite && p.scale > 0)
+                    XCTAssertTrue(p.edgeProgress.isFinite && p.edgeProgress >= 0 && p.edgeProgress <= 1)
+                    XCTAssertTrue(p.distance.isFinite && p.distance >= 0)
+
+                    let repeatP = HoneycombLensGeometry.place(
+                        cell: cells[idx],
+                        at: panAt,
+                        viewSize: view,
+                        metrics: metrics,
+                        zoom: zoom
+                    )
+                    XCTAssertEqual(p, repeatP)
+                }
+
+                // Accurate hit testing around the viewport center when centered at origin.
+                if panAt == .zero {
+                    XCTAssertEqual(HoneycombLensGeometry.hit(placements, at: viewCenter), 0)
+                    let centerSize = placements[0].placement.size
+                    let probeRadius = centerSize * 0.22
+                    let offsets: [CGPoint] = [
+                        CGPoint(x: probeRadius, y: 0),
+                        CGPoint(x: -probeRadius, y: 0),
+                        CGPoint(x: 0, y: probeRadius),
+                        CGPoint(x: 0, y: -probeRadius),
+                    ]
+                    for offset in offsets {
+                        let probe = CGPoint(x: viewCenter.x + offset.x, y: viewCenter.y + offset.y)
+                        XCTAssertEqual(
+                            HoneycombLensGeometry.hit(placements, at: probe),
+                            0,
+                            "Near-center probe should hit app 0 at zoom \(zoom)"
+                        )
+                    }
+
+                    // First-ring neighbors around center must also hit accurately.
+                    for neighborIdx in 1...6 {
+                        let neighborCenter = placements[neighborIdx].placement.center
+                        XCTAssertEqual(
+                            HoneycombLensGeometry.hit(placements, at: neighborCenter),
+                            neighborIdx,
+                            "Ring-1 neighbor \(neighborIdx) should hit accurately at zoom \(zoom)"
+                        )
+                    }
+                }
+            }
+        }
+
+        // End-to-end HoneycombLensModel stress with 200 apps: overscroll spring-back
+        // and direct allocation-free hitTest at 0.45× / 1.0× / 1.65×.
+        let state = GridState()
+        let lens = state.lens
+        lens.sync(ids: ids, metrics: metrics)
+
+        lens.scroll(by: CGSize(width: -12_000, height: -8_000), phase: .changed)
+        lens.scroll(by: .zero, momentumPhase: .ended)
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertTrue(lens.at.x.isFinite && lens.at.y.isFinite)
+        XCTAssertLessThanOrEqual(lens.at.x, bounds.maxX + 0.5)
+        XCTAssertLessThanOrEqual(lens.at.y, bounds.maxY + 0.5)
+
+        let topInset: CGFloat = 52
+        let hitCenter = CGPoint(x: view.width / 2, y: topInset + (view.height - topInset) / 2)
+
+        for targetZoom in zoomLevels {
+            lens.resetZoom()
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            if abs(targetZoom - 1.0) > 0.001 {
+                lens.zoomBy(factor: targetZoom)
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            XCTAssertEqual(lens.zoom, targetZoom, accuracy: 0.01)
+            XCTAssertEqual(
+                lens.hitTest(viewPoint: hitCenter, viewSize: view, topSafeInset: topInset),
+                ids[0],
+                "Direct model hitTest at center must resolve app 0 at zoom \(targetZoom)"
+            )
+        }
+        lens.stop()
+
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertLessThan(elapsed, 1.0, "200-app honeycomb projection + hit-test stress exceeded 1.0s (\(elapsed)s)")
+    }
 }

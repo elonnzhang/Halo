@@ -758,3 +758,16 @@
 "%d custom action" = "%d 个自定义操作";
 "%d custom actions" = "%d 个自定义操作";
 "Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported." = "仅为本机尚无自定义操作的应用添加操作；AppleScript 操作永不导入。";
+
+/* Halo Studio OKLCH 主题工坊 */
+"Theme Forge" = "主题工坊";
+"Forge random hue" = "随机色相生成";
+"Forge a fresh OKLCH theme in the current shape. Undo with ⌘Z." = "按当前形状生成全新的 OKLCH 主题，可用 ⌘Z 撤销。";
+"Vaporwave" = "蒸汽波";
+"Solarized Dusk" = "Solarized 暮色";
+"Terminal Green" = "终端绿";
+"Glass Candy" = "玻璃糖果";
+"Warm Amber" = "暖琥珀";
+
+/* Practice Arena 提速差值 */
+"%d ms faster" = "快了 %d 毫秒";

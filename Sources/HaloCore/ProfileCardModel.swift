@@ -46,6 +46,15 @@ public struct ProfileCardModel: Equatable, Sendable {
     public let slots: [ProfileCardSlot]
     public let footerTagline: String
 
+    /// Number of non-empty slots on the card, including pinned, usage auto-filled,
+    /// and open Dock app slots.
+    public var populatedCount: Int {
+        slots.filter { !$0.isEmpty }.count
+    }
+
+    /// True when the card mirrors a concentric multi-ring wheel (13–36 slots).
+    public var isMultiRing: Bool { slotCount > 12 }
+
     public init(
         profileName: String,
         slotCount: Int,
@@ -134,6 +143,63 @@ public struct ProfileCardModel: Equatable, Sendable {
             profileName: resolvedProfileName,
             slotCount: clampedSlotCount,
             pinnedCount: pinnedCount,
+            frequencyProfile: profile.frequencyProfile,
+            ambientTint: profile.tint,
+            slots: slots,
+            footerTagline: footerTagline
+        )
+    }
+
+    /// Build a privacy-safe card model from a live `WheelSlotSnapshot`, so the card shows
+    /// exactly what the wheel shows: pinned apps, usage auto-filled apps, and open Dock apps
+    /// across 1–36 slots in their real order with their conflict-resolved identity colors.
+    ///
+    /// - Parameters:
+    ///   - profile: Source profile supplying the name, frequency profile, tint, and pins.
+    ///   - snapshot: Resolved live wheel slots for `profile`.
+    ///   - footerTagline: Subtle brand mark displayed at the bottom of the card.
+    public static func build(
+        profile: BindingProfile,
+        snapshot: WheelSlotSnapshot,
+        footerTagline: String = Self.defaultFooterTagline
+    ) -> ProfileCardModel {
+        let trimmedProfileName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedProfileName = trimmedProfileName.isEmpty ? "Default" : trimmedProfileName
+
+        let pinnedSet: Set<String> = Set(profile.pinnedBundleIDs.compactMap { raw in
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        })
+
+        let liveSlots = Array(snapshot.slots.prefix(WheelSlotResolver.maxDynamicSlotCount))
+        var slots: [ProfileCardSlot] = liveSlots.enumerated().map { position, slot in
+            guard let app = slot.app else {
+                return ProfileCardSlot(
+                    index: position,
+                    displayName: nil,
+                    identityColor: nil,
+                    isPinned: false,
+                    isEmpty: true
+                )
+            }
+            let bundleID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ProfileCardSlot(
+                index: position,
+                displayName: sanitizeDisplayName(app.name, fallbackBundleID: bundleID),
+                identityColor: slot.hasCandidateColor ? slot.identityColor : nil,
+                isPinned: slot.isPinned && pinnedSet.contains(bundleID),
+                isEmpty: false
+            )
+        }
+        if slots.isEmpty {
+            slots = [ProfileCardSlot(index: 0, displayName: nil, identityColor: nil, isPinned: false, isEmpty: true)]
+        }
+
+        return ProfileCardModel(
+            profileName: resolvedProfileName,
+            slotCount: slots.count,
+            pinnedCount: slots.filter(\.isPinned).count,
             frequencyProfile: profile.frequencyProfile,
             ambientTint: profile.tint,
             slots: slots,

@@ -133,6 +133,28 @@ struct ProfileCardSheet: View {
 
     private func rebuildCardSnapshot() {
         let source = currentProfile
+        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
+
+        if let delegate = NSApp.delegate as? AppDelegate {
+            let snapshot = delegate.wheelSnapshot(profile: source)
+            var iconsBySlot: [Int: NSImage] = [:]
+            var iconByBundleID: [String: NSImage] = [:]
+            for (position, slot) in snapshot.slots.enumerated() {
+                guard let bundleID = slot.app?.bundleID else { continue }
+                if let icon = iconByBundleID[bundleID] ?? AppIconResolver.icon(for: bundleID) {
+                    iconByBundleID[bundleID] = icon
+                    iconsBySlot[position] = icon
+                }
+            }
+            slotIcons = iconsBySlot
+            cardModel = ProfileCardModel.build(
+                profile: source,
+                snapshot: snapshot,
+                footerTagline: tagline
+            )
+            return
+        }
+
         let extractor = DominantColorExtractor()
         var iconsBySlot: [Int: NSImage] = [:]
         var iconByBundleID: [String: NSImage] = [:]
@@ -150,7 +172,6 @@ struct ProfileCardSheet: View {
             }
         }
 
-        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
         let built = ProfileCardModel.build(
             profile: source,
             displayNameForBundleID: { bundleID in
@@ -309,9 +330,12 @@ struct ProfileCardCanvas: View {
         return IdentityColor(lightness: 0.64, chroma: 0.16, hue: 256).swiftUIColor
     }
 
-    private var pinnedSlots: [ProfileCardSlot] {
-        model.slots.filter(\.isPinned)
+    /// Non-empty slots (pinned, auto-filled, or open Dock apps) listed in the legend.
+    private var populatedSlots: [ProfileCardSlot] {
+        model.slots.filter { !$0.isEmpty }
     }
+
+    private static let maxLegendCells = 12
 
     var body: some View {
         ZStack {
@@ -436,13 +460,19 @@ struct ProfileCardCanvas: View {
                     text: frequencyLabel(model.frequencyProfile)
                 )
                 metadataBadge(
-                    icon: "pin.fill",
-                    text: String(format: NSLocalizedString("%d pinned", comment: ""), model.pinnedCount)
+                    icon: "square.grid.2x2.fill",
+                    text: String(format: NSLocalizedString("%d apps", comment: ""), model.populatedCount)
                 )
+                if model.pinnedCount > 0 {
+                    metadataBadge(
+                        icon: "pin.fill",
+                        text: String(format: NSLocalizedString("%d pinned", comment: ""), model.pinnedCount)
+                    )
+                }
             }
             .padding(.bottom, 30)
 
-            // Pinned slots legend
+            // Populated slots legend
             legendSection
 
             Spacer(minLength: 18)
@@ -475,7 +505,8 @@ struct ProfileCardCanvas: View {
 
     @ViewBuilder
     private var legendSection: some View {
-        if pinnedSlots.isEmpty {
+        let legendSlots = populatedSlots
+        if legendSlots.isEmpty {
             HStack(spacing: 12) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 16, weight: .medium))
@@ -496,23 +527,50 @@ struct ProfileCardCanvas: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(palette.legendRowStroke, lineWidth: 1)
             )
-        } else if pinnedSlots.count > 6 {
+        } else if legendSlots.count > 6 {
             let columns = [
                 GridItem(.flexible(minimum: 0), spacing: 12),
                 GridItem(.flexible(minimum: 0), spacing: 12),
             ]
+            let overflow = legendSlots.count > Self.maxLegendCells
+            let visible = overflow ? Array(legendSlots.prefix(Self.maxLegendCells - 1)) : legendSlots
             LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
-                ForEach(pinnedSlots) { slot in
+                ForEach(visible) { slot in
                     legendRow(slot, compact: true)
+                }
+                if overflow {
+                    legendOverflowRow(hiddenCount: legendSlots.count - visible.count)
                 }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(pinnedSlots) { slot in
+                ForEach(legendSlots) { slot in
                     legendRow(slot, compact: false)
                 }
             }
         }
+    }
+
+    private func legendOverflowRow(hiddenCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.accent)
+            Text(verbatim: "+\(hiddenCount)")
+                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(palette.secondaryText)
+            Spacer(minLength: 6)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.legendRowFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(palette.legendRowStroke, lineWidth: 1)
+        )
     }
 
     private func legendRow(_ slot: ProfileCardSlot, compact: Bool) -> some View {
@@ -530,6 +588,12 @@ struct ProfileCardCanvas: View {
                 .truncationMode(.tail)
 
             Spacer(minLength: 6)
+
+            if slot.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+                    .foregroundStyle(palette.slotNumberText)
+            }
 
             Text(String(format: "%02d", slot.index + 1))
                 .font(.system(size: compact ? 11 : 12, weight: .semibold, design: .monospaced))
@@ -600,6 +664,40 @@ struct ProfileCardCanvas: View {
         case 9...10: return 48
         default:    return 42
         }
+    }
+
+    /// Live concentric layout for multi-ring cards (13–36 slots), `nil` for single-ring cards.
+    private var multiRingLayout: RadialRingLayout? {
+        guard model.isMultiRing else { return nil }
+        let layout = RadialGeometry.liveRingLayout(slotCount: model.slotCount)
+        return layout.isMultiRing && layout.visibleOuterRadius > 0 ? layout : nil
+    }
+
+    /// Maps live wheel points onto the card disc, keeping the outer ring inside the rim.
+    private func cardScale(for layout: RadialRingLayout) -> CGFloat {
+        (wheelDiameter / 2 * 0.94) / layout.visibleOuterRadius
+    }
+
+    /// Hub lens diameter; shrinks on multi-ring cards so it never covers the innermost ring.
+    private var effectiveHubDiameter: CGFloat {
+        guard let layout = multiRingLayout, let innermost = layout.rings.first else {
+            return hubDiameter
+        }
+        let innerEdge = innermost.innerRadius * cardScale(for: layout) * 2 - 6
+        return max(64, min(hubDiameter, innerEdge))
+    }
+
+    private func glyphSize(for slot: ProfileCardSlot) -> CGFloat {
+        guard let layout = multiRingLayout, let ring = layout.ring(forSlot: slot.index) else {
+            return iconSize
+        }
+        let scale = cardScale(for: layout)
+        let fitted = min(
+            ring.iconSize * scale,
+            ring.bandWidth * scale * 0.82,
+            ring.iconChord * scale * 0.82
+        )
+        return max(14, fitted)
     }
 
     private var wheelShowcase: some View {
@@ -701,7 +799,7 @@ struct ProfileCardCanvas: View {
             sectorCount: model.slotCount,
             gapDegrees: 1.4
         )
-        let hasChromaticColor = slot.isPinned && (slot.identityColor?.chroma ?? 0) > 0.01
+        let hasChromaticColor = !slot.isEmpty && (slot.identityColor?.chroma ?? 0) > 0.01
         let accent = slot.identityColor?.swiftUIColor ?? palette.neutralSectorTint
 
         let innerOpacity: Double = hasChromaticColor
@@ -711,27 +809,48 @@ struct ProfileCardCanvas: View {
             ? (theme == .dark ? 0.10 : 0.07)
             : (theme == .dark ? 0.02 : 0.015)
 
-        return shape
-            .fill(
-                RadialGradient(
-                    stops: [
-                        .init(color: accent.opacity(innerOpacity), location: 0.0),
-                        .init(color: accent.opacity(innerOpacity * 0.72), location: 0.42),
-                        .init(color: accent.opacity(outerOpacity), location: 1.0),
-                    ],
-                    center: .center,
-                    startRadius: hubDiameter / 2,
-                    endRadius: wheelDiameter / 2
-                )
+        let ring = multiRingLayout.flatMap { layout in
+            layout.ring(forSlot: slot.index).map { (ring: $0, scale: cardScale(for: layout)) }
+        }
+        let fillStart = ring.map { $0.ring.innerRadius * $0.scale } ?? hubDiameter / 2
+        let fillEnd = ring.map { $0.ring.outerRadius * $0.scale } ?? wheelDiameter / 2
+        let gradient = RadialGradient(
+            stops: [
+                .init(color: accent.opacity(innerOpacity), location: 0.0),
+                .init(color: accent.opacity(innerOpacity * 0.72), location: 0.42),
+                .init(color: accent.opacity(outerOpacity), location: 1.0),
+            ],
+            center: .center,
+            startRadius: fillStart,
+            endRadius: fillEnd
+        )
+
+        if let ring {
+            let annular = AnnularSectorShape(
+                index: slot.index - ring.ring.startIndex,
+                sectorCount: ring.ring.count,
+                innerRadius: ring.ring.innerRadius * ring.scale,
+                outerRadius: ring.ring.outerRadius * ring.scale,
+                gapDegrees: max(0.8, ring.ring.gapDegrees)
             )
+            return AnyView(
+                annular
+                    .fill(gradient)
+                    .overlay(annular.stroke(palette.sectorDivider, lineWidth: 0.8))
+            )
+        }
+
+        return AnyView(shape
+            .fill(gradient)
             .overlay(
                 shape.stroke(palette.sectorDivider, lineWidth: 0.8)
-            )
+            ))
     }
 
     @ViewBuilder
     private func slotGlyph(for slot: ProfileCardSlot) -> some View {
-        if slot.isPinned {
+        let iconSize = glyphSize(for: slot)
+        if !slot.isEmpty {
             if let icon = slotIcons[slot.index] {
                 Image(nsImage: icon)
                     .resizable()
@@ -740,12 +859,12 @@ struct ProfileCardCanvas: View {
                     .frame(width: iconSize, height: iconSize)
                     .shadow(
                         color: Color.black.opacity(theme == .dark ? 0.36 : 0.16),
-                        radius: 8,
+                        radius: min(8, iconSize * 0.14),
                         x: 0,
-                        y: 4
+                        y: min(4, iconSize * 0.07)
                     )
             } else {
-                // Privacy-safe monogram fallback when a pinned app isn't installed on this Mac
+                // Privacy-safe monogram fallback when an app's icon can't be resolved on this Mac
                 let tint = slotDotColor(for: slot)
                 let initial = String((slot.displayName ?? "A").prefix(1)).uppercased()
                 ZStack {
@@ -767,23 +886,25 @@ struct ProfileCardCanvas: View {
             }
         } else {
             // Subtle architectural empty/auto slot marker
-            let markerSize = iconSize * 0.56
+            let markerSize = max(10, iconSize * 0.56)
             ZStack {
                 Circle()
                     .strokeBorder(
                         palette.emptySlotStroke,
-                        style: StrokeStyle(lineWidth: 1.3, dash: [4, 4])
+                        style: StrokeStyle(lineWidth: 1.3, dash: markerSize < 20 ? [2.5, 2.5] : [4, 4])
                     )
                 Circle()
                     .fill(palette.emptySlotDot)
-                    .frame(width: 5, height: 5)
+                    .frame(width: min(5, markerSize * 0.28), height: min(5, markerSize * 0.28))
             }
             .frame(width: markerSize, height: markerSize)
         }
     }
 
     private var centerHubLens: some View {
-        ZStack {
+        let hubDiameter = effectiveHubDiameter
+        let hubScale = hubDiameter / self.hubDiameter
+        return ZStack {
             Circle()
                 .fill(
                     RadialGradient(
@@ -832,12 +953,12 @@ struct ProfileCardCanvas: View {
 
             VStack(spacing: 2) {
                 Text("Halo")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .font(.system(size: 20 * hubScale, weight: .bold, design: .rounded))
                     .tracking(-0.3)
                     .foregroundStyle(palette.primaryText)
                 Circle()
                     .fill(palette.accent)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 6 * hubScale, height: 6 * hubScale)
                     .shadow(color: palette.accent.opacity(0.7), radius: 4)
             }
         }
@@ -851,6 +972,11 @@ struct ProfileCardCanvas: View {
     }
 
     private func slotOffset(for index: Int) -> CGSize {
+        if let layout = multiRingLayout {
+            let point = layout.iconCenter(forSlot: index)
+            let scale = cardScale(for: layout)
+            return CGSize(width: point.x * scale, height: -point.y * scale)
+        }
         let point = RadialGeometry.center(
             of: index,
             sectorCount: model.slotCount,

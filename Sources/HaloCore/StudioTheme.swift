@@ -99,11 +99,10 @@ public struct StudioDraft: Sendable {
     public private(set) var theme: StudioTheme
     public private(set) var applied: StudioTheme
     public var locks: Set<StudioTheme.Layer> = []
-    private var past: [StudioTheme] = []
-    private var future: [StudioTheme] = []
+    private var history = StudioHistory<StudioTheme>()
     private var continuousKey: String?
-    public var canUndo: Bool { !past.isEmpty }
-    public var canRedo: Bool { !future.isEmpty }
+    public var canUndo: Bool { history.canUndo }
+    public var canRedo: Bool { history.canRedo }
     public var modified: Bool { theme != applied }
 
     public init(theme: StudioTheme) {
@@ -114,27 +113,23 @@ public struct StudioDraft: Sendable {
     public mutating func edit(_ next: StudioTheme, coalescing key: String? = nil) {
         guard theme != next else { return }
         if key == nil || key != continuousKey {
-            past.append(theme)
-            if past.count > 60 { past.removeFirst() }
+            history.record(theme)
         }
         continuousKey = key
-        future.removeAll()
         theme = next
     }
 
     public mutating func endGesture() { continuousKey = nil }
 
     public mutating func undo() {
-        guard let previous = past.popLast() else { return }
+        guard let previous = history.undo(current: theme) else { return }
         endGesture()
-        future.append(theme)
         theme = previous
     }
 
     public mutating func redo() {
-        guard let next = future.popLast() else { return }
+        guard let next = history.redo(current: theme) else { return }
         endGesture()
-        past.append(theme)
         theme = next
     }
 
