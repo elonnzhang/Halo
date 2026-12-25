@@ -240,7 +240,7 @@ final class GridModeController {
     /// into nothing.
     private func revealInFinder(_ app: GridState.GridApp) {
         guard FileManager.default.fileExists(atPath: app.url.path) else {
-            HaloLog.switcher.info("ALL reveal skipped missing bundle path=\(app.url.path)")
+            HaloLog.switcher.info("ALL reveal skipped missing bundle bundleID=\(app.bundleID)")
             return
         }
         dismissForExternalAction()

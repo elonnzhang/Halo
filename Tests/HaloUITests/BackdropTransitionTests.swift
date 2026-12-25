@@ -180,12 +180,103 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertFalse(backdrop.isWindowVisible)
         XCTAssertFalse(backdrop.isHiding)
         XCTAssertNil(backdrop.model.state)
+        XCTAssertEqual(backdrop.currentAlphaValue, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
 
         // Redundant animated hide when already hidden is a clean no-op.
         let genAfterHidden = backdrop.transitionGeneration
         backdrop.hide(animated: true)
         XCTAssertEqual(backdrop.transitionGeneration, genAfterHidden)
         XCTAssertFalse(backdrop.isHiding)
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+    }
+
+    @MainActor
+    func test_backdropPanel_immediateHideAfterAnimatedHide_cancelsDeadlineAndResetsAlpha() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+
+        // Start an animated hide, then immediately cut with a non-animated hide.
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        XCTAssertTrue(backdrop.hasActiveHideDeadlineTask)
+
+        backdrop.hide(animated: false)
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.currentAlphaValue, 1.0, accuracy: 0.0001)
+        XCTAssertNil(backdrop.model.state)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .transparent)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+
+        // Wait past the original animated hide deadline (0.16s + 0.06s) and
+        // verify neither the cancelled deadline nor the interrupted alpha fade
+        // mutates the panel state.
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertFalse(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.currentAlphaValue, 1.0, accuracy: 0.0001)
+        XCTAssertNil(backdrop.model.state)
+    }
+
+    @MainActor
+    func test_backdropPanel_presentInterruptingAnimatedHide_cancelsDeadlineAndKeepsVisible() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        XCTAssertTrue(backdrop.hasActiveHideDeadlineTask)
+
+        var night = StudioTheme()
+        night.backdrop = .night
+        state.artwork = StudioArtwork(theme: night)
+        backdrop.present(behind: wheel, on: screen, state: state)
+
+        let genAfterInterrupt = backdrop.transitionGeneration
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
+        XCTAssertNotNil(backdrop.model.state)
+
+        // Wait past both the cancelled hide deadline (0.16s + 0.06s) and the
+        // 0.22s re-entry fade to ensure the backdrop stays cleanly visible.
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.transitionGeneration, genAfterInterrupt)
+        XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
+        XCTAssertNotNil(backdrop.model.state)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
     }
 
     // MARK: - HaloWindow profile switching & dismiss sync

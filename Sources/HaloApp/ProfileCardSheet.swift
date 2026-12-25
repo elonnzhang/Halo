@@ -12,6 +12,7 @@ struct ProfileCardSheet: View {
     let profile: BindingProfile
     @ObservedObject var prefs: AppPreferences
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var theme: ProfileCardTheme
     @State private var cardModel: ProfileCardModel?
@@ -87,6 +88,7 @@ struct ProfileCardSheet: View {
                     }
                 }
                 .compatGlassButtonStyle()
+                .keyboardShortcut("c", modifiers: .command)
 
                 Button("Save PNG…") {
                     saveCardAsPNG()
@@ -247,11 +249,23 @@ struct ProfileCardSheet: View {
 
     private func showCopiedConfirmation() {
         copiedResetTask?.cancel()
-        copiedFeedback = true
+        if reduceMotion {
+            copiedFeedback = true
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                copiedFeedback = true
+            }
+        }
         copiedResetTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             guard !Task.isCancelled else { return }
-            copiedFeedback = false
+            if reduceMotion {
+                copiedFeedback = false
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    copiedFeedback = false
+                }
+            }
         }
     }
 

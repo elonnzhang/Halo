@@ -87,15 +87,17 @@ public final class DoubleTapMonitor {
     }
 
     private func tick() {
-        let now = Date()
+        let now = Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime)
         switch trigger {
         case .leftOption:
-            tickKeyboard(matchedKeyDown: Self.deviceFlagSet(Self.leftOptionMask),
-                         otherModifiersPresent: otherModifiers(excluding: .option),
+            let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+            tickKeyboard(matchedKeyDown: (deviceFlags & Self.leftOptionMask) != 0,
+                         otherModifiersPresent: otherModifiers(excluding: .option) || (deviceFlags & Self.rightOptionMask) != 0,
                          at: now)
         case .rightOption:
-            tickKeyboard(matchedKeyDown: Self.deviceFlagSet(Self.rightOptionMask),
-                         otherModifiersPresent: otherModifiers(excluding: .option),
+            let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+            tickKeyboard(matchedKeyDown: (deviceFlags & Self.rightOptionMask) != 0,
+                         otherModifiersPresent: otherModifiers(excluding: .option) || (deviceFlags & Self.leftOptionMask) != 0,
                          at: now)
         case .command:
             // Accept either side of the Command key.
@@ -145,20 +147,25 @@ public final class DoubleTapMonitor {
         case .idle:
             if onlyMatched { state = .firstDown(since: now) }
         case .firstDown(let since):
-            if matchedKeyDown && otherModifiersPresent {
+            if otherModifiersPresent {
                 state = .idle
+                return
+            }
+            let held = now.timeIntervalSince(since)
+            if held < 0 {
+                state = onlyMatched ? .firstDown(since: now) : .idle
                 return
             }
             if !matchedKeyDown {
-                let held = now.timeIntervalSince(since)
                 state = (held <= firstTapMax) ? .firstReleased(at: now) : .idle
             }
         case .firstReleased(let at):
-            if now.timeIntervalSince(at) > gap {
-                state = .idle
+            let elapsed = now.timeIntervalSince(at)
+            if elapsed < 0 || elapsed > gap {
+                state = onlyMatched ? .firstDown(since: now) : .idle
                 return
             }
-            if matchedKeyDown && otherModifiersPresent {
+            if otherModifiersPresent {
                 state = .idle
                 return
             }
@@ -193,17 +200,18 @@ public final class DoubleTapMonitor {
         case .idle:
             if pressed { state = .firstDown(since: now) }
         case .firstDown(let since):
+            let held = now.timeIntervalSince(since)
+            if held < 0 {
+                state = pressed ? .firstDown(since: now) : .idle
+                return
+            }
             if !pressed {
-                let held = now.timeIntervalSince(since)
                 state = (held <= firstTapMax) ? .firstReleased(at: now) : .idle
             }
         case .firstReleased(let at):
-            if now.timeIntervalSince(at) > gap {
-                if pressed {
-                    state = .firstDown(since: now)
-                } else {
-                    state = .idle
-                }
+            let elapsed = now.timeIntervalSince(at)
+            if elapsed < 0 || elapsed > gap {
+                state = pressed ? .firstDown(since: now) : .idle
                 return
             }
             if pressed {

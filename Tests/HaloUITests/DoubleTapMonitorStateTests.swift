@@ -45,6 +45,28 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.50))
 
         XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.50)))
+    }
+
+    func test_secondPress_beyondGap_startsFreshDoubleTap() {
+        let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
+
+        // First tap expires after gap.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.10))
+        // Re-pressing just after gap transitions directly into a fresh .firstDown.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.50))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.50)))
+
+        // Completing a quick subsequent tap fires the double-tap without losing the first tap.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.58))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.70))
+        XCTAssertEqual(log.value.triggers, 1)
+        XCTAssertEqual(monitor.state, .secondDown)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.85))
+        XCTAssertEqual(log.value.releases, 1)
+        XCTAssertEqual(monitor.state, .idle)
     }
 
     func test_firstTapHeldTooLong_resetsToIdle() {
@@ -64,9 +86,66 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
         // ⌘ still down, ⇧ joined → reset.
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.05))
+        XCTAssertEqual(monitor.state, .idle)
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: true,  at: t(0.10))
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
 
+        XCTAssertEqual(log.value.triggers, 0)
+    }
+
+    func test_otherModifier_duringFirstReleased_cancelsToIdle() {
+        let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
+
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.08)))
+
+        // Opposite Option (or any other modifier) pressed between taps cancels cleanly to .idle.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: true,  at: t(0.12))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Pressing Left Option again within original gap starts fresh instead of triggering.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.15))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.20)))
+    }
+
+    func test_otherModifierJoined_onSecondPress_duringFirstReleased_cancelsToIdle() {
+        let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
+
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+
+        // Pressing Left Option + Right Option simultaneously cancels cleanly to .idle.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.16))
+        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertEqual(log.value.triggers, 0)
+    }
+
+    func test_negativeTimeDelta_keyboard_handledSafely() {
+        let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
+
+        // Negative delta during .firstDown while still held resets timestamp to fresh .firstDown.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(1.00))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.50))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.50)))
+
+        // Negative delta on release resets to .idle rather than .firstReleased.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.40))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Negative delta during .firstReleased with key up resets to .idle.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(2.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.08))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(1.50))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Negative delta during .firstReleased with onlyMatched starts fresh .firstDown without triggering.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(3.00))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(3.08))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(2.50))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(2.50)))
         XCTAssertEqual(log.value.triggers, 0)
     }
 
@@ -122,6 +201,38 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         monitor.tickMouse(pressed: false, at: t(0.10))
         monitor.tickMouse(pressed: true,  at: t(0.50))
 
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.50)))
+
+        // Completing the fresh tap + second press triggers cleanly.
+        monitor.tickMouse(pressed: false, at: t(0.58))
+        monitor.tickMouse(pressed: true,  at: t(0.70))
+        XCTAssertEqual(log.value.triggers, 1)
+    }
+
+    func test_negativeTimeDelta_mouse_handledSafely() {
+        let (monitor, log) = makeMonitor(trigger: .middleMouse, gap: 0.30)
+
+        // Negative delta during .firstDown while still held resets timestamp to fresh .firstDown.
+        monitor.tickMouse(pressed: true,  at: t(1.00))
+        monitor.tickMouse(pressed: true,  at: t(0.50))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.50)))
+
+        // Negative delta on release resets to .idle.
+        monitor.tickMouse(pressed: false, at: t(0.40))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Negative delta during .firstReleased with button up resets to .idle.
+        monitor.tickMouse(pressed: true,  at: t(2.00))
+        monitor.tickMouse(pressed: false, at: t(2.08))
+        monitor.tickMouse(pressed: false, at: t(1.50))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Negative delta during .firstReleased with button pressed starts fresh .firstDown without triggering.
+        monitor.tickMouse(pressed: true,  at: t(3.00))
+        monitor.tickMouse(pressed: false, at: t(3.08))
+        monitor.tickMouse(pressed: true,  at: t(2.50))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(2.50)))
         XCTAssertEqual(log.value.triggers, 0)
     }
 

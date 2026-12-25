@@ -96,12 +96,17 @@ internal final class StudioBackdropModel: ObservableObject {
 final class StudioBackdropPanel {
     private var panel: NSPanel?
     private var host: NSHostingView<StudioBackdropRootView>?
+    private var hideDeadlineTask: Task<Void, Never>?
     internal let model = StudioBackdropModel()
     internal private(set) var transitionGeneration: UInt = 0
     internal private(set) var isHiding = false
     /// Test hook to exercise Reduce Motion branches deterministically without
     /// mutating system accessibility settings.
     internal var reduceMotionOverride: Bool?
+
+    internal var hasActiveHideDeadlineTask: Bool {
+        hideDeadlineTask != nil
+    }
 
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -133,6 +138,7 @@ final class StudioBackdropPanel {
         let wasVisible = window.isVisible
         let wasHiding = isHiding
 
+        cancelHideDeadline()
         transitionGeneration &+= 1
         let generation = transitionGeneration
         isHiding = false
@@ -245,21 +251,24 @@ final class StudioBackdropPanel {
 
     func hide(animated: Bool = true) {
         guard let window = panel else {
+            cancelHideDeadline()
             clearModelContent()
             return
         }
 
         if !animated {
+            cancelHideDeadline()
             transitionGeneration &+= 1
             isHiding = false
             window.orderOut(nil)
-            window.alphaValue = 1
+            resetWindowAlphaImmediately(window)
             clearModelContent()
             return
         }
 
         // If already hidden and not animating in, no-op cleanly.
         guard window.isVisible else {
+            cancelHideDeadline()
             isHiding = false
             if model.state != nil {
                 clearModelContent()
@@ -280,7 +289,7 @@ final class StudioBackdropPanel {
             ctx.timingFunction = StudioBackdropTransitionPolicy.exitTimingFunction
             window.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
+            Task { @MainActor in
                 self?.finishHide(generation: generation)
             }
         })
@@ -288,18 +297,36 @@ final class StudioBackdropPanel {
         // window server never commits the fade), which would leave the panel
         // stuck in `isHiding`. A deadline shortly after the fade guarantees the
         // hide completes; whichever fires first wins via the generation guard.
-        Task { @MainActor [weak self] in
+        cancelHideDeadline()
+        hideDeadlineTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((exitDuration + 0.06) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
             self?.finishHide(generation: generation)
         }
     }
 
     private func finishHide(generation: UInt) {
         guard isHiding, transitionGeneration == generation else { return }
+        cancelHideDeadline()
         isHiding = false
-        panel?.orderOut(nil)
-        panel?.alphaValue = 1
+        if let window = panel {
+            window.orderOut(nil)
+            resetWindowAlphaImmediately(window)
+        }
         clearModelContent()
+    }
+
+    private func cancelHideDeadline() {
+        hideDeadlineTask?.cancel()
+        hideDeadlineTask = nil
+    }
+
+    private func resetWindowAlphaImmediately(_ window: NSPanel) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            window.animator().alphaValue = 1
+        }
+        window.alphaValue = 1
     }
 
     private func ensurePanel(behind wheel: NSPanel, on screen: NSScreen) -> NSPanel {

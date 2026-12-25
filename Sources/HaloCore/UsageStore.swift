@@ -79,8 +79,9 @@ public final class UsageStore: @unchecked Sendable {
                 }
             }
 
-            return merged.map { bundleID, entry in
-                UsageRecord(
+            return merged.keys.sorted().compactMap { bundleID in
+                guard let entry = merged[bundleID] else { return nil }
+                return UsageRecord(
                     app: AppRef(bundleID: bundleID, name: entry.name),
                     activations: entry.activations,
                     lastUsed: entry.lastUsed
