@@ -816,3 +816,13 @@
 
 /* 导入预览：自定义操作合并明细 */
 "%d will be added · %d skipped (already configured)" = "将添加 %d 个 · 跳过 %d 个（已配置）";
+
+/* Config Doctor 缺失的自动切换触发应用 (ConfigDoctorSheet) */
+"Missing auto-switch triggers" = "缺失的自动切换触发应用";
+"%@ · Auto-switch rule" = "%@ · 自动切换规则";
+
+/* Halo Studio OKLCH 主题工坊氛围 */
+"Mood" = "氛围";
+"Vibrant" = "鲜活";
+"Calm" = "静谧";
+"Midnight" = "午夜";

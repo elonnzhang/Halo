@@ -5,6 +5,7 @@ public enum ConfigDoctorCategory: String, CaseIterable, Hashable, Sendable {
     case missingPinnedApps
     case duplicatePins
     case staleOverflowPins
+    case missingTriggers
     case missingActionTargets
     case missingWhitelistApps
     case brokenActionPayloads
@@ -15,6 +16,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
     case missingPinnedApp(profileID: UUID, profileName: String, slotIndex: Int, bundleID: String)
     case duplicatePin(profileID: UUID, profileName: String, slotIndices: [Int], bundleID: String)
     case staleOverflowPin(profileID: UUID, profileName: String, bundleID: String)
+    case missingTrigger(profileID: UUID, profileName: String, bundleID: String)
     case missingActionTarget(bundleID: String)
     case missingWhitelistApp(bundleID: String)
     case brokenActionPayload(bundleID: String, actionID: UUID, actionLabel: String, kind: HaloActionKind)
@@ -28,6 +30,8 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
             return "duplicatePin:\(profileID.uuidString):\(indices):\(bundleID)"
         case .staleOverflowPin(let profileID, _, let bundleID):
             return "staleOverflow:\(profileID.uuidString):\(bundleID)"
+        case .missingTrigger(let profileID, _, let bundleID):
+            return "missingTrigger:\(profileID.uuidString):\(bundleID)"
         case .missingActionTarget(let bundleID):
             return "missingAction:\(bundleID)"
         case .missingWhitelistApp(let bundleID):
@@ -42,6 +46,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .missingPinnedApp:    return .missingPinnedApps
         case .duplicatePin:        return .duplicatePins
         case .staleOverflowPin:    return .staleOverflowPins
+        case .missingTrigger:      return .missingTriggers
         case .missingActionTarget: return .missingActionTargets
         case .missingWhitelistApp: return .missingWhitelistApps
         case .brokenActionPayload: return .brokenActionPayloads
@@ -53,6 +58,7 @@ public enum ConfigDoctorFinding: Equatable, Hashable, Sendable, Identifiable {
         case .missingPinnedApp(_, _, _, let bundleID): return bundleID
         case .duplicatePin(_, _, _, let bundleID):     return bundleID
         case .staleOverflowPin(_, _, let bundleID):    return bundleID
+        case .missingTrigger(_, _, let bundleID):      return bundleID
         case .missingActionTarget(let bundleID):       return bundleID
         case .missingWhitelistApp(let bundleID):       return bundleID
         case .brokenActionPayload(let bundleID, _, _, _): return bundleID
@@ -90,6 +96,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
     public let removedActionTargets: Int
     public let removedWhitelistEntries: Int
     public let removedBrokenActions: Int
+    public let removedTriggers: Int
 
     public init(
         clearedMissingPins: Int,
@@ -97,7 +104,8 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
         removedOverflowPins: Int,
         removedActionTargets: Int,
         removedWhitelistEntries: Int,
-        removedBrokenActions: Int = 0
+        removedBrokenActions: Int = 0,
+        removedTriggers: Int = 0
     ) {
         self.clearedMissingPins = clearedMissingPins
         self.deduplicatedPins = deduplicatedPins
@@ -105,6 +113,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
         self.removedActionTargets = removedActionTargets
         self.removedWhitelistEntries = removedWhitelistEntries
         self.removedBrokenActions = removedBrokenActions
+        self.removedTriggers = removedTriggers
     }
 
     public var totalFixed: Int {
@@ -114,6 +123,7 @@ public struct ConfigDoctorCleanupResult: Equatable, Sendable {
             + removedActionTargets
             + removedWhitelistEntries
             + removedBrokenActions
+            + removedTriggers
     }
 }
 
@@ -178,9 +188,21 @@ public enum ConfigDoctor {
                     ))
                 }
             }
+
+            // 4. Missing auto-switch trigger apps (preserving order, deduped per profile)
+            var reportedMissingTriggers: Set<String> = []
+            for bundleID in profile.triggerBundleIDs {
+                if !isAppInstalled(bundleID), reportedMissingTriggers.insert(bundleID).inserted {
+                    findings.append(.missingTrigger(
+                        profileID: profile.id,
+                        profileName: profile.name,
+                        bundleID: bundleID
+                    ))
+                }
+            }
         }
 
-        // 4. Orphaned Action Arc bindings, or broken folder/link payloads on
+        // 5. Orphaned Action Arc bindings, or broken folder/link payloads on
         //    installed apps (deterministic alphabetical order)
         for bundleID in actions.keys.sorted() {
             guard let list = actions[bundleID], !list.isEmpty else { continue }
@@ -198,7 +220,7 @@ public enum ConfigDoctor {
             }
         }
 
-        // 5. Missing whitelist apps (preserving list order, deduped)
+        // 6. Missing whitelist apps (preserving list order, deduped)
         var reportedWhitelist: Set<String> = []
         for bundleID in whitelist {
             if !isAppInstalled(bundleID), reportedWhitelist.insert(bundleID).inserted {
@@ -261,12 +283,14 @@ public enum ConfigDoctor {
         var removedActionTargets = 0
         var removedWhitelistEntries = 0
         var removedBrokenActions = 0
+        var removedTriggers = 0
 
         let wantsMissingPins = categories.contains(.missingPinnedApps)
         let wantsDuplicates = categories.contains(.duplicatePins)
         let wantsStaleOverflow = categories.contains(.staleOverflowPins)
+        let wantsMissingTriggers = categories.contains(.missingTriggers)
 
-        if wantsMissingPins || wantsDuplicates || wantsStaleOverflow {
+        if wantsMissingPins || wantsDuplicates || wantsStaleOverflow || wantsMissingTriggers {
             prefs.mutateProfiles { profiles in
                 var changed = false
 
@@ -313,6 +337,25 @@ public enum ConfigDoctor {
                         if after.count != before.count {
                             profiles[idx].overflowPinnedBundleIDs = after
                             removedOverflowPins += (before.count - after.count)
+                            changed = true
+                        }
+                    }
+                }
+
+                if wantsMissingTriggers {
+                    var missingByProfile: [UUID: Set<String>] = [:]
+                    for finding in report.findings {
+                        guard case .missingTrigger(let profileID, _, let bundleID) = finding else { continue }
+                        missingByProfile[profileID, default: []].insert(bundleID)
+                    }
+
+                    for (profileID, missingBundleIDs) in missingByProfile {
+                        guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
+                        let before = profiles[idx].triggerBundleIDs
+                        let after = before.filter { !missingBundleIDs.contains($0) }
+                        if after.count != before.count {
+                            profiles[idx].triggerBundleIDs = after
+                            removedTriggers += (before.count - after.count)
                             changed = true
                         }
                     }
@@ -370,15 +413,17 @@ public enum ConfigDoctor {
             removedOverflowPins: removedOverflowPins,
             removedActionTargets: removedActionTargets,
             removedWhitelistEntries: removedWhitelistEntries,
-            removedBrokenActions: removedBrokenActions
+            removedBrokenActions: removedBrokenActions,
+            removedTriggers: removedTriggers
         )
 
         if result.totalFixed > 0 {
             HaloLog.settings.info(
                 "Config Doctor cleaned up \(result.totalFixed) issue(s) " +
                 "(missingPins: \(clearedMissingPins), duplicates: \(deduplicatedPins), " +
-                "overflow: \(removedOverflowPins), actions: \(removedActionTargets), " +
-                "whitelist: \(removedWhitelistEntries), brokenActions: \(removedBrokenActions))"
+                "overflow: \(removedOverflowPins), triggers: \(removedTriggers), " +
+                "actions: \(removedActionTargets), whitelist: \(removedWhitelistEntries), " +
+                "brokenActions: \(removedBrokenActions))"
             )
         }
 

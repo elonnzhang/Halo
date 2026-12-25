@@ -689,6 +689,7 @@ struct ConfigDoctorSheet: View {
         case .missingPinnedApps:    return "pin.slash"
         case .duplicatePins:        return "square.on.square"
         case .staleOverflowPins:    return "tray.full"
+        case .missingTriggers:      return "arrow.triangle.2.circlepath"
         case .missingActionTargets: return "bolt.slash"
         case .missingWhitelistApps: return "shield.slash"
         case .brokenActionPayloads: return "bolt.trianglebadge.exclamationmark"
@@ -703,6 +704,8 @@ struct ConfigDoctorSheet: View {
             return NSLocalizedString("Duplicate pins", comment: "")
         case .staleOverflowPins:
             return NSLocalizedString("Stale overflow pins", comment: "")
+        case .missingTriggers:
+            return NSLocalizedString("Missing auto-switch triggers", comment: "")
         case .missingActionTargets:
             return NSLocalizedString("Orphaned action bindings", comment: "")
         case .missingWhitelistApps:
@@ -730,6 +733,11 @@ struct ConfigDoctorSheet: View {
         case .staleOverflowPin(_, let profileName, _):
             return String(
                 format: NSLocalizedString("%@ · Overflow", comment: ""),
+                profileName
+            )
+        case .missingTrigger(_, let profileName, _):
+            return String(
+                format: NSLocalizedString("%@ · Auto-switch rule", comment: ""),
                 profileName
             )
         case .missingActionTarget:

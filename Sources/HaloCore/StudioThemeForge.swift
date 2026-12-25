@@ -37,6 +37,28 @@ public enum StudioThemeForge {
         return String(format: "#%02X%02X%02X", channels[0], channels[1], channels[2])
     }
 
+    /// Extracts the OKLCH hue in `[0, 360)` from a `#RRGGBB` sRGB hex string.
+    ///
+    /// Leading/trailing whitespace is trimmed and hex digits are parsed
+    /// case-insensitively. Returns `nil` for invalid hex strings or effectively
+    /// achromatic greys (`chroma < 0.005`), so callers can fall back to their
+    /// previous hue instead of jumping neutral colours to `0°`.
+    public static func hueDegrees(fromHex hex: String) -> Double? {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 7, trimmed.first == "#" else { return nil }
+        let digits = trimmed.dropFirst()
+        guard digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let value = UInt32(digits, radix: 16) else { return nil }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        let color = IdentityColor.fromSRGB(r: r, g: g, b: b)
+        guard color.chroma.isFinite, color.chroma >= 0.005, color.hue.isFinite else {
+            return nil
+        }
+        return normalizedHue(color.hue)
+    }
+
     /// Wraps any hue (negative, oversized, infinite, or NaN) into `[0, 360)`.
     public static func normalizedHue(_ hueDegrees: Double) -> Double {
         guard hueDegrees.isFinite else { return 0 }

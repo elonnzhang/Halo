@@ -317,6 +317,194 @@ final class ConfigDoctorTests: XCTestCase {
             removedWhitelistEntries: 2
         )
         XCTAssertEqual(result.removedBrokenActions, 0)
+        XCTAssertEqual(result.removedTriggers, 0)
         XCTAssertEqual(result.totalFixed, 3)
+    }
+
+    // MARK: - Uninstalled auto-switch trigger apps (Config Doctor 2.1)
+
+    func test_diagnose_detectsMissingTriggers_dedupesPerProfile_andIgnoresInstalled() {
+        let installed: Set<String> = [
+            "com.apple.Safari",
+            "com.apple.dt.Xcode",
+            "com.apple.Terminal",
+        ]
+        let coding = BindingProfile(
+            name: "Coding",
+            pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "com.apple.dt.Xcode",
+                "com.missing.IDE",
+                "com.missing.IDE", // duplicate within same profile should only emit once
+                "com.apple.Terminal",
+                "com.missing.GitClient",
+            ]
+        )
+        let writing = BindingProfile(
+            name: "Writing",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "com.apple.Safari",
+                "com.missing.Writer",
+            ]
+        )
+        let clean = BindingProfile(
+            name: "Clean",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: ["com.apple.Safari", "com.apple.Terminal"]
+        )
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [coding, writing, clean],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        let expected: [ConfigDoctorFinding] = [
+            .missingTrigger(profileID: coding.id, profileName: "Coding", bundleID: "com.missing.IDE"),
+            .missingTrigger(profileID: coding.id, profileName: "Coding", bundleID: "com.missing.GitClient"),
+            .missingTrigger(profileID: writing.id, profileName: "Writing", bundleID: "com.missing.Writer"),
+        ]
+        XCTAssertFalse(report.isHealthy)
+        XCTAssertEqual(report.findings(in: .missingTriggers), expected)
+        XCTAssertEqual(report.nonEmptyCategories, [.missingTriggers])
+        XCTAssertEqual(report.issueCount, 3)
+
+        // Verify Finding metadata wiring
+        let first = expected[0]
+        XCTAssertEqual(first.category, .missingTriggers)
+        XCTAssertEqual(first.bundleID, "com.missing.IDE")
+        XCTAssertEqual(first.id, "missingTrigger:\(coding.id.uuidString):com.missing.IDE")
+    }
+
+    func test_diagnose_installedTriggersOnly_returnsHealthy() {
+        let installed: Set<String> = ["com.apple.dt.Xcode", "com.apple.Terminal"]
+        let profile = BindingProfile(
+            name: "Dev",
+            pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: ["com.apple.dt.Xcode", "com.apple.Terminal"]
+        )
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [profile],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        XCTAssertTrue(report.isHealthy)
+        XCTAssertTrue(report.findings(in: .missingTriggers).isEmpty)
+    }
+
+    @MainActor
+    func test_applyCleanup_missingTriggers_removesOnlyUninstalled_preservesOtherData_andPersists() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let installed: Set<String> = [
+            "com.apple.Safari",
+            "com.apple.dt.Xcode",
+            "com.apple.Terminal",
+        ]
+
+        // Default profile: valid pin + missing pin + valid & missing triggers
+        let defaultID = prefs.activeProfileID
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.missing.Pin", at: 1)
+        prefs.setTriggerApps(["com.apple.dt.Xcode", "com.missing.TriggerA"], for: defaultID)
+
+        // Second profile via import with valid & missing triggers + valid pin
+        let importedDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Coding",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil],
+                triggerBundleIDs: ["com.missing.TriggerB", "com.apple.Terminal", "com.missing.TriggerC"]
+            ),
+        ])
+        let imported = prefs.importProfiles(from: importedDoc)
+        let codingID = imported[0].id
+
+        // Valid action should stay untouched
+        let action = HaloAction(label: "Build", kind: .keyboardShortcut, payload: "cmd+b")
+        prefs.setActions([action], forBundleID: "com.apple.dt.Xcode")
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(report.findings(in: .missingTriggers).count, 3)
+        XCTAssertEqual(report.findings(in: .missingPinnedApps).count, 1)
+
+        // Cleanup ONLY .missingTriggers
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.missingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(result.removedTriggers, 3)
+        XCTAssertEqual(result.clearedMissingPins, 0)
+        XCTAssertEqual(result.totalFixed, 3)
+
+        // Installed triggers preserved; missing triggers removed
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: codingID), ["com.apple.Terminal"])
+
+        // Pins & actions untouched
+        XCTAssertEqual(prefs.profiles.first { $0.id == defaultID }?.pinnedBundleIDs.prefix(2), ["com.apple.Safari", "com.missing.Pin"])
+        XCTAssertEqual(prefs.profiles.first { $0.id == codingID }?.pinnedBundleIDs, ["com.apple.Terminal", nil, nil, nil])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.dt.Xcode"), [action])
+
+        // Second diagnose pass has no missing triggers
+        let reportAfter = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(reportAfter.findings(in: .missingTriggers).isEmpty)
+        XCTAssertEqual(reportAfter.findings(in: .missingPinnedApps).count, 1)
+
+        // Idempotent when re-applied
+        let secondCleanup = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.missingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(secondCleanup.removedTriggers, 0)
+        XCTAssertEqual(secondCleanup.totalFixed, 0)
+
+        // Persisted cleanly to UserDefaults
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: defaultID), ["com.apple.dt.Xcode"])
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: codingID), ["com.apple.Terminal"])
+    }
+
+    @MainActor
+    func test_applyCleanup_withoutMissingTriggersCategory_leavesTriggersUntouched() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let installed: Set<String> = ["com.apple.Safari", "com.apple.dt.Xcode"]
+
+        let defaultID = prefs.activeProfileID
+        prefs.setPinnedBundleID("com.missing.Pin", at: 0)
+        prefs.setTriggerApps(["com.apple.dt.Xcode", "com.missing.Trigger"], for: defaultID)
+        prefs.whitelistedBundleIDs = ["com.apple.Safari", "com.missing.White"]
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(report.findings(in: .missingTriggers).count, 1)
+        XCTAssertEqual(report.findings(in: .missingPinnedApps).count, 1)
+        XCTAssertEqual(report.findings(in: .missingWhitelistApps).count, 1)
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.missingPinnedApps, .missingWhitelistApps],
+            to: prefs
+        )
+        XCTAssertEqual(result.clearedMissingPins, 1)
+        XCTAssertEqual(result.removedWhitelistEntries, 1)
+        XCTAssertEqual(result.removedTriggers, 0)
+        XCTAssertEqual(result.totalFixed, 2)
+
+        // Triggers remain completely untouched
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), ["com.apple.dt.Xcode", "com.missing.Trigger"])
+        // Other selected categories were cleaned
+        XCTAssertNil(prefs.pinnedBundleIDs[0])
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.apple.Safari"])
     }
 }

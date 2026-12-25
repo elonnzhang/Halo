@@ -332,15 +332,19 @@ public final class GridState: ObservableObject {
     }
 
     /// Score how well `query` matches an app's `name` or `bundleID`.
+    nonisolated private static func foldForSearch(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
     /// Returns `nil` when there is no match. Higher scores rank closer to the
     /// honeycomb center.
     nonisolated public static func fuzzyScore(query: String, name: String, bundleID: String) -> Int? {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return 0 }
 
-        let q = trimmed.lowercased()
-        let lowerName = name.lowercased()
-        let lowerID = bundleID.lowercased()
+        let q = foldForSearch(trimmed)
+        let lowerName = foldForSearch(name)
+        let lowerID = foldForSearch(bundleID)
 
         // Tier 1: exact name match
         if lowerName == q { return 1200 }
@@ -382,7 +386,7 @@ public final class GridState: ObservableObject {
         return nil
     }
 
-    /// Extract lowercase word-start and CamelCase initials from an app name.
+    /// Extract lowercase, diacritic-folded word-start and CamelCase initials from an app name.
     nonisolated private static func extractInitials(from name: String) -> String {
         let scalars = Array(name)
         var out = ""
@@ -390,13 +394,13 @@ public final class GridState: ObservableObject {
             let ch = scalars[i]
             guard ch.isLetter || ch.isNumber else { continue }
             if i == 0 {
-                out.append(ch.lowercased())
+                out.append(foldForSearch(String(ch)))
             } else {
                 let prev = scalars[i - 1]
                 let afterSeparator = !prev.isLetter && !prev.isNumber
                 let camelBoundary = prev.isLowercase && ch.isUppercase
                 if afterSeparator || camelBoundary {
-                    out.append(ch.lowercased())
+                    out.append(foldForSearch(String(ch)))
                 }
             }
         }
@@ -417,17 +421,17 @@ public final class GridState: ObservableObject {
     nonisolated private static func subsequenceScore(needle: String, haystack: String) -> Int? {
         let qChars = Array(needle)
         let hChars = Array(haystack)
-        let hLower = Array(haystack.lowercased())
-        guard !qChars.isEmpty, qChars.count <= hLower.count else { return nil }
+        let hFolded = hChars.map { foldForSearch(String($0)) }
+        guard !qChars.isEmpty, qChars.count <= hFolded.count else { return nil }
 
         var qi = 0
         var firstMatch = -1
         var lastMatch = -1
         var bonus = 0
 
-        for hi in hLower.indices {
+        for hi in hFolded.indices {
             guard qi < qChars.count else { break }
-            if hLower[hi] == qChars[qi] {
+            if hFolded[hi] == String(qChars[qi]) {
                 if firstMatch == -1 { firstMatch = hi }
                 if lastMatch == hi - 1 {
                     bonus += 24 // consecutive letters

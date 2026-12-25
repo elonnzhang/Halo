@@ -446,4 +446,65 @@ final class GridStateTests: XCTestCase {
         XCTAssertFalse(state.runningOnlyFilter)
         XCTAssertEqual(state.filteredApps.count, 2)
     }
+
+    // MARK: - Search ranking edge cases (CamelCase, acronyms, diacritics, CJK, bundle ID)
+
+    func test_search_tierPrecedence_exactBeatsPrefixBeatsAcronymBeatsFuzzy() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.fuzzy", "Abstract"),               // Tier 5 fuzzy subsequence (a..r..c)
+            app("com.example.acronym", "Apple Remote Control"), // Tier 3 acronym ("arc")
+            app("com.example.prefix", "Archive Utility"),       // Tier 2 prefix ("arc...")
+            app("company.thebrowser.Browser", "Arc"),           // Tier 1 exact ("arc")
+        ]
+        state.searchQuery = "arc"
+        XCTAssertEqual(
+            state.filteredApps.map(\.bundleID),
+            [
+                "company.thebrowser.Browser",
+                "com.example.prefix",
+                "com.example.acronym",
+                "com.example.fuzzy",
+            ]
+        )
+    }
+
+    func test_search_camelCaseAcronymAndBundleIDFallback() {
+        let state = GridState()
+        state.apps = [
+            app("com.apple.ActivityMonitor", "ActivityMonitor"),
+            app("com.microsoft.VSCode", "Visual Studio Code"),
+            app("com.apple.dt.Xcode", "Xcode"),
+            app("com.googlecode.iterm2", "iTerm"),
+        ]
+
+        state.searchQuery = "vsc"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.microsoft.VSCode")
+
+        state.searchQuery = "am"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.ActivityMonitor")
+
+        state.searchQuery = "googlecode"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.googlecode.iterm2"])
+    }
+
+    func test_search_diacriticsCJKAndWhitespaceTrimming() {
+        let state = GridState()
+        // Intentionally use a bundleID that does NOT contain "cafe" so the test
+        // proves diacritic-insensitive name matching rather than Tier 6 fallback.
+        state.apps = [
+            app("com.example.notesapp", "Café Notes"),
+            app("com.example.wechat", "微信"),
+            app("com.apple.finder", "Finder"),
+        ]
+
+        state.searchQuery = "  cafe  "
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.notesapp"])
+
+        state.searchQuery = "微信"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.wechat"])
+
+        state.searchQuery = "   "
+        XCTAssertEqual(state.filteredApps.count, 3, "whitespace-only query must behave as unfiltered")
+    }
 }

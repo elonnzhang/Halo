@@ -193,6 +193,93 @@ final class StudioThemeForgeTests: XCTestCase {
         }
     }
 
+    // MARK: - Hue extraction from hex
+
+    func testHueDegreesRoundTripsForgedHuesAcrossAllMoods() throws {
+        // Hues whose forged vibrant/calm/midnight wheel colours stay in sRGB gamut
+        // round-trip within ±2° (8-bit sRGB quantization tolerance).
+        let inGamutHues: [Double] = [0, 15, 30, 45, 105, 120, 135, 150, 195, 315, 330, 345]
+        for hue in inGamutHues {
+            for mood in StudioForgeMood.allCases {
+                let forged = StudioThemeForge.forge(hueDegrees: hue, shape: .glass, mood: mood)
+                let extracted = try XCTUnwrap(
+                    StudioThemeForge.hueDegrees(fromHex: forged.color),
+                    "expected finite chromatic hue for forged \(forged.color) (hue \(hue), mood \(mood))"
+                )
+                XCTAssertGreaterThanOrEqual(extracted, 0)
+                XCTAssertLessThan(extracted, 360)
+                let delta = IdentityColor.hueDistance(extracted, hue)
+                XCTAssertLessThanOrEqual(
+                    delta, 2.0,
+                    "hue \(hue) mood \(mood) hex \(forged.color) round-tripped to \(extracted) (delta \(delta)°)"
+                )
+            }
+        }
+
+        // Full 360° sweep: `.calm` stays inside sRGB gamut everywhere (≤ 2°),
+        // while high-chroma `.vibrant`/`.midnight` colours remain chromatic and
+        // close to their requested hue even where sRGB channel clamping applies.
+        for step in 0..<24 {
+            let hue = Double(step) * 15
+            for mood in StudioForgeMood.allCases {
+                let forged = StudioThemeForge.forge(hueDegrees: hue, shape: .glass, mood: mood)
+                let extracted = try XCTUnwrap(StudioThemeForge.hueDegrees(fromHex: forged.color))
+                XCTAssertGreaterThanOrEqual(extracted, 0)
+                XCTAssertLessThan(extracted, 360)
+                let tolerance = mood == .calm ? 2.0 : 8.0
+                XCTAssertLessThanOrEqual(
+                    IdentityColor.hueDistance(extracted, hue),
+                    tolerance,
+                    "hue \(hue) mood \(mood) hex \(forged.color) round-tripped to \(extracted)"
+                )
+            }
+        }
+    }
+
+    func testHueDegreesHandlesCaseInsensitivityAndWhitespace() throws {
+        let samples = [
+            ("#50964D", "#50964d", "  #50964D \n"),
+            ("#F392B4", "#f392b4", "\t#F392b4  "),
+            ("#78A7E4", "#78a7e4", " #78a7E4\r\n"),
+            ("#FF0000", "#ff0000", "  #Ff0000  "),
+        ]
+        for (upper, lower, padded) in samples {
+            let hUpper = try XCTUnwrap(StudioThemeForge.hueDegrees(fromHex: upper))
+            let hLower = try XCTUnwrap(StudioThemeForge.hueDegrees(fromHex: lower))
+            let hPadded = try XCTUnwrap(StudioThemeForge.hueDegrees(fromHex: padded))
+            XCTAssertEqual(hUpper, hLower, accuracy: 1e-12)
+            XCTAssertEqual(hUpper, hPadded, accuracy: 1e-12)
+            XCTAssertGreaterThanOrEqual(hUpper, 0)
+            XCTAssertLessThan(hUpper, 360)
+        }
+    }
+
+    func testHueDegreesReturnsNilForInvalidHexAndAchromaticGreys() {
+        let invalid = [
+            "",
+            "   ",
+            "#",
+            "#123",
+            "#12345",
+            "#1234567",
+            "#FF0000FF",
+            "50964D",
+            "#GGGGGG",
+            "#+12345",
+            "#-12345",
+            "#12 456",
+            "blue",
+        ]
+        for input in invalid {
+            XCTAssertNil(StudioThemeForge.hueDegrees(fromHex: input), "expected nil for invalid input \(input.debugDescription)")
+        }
+
+        let greys = ["#000000", "#404040", "#808080", "#C0C0C0", "#FFFFFF", " #808080 "]
+        for grey in greys {
+            XCTAssertNil(StudioThemeForge.hueDegrees(fromHex: grey), "expected nil for achromatic grey \(grey)")
+        }
+    }
+
     private static func rgb(from hex: String) -> (r: Double, g: Double, b: Double) {
         let value = UInt32(hex.dropFirst(), radix: 16) ?? 0
         return (

@@ -816,3 +816,13 @@
 
 /* Import preview: custom actions merge breakdown */
 "%d will be added · %d skipped (already configured)" = "%d will be added · %d skipped (already configured)";
+
+/* Config Doctor missing auto-switch trigger apps (ConfigDoctorSheet) */
+"Missing auto-switch triggers" = "Missing auto-switch triggers";
+"%@ · Auto-switch rule" = "%@ · Auto-switch rule";
+
+/* Halo Studio Theme Forge moods */
+"Mood" = "Mood";
+"Vibrant" = "Vibrant";
+"Calm" = "Calm";
+"Midnight" = "Midnight";

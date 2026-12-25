@@ -687,6 +687,43 @@ final class RadialGeometryHitTestTests: XCTestCase {
         let beyond = CGPoint(x: first.x * scale, y: first.y * scale)
         XCTAssertNil(ActionArcGeometry.chipIndex(forCenteredPoint: beyond, slotIndex: 0, layout: layout, chipCount: 6))
     }
+
+    // MARK: - Exhaustive 1...36 multi-ring layout & hit-test round-trip invariants
+
+    @MainActor
+    func test_liveRingLayout_allSlotCounts1To36_stayWithinCompactScreenCapAndRoundTripHitTest() throws {
+        for slotCount in 1...WheelSlotResolver.maxDynamicSlotCount {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            XCTAssertLessThanOrEqual(
+                layout.totalDiameter,
+                RadialGeometry.maxLiveTotalDiameter + 0.01,
+                "slotCount=\(slotCount) exceeded compact-display totalDiameter cap"
+            )
+            XCTAssertEqual(layout.rings.map(\.count).reduce(0, +), slotCount)
+
+            // Adjacent concentric rings must never overlap radially.
+            for (innerRing, outerRing) in zip(layout.rings, layout.rings.dropFirst()) {
+                XCTAssertLessThanOrEqual(
+                    innerRing.outerRadius,
+                    outerRing.innerRadius + 0.01,
+                    "slotCount=\(slotCount) concentric rings overlapped"
+                )
+            }
+
+            // Every slot's icon center must hit-test back to that exact slot index.
+            for slot in 0..<slotCount {
+                let ring = try XCTUnwrap(layout.ring(forSlot: slot))
+                let localIndex = try XCTUnwrap(layout.localIndex(forSlot: slot))
+                let center = RadialGeometry.center(
+                    of: localIndex,
+                    sectorCount: ring.count,
+                    radius: ring.iconRadius
+                )
+                let hit = layout.sectorIndex(for: center, outerReachRadius: layout.reachRadius)
+                XCTAssertEqual(hit, slot, "slotCount=\(slotCount) slot=\(slot) failed icon-center round-trip")
+            }
+        }
+    }
 }
 
 // MARK: - Action Arc click hit-test & window shelf vs. screen edges

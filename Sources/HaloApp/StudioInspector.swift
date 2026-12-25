@@ -6,7 +6,10 @@ struct StudioInspector: View {
     @ObservedObject var model: StudioModel
     @ObservedObject private var prefs = AppPreferences.shared
     @State private var forgeHue: Double = 0
-    @State private var forgeStep = 0
+    @State private var forgeMood: StudioForgeMood = .vibrant
+    /// Tracks the last hex colour forged so switching moods back and forth
+    /// reuses the exact pre-quantized `forgeHue` with zero sRGB hue drift.
+    @State private var lastForgedColor: String?
     private var theme: StudioTheme { model.theme }
 
     var body: some View {
@@ -111,6 +114,36 @@ struct StudioInspector: View {
                 }
                 Spacer(minLength: 0)
             }
+            HStack(spacing: 4) {
+                ForEach(StudioForgeMood.allCases, id: \.self) { mood in
+                    let isActive = forgeMood == mood && theme.color == lastForgedColor
+                    Button {
+                        forgeMood = mood
+                        reharmonize(for: mood)
+                    } label: {
+                        Text(mood.name)
+                            .font(HaloFont.captionMedium)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+                                    .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+                                    .strokeBorder(
+                                        isActive ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10),
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Mood"))
         }
     }
 
@@ -141,16 +174,32 @@ struct StudioInspector: View {
     }
 
     /// Steps the forge hue by the golden angle so consecutive clicks spread
-    /// around the colour wheel; cycles moods for extra variety and keeps the
-    /// current wheel shape (upgrading `.classic` to `.glass` because `.classic`
+    /// around the colour wheel while keeping the selected mood and current
+    /// wheel shape (upgrading `.classic` to `.glass` because `.classic`
     /// ignores `theme.color`). Routed through `model.set` so ⌘Z undoes it.
     private func forgeNextHue() {
         forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
-        let moods = StudioForgeMood.allCases
-        let mood = moods[forgeStep % moods.count]
-        forgeStep += 1
         let targetShape: StudioTheme.Shape = theme.shape == .classic ? .glass : theme.shape
-        model.set(StudioThemeForge.forge(hueDegrees: forgeHue, shape: targetShape, mood: mood))
+        let forged = StudioThemeForge.forge(hueDegrees: forgeHue, shape: targetShape, mood: forgeMood)
+        lastForgedColor = forged.color
+        model.set(forged)
+    }
+
+    /// Re-harmonizes the current wheel colour's OKLCH hue into `mood`. Reuses
+    /// the exact `forgeHue` while stepping across moods (zero sRGB drift), and
+    /// extracts the hue from `theme.color` whenever the user changed colours.
+    private func reharmonize(for mood: StudioForgeMood) {
+        let hue: Double
+        if theme.color == lastForgedColor {
+            hue = forgeHue
+        } else {
+            hue = StudioThemeForge.hueDegrees(fromHex: theme.color) ?? forgeHue
+            forgeHue = hue
+        }
+        let targetShape: StudioTheme.Shape = theme.shape == .classic ? .glass : theme.shape
+        let forged = StudioThemeForge.forge(hueDegrees: hue, shape: targetShape, mood: mood)
+        lastForgedColor = forged.color
+        model.set(forged)
     }
 
     @ViewBuilder private var wheel: some View {
@@ -506,6 +555,16 @@ private extension StudioPreset {
         case .pond: "Pond"
         case .spring: "Spring"
         case .night: "Starry sky"
+        }
+    }
+}
+
+private extension StudioForgeMood {
+    var name: LocalizedStringKey {
+        switch self {
+        case .vibrant: "Vibrant"
+        case .calm: "Calm"
+        case .midnight: "Midnight"
         }
     }
 }
