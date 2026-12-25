@@ -71,9 +71,12 @@ extension Animation {
         }
 
         /// Welcome-window confirm bounce when the user successfully
-        /// triggers the summon hotkey.
-        static func confirmBounce() -> Animation {
-            .spring(response: 0.40, dampingFraction: 0.70)
+        /// triggers the summon hotkey. Collapses to a 50ms fade under
+        /// Reduce Motion.
+        static func confirmBounce(reduceMotion: Bool = false) -> Animation {
+            reduceMotion
+                ? .easeOut(duration: 0.05)
+                : .spring(response: 0.40, dampingFraction: 0.70)
         }
 
         // MARK: - Summon / dismiss
@@ -87,7 +90,8 @@ extension Animation {
 
         /// Motion ① · Summon. 320ms, slight overshoot at the end so
         /// icons settle into place with a hair of inertia rather than
-        /// parking hard at the rim.
+        /// parking hard at the rim. Collapses to a crisp 50ms fade
+        /// under Reduce Motion.
         static func summon(reduceMotion: Bool = false) -> Animation {
             reduceMotion
                 ? .easeOut(duration: 0.05)
@@ -96,10 +100,11 @@ extension Animation {
 
         /// Motion ⑤ · Launch collapse. 180ms ease-in so the wheel pulls
         /// itself out fast enough that the target app's window can take
-        /// over before the user perceives a delay.
+        /// over before the user perceives a delay. Collapses to a crisp
+        /// 50ms fade under Reduce Motion.
         static func dismiss(reduceMotion: Bool = false) -> Animation {
             reduceMotion
-                ? .easeIn(duration: 0.04)
+                ? .easeIn(duration: 0.05)
                 : .timingCurve(0.4, 0, 0.7, 0.2, duration: 0.18)
         }
 

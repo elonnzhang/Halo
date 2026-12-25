@@ -58,6 +58,21 @@ public final class HaloWindow {
     private var lastHapticArcChip: Int?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
+    /// Test hook mirroring `StudioBackdropPanel.reduceMotionOverride` so unit
+    /// tests can exercise both normal and Reduce Motion paths deterministically.
+    internal var reduceMotionOverride: Bool?
+
+    private var reduceMotion: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    internal static func summonFadeDuration(reduceMotion: Bool) -> TimeInterval {
+        reduceMotion ? 0.05 : 0.12
+    }
+
+    internal static func dismissFadeDuration(reduceMotion: Bool) -> TimeInterval {
+        reduceMotion ? 0.05 : 0.18
+    }
 
     public func setArtwork(_ artwork: StudioArtwork) {
         state.artwork = artwork
@@ -241,11 +256,14 @@ public final class HaloWindow {
         // frontmost to Halo itself.
         state.summonOriginBundleID = previousFrontApp?.bundleIdentifier
 
-        // Reset the SwiftUI-side progress to "collapsed at centre" BEFORE
-        // the panel is visible so the explosion animation always starts
-        // from 0 — a stale 1.0 from a previous dismiss would otherwise
-        // race the panel fade-in and the wheel would appear pre-settled.
-        state.summonProgress = 0
+        let reduceMotion = self.reduceMotion
+        // Reset the SwiftUI-side progress BEFORE the panel is visible.
+        // Under normal motion we start collapsed at the centre (0) so the
+        // explosion animation always starts from 0 — a stale 1.0 from a
+        // previous dismiss would otherwise race the panel fade-in and the
+        // wheel would appear pre-settled. Under Reduce Motion we skip the
+        // scale explosion (0.40 → 1.00) and rely on the panel's 50ms fade.
+        state.summonProgress = reduceMotion ? 1 : 0
         state.dismissProgress = 0
 
         presentation &+= 1
@@ -278,7 +296,7 @@ public final class HaloWindow {
         panel.makeKey()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
+            ctx.duration = Self.summonFadeDuration(reduceMotion: reduceMotion)
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
@@ -286,14 +304,18 @@ public final class HaloWindow {
         if state.phase == .hidden { state.phase = .idle }
         installCursorTimer()
 
-        // Kick the "explode from centre" animation. Done after the
-        // panel order-front so the first frame of the curve is the
-        // collapsed wheel sitting at the hub; running it earlier would
-        // mean SwiftUI evaluates the animation on a host that isn't on
-        // screen yet, and the curve plays during the panel's 0.12s
-        // alpha fade instead of being seen by the user.
-        withAnimation(.Halo.summon()) {
-            state.summonProgress = 1
+        // Kick the "explode from centre" animation under normal motion.
+        // Done after the panel order-front so the first frame of the curve
+        // is the collapsed wheel sitting at the hub; running it earlier
+        // would mean SwiftUI evaluates the animation on a host that isn't
+        // on screen yet, and the curve plays during the panel's 0.12s
+        // alpha fade instead of being seen by the user. Under Reduce
+        // Motion `summonProgress` is already 1 so the panel fades in at
+        // full scale over 50ms without a scale zoom.
+        if !reduceMotion {
+            withAnimation(.Halo.summon(reduceMotion: false)) {
+                state.summonProgress = 1
+            }
         }
     }
 
@@ -317,28 +339,38 @@ public final class HaloWindow {
         hiddenForSummon.removeAll()
 
         if animated {
-            let panel = self.panel
+            presentation &+= 1
             let presentation = self.presentation
+            let reduceMotion = self.reduceMotion
             // Motion ⑤: SwiftUI-side scale-up + fade-out runs in parallel
             // with the panel's alpha animation. The state-driven curve
             // is the visible part (wheel flies outward 1.00→1.55, opacity
             // 1→0 over 180ms); the panel's NSAnimationContext alpha is
             // a defensive backstop so any stuck SwiftUI compositing path
-            // still ends in an invisible window before orderOut.
-            withAnimation(.Halo.dismiss()) {
-                state.dismissProgress = 1
+            // still ends in an invisible window before orderOut. Under
+            // Reduce Motion we skip the outward scale zoom and let the
+            // 50ms alpha fade handle dismissal cleanly.
+            if !reduceMotion {
+                withAnimation(.Halo.dismiss(reduceMotion: false)) {
+                    state.dismissProgress = 1
+                }
             }
+            let fadingPanel = self.panel
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
+                ctx.duration = Self.dismissFadeDuration(reduceMotion: reduceMotion)
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                panel.animator().alphaValue = 0
-            }, completionHandler: {
+                fadingPanel.animator().alphaValue = 0
+            }, completionHandler: { [weak self, weak fadingPanel] in
                 // Completion handler is called on main; hop explicitly
                 // so the @MainActor isolation is statically verified.
                 Task { @MainActor in
+                    guard let self else {
+                        fadingPanel?.orderOut(nil)
+                        return
+                    }
                     guard self.presentation == presentation else { return }
-                    panel.orderOut(nil)
-                    panel.alphaValue = 1
+                    self.panel.orderOut(nil)
+                    self.panel.alphaValue = 1
                     // Reset both progress knobs so the next summon
                     // starts from a clean "collapsed at centre" pose.
                     self.state.summonProgress = 0
@@ -346,7 +378,15 @@ public final class HaloWindow {
                 }
             })
         } else {
+            // Bump presentation first so any in-flight animated dismiss
+            // completion handler is invalidated before cancelling its fade.
+            presentation &+= 1
             panel.orderOut(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 1
+            }
+            panel.alphaValue = 1
             state.summonProgress = 0
             state.dismissProgress = 0
         }
@@ -359,7 +399,7 @@ public final class HaloWindow {
     // MARK: - Ripple
 
     public func fireRipple(color: IdentityColor) {
-        guard state.artwork.theme.ripple, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard state.artwork.theme.ripple, !reduceMotion else { return }
         let rippleSize: CGFloat = 1200
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
         let rect = NSRect(x: center.x - rippleSize / 2,

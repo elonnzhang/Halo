@@ -231,4 +231,30 @@ final class LauncherUIPolishTests: XCTestCase {
             }
         }
     }
+
+    func test_haloWindow_reduceMotionFadeDurationsAndImmediateDismissReset() {
+        XCTAssertEqual(HaloWindow.summonFadeDuration(reduceMotion: false), 0.12, accuracy: 0.0001)
+        XCTAssertEqual(HaloWindow.summonFadeDuration(reduceMotion: true), 0.05, accuracy: 0.0001)
+        XCTAssertEqual(HaloWindow.dismissFadeDuration(reduceMotion: false), 0.18, accuracy: 0.0001)
+        XCTAssertEqual(HaloWindow.dismissFadeDuration(reduceMotion: true), 0.05, accuracy: 0.0001)
+
+        XCTAssertEqual(Animation.Halo.summon(reduceMotion: true), .easeOut(duration: 0.05))
+        XCTAssertEqual(Animation.Halo.dismiss(reduceMotion: true), .easeIn(duration: 0.05))
+        XCTAssertEqual(Animation.Halo.confirmBounce(reduceMotion: true), .easeOut(duration: 0.05))
+
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        state.summonProgress = 1
+        state.dismissProgress = 0
+        window.dismiss(animated: true)
+        // Reduce Motion dismiss keeps dismissProgress at 0 (no outward scale zoom).
+        XCTAssertEqual(state.dismissProgress, 0)
+
+        // Immediate dismiss interrupts in-flight fade and restores clean alpha/progress state.
+        window.dismiss(animated: false)
+        XCTAssertEqual(window.panel.alphaValue, 1.0, accuracy: 0.001)
+        XCTAssertEqual(state.summonProgress, 0)
+        XCTAssertEqual(state.dismissProgress, 0)
+    }
 }

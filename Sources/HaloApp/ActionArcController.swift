@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import HaloCore
 import HaloUI
 
@@ -26,6 +27,7 @@ final class ActionArcController {
     private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
     private var fullscreenFetchTask: Task<Void, Never>?
     private var windowFetchTask: Task<Void, Never>?
+    private var activeArcObserver: AnyCancellable?
     /// Commit teardown shared with the slot-commit path (onboarding
     /// dismiss, scroll reset). Runs before a window capsule raises.
     private let onBeforeWindowCommit: (@MainActor () -> Void)?
@@ -49,6 +51,15 @@ final class ActionArcController {
         state.onSelectArcWindow = { [weak self] windowID, bundleID in
             self?.selectWindow(windowID, bundleID: bundleID)
         }
+        self.activeArcObserver = state.$activeArc
+            .dropFirst()
+            .map { $0 == nil }
+            .sink { [weak self] isNil in
+                guard isNil else { return }
+                MainActor.assumeIsolated {
+                    self?.cancelInFlightFetches()
+                }
+            }
     }
 
     // MARK: - Toggle
@@ -97,17 +108,13 @@ final class ActionArcController {
     /// on the other or delays the arc. `HaloState` drops any result that
     /// arrives after the arc closed or re-anchored.
     private func present(_ arc: ActiveArc) {
-        fullscreenFetchTask?.cancel()
-        fullscreenFetchTask = nil
-        windowFetchTask?.cancel()
-        windowFetchTask = nil
+        cancelInFlightFetches()
         state.showArc(arc)
         guard arc.axGranted, state.activeArc != nil else { return }
         let switcher = windowSwitcher
         let bundleID = arc.bundleID
         let slotIndex = arc.slotIndex
-        if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .first?.processIdentifier {
+        if let pid = Self.liveProcessIdentifier(forBundleID: bundleID) {
             fullscreenFetchTask = Task { [weak self] in
                 let isFullscreen = await FullScreenToggler.isFullscreenAsync(forPID: pid)
                 guard !Task.isCancelled, let self else { return }
@@ -122,11 +129,26 @@ final class ActionArcController {
     }
 
     private func hideArc() {
+        cancelInFlightFetches()
+        state.hideArc()
+    }
+
+    private func cancelInFlightFetches() {
         fullscreenFetchTask?.cancel()
         fullscreenFetchTask = nil
         windowFetchTask?.cancel()
         windowFetchTask = nil
-        state.hideArc()
+    }
+
+    /// Picks the live `.regular` process for `bundleID` when available,
+    /// falling back to any non-terminated process so background helper
+    /// processes (`.prohibited` / `.accessory`) or exiting instances do not
+    /// hijack the fullscreen AX query.
+    private static func liveProcessIdentifier(forBundleID bundleID: String) -> pid_t? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        let target = running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy == .regular })
+            ?? running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 })
+        return target?.processIdentifier
     }
 
     /// Builds an `ActiveArc` snapshot — chip list and AX trust — for a
@@ -179,12 +201,13 @@ final class ActionArcController {
 
     // MARK: - Commit
 
-    /// Execute the chip at `chipIdx`. Callers must have verified the index
-    /// is in-bounds. Empty custom chip routes to Settings → Actions;
+    /// Execute the chip at `chipIdx`. Out-of-range indices are ignored.
+    /// Empty custom chip routes to Settings → Actions;
     /// AX-gated chips (Fullscreen, keyboard-shortcut customs) without
     /// permission start the Accessibility authorization guide instead of
     /// executing. Every other custom kind runs without AX.
     func commitChip(_ chipIdx: Int, arc: ActiveArc) {
+        guard arc.chips.indices.contains(chipIdx) else { return }
         let chip = arc.chips[chipIdx]
 
         // AX gate: if the chip needs AX and we don't have it, guide the user
