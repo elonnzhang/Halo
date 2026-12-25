@@ -81,6 +81,11 @@ struct HoneycombLensView: View {
                     .frame(width: size.width, height: size.height)
                     .contentShape(Rectangle())
                     .gesture(dragGesture(viewSize: size))
+                    .overlay(
+                        SecondaryClickCatcher { viewPoint, screenPoint in
+                            requestContextMenu(at: viewPoint, screenPoint: screenPoint, viewSize: size)
+                        }
+                    )
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -472,11 +477,78 @@ struct HoneycombLensView: View {
             }
     }
 
+    /// Secondary click over an icon: resolve the app under the click and
+    /// hand it to `onContextMenuRequest`. Leaves the lens in motion so a
+    /// right-click never stops an inertial pan.
+    private func requestContextMenu(at viewPoint: CGPoint, screenPoint: CGPoint, viewSize: CGSize) {
+        guard gridState.committingBundleID == nil, !gridState.isContextMenuOpen,
+              let hitID = lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
+              let app = gridState.filteredApps.first(where: { $0.bundleID == hitID })
+        else { return }
+        gridState.selectedBundleID = hitID
+        gridState.onContextMenuRequest?(app, screenPoint)
+    }
+
     private func launch(_ bundleID: String) {
         guard gridState.committingBundleID == nil else { return }
         lens.stop()
         gridState.selectedBundleID = bundleID
         onCommit()
+    }
+}
+
+/// Transparent AppKit overlay that claims only secondary clicks (right
+/// click, two-finger tap, ⌃-click) and lets every other event fall through
+/// to the SwiftUI drag / hover / scroll handling underneath.
+private struct SecondaryClickCatcher: NSViewRepresentable {
+    /// View point (top-left origin, y-down) and screen point (Cocoa, y-up).
+    let onSecondaryClick: (CGPoint, CGPoint) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.onSecondaryClick = onSecondaryClick
+        return view
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.onSecondaryClick = onSecondaryClick
+    }
+
+    final class CatcherView: NSView {
+        var onSecondaryClick: ((CGPoint, CGPoint) -> Void)?
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent, Self.isSecondaryClick(event) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            deliver(event)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            // Only ⌃-click reaches here (see `hitTest`).
+            deliver(event)
+        }
+
+        private func deliver(_ event: NSEvent) {
+            let viewPoint = convert(event.locationInWindow, from: nil)
+            let screenPoint = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+            onSecondaryClick?(viewPoint, screenPoint)
+        }
+
+        private static func isSecondaryClick(_ event: NSEvent) -> Bool {
+            switch event.type {
+            case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
+                return true
+            case .leftMouseDown:
+                return event.modifierFlags.contains(.control)
+            default:
+                return false
+            }
+        }
     }
 }
 

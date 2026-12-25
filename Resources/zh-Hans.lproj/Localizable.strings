@@ -706,3 +706,13 @@
 "%d already running" = "%d 个已在运行";
 "%d failed" = "%d 个失败";
 "%@: %@" = "%@：%@";
+
+/* ALL 右键菜单 */
+"Pin to “%@”" = "固定到「%@」";
+"Unpin from “%@”" = "从「%@」取消固定";
+"Reveal in Finder" = "在访达中显示";
+"Quit %@" = "退出 %@";
+
+/* Action Arc 窗口胶囊 */
+"Window: %@" = "窗口：%@";
+"Minimized window: %@" = "已最小化的窗口：%@";

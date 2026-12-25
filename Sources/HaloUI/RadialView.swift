@@ -321,13 +321,21 @@ public struct RadialView: View {
         // Same `reachRadius` outer-radius as the global cursor timer in
         // HaloWindow. Within the panel's halo/shadow buffer the cursor
         // still counts as hovering the nearest sector, matching the
-        // out-of-panel global path.
+        // out-of-panel global path. While the Action Arc is open, clamp
+        // hits to the visible wheel disc so clicking a gap between window
+        // capsules in the panel margin never triggers an opposite slot.
+        let reachRadius: CGFloat
+        if practice != nil {
+            reachRadius = layout.discDiameter / 2 + 24
+        } else if state.activeArc != nil {
+            reachRadius = layout.visibleOuterRadius
+        } else {
+            reachRadius = layout.reachRadius
+        }
         let idx = layout.sectorIndex(
             forGestureLocation: location,
             panelScale: effectiveScale,
-            outerReachRadius: practice != nil
-                ? layout.discDiameter / 2 + 24
-                : layout.reachRadius,
+            outerReachRadius: reachRadius,
             canvasDiameter: canvasDiameter
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a

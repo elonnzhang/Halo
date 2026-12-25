@@ -8,7 +8,9 @@ import HaloUI
 ///
 /// This is the only launcher path that touches Accessibility: the
 /// Fullscreen chip (and keyboard-shortcut custom chips) need AX, and an
-/// untrusted process is routed to `AccessibilityGuide` instead.
+/// untrusted process is routed to `AccessibilityGuide` instead. Same-app
+/// window capsules also use AX, but only when already trusted; untrusted,
+/// they simply never appear.
 @MainActor
 final class ActionArcController {
     private let state: HaloState
@@ -19,6 +21,10 @@ final class ActionArcController {
     /// Opens Settings → Actions focused on the given bundleID. Supplied by
     /// `AppDelegate`, which owns the Settings window.
     private let openActionEditor: @MainActor (String) -> Void
+    /// Optional same-app window capsules. `AXWindowRuntime` returns `[]`
+    /// without AX trust, so this never gates the arc itself.
+    private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
+    private var windowFetchTask: Task<Void, Never>?
 
     init(
         state: HaloState,
@@ -34,6 +40,9 @@ final class ActionArcController {
         self.arcExecutor = arcExecutor
         self.accessibilityGuide = accessibilityGuide
         self.openActionEditor = openActionEditor
+        state.onSelectArcWindow = { [weak self] windowID, bundleID in
+            self?.selectWindow(windowID, bundleID: bundleID)
+        }
     }
 
     // MARK: - Toggle
@@ -54,11 +63,11 @@ final class ActionArcController {
            let slot = state.slots.first(where: { $0.id == newSlotIdx }),
            slot.app != nil,
            let newArc = buildArc(forSlot: newSlotIdx, slot: slot) {
-            state.showArc(newArc)
+            present(newArc)
             HaloLog.summon.debug("toggle arc → re-anchor slot=\(newSlotIdx) app=\(newArc.bundleID)")
             return
         }
-        state.hideArc()
+        hideArc()
         HaloLog.summon.debug("toggle arc → hidden")
     }
 
@@ -73,8 +82,32 @@ final class ActionArcController {
         guard state.activeArc == nil else { return }
         guard let target = anchorSlot() else { return }
         guard let arc = buildArc(forSlot: target.0, slot: target.1) else { return }
-        state.showArc(arc)
+        present(arc)
         HaloLog.summon.debug("show arc app=\(arc.bundleID) fs=\(arc.appIsFullscreen) ax=\(arc.axGranted) slot=\(arc.slotIndex)")
+    }
+
+    /// Shows `arc`, then fetches its window capsules in the background when
+    /// AX is trusted. The fetch never delays the arc; `HaloState` drops a
+    /// result that arrives after the arc closed or re-anchored.
+    private func present(_ arc: ActiveArc) {
+        windowFetchTask?.cancel()
+        windowFetchTask = nil
+        state.showArc(arc)
+        guard arc.axGranted, state.activeArc != nil else { return }
+        let switcher = windowSwitcher
+        let bundleID = arc.bundleID
+        let slotIndex = arc.slotIndex
+        windowFetchTask = Task { [weak self] in
+            let windows = await switcher.switchableWindows(forBundleID: bundleID)
+            guard !Task.isCancelled, let self else { return }
+            self.state.updateActiveArcWindows(windows, forBundleID: bundleID, slotIndex: slotIndex)
+        }
+    }
+
+    private func hideArc() {
+        windowFetchTask?.cancel()
+        windowFetchTask = nil
+        state.hideArc()
     }
 
     /// Builds an `ActiveArc` snapshot — chip list, fullscreen state, AX
@@ -143,7 +176,7 @@ final class ActionArcController {
         // opens System Settings once that focus change has settled, so its
         // close button can hand focus back to that app instead of to Halo.
         if Self.requiresAX(chip), !AXPermissionGate.isTrusted {
-            state.hideArc()
+            hideArc()
             wheel.dismiss(animated: true, restorePreviousFront: true)
             accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
             return
@@ -153,7 +186,7 @@ final class ActionArcController {
         if case .emptyCustom = chip {
             wheel.dismiss(animated: true)
             openActionEditor(arc.bundleID)
-            state.hideArc()
+            hideArc()
             return
         }
 
@@ -169,7 +202,26 @@ final class ActionArcController {
         if outcome == .failed {
             HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
         }
-        state.hideArc()
+        hideArc()
+    }
+
+    // MARK: - Window capsules
+
+    /// Raise one of the arc app's windows (capsule click). Closes the arc
+    /// and wheel without restoring the pre-summon app, since the target
+    /// app becomes frontmost. Logs never include window titles.
+    func selectWindow(_ windowID: Int, bundleID: String) {
+        guard let arc = state.activeArc, arc.bundleID == bundleID else { return }
+        SoundEffectPlayer.shared.play(.commit)
+        state.phase = .committing(arc.slotIndex)
+        wheel.fireRipple(color: slotColor(arc))
+        wheel.dismiss()
+        hideArc()
+        let switcher = windowSwitcher
+        Task {
+            let ok = await switcher.raise(windowID: windowID, bundleID: bundleID)
+            HaloLog.switcher.info("arc window raise bundleID=\(bundleID) → \(ok ? "ok" : "FAILED")")
+        }
     }
 
     private static func requiresAX(_ chip: ArcChip) -> Bool {
@@ -192,10 +244,14 @@ final class ActionArcController {
         case .builtin(.hide):
             return IdentityColor(lightness: 0.62, chroma: 0.20, hue: 240)  // blue
         case .custom, .emptyCustom:
-            // Use the slot's color; lookup by slotIndex.
-            return state.slots
-                .first(where: { $0.id == arc.slotIndex })?.identityColor
-                ?? IdentityColor(lightness: 0.6, chroma: 0.18, hue: 140)
+            return slotColor(arc)
         }
+    }
+
+    /// The arc slot's identity colour, looked up by slotIndex.
+    private func slotColor(_ arc: ActiveArc) -> IdentityColor {
+        state.slots
+            .first(where: { $0.id == arc.slotIndex })?.identityColor
+            ?? IdentityColor(lightness: 0.6, chroma: 0.18, hue: 140)
     }
 }

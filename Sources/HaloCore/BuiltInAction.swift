@@ -79,6 +79,13 @@ public struct ActiveArc: Equatable, Sendable {
     /// Was AX trusted at trigger time? Drives the gated/non-gated style of
     /// the fullscreen chip.
     public let axGranted: Bool
+    /// Same-app windows offered as capsules beside the arc. Filled in
+    /// asynchronously after the arc appears (AX-trusted only); empty when
+    /// the app has fewer than two titled windows.
+    public var windows: [AppWindowSummary] = []
+    /// Invoked with `(windowID, bundleID)` when a window capsule is
+    /// clicked. `HaloState.showArc` installs it; excluded from equality.
+    public var onSelectWindow: (@MainActor @Sendable (Int, String) -> Void)?
 
     public init(
         slotIndex: Int,
@@ -94,5 +101,15 @@ public struct ActiveArc: Equatable, Sendable {
         self.chips = chips
         self.appIsFullscreen = appIsFullscreen
         self.axGranted = axGranted
+    }
+
+    public static func == (lhs: ActiveArc, rhs: ActiveArc) -> Bool {
+        lhs.slotIndex == rhs.slotIndex
+            && lhs.bundleID == rhs.bundleID
+            && lhs.appName == rhs.appName
+            && lhs.chips == rhs.chips
+            && lhs.appIsFullscreen == rhs.appIsFullscreen
+            && lhs.axGranted == rhs.axGranted
+            && lhs.windows == rhs.windows
     }
 }

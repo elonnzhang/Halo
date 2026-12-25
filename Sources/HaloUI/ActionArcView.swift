@@ -14,6 +14,7 @@ public struct ActionArcView: View {
     private let sectorCountOverride: Int?
     private let ringLayoutOverride: RadialRingLayout?
     private let isHighContrastOverride: Bool?
+    private let onSelectWindowOverride: ((Int, String) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -47,24 +48,35 @@ public struct ActionArcView: View {
         hoverChip: Int?,
         sectorCount: Int? = nil,
         ringLayout: RadialRingLayout? = nil,
-        isHighContrast: Bool? = nil
+        isHighContrast: Bool? = nil,
+        onSelectWindow: ((Int, String) -> Void)? = nil
     ) {
         self.arc = arc
         self.hoverChip = hoverChip
         self.sectorCountOverride = sectorCount
         self.ringLayoutOverride = ringLayout
         self.isHighContrastOverride = isHighContrast
+        self.onSelectWindowOverride = onSelectWindow
     }
 
     public var body: some View {
         ZStack {
-            // Layer 1: Liquid Glass circular bases inside one container so
-            // adjacent chips sample cleanly as they fan out.
-            arcChipBasesContainer
-            // Layer 2: Crisp icons, AX indicator dots, and pill-backed labels
-            // OUTSIDE `GlassEffectContainer` so Liquid Glass never pulls them
-            // into glass sampling or frosts them.
-            arcChipForegrounds
+            ZStack {
+                // Layer 1: Liquid Glass circular bases inside one container so
+                // adjacent chips sample cleanly as they fan out.
+                arcChipBasesContainer
+                // Layer 2: Crisp icons, AX indicator dots, and pill-backed labels
+                // OUTSIDE `GlassEffectContainer` so Liquid Glass never pulls them
+                // into glass sampling or frosts them.
+                arcChipForegrounds
+            }
+            // Chips are hit-tested by the cursor poll (`ActionArcGeometry`),
+            // not SwiftUI.
+            .allowsHitTesting(false)
+            // Layer 3: same-app window capsules (AX-trusted, ≥ 2 windows).
+            // Clickable, and kept outside any `GlassEffectContainer` so
+            // titles stay crisp.
+            windowShelfLayer
         }
         // Remount the whole arc when re-anchoring to a different slot so
         // the chip pop-in animation replays — gives the user a visible
@@ -73,7 +85,48 @@ public struct ActionArcView: View {
         .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
         .frame(width: ringLayout.totalDiameter,
                height: ringLayout.totalDiameter)
-        .allowsHitTesting(false)
+    }
+
+    // MARK: - Window capsules
+
+    @ViewBuilder
+    private var windowShelfLayer: some View {
+        ZStack {
+            if arc.windows.count >= 2 {
+                windowShelf
+                    .transition(.opacity)
+            }
+        }
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: arc.windows)
+    }
+
+    private var windowShelf: some View {
+        let windows = Array(arc.windows.prefix(WindowSwitcher.maxDisplayedWindows))
+        let shelf = ArcWindowShelfLayout.resolve(
+            slotAngle: slotAngleRadians,
+            windowCount: windows.count,
+            canvasDiameter: ringLayout.totalDiameter
+        )
+        let chrome = ArcChipChrome(
+            isDark: colorScheme == .dark,
+            highContrast: effectiveHighContrast
+        )
+        let alignment: HorizontalAlignment = shelf.cornerX > 0 ? .leading : .trailing
+        let bundleID = arc.bundleID
+        let select = onSelectWindowOverride ?? arc.onSelectWindow
+        return VStack(alignment: alignment, spacing: ArcWindowShelfLayout.capsuleSpacing) {
+            ForEach(windows) { window in
+                ArcWindowCapsule(window: window, chrome: chrome) {
+                    select?(window.id, bundleID)
+                }
+            }
+        }
+        .frame(
+            width: shelf.size.width,
+            height: shelf.size.height,
+            alignment: Alignment(horizontal: alignment, vertical: .center)
+        )
+        .offset(x: shelf.center.x, y: -shelf.center.y)
     }
 
     /// On macOS 26+, wrap only the glass discs in a shared
@@ -551,6 +604,139 @@ struct ArcChipChrome {
             return isDark ? .white.opacity(0.95) : .black.opacity(idleGlyphLightAlpha)
         }
         return isDark ? accent.opacity(0.88) : .black.opacity(idleGlyphLightAlpha)
+    }
+}
+
+// MARK: - Window capsule shelf
+
+/// Placement of the window-capsule stack beside the Action Arc.
+/// Center-origin, y-up (math convention), like `ActionArcGeometry`.
+///
+/// The stack sits in the panel corner angularly farthest from the arc's
+/// slot, hugging the panel edge. That corner is at least 135° from the
+/// slot bearing, so it clears every chip and label (≤ ±41° around the
+/// slot) and stays outside the visible disc and centre hub.
+struct ArcWindowShelfLayout: Equatable, Sendable {
+    static let capsuleHeight: CGFloat = 24
+    static let capsuleSpacing: CGFloat = 4
+    static let maxCapsuleWidth: CGFloat = 200
+    static let edgeMargin: CGFloat = 10
+
+    /// Corner direction signs: `+1` right / top, `-1` left / bottom.
+    let cornerX: CGFloat
+    let cornerY: CGFloat
+    /// Stack centre relative to the wheel centre.
+    let center: CGPoint
+    let size: CGSize
+
+    /// Stack corner nearest the wheel centre.
+    var innerCorner: CGPoint {
+        CGPoint(
+            x: center.x - cornerX * size.width / 2,
+            y: center.y - cornerY * size.height / 2
+        )
+    }
+
+    static func stackHeight(windowCount: Int) -> CGFloat {
+        let count = CGFloat(max(windowCount, 1))
+        return count * capsuleHeight + (count - 1) * capsuleSpacing
+    }
+
+    /// - Parameters:
+    ///   - slotAngle: arc slot bearing in radians (math convention).
+    ///   - canvasDiameter: side of the square panel canvas.
+    static func resolve(
+        slotAngle: Double,
+        windowCount: Int,
+        canvasDiameter: CGFloat
+    ) -> ArcWindowShelfLayout {
+        // Ties go to bottom corners, then right ones.
+        let corners: [(x: CGFloat, y: CGFloat)] = [(1, -1), (-1, -1), (1, 1), (-1, 1)]
+        var best = corners[0]
+        var bestDistance = -1.0
+        for corner in corners {
+            let cornerAngle = atan2(Double(corner.y), Double(corner.x))
+            let delta = abs(atan2(sin(cornerAngle - slotAngle), cos(cornerAngle - slotAngle)))
+            if delta > bestDistance + 1e-6 {
+                best = corner
+                bestDistance = delta
+            }
+        }
+        let size = CGSize(width: maxCapsuleWidth, height: stackHeight(windowCount: windowCount))
+        let half = canvasDiameter / 2
+        return ArcWindowShelfLayout(
+            cornerX: best.x,
+            cornerY: best.y,
+            center: CGPoint(
+                x: best.x * (half - edgeMargin - size.width / 2),
+                y: best.y * (half - edgeMargin - size.height / 2)
+            ),
+            size: size
+        )
+    }
+}
+
+/// One clickable window capsule. The title is transient display text and
+/// rendered verbatim (never used as a localization key).
+private struct ArcWindowCapsule: View {
+    let window: AppWindowSummary
+    let chrome: ArcChipChrome
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: window.isMinimized ? "minus.rectangle" : "macwindow")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 13)
+                Text(verbatim: window.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
+            .opacity(window.isMinimized && !isHovered ? 0.72 : 1)
+            .padding(.horizontal, 9)
+            .frame(height: ArcWindowShelfLayout.capsuleHeight)
+            .background(capsuleBackground)
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(Text(verbatim: window.title))
+        .accessibilityLabel(Text(verbatim: String(
+            format: window.isMinimized
+                ? NSLocalizedString("Minimized window: %@", comment: "Action Arc window capsule, minimized")
+                : NSLocalizedString("Window: %@", comment: "Action Arc window capsule"),
+            window.title
+        )))
+    }
+
+    private var capsuleBackground: some View {
+        ZStack {
+            if #available(macOS 26.0, *) {
+                Capsule(style: .circular)
+                    .fill(.clear)
+                    .glassEffect(.regular, in: Capsule(style: .circular))
+            } else {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: .behindWindow,
+                    state: .active
+                )
+                .clipShape(Capsule(style: .circular))
+            }
+            Capsule(style: .circular)
+                .fill(chrome.labelPlateFill)
+            Capsule(style: .circular)
+                .strokeBorder(
+                    isHovered ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
+                    lineWidth: isHovered ? 1.2 : 0.75
+                )
+        }
+        .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 }
 

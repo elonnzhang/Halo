@@ -108,6 +108,8 @@ final class InputMonitorCoordinator {
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self, self.state.phase != .hidden else { return event }
+            // Let macOS NSMenu handle arrow keys, Return, and Esc natively while open.
+            if self.state.gridState.isContextMenuOpen { return event }
             return self.handleKeyDown(event)
         }
     }
@@ -131,6 +133,12 @@ final class InputMonitorCoordinator {
             case .commitRequested: handlers.commit()
             case .handled: break
             }
+            return nil
+        }
+        // ⌘P → pin / unpin the hovered slot's app in the active profile.
+        // The wheel stays up; the prefs observer refreshes the slots.
+        if keyCode == 35, Self.isPlainCommand(event) {
+            togglePinUnderCursor()
             return nil
         }
         // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
@@ -186,6 +194,26 @@ final class InputMonitorCoordinator {
             return nil
         }
         return event
+    }
+
+    private static func isPlainCommand(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags
+        return flags.contains(.command) && flags.intersection([.shift, .option, .control]).isEmpty
+    }
+
+    private func togglePinUnderCursor() {
+        guard !state.isGridMode, state.phase != .hidden else { return }
+        if case .committing = state.phase { return }
+        guard let slot = state.currentHoverSlot,
+              state.slots.indices.contains(slot),
+              let bundleID = state.slots[slot].app?.bundleID
+        else { return }
+        guard prefs.togglePinInActiveProfile(bundleID: bundleID) != .unsupportedSlotSource else { return }
+        if state.activeArc != nil {
+            state.hideArc()
+        }
+        LiveCurationFeedback.selectionTick()
+        SoundEffectPlayer.shared.play(.slide)
     }
 
     /// Layout-stable keyCodes for the top-row digits `1`–`6`.
@@ -260,6 +288,7 @@ final class InputMonitorCoordinator {
             guard let self = self,
                   self.state.phase != .hidden || self.state.isGridMode
             else { return event }
+            if self.state.gridState.isContextMenuOpen { return event }
 
             // Grid mode: the grid pans / zooms its honeycomb and consumes
             // the scroll regardless of `scrollToSwitch`.
@@ -293,7 +322,8 @@ final class InputMonitorCoordinator {
     private func installMagnifyMonitor() {
         magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { [weak self] event in
             guard let self = self,
-                  self.state.isGridMode
+                  self.state.isGridMode,
+                  !self.state.gridState.isContextMenuOpen
             else { return event }
             self.lastGridMagnifyTimestamp = event.timestamp
             self.grid.handleMagnify(event)
@@ -313,7 +343,7 @@ final class InputMonitorCoordinator {
             let type = event.type
             let timestamp = event.timestamp
             Task { @MainActor [weak self] in
-                guard let self, self.state.isGridMode else { return }
+                guard let self, self.state.isGridMode, !self.state.gridState.isContextMenuOpen else { return }
                 switch type {
                 case .scrollWheel:
                     guard timestamp != self.lastGridScrollTimestamp else { return }
@@ -341,6 +371,8 @@ final class InputMonitorCoordinator {
             let mouse = NSEvent.mouseLocation
             Task { @MainActor in
                 guard let self = self, self.state.phase != .hidden else { return }
+                // A click that closes the ALL context menu must not cancel.
+                if self.state.gridState.isContextMenuOpen { return }
                 // In grid mode the panel covers the whole screen, so
                 // a global click is always inside one of our windows;
                 // local taps are handled by the grid view's own gesture.

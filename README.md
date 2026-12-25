@@ -41,7 +41,7 @@ The top **N** slots (4 / 6 / 8 / 10 / 12) are filled by the apps you've activate
 
 While the wheel is summoned, tap **⇧** or right-click to fan out chips around the slot under the cursor: **Quit · Fullscreen · Hide** plus up to **3 custom actions** per app. Hover a chip and release the trigger — or press **`1`–`6`** — to run it; click anywhere else to dismiss. Custom actions support Accessibility-free **Open Folder** and **Open URL** (including deep links), **Run Shortcut**, **AppleScript**, and **Keyboard Shortcut**, edited under Settings → Actions.
 
-Fullscreen / keyboard-shortcut chips require Accessibility; the chip dims with a yellow indicator until granted. The rest of Halo stays AX-free.
+Fullscreen / keyboard-shortcut chips require Accessibility; the chip dims with a yellow indicator until granted. When Accessibility is already granted and the target app has multiple windows, Action Arc also shows compact glass window capsules beside the arc to raise a specific window directly (titles stay transient in memory and are never logged). The rest of Halo stays AX-free.
 
 ### ALL grid (layer 0)
 
@@ -51,6 +51,7 @@ A full-screen watchOS-style honeycomb of every installed app, for when the wheel
 - **Search** — start typing. Substring match against name + bundle ID; matched icons pull toward the centre via a fisheye projection.
 - **Navigate** — hover selects an app in place; arrow keys step through neighbouring cells and pan the selection to the middle.
 - **Launch** — `Return` / `Space` / click. Releasing the summon trigger keeps ALL open.
+- **Curate in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit.
 - **Pan** — scroll (trackpad or mouse wheel) or drag. The honeycomb rubber-bands at its edge, coasts briefly on release, then settles with the nearest app centred and selected.
 - **Cancel** — `ESC`.
 

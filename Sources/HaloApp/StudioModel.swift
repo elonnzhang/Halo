@@ -55,6 +55,59 @@ final class StudioModel: ObservableObject {
     enum ImportKind { case theme, texture, picture }
     enum Target { case theme, picture, texture }
 
+    /// One editor session per profile backed by `StudioHistory<StudioTheme>`.
+    /// Locks apply to generation only; continuous gestures coalesce into one
+    /// history step until `endGesture()`.
+    struct Draft: Sendable {
+        private(set) var theme: StudioTheme
+        private(set) var applied: StudioTheme
+        var locks: Set<StudioTheme.Layer> = []
+        private(set) var history = StudioHistory<StudioTheme>()
+        private var continuousKey: String?
+
+        var canUndo: Bool { history.canUndo }
+        var canRedo: Bool { history.canRedo }
+        var modified: Bool { theme != applied }
+
+        init(theme: StudioTheme) {
+            self.theme = theme
+            self.applied = theme
+        }
+
+        mutating func edit(_ next: StudioTheme, coalescing key: String? = nil) {
+            guard theme != next else { return }
+            if key == nil || key != continuousKey {
+                history.record(theme)
+            }
+            continuousKey = key
+            theme = next
+        }
+
+        mutating func endGesture() { continuousKey = nil }
+
+        mutating func undo() {
+            guard let previous = history.undo(current: theme) else { return }
+            endGesture()
+            theme = previous
+        }
+
+        mutating func redo() {
+            guard let next = history.redo(current: theme) else { return }
+            endGesture()
+            theme = next
+        }
+
+        mutating func markApplied() {
+            endGesture()
+            applied = theme
+        }
+
+        mutating func clearHistory() {
+            endGesture()
+            history.clear()
+        }
+    }
+
     let prefs: AppPreferences
     let storage: StudioStorage
     let activity: StudioActivity
@@ -63,7 +116,7 @@ final class StudioModel: ObservableObject {
     private let snapshot: (BindingProfile) -> WheelSlotSnapshot
     private let applied: (UUID, StudioArtwork) -> Void
 
-    private var drafts: [UUID: StudioDraft] = [:]
+    private var drafts: [UUID: Draft] = [:]
     private var selectedApps: [UUID: String] = [:]
     private var pendingReview: [UUID: (tool: String, theme: StudioTheme)] = [:]
     private var appliedByTool: [UUID: (tool: String, theme: StudioTheme)] = [:]
@@ -76,7 +129,7 @@ final class StudioModel: ObservableObject {
     private var loadedProfiles: Set<UUID> = []
 
     @Published private(set) var profileID: UUID
-    @Published private(set) var draft = StudioDraft(theme: .init())
+    @Published private(set) var draft = Draft(theme: .init())
     @Published private(set) var artwork = StudioArtwork()
     @Published private(set) var loading = true
     @Published private(set) var saving = false
@@ -214,7 +267,7 @@ final class StudioModel: ObservableObject {
                 let value = try await storage.load(id)
                 let loadedArtwork = try await storage.artwork(for: value)
                 guard let self, !Task.isCancelled, self.profileID == id else { return }
-                let loadedDraft = StudioDraft(theme: value)
+                let loadedDraft = Draft(theme: value)
                 self.draft = loadedDraft
                 self.drafts[id] = loadedDraft
                 self.loadedProfiles.insert(id)
@@ -355,7 +408,7 @@ final class StudioModel: ObservableObject {
     }
 
     private func fallbackForCorruptProfile(_ id: UUID) {
-        let fresh = StudioDraft(theme: .init())
+        let fresh = Draft(theme: .init())
         draft = fresh
         drafts[id] = fresh
         loadedProfiles.insert(id)

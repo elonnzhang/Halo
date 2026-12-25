@@ -45,6 +45,79 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertNil(state.activeArc)
         XCTAssertNil(state.arcHoverChip)
     }
+
+    // MARK: - Window capsules
+
+    private let twoWindows = [
+        AppWindowSummary(id: 0, title: "Doc A", isMinimized: false),
+        AppWindowSummary(id: 2, title: "Doc B", isMinimized: true),
+    ]
+
+    func test_newArc_startsWithoutWindows() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc())
+        XCTAssertEqual(state.activeArc?.windows, [])
+    }
+
+    func test_updateActiveArcWindows_updatesMatchingArc() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        XCTAssertEqual(state.activeArc?.slotIndex, 3)
+    }
+
+    func test_updateActiveArcWindows_ignoresStaleSlotOrBundle() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 4)
+        XCTAssertEqual(state.activeArc?.windows, [])
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.other.app", slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.windows, [])
+    }
+
+    func test_updateActiveArcWindows_ignoredWithoutArc() {
+        let state = HaloState()
+        state.phase = .idle
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertNil(state.activeArc)
+    }
+
+    func test_hideArc_clearsWindows_andReshowStartsEmpty() {
+        let state = HaloState()
+        state.phase = .idle
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        state.hideArc()
+        XCTAssertNil(state.activeArc)
+        // A late fetch for the closed arc must not resurrect it.
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertNil(state.activeArc)
+        state.showArc(makeArc(slot: 3))
+        XCTAssertEqual(state.activeArc?.windows, [])
+    }
+
+    func test_arcWindowSelection_forwardsToStateCallback() {
+        let state = HaloState()
+        state.phase = .idle
+        var received: [(Int, String)] = []
+        state.onSelectArcWindow = { received.append(($0, $1)) }
+        state.showArc(makeArc(slot: 3))
+        state.activeArc?.onSelectWindow?(2, "com.test.app")
+        XCTAssertEqual(received.map(\.0), [2])
+        XCTAssertEqual(received.map(\.1), ["com.test.app"])
+    }
+
+    func test_activeArcEquality_ignoresSelectionCallback() {
+        var withCallback = makeArc()
+        withCallback.onSelectWindow = { _, _ in }
+        XCTAssertEqual(withCallback, makeArc())
+        withCallback.windows = twoWindows
+        XCTAssertNotEqual(withCallback, makeArc())
+    }
 }
 
 @MainActor
@@ -175,6 +248,70 @@ final class ActionArcGeometryTests: XCTestCase {
                 )
             }
         }
+    }
+
+    // MARK: - Window capsule shelf
+
+    private static func rectsOverlap(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.intersects(b) && !a.intersection(b).isEmpty
+    }
+
+    func test_windowShelf_clearsChipsLabelsDiscAndStaysInCanvas() {
+        for slotCount in [4, 6, 8, 12, 24, 36] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            let half = layout.totalDiameter / 2
+            for slot in 0..<slotCount {
+                for windowCount in 2...WindowSwitcher.maxDisplayedWindows {
+                    let shelf = ArcWindowShelfLayout.resolve(
+                        slotAngle: layout.bearingRadians(forSlot: slot),
+                        windowCount: windowCount,
+                        canvasDiameter: layout.totalDiameter
+                    )
+                    let rect = CGRect(
+                        x: shelf.center.x - shelf.size.width / 2,
+                        y: shelf.center.y - shelf.size.height / 2,
+                        width: shelf.size.width,
+                        height: shelf.size.height
+                    )
+                    let context = "slots=\(slotCount) slot=\(slot) windows=\(windowCount)"
+                    XCTAssertTrue(
+                        CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half).contains(rect),
+                        context
+                    )
+                    let inner = shelf.innerCorner
+                    XCTAssertGreaterThan(
+                        hypot(inner.x, inner.y),
+                        layout.visibleOuterRadius + 8,
+                        context
+                    )
+                    for chipCount in 4...6 {
+                        for chip in 0..<chipCount {
+                            let c = ActionArcGeometry.chipCenter(
+                                chipIndex: chip, slotIndex: slot, layout: layout, chipCount: chipCount
+                            )
+                            // Chip disc plus its pill label below (y-up).
+                            let footprint = CGRect(x: c.x - 59, y: c.y - 43, width: 118, height: 64)
+                            XCTAssertFalse(Self.rectsOverlap(rect, footprint), "\(context) chips=\(chipCount) chip=\(chip)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_windowShelf_picksCornerOppositeSlot() {
+        let top = ArcWindowShelfLayout.resolve(slotAngle: .pi / 2, windowCount: 3, canvasDiameter: 660)
+        XCTAssertEqual(top.cornerY, -1)
+        XCTAssertEqual(top.cornerX, 1)
+        let bottom = ArcWindowShelfLayout.resolve(slotAngle: -.pi / 2, windowCount: 3, canvasDiameter: 660)
+        XCTAssertEqual(bottom.cornerY, 1)
+        let upperRight = ArcWindowShelfLayout.resolve(slotAngle: .pi / 4, windowCount: 2, canvasDiameter: 660)
+        XCTAssertEqual(upperRight.cornerX, -1)
+        XCTAssertEqual(upperRight.cornerY, -1)
+        XCTAssertEqual(
+            ArcWindowShelfLayout.stackHeight(windowCount: 5),
+            5 * ArcWindowShelfLayout.capsuleHeight + 4 * ArcWindowShelfLayout.capsuleSpacing
+        )
     }
 
     func test_fourChipArc_matchesClassicLayout() {

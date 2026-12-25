@@ -394,4 +394,78 @@ final class AppPreferencesProfileTests: XCTestCase {
                        ["Default", "Coding", "Meeting"])
         XCTAssertEqual(prefs2.activeProfile.name, "Coding")
     }
+
+    // MARK: - Live curation: togglePinInActiveProfile
+
+    /// Fresh defaults start on a `.runningDockApps` profile; switch the
+    /// active profile to usage + pins with a 4-slot wheel.
+    private func pinnablePrefs() -> AppPreferences {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        return prefs
+    }
+
+    func test_togglePin_fillsFirstEmptySlotWithoutMovingOtherPins() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Notes", at: 0)
+        prefs.setPinnedBundleID("com.apple.Mail", at: 2)
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari"), .pinned(slotIndex: 1))
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Notes", "com.apple.Safari", "com.apple.Mail", nil])
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+    }
+
+    func test_togglePin_unpinsVisibleSlotInPlace() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Notes", at: 0)
+        prefs.setPinnedBundleID("com.apple.Safari", at: 1)
+        prefs.setPinnedBundleID("com.apple.Mail", at: 2)
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari"), .unpinned)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Notes", nil, "com.apple.Mail", nil])
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+        XCTAssertEqual(prefs.activeProfile.pinnedBundleIDs, prefs.pinnedBundleIDs, "persisted on the profile")
+    }
+
+    func test_togglePin_fullWheelGoesToOverflow_andUnpinRemovesIt() {
+        let prefs = pinnablePrefs()
+        let ids = ["a.one", "a.two", "a.three", "a.four"]
+        for (idx, id) in ids.enumerated() { prefs.setPinnedBundleID(id, at: idx) }
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "a.five"), .pinnedToOverflow)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ids)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["a.five"])
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("a.five"))
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "a.five"), .unpinned)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, [])
+        XCTAssertEqual(prefs.pinnedBundleIDs, ids)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("a.five"))
+    }
+
+    func test_togglePin_runningDockAppsProfileIsUnsupportedAndUntouched() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        XCTAssertEqual(prefs.activeProfile.slotSource, .runningDockApps)
+        let before = prefs.activeProfile
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari"), .unsupportedSlotSource)
+        XCTAssertEqual(prefs.activeProfile, before)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+    }
+
+    func test_togglePin_onlyTouchesActiveProfile() {
+        let prefs = pinnablePrefs()
+        let other = prefs.addProfile(name: "Other", cloning: nil)
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari"), .pinned(slotIndex: 0))
+        XCTAssertTrue(prefs.profiles.first { $0.id == other.id }!.pinnedBundleIDs.allSatisfy { $0 == nil })
+    }
+
+    func test_isPinnedInActiveProfile_falseForUnknownApp() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Notes", at: 3)
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Notes"))
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Mail"))
+    }
 }

@@ -1,5 +1,17 @@
 import Foundation
 
+/// Result of `AppPreferences.togglePinInActiveProfile(bundleID:)`.
+public enum PinToggleOutcome: Equatable, Sendable {
+    /// Pinned into the first empty visible slot.
+    case pinned(slotIndex: Int)
+    /// Every slot was taken; the pin went to the overflow list.
+    case pinnedToOverflow
+    /// Removed from the visible slots and/or the overflow list.
+    case unpinned
+    /// The active profile mirrors open Dock apps; pins were not changed.
+    case unsupportedSlotSource
+}
+
 extension AppPreferences {
     // MARK: - Migrations
 
@@ -634,6 +646,47 @@ extension AppPreferences {
             profile.pinnedBundleIDs[slotA] = profile.pinnedBundleIDs[slotB]
             profile.pinnedBundleIDs[slotB] = tmp
         }
+    }
+
+    // MARK: - Live curation (⌘P / ALL context menu)
+
+    /// True when `bundleID` is pinned in the active profile, either in a
+    /// visible slot or in the overflow list.
+    public func isPinnedInActiveProfile(_ bundleID: String) -> Bool {
+        pinnedBundleIDs.contains(bundleID) || overflowPinnedBundleIDs.contains(bundleID)
+    }
+
+    /// Pin `bundleID` into the active profile, or unpin it if it is
+    /// already pinned. Pinning fills the first empty slot, or appends to
+    /// the overflow list when every slot is taken. Unpinning clears only
+    /// the matching entries, so other pins keep their slots. Profiles
+    /// backed by `.runningDockApps` are left untouched.
+    @discardableResult
+    public func togglePinInActiveProfile(bundleID: String) -> PinToggleOutcome {
+        guard activeProfile.slotSource != .runningDockApps else { return .unsupportedSlotSource }
+        let n = slotCount
+        objectWillChange.send()
+        var outcome = PinToggleOutcome.unpinned
+        updateActiveProfile { profile in
+            if profile.pinnedBundleIDs.count != n {
+                profile = profile.resizing(slotCount: n)
+            }
+            let wasPinned = profile.pinnedBundleIDs.contains(bundleID)
+                || profile.overflowPinnedBundleIDs.contains(bundleID)
+            if wasPinned {
+                profile.pinnedBundleIDs = profile.pinnedBundleIDs.map { $0 == bundleID ? nil : $0 }
+                profile.overflowPinnedBundleIDs.removeAll { $0 == bundleID }
+                outcome = .unpinned
+            } else if let slot = profile.pinnedBundleIDs.firstIndex(where: { $0 == nil }) {
+                profile.pinnedBundleIDs[slot] = bundleID
+                outcome = .pinned(slotIndex: slot)
+            } else {
+                profile.overflowPinnedBundleIDs.append(bundleID)
+                outcome = .pinnedToOverflow
+            }
+        }
+        HaloLog.settings.info("Live curation \(String(describing: outcome)) \(bundleID) in profile '\(activeProfile.name)'")
+        return outcome
     }
 
     // MARK: - Identity color override (projected from active profile)

@@ -1168,6 +1168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Restore the wheel and dismiss the grid. Idempotent.
     private func leaveGridMode() {
         grid.leave()
+        // Sync slots in case the user pinned/unpinned apps via ⌘P or the
+        // ALL context menu while `refreshSlotsBody` was skipped during grid mode.
+        refreshSlots()
     }
 
     /// Leave the ALL grid directly into `profileID`. Updating the active

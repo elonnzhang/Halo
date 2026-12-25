@@ -148,6 +148,10 @@ public final class HaloState: ObservableObject {
     /// because nothing in the view layer needs to observe it.
     public var onCommit: (() -> Void)?
 
+    /// Invoked with `(windowID, bundleID)` when the user clicks a window
+    /// capsule beside the Action Arc. Set by `ActionArcController`.
+    public var onSelectArcWindow: ((Int, String) -> Void)?
+
     public init() {}
 
     public var currentHoverSlot: Int? {
@@ -221,8 +225,28 @@ public final class HaloState: ObservableObject {
     /// pick the right toggle icon.
     public func showArc(_ arc: ActiveArc) {
         guard phase != .hidden else { return }
+        var arc = arc
+        arc.onSelectWindow = { [weak self] windowID, bundleID in
+            self?.onSelectArcWindow?(windowID, bundleID)
+        }
         activeArc = arc
         arcHoverChip = nil
+    }
+
+    /// Attach asynchronously-fetched window capsules to the arc. Ignored
+    /// when the arc has since closed or re-anchored to a different slot or
+    /// app, so a slow fetch can never decorate the wrong arc.
+    public func updateActiveArcWindows(
+        _ windows: [AppWindowSummary],
+        forBundleID bundleID: String,
+        slotIndex: Int
+    ) {
+        guard let arc = activeArc,
+              arc.bundleID == bundleID,
+              arc.slotIndex == slotIndex,
+              arc.windows != windows
+        else { return }
+        activeArc?.windows = windows
     }
 
     /// Drop the arc back to the slot ring. Caller decides whether this is

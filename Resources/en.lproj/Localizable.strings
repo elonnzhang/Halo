@@ -706,3 +706,13 @@
 "%d already running" = "%d already running";
 "%d failed" = "%d failed";
 "%@: %@" = "%@: %@";
+
+/* ALL context menu */
+"Pin to “%@”" = "Pin to “%@”";
+"Unpin from “%@”" = "Unpin from “%@”";
+"Reveal in Finder" = "Reveal in Finder";
+"Quit %@" = "Quit %@";
+
+/* Action Arc window capsule */
+"Window: %@" = "Window: %@";
+"Minimized window: %@" = "Minimized window: %@";

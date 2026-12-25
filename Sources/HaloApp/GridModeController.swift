@@ -38,6 +38,9 @@ final class GridModeController {
         self.wheel = wheel
         self.gridWindow = gridWindow
         self.switcher = switcher
+        state.gridState.onContextMenuRequest = { [weak self] app, screenPoint in
+            self?.presentContextMenu(for: app, at: screenPoint)
+        }
     }
 
     // MARK: - Lifecycle
@@ -164,6 +167,74 @@ final class GridModeController {
         wheel.dismiss(animated: false, restorePreviousFront: true)
     }
 
+    // MARK: - Live curation
+
+    /// Pin / unpin `bundleID` in the active profile with tactile feedback.
+    /// `AppPreferences.objectWillChange` re-runs `applyPreferences()`, which
+    /// refreshes the wheel slots behind the grid.
+    private func togglePin(_ bundleID: String, playSound: Bool) {
+        let outcome = prefs.togglePinInActiveProfile(bundleID: bundleID)
+        guard outcome != .unsupportedSlotSource else { return }
+        LiveCurationFeedback.selectionTick()
+        if playSound { SoundEffectPlayer.shared.play(.slide) }
+    }
+
+    /// Native right-click menu for an ALL icon. Every action works without
+    /// Accessibility permission. While the menu is up, `isContextMenuOpen`
+    /// pauses pointer retargeting and outside-click cancel.
+    private func presentContextMenu(for app: GridState.GridApp, at screenPoint: CGPoint) {
+        guard state.isGridMode, !state.gridState.isContextMenuOpen else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let profile = prefs.activeProfile
+        if profile.slotSource != .runningDockApps {
+            let format = prefs.isPinnedInActiveProfile(app.bundleID)
+                ? NSLocalizedString("Unpin from “%@”", comment: "ALL context menu: remove the app's pin from the active profile")
+                : NSLocalizedString("Pin to “%@”", comment: "ALL context menu: pin the app into the active profile")
+            menu.addItem(ClosureMenuItem(title: String(format: format, profile.name)) { [weak self] in
+                self?.togglePin(app.bundleID, playSound: false)
+            })
+        }
+        menu.addItem(ClosureMenuItem(title: NSLocalizedString("Reveal in Finder", comment: "ALL context menu: show the app bundle in Finder")) { [weak self] in
+            self?.dismissForExternalAction()
+            NSWorkspace.shared.activateFileViewerSelecting([app.url])
+        })
+        let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
+            ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
+            : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
+        menu.addItem(ClosureMenuItem(title: String(format: suppressFormat, app.name)) { [weak self] in
+            guard let self else { return }
+            let result = MenuBarWhitelist.toggling(app.bundleID, in: self.prefs.whitelistedBundleIDs)
+            self.prefs.whitelistedBundleIDs = result.list
+            HaloLog.settings.info("ALL menu \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(app.bundleID)")
+        })
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+        if !running.isEmpty {
+            menu.addItem(.separator())
+            let quitFormat = NSLocalizedString("Quit %@", comment: "ALL context menu: quit the running app")
+            menu.addItem(ClosureMenuItem(title: String(format: quitFormat, app.name)) { [weak self] in
+                NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).forEach { $0.terminate() }
+                self?.state.gridState.runningBundleIDs.remove(app.bundleID)
+            })
+        }
+
+        state.gridState.isContextMenuOpen = true
+        defer { state.gridState.isContextMenuOpen = false }
+        // Blocks in a menu tracking loop until the user picks or dismisses.
+        menu.popUp(positioning: nil, at: screenPoint, in: nil)
+    }
+
+    /// Dismiss ALL and the hidden wheel without restoring the pre-summon app
+    /// so an external destination like Finder stays on top.
+    private func dismissForExternalAction() {
+        wheel.dismiss(animated: false, restorePreviousFront: false)
+        gridWindow.dismiss(animated: true)
+        state.isGridMode = false
+        state.activeProfileID = prefs.activeProfileID
+        state.phase = .hidden
+        state.gridState.endVisit()
+    }
+
     // MARK: - Input
 
     /// Keystrokes while the grid is up (ESC and Tab are handled by the
@@ -187,6 +258,15 @@ final class GridModeController {
         }
         // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0.
         if event.modifierFlags.contains(.command) {
+            // ⌘P → pin / unpin the selected app in the active profile
+            // without leaving ALL.
+            if keyCode == 35,
+               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                if let bundleID = state.gridState.selectedBundleID {
+                    togglePin(bundleID, playSound: true)
+                }
+                return .handled
+            }
             switch keyCode {
             case 24, 69: // = / + (main & keypad)
                 state.gridState.lens.zoomBy(factor: 1.18)
@@ -318,5 +398,26 @@ final class GridModeController {
         if let next {
             gs.lens.centre(on: next)
         }
+    }
+}
+
+/// `NSMenuItem` that runs a closure, so a transient menu needs no separate
+/// target object.
+@MainActor
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+
+    init(title: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    @objc private func fire() {
+        handler()
     }
 }

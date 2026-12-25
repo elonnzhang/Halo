@@ -126,6 +126,33 @@ final class GridStateTests: XCTestCase {
         XCTAssertFalse(state.isPointerSelectionPaused)
     }
 
+    func test_contextMenuOpen_pausesPointerSelection() {
+        let state = GridState()
+        let ids = ["com.example.a", "com.example.b"]
+        state.apps = ids.map { app($0, $0) }
+        state.selectedBundleID = "com.example.a"
+
+        state.isContextMenuOpen = true
+        XCTAssertTrue(state.isPointerSelectionPaused)
+        state.hoverSelect(at: CGPoint(x: 10, y: 10), iconSize: 40)
+        XCTAssertEqual(state.selectedBundleID, "com.example.a", "menu open keeps the menu's target selected")
+
+        state.isContextMenuOpen = false
+        XCTAssertFalse(state.isPointerSelectionPaused)
+    }
+
+    func test_contextMenuOpen_clearedByEndVisitAndResetViewport() {
+        let state = GridState()
+        state.isContextMenuOpen = true
+        state.endVisit()
+        XCTAssertFalse(state.isContextMenuOpen)
+
+        state.isContextMenuOpen = true
+        state.resetViewport()
+        XCTAssertFalse(state.isContextMenuOpen)
+        XCTAssertFalse(state.isPointerSelectionPaused)
+    }
+
     // MARK: - Zoom anchor includes the menu bar band
 
     func test_cursorOffset_anchorsOnViewportCentreBelowMenuBarInset() {

@@ -29,7 +29,10 @@ public struct HoneycombGridView: View {
     }
 
     private var topSafeInset: CGFloat {
-        (state.profilePills.count > 1 ? 86 : 52) + gridState.menuBarInset
+        GridState.viewportTopSafeInset(
+            profilePillCount: state.profilePills.count,
+            menuBarInset: gridState.menuBarInset
+        )
     }
 
     public var body: some View {

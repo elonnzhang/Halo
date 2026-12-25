@@ -82,9 +82,16 @@ public final class GridState: ObservableObject {
     /// Canvas picks up newly decoded icons cleanly.
     @Published public private(set) var iconCacheRevision: Int = 0
 
+    /// True while the ALL right-click context menu is up. Pauses pointer
+    /// retargeting and keeps outside-click handling from cancelling ALL.
+    @Published public var isContextMenuOpen: Bool = false
+    /// Called on a secondary click over an icon with the target app and
+    /// the click location in screen coordinates (Cocoa, y-up).
+    public var onContextMenuRequest: ((GridApp, CGPoint) -> Void)?
+
     /// True while the pointer must not retarget selection.
     public var isPointerSelectionPaused: Bool {
-        pointerSelectionSuppressed || lens.isMoving
+        pointerSelectionSuppressed || isContextMenuOpen || lens.isMoving
     }
 
     /// Non-blocking identity color lookup for rendering hot paths.
@@ -607,12 +614,14 @@ public final class GridState: ObservableObject {
         hoveredBundleID = nil
         searchQuery = ""
         committingBundleID = nil
+        isContextMenuOpen = false
     }
 
     public func endVisit() {
         lens.stop()
         hoveredBundleID = nil
         committingBundleID = nil
+        isContextMenuOpen = false
     }
 
     // MARK: - Keyboard selection & search helpers
@@ -702,4 +711,11 @@ public final class GridState: ObservableObject {
         }
         selectedBundleID = bundleID
     }
+}
+
+/// Tactile tick for live curation (⌘P pin toggles, ALL context menu).
+/// Public so HaloApp can reach the internal `HapticFeedback`.
+@MainActor
+public enum LiveCurationFeedback {
+    public static func selectionTick() { HapticFeedback.selectionTick() }
 }

@@ -166,7 +166,10 @@ public final class HaloGridWindow {
         // top-left (y-down): flip y within the panel height.
         let localX = mouse.x - f.minX
         let localY = f.maxY - mouse.y
-        let topSafeInset: CGFloat = (state.profilePills.count > 1 ? 86 : 52) + state.gridState.menuBarInset
+        let topSafeInset = GridState.viewportTopSafeInset(
+            profilePillCount: state.profilePills.count,
+            menuBarInset: state.gridState.menuBarInset
+        )
         state.gridState.hoverSelect(
             at: CGPoint(x: localX, y: localY),
             viewSize: f.size,
