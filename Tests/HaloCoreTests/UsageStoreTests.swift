@@ -324,4 +324,40 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertTrue(store.allRecords().isEmpty)
         XCTAssertTrue(UsageStore(defaults: defaults, clock: { now }).allRecords().isEmpty)
     }
+
+    func test_allRecords_isDeterministicallySortedByBundleID_inMemoryAndAfterReload() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let store = UsageStore(defaults: defaults, clock: { now })
+
+        let apps = [
+            AppRef(bundleID: "com.example.z", name: "Zeta"),
+            AppRef(bundleID: "com.example.a", name: "Alpha"),
+            AppRef(bundleID: "com.example.m", name: "Mu"),
+            AppRef(bundleID: "com.example.b", name: "Beta"),
+        ]
+        for app in apps {
+            store.recordActivation(of: app)
+        }
+        // Extra activation on a later-recorded app should not affect bundleID ordering.
+        store.recordActivation(of: apps[0])
+
+        let expected = [
+            "com.example.a",
+            "com.example.b",
+            "com.example.m",
+            "com.example.z",
+        ]
+
+        for _ in 0..<20 {
+            XCTAssertEqual(store.allRecords().map(\.app.bundleID), expected)
+        }
+
+        store.flush()
+
+        for _ in 0..<20 {
+            let reloaded = UsageStore(defaults: defaults, clock: { now })
+            XCTAssertEqual(reloaded.allRecords().map(\.app.bundleID), expected)
+        }
+    }
 }

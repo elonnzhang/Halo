@@ -47,18 +47,18 @@
 
 #### 双击触发键候选
 
-| 选项 | 显示标签 | 事件源 | 适用 |
+| 选项 | 显示标签 | 状态查询源（25 Hz 被动 HID 轮询，零 AX） | 适用 |
 |---|---|---|---|
-| `.leftOption` | `⌥ Option (Left)` | `flagsChanged` + `keyCode == 58` | 重度使用 `⌘` 类编辑快捷键的人，把左 ⌥ 让给 Halo |
-| `.rightOption` | `⌥ Option (Right)` | `flagsChanged` + `keyCode == 61` | 中文输入习惯用左手、右手 ⌥ 几乎空闲的人 |
-| `.command` | `⌘ Command` | `flagsChanged` + `keyCode == 54/55` | 默认；与现有 `DoubleTapMonitor` 行为一致 |
-| `.control` | `⌃ Control` | `flagsChanged` + `keyCode == 59/62` | 接受 emacs 风格 `⌃` 习惯，且不常用 Mission Control 自定义快捷键的人 |
-| `.middleMouse` | `Mouse 3 (Middle)` | `otherMouseDown` + `buttonNumber == 2` | 配有可编程鼠标的桌面用户；可绕开所有键盘修饰冲突 |
+| `.leftOption` | `⌥ Option (Left)` | `CGEventSource.flagsState(.combinedSessionState)`（`NX_DEVICELALTKEYMASK`, `0x20`） | 重度使用 `⌘` 类编辑快捷键的人，把左 ⌥ 让给 Halo |
+| `.rightOption` | `⌥ Option (Right)` | `CGEventSource.flagsState(.combinedSessionState)`（`NX_DEVICERALTKEYMASK`, `0x40`） | 中文输入习惯用左手、右手 ⌥ 几乎空闲的人 |
+| `.command` | `⌘ Command` | `NSEvent.modifierFlags.contains(.command)` | 默认；与现有 `DoubleTapMonitor` 行为一致 |
+| `.control` | `⌃ Control` | `NSEvent.modifierFlags.contains(.control)` | 接受 emacs 风格 `⌃` 习惯，且不常用 Mission Control 自定义快捷键的人 |
+| `.middleMouse` | `Mouse 3 (Middle)` | `NSEvent.pressedMouseButtons`（中键位 `1 << 2`） | 配有可编程鼠标的桌面用户；可绕开所有键盘修饰冲突 |
 
 交互逻辑：
 - **主触发**：按住自定义 chord 召唤 Halo，移动鼠标/方向键到目标扇区，松开任一修饰键提交。
-- **辅助触发**：单独双击上面选中的键。第一次点按建立 sentinel，必须在"双击间隔"内完成第二次点按；按住第二次期间可继续导航，松开即提交。
-- 左/右 Option 通过设备相关 keyCode（`58 / 61`）区分，不依赖 `NSEvent.ModifierFlags.option`（后者无法区分左右）。
+- **辅助触发**：单独双击上面选中的键。`DoubleTapMonitor` 通过 25 Hz（40 ms，10% 合并容差）`Timer` 被动轮询硬件状态，并使用单调时钟 `ProcessInfo.processInfo.systemUptime` 计算首次点按时长与双击间隔（不受系统时钟跳变影响）；系统睡眠/唤醒时自动重置瞬态状态机。按住第二次期间可继续导航，松开即提交。
+- 左/右 Option 通过 `CGEventSource.flagsState(.combinedSessionState)` 读取设备相关位掩码（`NX_DEVICELALTKEYMASK = 0x20` / `NX_DEVICERALTKEYMASK = 0x40`）区分，不依赖 `NSEvent.modifierFlags`（后者仅暴露设备无关高位），并将对侧 Option 与其它修饰键一并视为组合键而拒绝误触。
 - 中键路径不依赖任何 modifier，因此和键盘组合键完全正交；但与浏览器/终端的"中键粘贴 / 新标签"语义冲突，UI 上需提示用户先在白名单里排除这些 App。
 - chord capture 行 chip 在采集态使用 Liquid Glass tint（系统强调色），明确"现在请按下组合键"。
 
@@ -69,9 +69,9 @@
 - 选择 `.middleMouse` 时，"双击间隔"语义仍然成立——两次中键按下之间必须落入窗口；这是和键盘路径行为对齐的关键。
 
 实现钩子：
-- `AppPreferences` 增 `doubleTapTrigger: DoubleTapTrigger` 枚举与 `doubleTapGap`（沿用 `cmdDoubleTapGap` 存储键以保持迁移兼容）。
-- 把 `DoubleTapMonitor` 重命名/泛化为 `DoubleTapMonitor`，按枚举值切换内部状态机：键盘路径监听 `flagsChanged`，鼠标路径监听 `otherMouseDown`。
-- 选项切换需要重建事件 tap（中键路径需要 `.otherMouseDown` mask，键盘路径不需要）。
+- `AppPreferences` 持有 `doubleTapTrigger: DoubleTapTrigger` 枚举与 `doubleTapGap`（沿用 `cmdDoubleTapGap` 存储键以保持迁移兼容）。
+- `DoubleTapMonitor` 使用统一的 25 Hz 被动 HID 轮询 `Timer`（无需事件 tap、无需辅助功能权限）：左/右 Option 及其修饰键冲突检测从单次 `CGEventSource.flagsState(.combinedSessionState)` 快照原子读取，⌘/⌃ 及其修饰键冲突检测从单次 `NSEvent.modifierFlags` 快照读取，中键查询 `NSEvent.pressedMouseButtons`，计时统一基于单调 `ProcessInfo.processInfo.systemUptime`。
+- 切换 `trigger` 或系统睡眠/唤醒时仅重置内部状态机（`resetState()`），无需重建事件 tap 或重启定时器。
 
 ### 2.3 导航与切换
 
@@ -195,7 +195,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
 | 单击 / 双击 | 单击立即切换；双击就地重命名（回车提交、Esc 取消；点击其它胶囊或离开本页会保留已输入的名称）。双击未选中的胶囊时，第一下已切换到它（与 Finder 一致）；只想改名不切换，用右键菜单或辅助功能的「重命名…」 |
 | 拖动 | 拖到另一个胶囊上即移到它的位置，并显示插入标记。顺序即召唤时 Tab / ⇧Tab 切换场景的顺序 |
 | 右键菜单 | 未选中的胶囊多一项「切换到 …」，此外提供 **一键「启动场景」（Launch Scene）**、重命名、复制、左移 / 右移调序、删除（至少保留一个场景）；胶囊同时提供对应的辅助功能操作 |
-| 「⋯」菜单 | 管理当前场景：启动场景、重命名、复制、左移 / 右移调序、分享卡片、导入导出与删除 |
+| 「⋯」菜单 | 管理当前场景：启动场景、重命名、复制、左移 / 右移调序、分享卡片（`ProfileCardSheet` 支持 `⌘C` 复制图片与 `Return` 导出 `@2x` PNG）、导入导出与删除 |
 | 键盘 | 胶囊用按钮实现：打开系统的「键盘导航」后可用 Tab 聚焦、空格切换 |
 | `＋ 新建` | 紧跟最后一个胶囊，弹窗新建（空白或复制当前场景）。新建或复制后自动切换到新场景 |
 | 顶部一行 | 左侧页面标题，右侧场景计数、「显示 ALL」开关与管理菜单 |
@@ -263,7 +263,7 @@ public var whitelistedBundleIDs: [String]
 public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool
 ```
 
-抑制判定在 `HaloHotkey` / `DoubleTapMonitor` 的事件 tap 内联调用，确保事件不被消费、能正常下传给目标 App。
+抑制判定在 `HaloHotkey` 回调与 `DoubleTapMonitor` 轮询状态机入口内联调用，确保事件不被消费、能正常下传给目标 App。
 
 ### 4.3 UI 结构
 

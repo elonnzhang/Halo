@@ -51,12 +51,13 @@ struct HoneycombLensView: View {
             let size = proxy.size
             let lensMetrics = metrics(for: size)
             let isEmptySearch = !gridState.searchQuery.isEmpty && gridState.filteredApps.isEmpty
+            let tickActive = active || gridState.committingBundleID != nil
 
             ZStack {
                 if isEmptySearch {
                     emptySearchView
                 } else {
-                    TimelineView(.animation(minimumInterval: nil, paused: !active || !lens.needsDisplayTick)) { timeline in
+                    TimelineView(.animation(minimumInterval: nil, paused: !tickActive || !lens.needsDisplayTick)) { timeline in
                         Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
                             // Touch low-frequency triggers so SwiftUI invalidates Canvas
                             // on direct input, async icon/color completion, or selection changes.
@@ -67,7 +68,7 @@ struct HoneycombLensView: View {
                             _ = gridState.hoveredBundleID
                             _ = gridState.committingBundleID
 
-                            if active && lens.needsDisplayTick {
+                            if tickActive && lens.needsDisplayTick {
                                 lens.stepDisplay(at: timeline.date)
                             }
 

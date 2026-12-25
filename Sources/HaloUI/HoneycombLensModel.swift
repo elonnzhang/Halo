@@ -41,7 +41,6 @@ public final class HoneycombLensModel: ObservableObject {
     /// Smoothly blended hover intensity per bundle ID (`0...1`) for silky
     /// lift and neighbor repulsion inside `Canvas`.
     public private(set) var hoverBlend: CGFloat = 0
-    public private(set) var activeHoverCenter: CGPoint?
     public private(set) var lastHoveredID: String?
 
     // MARK: - Low-frequency published signals (isolated to Canvas / ZoomBadge)
@@ -625,7 +624,6 @@ public final class HoneycombLensModel: ObservableObject {
         entryProgress = 1
         commitProgress = 0
         hoverBlend = 0
-        activeHoverCenter = nil
         lastHoveredID = nil
         zoomBadgePercent = nil
         isPanOverscrolled = false

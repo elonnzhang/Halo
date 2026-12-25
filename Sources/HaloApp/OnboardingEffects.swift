@@ -231,7 +231,7 @@ struct OnboardingRipple: View {
         }
         .allowsHitTesting(false)
         .onAppear {
-            withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.7)) { expanded = true }
+            withAnimation(.easeOut(duration: reduceMotion ? 0.05 : 0.7)) { expanded = true }
         }
     }
 
@@ -243,7 +243,7 @@ struct OnboardingRipple: View {
             .stroke(color.opacity(expanded ? 0 : 0.75), lineWidth: expanded ? 1 : width)
             .blur(radius: reduceMotion ? 3 : (expanded ? 14 : 3))
             .frame(width: size, height: size)
-            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.7).delay(reduceMotion ? 0 : delay), value: expanded)
+            .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.7).delay(reduceMotion ? 0 : delay), value: expanded)
     }
 }
 

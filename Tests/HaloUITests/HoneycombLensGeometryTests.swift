@@ -859,4 +859,58 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertEqual(lens.zoom, 1.0)
         lens.stop()
     }
+
+    func testCommitAnimationAdvancesViaStepDisplayAndSettlesNeedsDisplayTick() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        lens.sync(ids: (0..<12).map { "app.\($0)" }, metrics: m)
+
+        lens.startCommitAnimation(reduceMotion: false)
+        XCTAssertEqual(lens.commitProgress, 0, accuracy: 0.0001)
+        XCTAssertTrue(lens.hasActiveAnimation)
+        XCTAssertTrue(lens.needsDisplayTick)
+
+        // First display tick after a brief interval advances commitProgress off 0.
+        try await Task.sleep(nanoseconds: 30_000_000)
+        lens.stepDisplay(at: Date())
+        XCTAssertGreaterThan(lens.commitProgress, 0)
+
+        // Continue stepping until the 0.22s scatter animation reaches 1.
+        let deadline = Date().addingTimeInterval(1.0)
+        while lens.commitProgress < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            lens.stepDisplay(at: Date())
+        }
+
+        XCTAssertEqual(lens.commitProgress, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(lens.hasActiveAnimation)
+
+        // Allow stepDisplay's pauseTask to settle needsDisplayTick cleanly.
+        await Task.yield()
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertFalse(lens.needsDisplayTick)
+        lens.stop()
+    }
+
+    func testGridWindowAnimatedDismissInterruptedByImmediateDismissRestoresAlpha() async throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+
+        gridWindow.panel.alphaValue = 1.0
+        gridWindow.dismiss(animated: true)
+        gridWindow.dismiss(animated: false)
+
+        XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.001)
+        XCTAssertFalse(gridWindow.panel.isVisible)
+
+        // Wait past the 0.16s fade duration to verify the invalidated
+        // completion handler cannot bleed alpha onto the panel.
+        try await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.001)
+    }
 }

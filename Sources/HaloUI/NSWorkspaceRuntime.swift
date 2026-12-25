@@ -9,7 +9,7 @@ public struct NSWorkspaceRuntime: AppRuntime {
     public init() {}
 
     public func isRunning(bundleID: String) -> Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        NSRunningApplication.haloLiveInstance(forBundleID: bundleID) != nil
     }
 
     public func activate(bundleID: String) -> Bool {
@@ -41,8 +41,7 @@ public struct NSWorkspaceRuntime: AppRuntime {
     /// both running and not-yet-running targets. We prefer the running
     /// instance's bundle URL so we don't relaunch a relocated binary.
     private func bundleURL(for bundleID: String) -> URL? {
-        let runningURL = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .first?.bundleURL
+        let runningURL = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.bundleURL
         return runningURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
     }
 
@@ -66,7 +65,8 @@ public struct NSWorkspaceRuntime: AppRuntime {
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
                 if let error = error {
-                    HaloLog.switcher.error("openApplication failed: \(error.localizedDescription)")
+                    let nsError = error as NSError
+                    HaloLog.switcher.error("openApplication failed (domain=\(nsError.domain) code=\(nsError.code))")
                     continuation.resume(returning: false)
                 } else {
                     continuation.resume(returning: app != nil)

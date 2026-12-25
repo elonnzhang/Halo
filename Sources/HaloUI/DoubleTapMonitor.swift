@@ -6,15 +6,13 @@ import HaloCore
 /// `onTriggered` on the second press, `onReleased` on the second release.
 ///
 /// Implementation: a 25 Hz `Timer` polls the live keyboard / mouse state.
-///   - `CGEventSource.flagsState(.combinedSessionState)` for L/R Option,
-///     reading the NX_DEVICELALTKEYMASK / NX_DEVICERALTKEYMASK bits that
-///     `NSEvent.modifierFlags` strips off (it only carries the
-///     device-independent high 16 bits).
-///   - `NSEvent.modifierFlags.contains(.command/.control)` for ⌘ and ⌃,
-///     which don't need L/R discrimination.
+///   - `CGEventSource.flagsState(.combinedSessionState)` for L/R Option
+///     (including both the NX_DEVICELALTKEYMASK / NX_DEVICERALTKEYMASK bits
+///     that `NSEvent.modifierFlags` strips off and the "other modifier joined"
+///     conflict check in one atomic snapshot).
+///   - `NSEvent.modifierFlags` (one snapshot per tick) for ⌘ and ⌃ and their
+///     "other modifier joined" check that rejects ⌘+key chords as taps.
 ///   - `NSEvent.pressedMouseButtons` bitmask for middle mouse.
-///   - `NSEvent.modifierFlags` again for the "other modifier joined"
-///     check that rejects ⌘+key chords as accidental taps.
 ///
 /// All three APIs are passive state queries — no Accessibility permission
 /// needed, no event tap, no entitlement. v1.0's `CommandLongPressMonitor`
@@ -97,22 +95,28 @@ public final class DoubleTapMonitor {
         switch trigger {
         case .leftOption:
             let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+            let otherNonOption = !CGEventFlags(rawValue: deviceFlags)
+                .intersection(Self.nonOptionModifiersMask).isEmpty
             tickKeyboard(matchedKeyDown: (deviceFlags & Self.leftOptionMask) != 0,
-                         otherModifiersPresent: otherModifiers(excluding: .option) || (deviceFlags & Self.rightOptionMask) != 0,
+                         otherModifiersPresent: otherNonOption || (deviceFlags & Self.rightOptionMask) != 0,
                          at: now)
         case .rightOption:
             let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+            let otherNonOption = !CGEventFlags(rawValue: deviceFlags)
+                .intersection(Self.nonOptionModifiersMask).isEmpty
             tickKeyboard(matchedKeyDown: (deviceFlags & Self.rightOptionMask) != 0,
-                         otherModifiersPresent: otherModifiers(excluding: .option) || (deviceFlags & Self.leftOptionMask) != 0,
+                         otherModifiersPresent: otherNonOption || (deviceFlags & Self.leftOptionMask) != 0,
                          at: now)
         case .command:
             // Accept either side of the Command key.
-            tickKeyboard(matchedKeyDown: NSEvent.modifierFlags.contains(.command),
-                         otherModifiersPresent: otherModifiers(excluding: .command),
+            let flags = NSEvent.modifierFlags
+            tickKeyboard(matchedKeyDown: flags.contains(.command),
+                         otherModifiersPresent: otherModifiers(in: flags, excluding: .command),
                          at: now)
         case .control:
-            tickKeyboard(matchedKeyDown: NSEvent.modifierFlags.contains(.control),
-                         otherModifiersPresent: otherModifiers(excluding: .control),
+            let flags = NSEvent.modifierFlags
+            tickKeyboard(matchedKeyDown: flags.contains(.control),
+                         otherModifiersPresent: otherModifiers(in: flags, excluding: .control),
                          at: now)
         case .middleMouse:
             let pressed = (NSEvent.pressedMouseButtons & Self.middleMouseMask) != 0
@@ -131,15 +135,12 @@ public final class DoubleTapMonitor {
     // come from IOKit's `IOLLEvent.h` and have been stable since 10.x.
     private static let leftOptionMask:  UInt64 = 0x20  // NX_DEVICELALTKEYMASK
     private static let rightOptionMask: UInt64 = 0x40  // NX_DEVICERALTKEYMASK
+    private static let nonOptionModifiersMask: CGEventFlags = [.maskCommand, .maskControl, .maskShift]
 
-    private static func deviceFlagSet(_ mask: UInt64) -> Bool {
-        (CGEventSource.flagsState(.combinedSessionState).rawValue & mask) != 0
-    }
-
-    private func otherModifiers(excluding match: NSEvent.ModifierFlags) -> Bool {
+    private func otherModifiers(in flags: NSEvent.ModifierFlags, excluding match: NSEvent.ModifierFlags) -> Bool {
         var others: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
         others.remove(match)
-        return !NSEvent.modifierFlags.intersection(others).isEmpty
+        return !flags.intersection(others).isEmpty
     }
 
     // MARK: - Keyboard state machine

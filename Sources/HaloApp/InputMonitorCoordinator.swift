@@ -353,24 +353,42 @@ final class InputMonitorCoordinator {
             }
 
             guard self.prefs.scrollToSwitch else { return event }
+            let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
+                || event.momentumPhase == .ended || event.momentumPhase == .cancelled
             let dy: Double
             if event.hasPreciseScrollingDeltas {
                 dy = event.scrollingDeltaY
             } else {
                 dy = event.scrollingDeltaY * 8  // lines → ~pixels
             }
-            self.scrollAccumDelta += dy
+            guard dy.isFinite else {
+                if isPhaseEnd { self.scrollAccumDelta = 0 }
+                return nil
+            }
+            let nextAccum = self.scrollAccumDelta + dy
+            guard nextAccum.isFinite else {
+                self.scrollAccumDelta = 0
+                return nil
+            }
+            self.scrollAccumDelta = nextAccum
             let step: Double = 32
-            while self.scrollAccumDelta >= step {
-                self.scrollAccumDelta -= step
-                self.state.advanceSelection(by: -1)  // up → counter-clockwise
+            let maxStepsPerEvent = 24
+            let rawSteps = (self.scrollAccumDelta / step).rounded(.towardZero)
+            if rawSteps != 0 {
+                let boundedSteps: Int
+                if abs(rawSteps) > Double(maxStepsPerEvent) {
+                    boundedSteps = rawSteps > 0 ? maxStepsPerEvent : -maxStepsPerEvent
+                    self.scrollAccumDelta = 0
+                } else {
+                    boundedSteps = Int(rawSteps)
+                    self.scrollAccumDelta = self.scrollAccumDelta.truncatingRemainder(dividingBy: step)
+                }
+                let direction = boundedSteps > 0 ? -1 : 1  // up → counter-clockwise, down → clockwise
+                for _ in 0..<abs(boundedSteps) {
+                    self.state.advanceSelection(by: direction)
+                }
             }
-            while self.scrollAccumDelta <= -step {
-                self.scrollAccumDelta += step
-                self.state.advanceSelection(by: 1)   // down → clockwise
-            }
-            if event.phase == .ended || event.phase == .cancelled
-                || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+            if isPhaseEnd {
                 self.scrollAccumDelta = 0
             }
             return nil   // Halo is overlay-focused; no one else needs this

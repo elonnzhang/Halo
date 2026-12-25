@@ -89,6 +89,7 @@ struct ProfileCardSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .keyboardShortcut("c", modifiers: .command)
+                .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
                 Button("Save PNG…") {
                     saveCardAsPNG()

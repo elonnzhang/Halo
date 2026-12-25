@@ -24,8 +24,9 @@ public final class HaloGridWindow {
     /// `NSApp.activate(ignoringOtherApps:)` doesn't haul Settings up
     /// with the overlay.
     private var hiddenForSummon: [NSWindow] = []
-    /// Bumped on every summon. A fade-out that finishes after the grid was
-    /// summoned again must not order out the new presentation.
+    /// Bumped on every summon and dismiss. A fade-out that finishes after the
+    /// grid was summoned again or dismissed immediately must not order out
+    /// the new presentation.
     private var presentation: UInt = 0
     /// 60 fps cursor poll that drives the hovered-app selection while the
     /// grid is up. SwiftUI `.onHover` inside the borderless panel is
@@ -193,23 +194,38 @@ public final class HaloGridWindow {
         stopHoverTimer()
         panel.ignoresMouseEvents = true
         if animated {
-            let panel = self.panel
+            presentation &+= 1
             let presentation = self.presentation
+            let fadingPanel = self.panel
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
+                fadingPanel.animator().alphaValue = 0
+            }, completionHandler: { [weak self, weak fadingPanel] in
                 Task { @MainActor in
+                    guard let self else {
+                        fadingPanel?.orderOut(nil)
+                        return
+                    }
                     // Tab out of ALL and straight back in: the new summon
                     // owns the panel now.
-                    guard let self, self.presentation == presentation else { return }
-                    panel.orderOut(nil)
-                    panel.alphaValue = 1
+                    guard self.presentation == presentation else { return }
+                    self.panel.orderOut(nil)
+                    self.panel.alphaValue = 1
+                    if !self.state.isGridMode {
+                        self.state.gridState.endVisit()
+                    }
                 }
             })
         } else {
+            // Bump presentation first so any in-flight animated dismiss
+            // completion handler is invalidated before cancelling its fade.
+            presentation &+= 1
             panel.orderOut(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().alphaValue = 1
+            }
             panel.alphaValue = 1
         }
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
