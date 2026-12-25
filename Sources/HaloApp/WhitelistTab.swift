@@ -18,7 +18,7 @@ struct WhitelistTab: View {
     @State private var selectedBundleID: String?
     @State private var pickerVisible = false
     @State private var confirmingRecommended = false
-    @State private var pendingRecommended: [String] = []
+    @State private var pendingRecommended: [String]?
     // Cache for Launch Services app metadata — `NSWorkspace.urlForApplication`
     // is a Launch Services hop that's free per-call but running it per row per
     // SwiftUI redraw adds up on a 20-row whitelist that re-renders on every
@@ -71,21 +71,23 @@ struct WhitelistTab: View {
                 selectedBundleID = bid
             }
         }
-        .alert("Apply recommended apps?", isPresented: $confirmingRecommended) {
+        .alert(
+            "Apply recommended apps?",
+            isPresented: $confirmingRecommended,
+            presenting: pendingRecommended
+        ) { recommended in
             if prefs.whitelistedBundleIDs.isEmpty {
                 Button("Apply") {
-                    let recommended = pendingRecommended
-                    pendingRecommended = []
+                    pendingRecommended = nil
                     prefs.whitelistedBundleIDs = recommended
                     selectedBundleID = nil
                 }
                 Button("Cancel", role: .cancel) {
-                    pendingRecommended = []
+                    pendingRecommended = nil
                 }
             } else {
                 Button("Add missing") {
-                    let recommended = pendingRecommended
-                    pendingRecommended = []
+                    pendingRecommended = nil
                     let before = prefs.whitelistedBundleIDs
                     let merged = WhitelistSuggestions.merging(recommended, into: before)
                     let added = merged.count - before.count
@@ -114,9 +116,8 @@ struct WhitelistTab: View {
                     }
                 }
                 Button("Replace", role: .destructive) {
+                    pendingRecommended = nil
                     let previous = prefs.whitelistedBundleIDs
-                    let recommended = pendingRecommended
-                    pendingRecommended = []
                     let kept = Set(recommended)
                     for id in previous where !kept.contains(id) {
                         suppression.clear(bundleID: id)
@@ -125,14 +126,24 @@ struct WhitelistTab: View {
                     selectedBundleID = nil
                 }
                 Button("Cancel", role: .cancel) {
-                    pendingRecommended = []
+                    pendingRecommended = nil
                 }
             }
-        } message: {
+        } message: { _ in
             if prefs.whitelistedBundleIDs.isEmpty {
                 Text("Add installed apps from Halo's recommended set (IDEs, design tools, 3D engines, remote desktop) to your excluded apps.")
             } else {
                 Text("Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.")
+            }
+        }
+        .compatOnChange(of: prefs.whitelistedBundleIDs) { newList in
+            if let selectedBundleID, !newList.contains(selectedBundleID) {
+                self.selectedBundleID = nil
+            }
+        }
+        .compatOnChange(of: confirmingRecommended) { isPresented in
+            if !isPresented {
+                pendingRecommended = nil
             }
         }
     }
@@ -209,11 +220,24 @@ struct WhitelistTab: View {
                 if let cachedURL = info.url {
                     Button {
                         if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                            if liveURL != cachedURL {
+                                let name = (liveURL.lastPathComponent as NSString).deletingPathExtension
+                                appInfoCache[id] = CachedAppInfo(displayName: name, url: liveURL)
+                            }
                             NSWorkspace.shared.activateFileViewerSelecting([liveURL])
                         } else if FileManager.default.fileExists(atPath: cachedURL.path) {
                             NSWorkspace.shared.activateFileViewerSelecting([cachedURL])
                         } else {
                             appInfoCache[id] = CachedAppInfo(displayName: id, url: nil)
+                            SettingsToastCenter.shared.show(
+                                NSLocalizedString(
+                                    "This app is no longer installed on this Mac.",
+                                    comment: "Toast when revealing an uninstalled excluded app in Finder"
+                                ),
+                                systemImage: "info.circle",
+                                tone: .neutral,
+                                duration: 3.5
+                            )
                         }
                     } label: {
                         Label("Reveal in Finder", systemImage: "folder")

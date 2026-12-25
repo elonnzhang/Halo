@@ -18,6 +18,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         return Character("\(index + 1)")
     }
 
+    /// Maps a single digit character (`"1"`…`"7"`) to the matching section.
+    static func section(forShortcutDigit character: String) -> SettingsSection? {
+        guard character.count == 1,
+              let digit = character.first else { return nil }
+        return Self.allCases.first { $0.shortcutDigit == digit }
+    }
+
     var localizedTitle: String {
         switch self {
         case .controls:   NSLocalizedString("Controls", comment: "Settings sidebar label")
@@ -84,44 +91,6 @@ struct SettingsSidebar: View {
                 .background(.regularMaterial)
             }
         }
-        .background {
-            sidebarShortcuts
-        }
-    }
-
-    private var sidebarShortcuts: some View {
-        ZStack {
-            ForEach(SettingsSection.allCases) { section in
-                if let digit = section.shortcutDigit {
-                    Button(section.localizedTitle) {
-                        activateShortcut(for: section)
-                    }
-                    .keyboardShortcut(KeyEquivalent(digit), modifiers: .command)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .frame(width: 0, height: 0)
-        .clipped()
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func activateShortcut(for section: SettingsSection) {
-        // Defensive guard: never switch tabs behind an active modal sheet.
-        guard NSApp.keyWindow?.attachedSheet == nil,
-              NSApp.keyWindow?.sheetParent == nil else { return }
-        // `KeyCaptureView` records chords via `keyDown(with:)` without overriding
-        // `performKeyEquivalent(with:)`. If it is currently capturing a summon
-        // hotkey, forward the ⌘1–⌘7 event to it instead of switching sections.
-        if let capture = NSApp.keyWindow?.firstResponder as? KeyCaptureView {
-            if let event = NSApp.currentEvent, event.type == .keyDown {
-                capture.keyDown(with: event)
-            }
-            return
-        }
-        selection = section
     }
 
     private var brand: some View {

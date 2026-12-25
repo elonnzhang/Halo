@@ -399,6 +399,16 @@ final class KeyCaptureView: NSView {
         window?.makeFirstResponder(self)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Intercept ⌘-chords (including ⌘1–⌘7) before AppKit's menu/beep path
+        // swallows them, forwarding directly into `keyDown(with:)` while active.
+        guard event.type == .keyDown, window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+        keyDown(with: event)
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         let modifiers = HotkeyModifiers(nsEventFlags: event.modifierFlags)
         if event.keyCode == 53 && modifiers.isEmpty {

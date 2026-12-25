@@ -13,6 +13,7 @@ import HaloUI
 final class SettingsWindowController {
     private let window: NSWindow
     private let prefs: AppPreferences
+    nonisolated(unsafe) private var keyMonitor: Any?
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -43,15 +44,23 @@ final class SettingsWindowController {
         self.window = w
     }
 
+    deinit {
+        if let keyMonitor, Thread.isMainThread {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+    }
+
     func show() {
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        installKeyMonitor()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.centerOnCurrentScreen()
         }
-        WindowCloseObserver.attach(window: window) { [weak window] in
+        WindowCloseObserver.attach(window: window) { [weak self, weak window] in
+            self?.removeKeyMonitor()
             let otherWindowVisible = NSApp.windows.contains {
                 $0 !== window && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
             }
@@ -59,6 +68,41 @@ final class SettingsWindowController {
                 NSApp.setActivationPolicy(.accessory)
             }
         }
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleKeyDown(event)
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        let window = self.window
+        let hasBlockingChildWindow = (window.childWindows ?? []).contains {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
+        }
+        guard event.window === window,
+              window.isKeyWindow,
+              window.attachedSheet == nil,
+              window.sheets.isEmpty,
+              !hasBlockingChildWindow,
+              !(window.firstResponder is KeyCaptureView),
+              event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+              let chars = event.charactersIgnoringModifiers,
+              let section = SettingsSection.section(forShortcutDigit: chars) else {
+            return event
+        }
+        SettingsFocusCoordinator.shared.requestFocus(section)
+        return nil
     }
 
     /// Focus the Actions tab and pre-select `bundleID`. Used by AppDelegate
@@ -101,7 +145,7 @@ private final class WindowCloseObserver {
             object: window,
             queue: .main
         ) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 let observer = Self.observers[id]
                 observer?.handler()
                 if let observer { NotificationCenter.default.removeObserver(observer.token) }

@@ -914,3 +914,6 @@
 /* 场景胶囊无障碍左移/右移调序操作 */
 "Move Left" = "左移";
 "Move Right" = "右移";
+
+/* 排除应用在访达中显示但应用已卸载时的提示 */
+"This app is no longer installed on this Mac." = "该应用已不再安装在此 Mac 上。";

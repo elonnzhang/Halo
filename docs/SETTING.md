@@ -299,7 +299,7 @@ public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool
 使用应用图标和版本号，提供 GitHub 和 MIT 许可证链接，支持复制运行信息（Swift 版本、Bundle ID、日志 Subsystem），并提供内置快捷键速查表与两项本地诊断入口：
 
 - **键盘快捷键速查表（Keyboard Shortcuts）**：点击「查看快捷键…」打开 `KeyboardShortcutsSheet`，实时展示当前已配置的召唤快捷键，以及轮盘、Action Arc、ALL 应用网格、设置与练习场的全部快捷键。
-- **诊断与排序洞察（Diagnostics & Insights）**：点击「查看日志与洞察…」打开 `DiagnosticViewerSheet`，除活动日志与 7 日排序洞察外，提供 7 日**应用星图（App Constellation）**（内圈显示当前轮盘槽位应用，外圈显示候补应用，悬停查看激活次数与占比）；查看器顶部提供 **Export Debug Snapshot…** 按钮，通过本地 `NSSavePanel` 导出默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），不含真实 bundle ID、本地路径、窗口标题或脚本原文，绝不联网发送；同时在 7 日洞察与星图标签顶部提供一键 **Clear 7-day usage…（清空 7 天使用记录…）** 重置按钮（经二次确认后仅清空本机最近 7 天的激活记录，不影响固定应用与场景配置）。
+- **诊断与排序洞察（Diagnostics & Insights）**：点击「查看日志与洞察…」打开 `DiagnosticViewerSheet`，除活动日志与 7 日排序洞察外，提供 7 日**应用星图（App Constellation）**（内圈显示当前轮盘槽位应用，外圈显示候补应用，支持悬停查看、点击锁定星点详情及 VoiceOver 选中查看激活次数与占比）；查看器顶部提供 **Export Debug Snapshot…** 按钮，通过本地 `NSSavePanel` 导出默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），不含真实 bundle ID、本地路径、窗口标题或脚本原文，绝不联网发送；同时在 7 日洞察与星图标签顶部提供一键 **Clear 7-day usage…（清空 7 天使用记录…）** 重置按钮（经二次确认后仅清空本机最近 7 天的激活记录，不影响固定应用与场景配置）。
 - **导出诊断日志**：导出本地诊断日志至 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中。
 
 ## 6. 默认配置策略

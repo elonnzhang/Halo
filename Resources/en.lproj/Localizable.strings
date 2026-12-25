@@ -914,3 +914,6 @@
 /* ProfileBar accessible left/right reorder actions */
 "Move Left" = "Move Left";
 "Move Right" = "Move Right";
+
+/* Toast when revealing an uninstalled excluded app in Finder */
+"This app is no longer installed on this Mac." = "This app is no longer installed on this Mac.";

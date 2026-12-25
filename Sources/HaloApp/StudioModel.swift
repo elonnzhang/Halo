@@ -175,6 +175,12 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    static func waitForActiveAssetPrune() async {
+        while !Task.isCancelled, let task = assetPruneTask {
+            await task.value
+        }
+    }
+
     private var drafts: [UUID: Draft] = [:]
     private var selectedApps: [UUID: String] = [:]
     private var pendingReview: [UUID: (tool: String, theme: StudioTheme)] = [:]
@@ -539,6 +545,12 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    private func isCurrentMutation(profile targetProfile: UUID, revision expectedRevision: UUID) -> Bool {
+        profileID == targetProfile
+            && revision == expectedRevision
+            && prefs.profiles.contains(where: { $0.id == targetProfile })
+    }
+
     func apply() {
         guard !loading, !saving, !generating, !importing else { return }
         cancelInFlightOperations(clearMessage: true)
@@ -560,8 +572,10 @@ final class StudioModel: ObservableObject {
                 }
             }
             do {
+                await Self.waitForActiveAssetPrune()
+                guard !Task.isCancelled, prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
                 let freshArtwork = try await storage.artwork(for: targetTheme)
-                guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+                guard !Task.isCancelled, prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
                 try await storage.save(targetTheme, for: targetProfile)
                 shouldRequestPrune = true
                 let liveProfileIDs = Set(prefs.profiles.map(\.id))
@@ -616,43 +630,68 @@ final class StudioModel: ObservableObject {
         guard !loading, !saving, !generating else { return }
         cancelInFlightOperations(clearMessage: true)
         let targetProfile = profileID
+        guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
         let token = UUID()
         revision = token
         importing = true
         let baseTheme = theme
         let ids = profileApps.map { $0?.bundleID }
         importTask = Task { [weak self, storage] in
+            var wroteAssets = false
+            var committedToDraft = false
+            defer {
+                if let self {
+                    if self.revision == token {
+                        self.importing = false
+                        self.importTask = nil
+                    }
+                    if wroteAssets && !committedToDraft {
+                        Self.requestAssetPrune(storage: self.storage, prefs: self.prefs)
+                    } else if self.revision == token {
+                        Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
+                    }
+                }
+            }
             do {
                 let data = try await storage.readImport(url, isTheme: kind == .theme)
                 try Task.checkCancellation()
+                await Self.waitForActiveAssetPrune()
+                guard !Task.isCancelled,
+                      self?.isCurrentMutation(profile: targetProfile, revision: token) == true
+                else { return }
                 var next = baseTheme
                 switch kind {
                 case .theme:
                     next = try await storage.importTheme(data, apps: ids)
+                    wroteAssets = !next.referencedAssetIDs.isEmpty
                 case .picture:
                     let id = try await storage.importImage(data)
+                    wroteAssets = true
                     next.picture = id
                     next.backdrop = .image
                 case .texture:
                     next.texture = try await storage.importImage(data)
+                    wroteAssets = true
                 }
+                guard !Task.isCancelled,
+                      self?.isCurrentMutation(profile: targetProfile, revision: token) == true
+                else { return }
                 let importedArtwork = try await storage.artwork(for: next)
-                guard let self, !Task.isCancelled, self.profileID == targetProfile, self.revision == token else { return }
-                self.importing = false
-                self.importTask = nil
+                guard let self, !Task.isCancelled,
+                      self.isCurrentMutation(profile: targetProfile, revision: token)
+                else { return }
                 self.draft.edit(next)
                 self.drafts[targetProfile] = self.draft
+                committedToDraft = true
                 self.artwork = importedArtwork
                 self.wheel.artwork = importedArtwork
                 self.syncActivityForCurrentDraft()
                 self.message = NSLocalizedString("Imported into preview. Apply when ready.", comment: "")
-                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             } catch {
-                guard let self, !Task.isCancelled, self.profileID == targetProfile, self.revision == token else { return }
-                self.importing = false
-                self.importTask = nil
+                guard let self, !Task.isCancelled,
+                      self.isCurrentMutation(profile: targetProfile, revision: token)
+                else { return }
                 self.message = NSLocalizedString("Could not import. Check the file type and size.", comment: "")
-                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             }
         }
     }
@@ -680,11 +719,7 @@ final class StudioModel: ObservableObject {
     }
 
     func cancel() {
-        revision = UUID()
-        job?.cancel()
-        job = nil
-        generating = false
-        syncActivityForCurrentDraft()
+        cancelInFlightOperations(clearMessage: false)
         message = NSLocalizedString("Generation cancelled.", comment: "")
     }
 
@@ -701,12 +736,29 @@ final class StudioModel: ObservableObject {
         let config = tools.configuration
         let tool = target == .theme ? config.provider.title : "sd-cli"
         let targetProfile = profileID
+        guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
         let requestID = UUID()
         revision = requestID
         generating = true
         activity.report(.running, tool: tool, for: targetProfile)
         message = NSLocalizedString("Generating…", comment: "")
         job = Task { [weak self, draft, profileApps, storage] in
+            var wroteAssets = false
+            var committedToDraft = false
+            defer {
+                if let self {
+                    if self.revision == requestID, self.generating {
+                        self.generating = false
+                        self.job = nil
+                        self.syncActivityForCurrentDraft()
+                    }
+                    if wroteAssets && !committedToDraft {
+                        Self.requestAssetPrune(storage: self.storage, prefs: self.prefs)
+                    } else if self.revision == requestID {
+                        Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
+                    }
+                }
+            }
             do {
                 var value = draft.theme
                 var report = NSLocalizedString("Image ready for review.", comment: "")
@@ -721,25 +773,38 @@ final class StudioModel: ObservableObject {
                     let data = try await StudioCLI.renderImage(path: config.imageTool,
                         modelFile: URL(fileURLWithPath: config.modelFile), prompt: input)
                     try Task.checkCancellation()
+                    await Self.waitForActiveAssetPrune()
+                    guard !Task.isCancelled,
+                          self?.isCurrentMutation(profile: targetProfile, revision: requestID) == true
+                    else { return }
                     let id = try await storage.importImage(data)
+                    wroteAssets = true
                     if target == .picture {
                         value.picture = id
                         value.backdrop = .image
                     } else { value.texture = id }
                 }
+                if !test {
+                    await Self.waitForActiveAssetPrune()
+                    guard !Task.isCancelled,
+                          self?.isCurrentMutation(profile: targetProfile, revision: requestID) == true
+                    else { return }
+                }
                 let generatedArtwork = !test ? try await storage.artwork(for: value) : nil
-                guard let self, self.profileID == targetProfile, self.revision == requestID, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled,
+                      self.isCurrentMutation(profile: targetProfile, revision: requestID)
+                else { return }
                 self.generating = false
                 self.job = nil
                 if test {
                     self.syncActivityForCurrentDraft()
                     self.message = NSLocalizedString("Test succeeded. Your draft is unchanged.", comment: "")
-                    Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
                     return
                 }
                 if value != self.theme {
                     self.draft.edit(value)
                     self.drafts[targetProfile] = self.draft
+                    committedToDraft = true
                     if let generatedArtwork {
                         self.artwork = generatedArtwork
                         self.wheel.artwork = generatedArtwork
@@ -752,15 +817,15 @@ final class StudioModel: ObservableObject {
                     self.syncActivityForCurrentDraft()
                 }
                 self.message = report
-                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             } catch {
-                guard let self, self.profileID == targetProfile, self.revision == requestID, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled,
+                      self.isCurrentMutation(profile: targetProfile, revision: requestID)
+                else { return }
                 self.generating = false
                 self.job = nil
                 self.activity.report(.failed, tool: tool, for: targetProfile)
                 let key = (error as? StudioCLIError)?.localizationKey ?? "Invalid theme response. Try a simpler request."
                 self.message = NSLocalizedString(key, comment: "")
-                Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
             }
         }
     }
