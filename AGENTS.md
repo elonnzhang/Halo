@@ -13,7 +13,7 @@ Halo is an on-device macOS radial app launcher built with Swift 6, SwiftPM, Swif
 - `Sources/HaloCore`: UI-free engine, preferences, profiles, usage, actions, and diagnostics. Do not import AppKit, SwiftUI, or Carbon. Prefer value types and pure functions; explain new global state.
 - `Sources/HaloUI`: views, geometry, UI state, hotkeys, and launcher windows. May depend on HaloCore; keep launcher window implementation here.
 - `Sources/HaloApp`: executable entry point, app lifecycle, and Settings. Depends on HaloCore and HaloUI; SwiftPM resource processing belongs only to HaloApp. It is also the only target that links PermissionFlow, the project's sole third-party dependency (pinned exactly in `Package.swift`), used for Accessibility authorization guidance.
-- Keep the core switching loop Accessibility-free: Wheel, double-tap, menu bar, and NSWorkspace paths must not require AX. AX is limited to the Action Arc's Fullscreen and keyboard-shortcut chips.
+- Keep the core switching loop Accessibility-free: Wheel, double-tap, menu bar, and NSWorkspace paths must not require AX. AX is limited to the Action Arc's Fullscreen chip, keyboard-shortcut custom chips, and optional same-app window capsules (shown only when Accessibility is already granted; never prompted on core switching).
 - Keep Halo on-device: no networking, telemetry, or third-party analytics.
 - Halo supports macOS 13 and later (`Package.swift`, `LSMinimumSystemVersion`), the floor PermissionFlow requires. Guard newer APIs with availability checks or `Sources/HaloUI/PlatformCompat.swift`; retain the older-system material fallback.
 

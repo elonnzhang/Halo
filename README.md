@@ -66,12 +66,12 @@ Click the menu-bar item for keyboard-less summon, profile switching, or Settings
 The sidebar opens seven pages directly. The window starts at 960 × 760 and resizes down to 900 × 640.
 
 - **Controls** — set the summon hotkey, position and double-tap timing, choose how to navigate the wheel, or open the active profile. Escape cancels hotkey recording.
-- **Appearance** — adjust the theme, backdrop opacity, sound & haptic feedback, directional light beam, wheel size and ALL grid lens.
+- **Appearance** — adjust the theme, backdrop opacity, sound & haptic feedback, directional light beam, readability options (including **Presenter mode** for demos/screen recordings without overwriting saved settings), wheel size and ALL grid lens.
 - **Apps & Profiles** — pin apps to slots via a binding wheel; per-slot popover for identity-colour override. A row of profile chips at the top (it wraps, so every profile stays visible) switches between named **profiles**; each keeps its own pins, slot count, tint, ranking (MFU / Balanced / MRU), optional frontmost-app and display-setup auto-switch rules, and one-click **Launch Scene**. Export/import `.haloprofile` backups or share a Retina PNG profile card from the `⋯` or right-click menu. The **Show ALL** switch next to the chips adds the built-in ALL profile.
 - **Actions** — up to 3 per-app custom chips for the Action Arc (Open Folder / Open URL / Keyboard Shortcut / Run Shortcut / AppleScript) with quick templates.
 - **Excluded Apps** — bundle IDs where Halo's triggers are suppressed (IDEs, design tools, remote desktop, games). "Apply recommended" seeds from installed apps in a curated list.
-- **System** — manage login startup, language, onboarding, interactive Practice Arena, Config Doctor and log export.
-- **About** — version, GitHub / License links, runtime metadata, diagnostic-log & ranking-insights viewer, and log export.
+- **System** — manage login startup, language, onboarding, interactive Practice Arena (with per-mode **Practice personal bests** and streak tracking), **Config Doctor 2.0** (checking broken `Open Folder` paths and invalid `Open URL` links alongside stale pins/exclusions/actions), and diagnostic log export.
+- **About** — version, GitHub / License links, runtime metadata, Diagnostics & Insights viewer (activity log, 7-day ranking insights, 7-day **App Constellation**, and local **Export Debug Snapshot…** anonymized JSON export), and diagnostic log export.
 
 Spec docs: [产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md). Working language is Chinese.
 
@@ -109,13 +109,13 @@ docs/                   Product / interaction / visual / settings specs (Chinese
 
 Halo's core switching needs **no Accessibility permission**. Both trigger paths are passive state queries: Carbon `RegisterEventHotKey` for the primary chord; `CGEventSource.keyState` and `NSEvent.pressedMouseButtons` polling for the double-tap auxiliary. Activation tracking uses `NSWorkspace` notifications. No event taps, accessibility-tree reads, or input monitoring.
 
-Accessibility is requested only when you commit an Action Arc chip that needs it (Fullscreen toggle, custom keyboard shortcut). The chip is dimmed with a yellow indicator until permission is granted. Committing a dimmed chip opens System Settings → Privacy & Security → Accessibility with a floating panel that follows the window — drag Halo from the panel into the list to grant access. The guidance is powered by [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow).
+Accessibility is requested only when you commit an Action Arc chip that needs it (Fullscreen toggle, custom keyboard shortcut). The chip is dimmed with a yellow indicator until permission is granted. Committing a dimmed chip opens System Settings → Privacy & Security → Accessibility with a floating panel that follows the window — drag Halo from the panel into the list to grant access. The guidance is powered by [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow). When Accessibility is already granted and the target app has multiple windows, Action Arc also shows optional same-app window capsules beside the arc (never prompted during core switching; window titles remain transient in memory and are never logged or written to disk).
 
 ## Data & privacy
 
-Halo runs on-device. Studio passes a creative request to the selected tool when you generate. Codex uses a loopback connection to local Ollama. Tool detection and image generation run with network access denied. Theme files and diagnostic logs are exported locally for you to share manually.
+Halo runs on-device. Studio passes a creative request to the selected tool when you generate. Codex uses a loopback connection to local Ollama. Tool detection and image generation run with network access denied. Theme files, diagnostic logs, and anonymized Debug Snapshots are exported locally for you to share manually.
 
-What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a macOS Login Item registration via `SMAppService.mainApp` when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots.
+What's stored: user defaults under `com.halo.launcher` (slot config, hotkey, pins, overrides, profiles, custom actions, 7-day usage log), a text activity log under `~/Library/Logs/Halo/`, and a macOS Login Item registration via `SMAppService.mainApp` when autostart is on. The activity log includes bundle identifiers of apps you switch to — no app contents, no keystrokes, no window titles, no screenshots (even when Accessibility is granted for optional Action Arc window capsules, window titles stay strictly in memory and are never logged or persisted).
 
 Full storage breakdown, reset and uninstall recipes, perf instrumentation env var: [docs/STORAGE.md](docs/STORAGE.md).
 

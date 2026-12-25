@@ -286,10 +286,7 @@
 "Switch to %@ profile" = "切换到「%@」场景";
 "Add app…" = "添加应用…";
 "Pick an app on the left, or add one" = "请在左侧选择一个应用，或添加新应用";
-"Remove this app's custom action" = "移除该应用的自定义操作";
 "Arc chips" = "操作芯片";
-"Three system chips are fixed across every app. The fourth is yours." = "前三枚系统芯片对所有应用固定，第四枚由你自定义。";
-"Your custom chip" = "你的自定义芯片";
 "Edit" = "编辑";
 "Add custom action…" = "添加自定义操作…";
 "Add custom action" = "添加自定义操作";
@@ -589,7 +586,6 @@
 "Profile: %@" = "当前场景：%@";
 
 /* Settings UI polish: toasts & undo */
-"Removed custom action for %@" = "已移除「%@」的自定义操作";
 "Diagnostic log exported" = "诊断日志已导出";
 "Could not export diagnostic log: %@" = "无法导出诊断日志：%@";
 "Dismiss" = "关闭";

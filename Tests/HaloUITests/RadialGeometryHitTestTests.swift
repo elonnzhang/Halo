@@ -678,3 +678,262 @@ final class RadialGeometryHitTestTests: XCTestCase {
         XCTAssertNil(ActionArcGeometry.chipIndex(forCenteredPoint: beyond, slotIndex: 0, layout: layout, chipCount: 6))
     }
 }
+
+// MARK: - Action Arc click hit-test & window shelf vs. screen edges
+
+@MainActor
+extension ActionArcGeometryTests {
+    private static func shelfOverlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.intersects(b) && !a.intersection(b).isEmpty
+    }
+
+    private static func arc(slot: Int, chipCount: Int) -> ActiveArc {
+        let builtins: [ArcChip] = [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide)]
+        let chips = builtins + Array(repeating: ArcChip.emptyCustom, count: max(chipCount - builtins.count, 0))
+        return ActiveArc(
+            slotIndex: slot,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: Array(chips.prefix(chipCount)),
+            appIsFullscreen: false,
+            axGranted: true
+        )
+    }
+
+    /// Inverse of `RadialView.centeredPoint(forGestureLocation:…)`: y-up
+    /// wheel-centre point → scaled y-down SwiftUI gesture location.
+    private static func gestureLocation(for centered: CGPoint, scale: CGFloat, canvasDiameter: CGFloat) -> CGPoint {
+        CGPoint(
+            x: (centered.x + canvasDiameter / 2) * scale,
+            y: (canvasDiameter / 2 - centered.y) * scale
+        )
+    }
+
+    func test_arcClick_gestureAtChipCenters_hitsThatChip() {
+        for slotCount in [8, 12, 18, 36] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            // A larger session envelope canvas (multi-ring profile) keeps the
+            // wheel centred in a bigger frame.
+            let envelope = RadialGeometry.liveRingLayout(slotCount: 36).totalDiameter
+            for canvas in [layout.totalDiameter, max(envelope, layout.totalDiameter)] {
+                for scale in [CGFloat(1.0), 1.3, 0.8] {
+                    for slot in [0, slotCount / 3, slotCount - 1] {
+                        for count in 4...6 {
+                            let arc = Self.arc(slot: slot, chipCount: count)
+                            for chip in 0..<count {
+                                let center = ActionArcGeometry.chipCenter(
+                                    chipIndex: chip, slotIndex: slot, layout: layout, chipCount: count
+                                )
+                                let location = Self.gestureLocation(for: center, scale: scale, canvasDiameter: canvas)
+                                let roundTrip = RadialView.centeredPoint(
+                                    forGestureLocation: location, panelScale: scale, canvasDiameter: canvas
+                                )
+                                let context = "n=\(slotCount) canvas=\(canvas) scale=\(scale) slot=\(slot) count=\(count) chip=\(chip)"
+                                XCTAssertEqual(roundTrip.x, center.x, accuracy: 0.001, context)
+                                XCTAssertEqual(roundTrip.y, center.y, accuracy: 0.001, context)
+                                XCTAssertEqual(
+                                    RadialView.arcChipIndex(
+                                        atGestureLocation: location,
+                                        for: arc,
+                                        layout: layout,
+                                        panelScale: scale,
+                                        canvasDiameter: canvas
+                                    ),
+                                    chip,
+                                    context
+                                )
+                                // The arc-mode slot path alone can't reach the
+                                // chip, which is why the chip test must run first.
+                                XCTAssertNil(
+                                    layout.sectorIndex(
+                                        forGestureLocation: location,
+                                        panelScale: scale,
+                                        outerReachRadius: layout.visibleOuterRadius,
+                                        canvasDiameter: canvas
+                                    ),
+                                    context
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_arcClick_gapBetweenWindowCapsules_hitsNeitherChipNorSlot() {
+        for slotCount in [8, 12, 24] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            for scale in [CGFloat(1.0), 1.3] {
+                for slot in 0..<slotCount {
+                    let windowCount = 3
+                    let shelf = ArcWindowShelfLayout.resolve(
+                        slotAngle: layout.bearingRadians(forSlot: slot),
+                        windowCount: windowCount,
+                        canvasDiameter: layout.totalDiameter
+                    )
+                    // Gap between the first and second capsule (y-up stack,
+                    // first capsule on top).
+                    let gapY = shelf.center.y + shelf.size.height / 2
+                        - ArcWindowShelfLayout.capsuleHeight - ArcWindowShelfLayout.capsuleSpacing / 2
+                    let probes = [
+                        CGPoint(x: shelf.center.x, y: gapY),
+                        shelf.innerCorner,
+                    ]
+                    for count in 4...6 {
+                        let arc = Self.arc(slot: slot, chipCount: count)
+                        for probe in probes {
+                            let location = Self.gestureLocation(for: probe, scale: scale, canvasDiameter: layout.totalDiameter)
+                            let context = "n=\(slotCount) scale=\(scale) slot=\(slot) count=\(count) probe=\(probe)"
+                            XCTAssertNil(
+                                RadialView.arcChipIndex(
+                                    atGestureLocation: location,
+                                    for: arc,
+                                    layout: layout,
+                                    panelScale: scale,
+                                    canvasDiameter: layout.totalDiameter
+                                ),
+                                context
+                            )
+                            XCTAssertNil(
+                                layout.sectorIndex(
+                                    forGestureLocation: location,
+                                    panelScale: scale,
+                                    outerReachRadius: layout.visibleOuterRadius,
+                                    canvasDiameter: layout.totalDiameter
+                                ),
+                                context
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_visibleCanvasBounds_mapsScreenEdgeOverhangIntoCanvasSpace() {
+        let visible = CGRect(x: 0, y: 0, width: 1800, height: 1200)
+        let canvas: CGFloat = 660
+        for scale in [CGFloat(1.0), 1.3] {
+            let side = canvas * scale
+            let overhang: CGFloat = 100 * scale
+            // Centred panel: whole canvas visible.
+            XCTAssertNil(HaloWindow.visibleCanvasBounds(
+                visibleFrame: visible,
+                panelFrame: CGRect(x: 400, y: 100, width: side, height: side),
+                wheelScale: scale,
+                canvasDiameter: canvas
+            ))
+            // Top edge (Cocoa y-up maxY) → canvas y-down minY.
+            let top = HaloWindow.visibleCanvasBounds(
+                visibleFrame: visible,
+                panelFrame: CGRect(x: 400, y: visible.maxY - side + overhang, width: side, height: side),
+                wheelScale: scale,
+                canvasDiameter: canvas
+            )
+            XCTAssertEqual(top?.minY ?? 0, -canvas / 2 + 100, accuracy: 0.001)
+            XCTAssertEqual(top?.maxY ?? 0, canvas / 2, accuracy: 0.001)
+            XCTAssertEqual(top?.width ?? 0, canvas, accuracy: 0.001)
+            let bottom = HaloWindow.visibleCanvasBounds(
+                visibleFrame: visible,
+                panelFrame: CGRect(x: 400, y: visible.minY - overhang, width: side, height: side),
+                wheelScale: scale,
+                canvasDiameter: canvas
+            )
+            XCTAssertEqual(bottom?.maxY ?? 0, canvas / 2 - 100, accuracy: 0.001)
+            XCTAssertEqual(bottom?.minY ?? 0, -canvas / 2, accuracy: 0.001)
+            let left = HaloWindow.visibleCanvasBounds(
+                visibleFrame: visible,
+                panelFrame: CGRect(x: visible.minX - overhang, y: 100, width: side, height: side),
+                wheelScale: scale,
+                canvasDiameter: canvas
+            )
+            XCTAssertEqual(left?.minX ?? 0, -canvas / 2 + 100, accuracy: 0.001)
+            XCTAssertEqual(left?.maxX ?? 0, canvas / 2, accuracy: 0.001)
+            let right = HaloWindow.visibleCanvasBounds(
+                visibleFrame: visible,
+                panelFrame: CGRect(x: visible.maxX - side + overhang, y: 100, width: side, height: side),
+                wheelScale: scale,
+                canvasDiameter: canvas
+            )
+            XCTAssertEqual(right?.maxX ?? 0, canvas / 2 - 100, accuracy: 0.001)
+            XCTAssertEqual(right?.minX ?? 0, -canvas / 2, accuracy: 0.001)
+        }
+    }
+
+    func test_windowShelf_screenEdgeOverhang_staysOnScreenAndClearsWheelAndChips() {
+        enum Edge: CaseIterable { case top, bottom, left, right }
+        for slotCount in [4, 6, 8, 12, 18, 24, 36] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            let canvas = layout.totalDiameter
+            let half = canvas / 2
+            let maxOverhang = (layout.totalDiameter - layout.discDiameter) / 2
+            for overhang in [CGFloat(100), 130] where overhang <= maxOverhang {
+                for edge in Edge.allCases {
+                    // Visible canvas part in SwiftUI y-down space.
+                    let visible: CGRect
+                    switch edge {
+                    case .top:    visible = CGRect(x: -half, y: -half + overhang, width: canvas, height: canvas - overhang)
+                    case .bottom: visible = CGRect(x: -half, y: -half, width: canvas, height: canvas - overhang)
+                    case .left:   visible = CGRect(x: -half + overhang, y: -half, width: canvas - overhang, height: canvas)
+                    case .right:  visible = CGRect(x: -half, y: -half, width: canvas - overhang, height: canvas)
+                    }
+                    let visibleUp = CGRect(x: visible.minX, y: -visible.maxY, width: visible.width, height: visible.height)
+                    for slot in 0..<slotCount {
+                        for chipCount in 4...6 {
+                            let chips = (0..<chipCount).map {
+                                ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, layout: layout, chipCount: chipCount)
+                            }
+                            for windowCount in 2...WindowSwitcher.maxDisplayedWindows {
+                                let shelf = ArcWindowShelfLayout.resolve(
+                                    slotAngle: layout.bearingRadians(forSlot: slot),
+                                    windowCount: windowCount,
+                                    canvasDiameter: canvas,
+                                    visibleBounds: visible,
+                                    discRadius: layout.visibleOuterRadius,
+                                    chipCenters: chips
+                                )
+                                let rect = shelf.frame
+                                let context = "slots=\(slotCount) edge=\(edge) overhang=\(overhang) slot=\(slot) chips=\(chipCount) windows=\(windowCount)"
+                                XCTAssertTrue(visibleUp.insetBy(dx: -0.01, dy: -0.01).contains(rect), context)
+                                let nearest = CGPoint(
+                                    x: min(max(0, rect.minX), rect.maxX),
+                                    y: min(max(0, rect.minY), rect.maxY)
+                                )
+                                XCTAssertGreaterThan(hypot(nearest.x, nearest.y), layout.visibleOuterRadius + 8, context)
+                                XCTAssertGreaterThanOrEqual(shelf.size.width, ArcWindowShelfLayout.capsuleWidthSteps.last!, context)
+                                for (idx, chip) in chips.enumerated() {
+                                    let footprint = ArcWindowShelfLayout.chipFootprint(center: chip)
+                                    XCTAssertFalse(
+                                        Self.shelfOverlaps(rect, footprint),
+                                        "\(context) chip=\(idx)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_windowShelf_unclippedVisibleBounds_matchesLegacyCornerPlacement() {
+        let layout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let half = layout.totalDiameter / 2
+        for slot in 0..<8 {
+            let angle = layout.bearingRadians(forSlot: slot)
+            let legacy = ArcWindowShelfLayout.resolve(slotAngle: angle, windowCount: 3, canvasDiameter: layout.totalDiameter)
+            let withBounds = ArcWindowShelfLayout.resolve(
+                slotAngle: angle,
+                windowCount: 3,
+                canvasDiameter: layout.totalDiameter,
+                visibleBounds: CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half),
+                discRadius: layout.visibleOuterRadius,
+                chipCenters: (0..<4).map {
+                    ActionArcGeometry.chipCenter(chipIndex: $0, slotIndex: slot, layout: layout, chipCount: 4)
+                }
+            )
+            XCTAssertEqual(legacy, withBounds, "slot=\(slot)")
+        }
+    }
+}

@@ -25,6 +25,9 @@ final class GridModeController {
     private let wheel: HaloWindow
     private let gridWindow: HaloGridWindow
     private let switcher: Switcher
+    /// Runs after a context-menu action dismisses ALL for an external
+    /// destination (Reveal in Finder), so the owner can refresh live slots.
+    var onDidDismissForExternalAction: (() -> Void)? = nil
 
     init(
         state: HaloState,
@@ -138,6 +141,7 @@ final class GridModeController {
             return
         }
         SoundEffectPlayer.shared.play(.commit)
+        LiveCurationFeedback.commit()
         state.gridState.committingBundleID = bundleID
         // The grid keeps its layout and the launch highlight while it
         // fades; the next entry resets it. Also clear the wheel's
@@ -233,6 +237,7 @@ final class GridModeController {
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
         state.gridState.endVisit()
+        onDidDismissForExternalAction?()
     }
 
     // MARK: - Input

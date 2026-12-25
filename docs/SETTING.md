@@ -15,8 +15,8 @@
 | 应用与场景 | 场景（含一键启动场景）、槽位绑定、环境色、排序方式与自动切换规则（含显示器触发器） |
 | 操作 | 为各应用管理操作弧的自定义操作（上限 3 条 + 快速模板 + 零 AX 类型） |
 | 排除应用 | 在指定应用内暂停召唤 Halo |
-| 系统 | 登录自启、语言、使用引导、配置体检与诊断日志/匿名快照 |
-| 关于 | 版本、链接、运行信息、日志与排名洞察 |
+| 系统 | 登录自启、语言、使用引导、练习模式、配置体检与导出诊断日志 |
+| 关于 | 版本、链接、运行信息、诊断与排序洞察（含 7 日应用星图与匿名调试快照导出） |
 
 ## 2. 召唤与切换、外观、系统
 
@@ -163,10 +163,11 @@ Halo 召唤后，除了"移动鼠标到目标方向"这条主路径外，还提�
 | 开机自启 | Toggle | 关 | 通过 `LoginItemManager.apply(enabled:)` 注册 / 注销 `SMAppService.mainApp` 登录项（macOS 13+） |
 | 重播欢迎引导 | Button | — | 重新展示多步 onboarding（`WelcomeWindow` + `OnboardingView`） |
 | 重置 onboarding 蒙层 | Button | — | 让首次召唤的浮层提示再次出现 |
-| 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口 |
+| 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口，支持记录各模式个人最佳纪录与连击统计（最快中位/单次反应时间、最佳准确率、最长连击，并可按模式或全部清除本机纪录） |
 | 配置体检（Config Doctor） | Button | — | 检查失效固定槽位、白名单、已卸载应用动作以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空或目录不存在、`openURL` 链接无效）；勾选对应分类后精准清理坏动作并保留同应用下其它健康动作 |
 | 导出诊断日志 | Button | — | 导出本地诊断日志（含 Halo/macOS 版本与硬件信息），写入 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中 |
-| 导出匿名诊断快照 | Button（诊断查看器内） | — | 在诊断日志查看器中点击 **Export Debug Snapshot…**，在本地通过 `NSSavePanel` 保存默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），用于零敏感信息（无真实 bundle ID、路径、标题或脚本原文）复现排障，绝不联网发送 |
+
+> 匿名调试快照导出（**Export Debug Snapshot…**）位于 **关于 → 诊断与排序洞察（Diagnostics & Insights）** 查看器顶部，详见 §5。
 
 设计说明：
 - 隐藏 Dock 图标在 Halo 中是**默认开启**的（应用以 `.accessory` 政策运行），无需暴露开关。打开设置时临时升级为 `.regular` 使窗口可见，关闭后回到 `.accessory`。
@@ -197,7 +198,9 @@ footer 必须明确："Restart Halo for the language change to take effect."
 | `＋ 新建` | 紧跟最后一个胶囊，弹窗新建（空白或复制当前场景）。新建或复制后自动切换到新场景 |
 | 顶部一行 | 左侧页面标题，右侧场景计数、「显示 ALL」开关与管理菜单 |
 
-**一键启动场景（Launch Scene / Scene Portal）**：在场景胶囊右键菜单、辅助功能操作或菜单栏「启动“<场景名>”」中触发，按固定顺序批量启动该场景所有已固定但尚未运行的应用（纯本地零 AX；已运行的应用保持原样），结束后汇报启动摘要。
+**一键启动场景（Launch Scene / Scene Portal）**：按固定顺序批量启动该场景所有已固定但尚未运行的应用（纯本地零 AX；已运行的应用保持原样）。两条入口的反馈策略有所区分：
+- **设置 → 应用与场景**（场景胶囊右键菜单或辅助功能操作「启动此场景」）：批量启动结束后在设置窗口内弹出 Toast 摘要（展示新启动、已运行或失败数量）。
+- **菜单栏**（「启动场景」/「启动「<场景名>」场景」）：执行静默后台批量启动，不弹 Toast，结果直接写入本地活动日志（`HaloLog.switcher`）。
 
 ### 3.1 当前场景卡片与自动切换规则
 
@@ -290,7 +293,10 @@ public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool
 
 ## 5. 关于
 
-使用应用图标和版本号，提供 GitHub 和 MIT 许可证链接，支持复制运行信息、查看日志与排名洞察及导出日志。
+使用应用图标和版本号，提供 GitHub 和 MIT 许可证链接，支持复制运行信息（Swift 版本、Bundle ID、日志 Subsystem），并提供两项本地诊断入口：
+
+- **诊断与排序洞察（Diagnostics & Insights）**：点击「查看日志与洞察…」打开 `DiagnosticViewerSheet`，除活动日志与 7 日排序洞察外，提供 7 日**应用星图（App Constellation）**（内圈显示当前轮盘槽位应用，外圈显示候补应用，悬停查看激活次数与占比）；查看器顶部提供 **Export Debug Snapshot…** 按钮，通过本地 `NSSavePanel` 导出默认匿名的 `halo-debug-snapshot.json`（`DebugSessionSnapshot`），不含真实 bundle ID、本地路径、窗口标题或脚本原文，绝不联网发送。
+- **导出诊断日志**：导出本地诊断日志至 `~/Downloads/Halo-diagnostic-<ts>.log` 并在 Finder 中选中。
 
 ## 6. 默认配置策略
 

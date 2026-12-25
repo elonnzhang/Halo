@@ -14,6 +14,7 @@ public struct ActionArcView: View {
     private let sectorCountOverride: Int?
     private let ringLayoutOverride: RadialRingLayout?
     private let isHighContrastOverride: Bool?
+    private let visibleBounds: CGRect?
     private let onSelectWindowOverride: ((Int, String) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,6 +50,7 @@ public struct ActionArcView: View {
         sectorCount: Int? = nil,
         ringLayout: RadialRingLayout? = nil,
         isHighContrast: Bool? = nil,
+        visibleBounds: CGRect? = nil,
         onSelectWindow: ((Int, String) -> Void)? = nil
     ) {
         self.arc = arc
@@ -56,6 +58,7 @@ public struct ActionArcView: View {
         self.sectorCountOverride = sectorCount
         self.ringLayoutOverride = ringLayout
         self.isHighContrastOverride = isHighContrast
+        self.visibleBounds = visibleBounds
         self.onSelectWindowOverride = onSelectWindow
     }
 
@@ -102,10 +105,22 @@ public struct ActionArcView: View {
 
     private var windowShelf: some View {
         let windows = Array(arc.windows.prefix(WindowSwitcher.maxDisplayedWindows))
+        let layout = ringLayout
+        let chipCount = arc.chips.count
         let shelf = ArcWindowShelfLayout.resolve(
             slotAngle: slotAngleRadians,
             windowCount: windows.count,
-            canvasDiameter: ringLayout.totalDiameter
+            canvasDiameter: layout.totalDiameter,
+            visibleBounds: visibleBounds,
+            discRadius: layout.visibleOuterRadius,
+            chipCenters: (0..<chipCount).map {
+                ActionArcGeometry.chipCenter(
+                    chipIndex: $0,
+                    slotIndex: arc.slotIndex,
+                    layout: layout,
+                    chipCount: chipCount
+                )
+            }
         )
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
@@ -642,36 +657,141 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
         return count * capsuleHeight + (count - 1) * capsuleSpacing
     }
 
+    /// Width steps tried, widest first, when a panel clipped by a screen edge
+    /// leaves no room for full-width capsules beside the disc.
+    static let capsuleWidthSteps: [CGFloat] = [200, 180, 160, 140]
+    /// Gap kept between the stack and the visible disc rim.
+    static let discClearance: CGFloat = 8
+    /// Slide step when searching along the visible edges.
+    static let slideStep: CGFloat = 4
+
+    /// Chip disc plus its pill label below it (y-up), matching
+    /// `ActionArcView`'s chip and `chipLabel` footprint.
+    static func chipFootprint(center c: CGPoint) -> CGRect {
+        CGRect(x: c.x - 59, y: c.y - 43, width: 118, height: 64)
+    }
+
+    var frame: CGRect {
+        CGRect(
+            x: center.x - size.width / 2,
+            y: center.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
     /// - Parameters:
     ///   - slotAngle: arc slot bearing in radians (math convention).
     ///   - canvasDiameter: side of the square panel canvas.
+    ///   - visibleBounds: on-screen part of the canvas (centre origin,
+    ///     SwiftUI y-down, as in `HaloState.visibleCanvasBounds`). `nil`
+    ///     means the whole canvas is visible.
+    ///   - discRadius: visible disc rim radius the stack must clear.
+    ///   - chipCenters: arc chip centres (y-up) the stack must clear.
     static func resolve(
         slotAngle: Double,
         windowCount: Int,
-        canvasDiameter: CGFloat
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect? = nil,
+        discRadius: CGFloat = 0,
+        chipCenters: [CGPoint] = []
     ) -> ArcWindowShelfLayout {
-        // Ties go to bottom corners, then right ones.
-        let corners: [(x: CGFloat, y: CGFloat)] = [(1, -1), (-1, -1), (1, 1), (-1, 1)]
-        var best = corners[0]
-        var bestDistance = -1.0
-        for corner in corners {
-            let cornerAngle = atan2(Double(corner.y), Double(corner.x))
-            let delta = abs(atan2(sin(cornerAngle - slotAngle), cos(cornerAngle - slotAngle)))
-            if delta > bestDistance + 1e-6 {
-                best = corner
-                bestDistance = delta
-            }
-        }
-        let size = CGSize(width: maxCapsuleWidth, height: stackHeight(windowCount: windowCount))
+        let height = stackHeight(windowCount: windowCount)
         let half = canvasDiameter / 2
+        var safe = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
+        if let visibleBounds {
+            // y-down → y-up.
+            let visibleUp = CGRect(
+                x: visibleBounds.minX,
+                y: -visibleBounds.maxY,
+                width: visibleBounds.width,
+                height: visibleBounds.height
+            )
+            safe = safe.intersection(visibleUp)
+        }
+        safe = safe.isNull ? .zero : safe.insetBy(dx: edgeMargin, dy: edgeMargin)
+        if safe.isNull { safe = .zero }
+
+        let footprints = chipCenters.map(chipFootprint(center:))
+        func isClear(_ rect: CGRect) -> Bool {
+            guard safe.insetBy(dx: -0.01, dy: -0.01).contains(rect) else { return false }
+            if discRadius > 0 {
+                let nx = min(max(0, rect.minX), rect.maxX)
+                let ny = min(max(0, rect.minY), rect.maxY)
+                guard hypot(nx, ny) > discRadius + discClearance else { return false }
+            }
+            return !footprints.contains { $0.intersects(rect) && !$0.intersection(rect).isEmpty }
+        }
+        func angularDistance(of point: CGPoint) -> Double {
+            let angle = atan2(Double(point.y), Double(point.x))
+            return abs(atan2(sin(angle - slotAngle), cos(angle - slotAngle)))
+        }
+        func layout(_ rect: CGRect) -> ArcWindowShelfLayout {
+            ArcWindowShelfLayout(
+                cornerX: rect.midX >= 0 ? 1 : -1,
+                cornerY: rect.midY >= 0 ? 1 : -1,
+                center: CGPoint(x: rect.midX, y: rect.midY),
+                size: rect.size
+            )
+        }
+        func cornerRect(_ corner: (x: CGFloat, y: CGFloat), width: CGFloat) -> CGRect {
+            let x = corner.x > 0 ? safe.maxX - width : safe.minX
+            let y = corner.y > 0 ? safe.maxY - height : safe.minY
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+
+        // 1. The panel corner angularly farthest from the slot. Ties go to
+        //    bottom corners, then right ones. With the whole canvas visible
+        //    this is the classic placement and always clears chips and disc.
+        let corners: [(x: CGFloat, y: CGFloat)] = [(1, -1), (-1, -1), (1, 1), (-1, 1)]
+        let rankedCorners = corners.enumerated().sorted { lhs, rhs in
+            let l = angularDistance(of: CGPoint(x: lhs.element.x, y: lhs.element.y))
+            let r = angularDistance(of: CGPoint(x: rhs.element.x, y: rhs.element.y))
+            return abs(l - r) > 1e-6 ? l > r : lhs.offset < rhs.offset
+        }.map(\.element)
+        for corner in rankedCorners {
+            let rect = cornerRect(corner, width: maxCapsuleWidth)
+            if isClear(rect) { return layout(rect) }
+        }
+
+        // 2. A screen edge clipped the corners: slide along the visible
+        //    edges, narrowing the capsules only when full width can't fit.
+        for width in capsuleWidthSteps where width <= safe.width + 0.01 {
+            var best: (rect: CGRect, score: Double)?
+            func consider(_ rect: CGRect) {
+                guard isClear(rect) else { return }
+                let score = angularDistance(of: CGPoint(x: rect.midX, y: rect.midY))
+                if best == nil || score > best!.score + 1e-6 { best = (rect, score) }
+            }
+            var y = safe.minY
+            while y + height <= safe.maxY + 0.01 {
+                consider(CGRect(x: safe.maxX - width, y: y, width: width, height: height))
+                consider(CGRect(x: safe.minX, y: y, width: width, height: height))
+                y += slideStep
+            }
+            var x = safe.minX
+            while x + width <= safe.maxX + 0.01 {
+                consider(CGRect(x: x, y: safe.minY, width: width, height: height))
+                consider(CGRect(x: x, y: safe.maxY - height, width: width, height: height))
+                x += slideStep
+            }
+            if let best { return layout(best.rect) }
+        }
+
+        // 3. Nothing clears everything: stay on screen in the best corner.
+        let width = min(maxCapsuleWidth, max(safe.width, capsuleWidthSteps.last ?? maxCapsuleWidth))
+        let fallback = cornerRect(rankedCorners[0], width: width)
+        let clamped = CGRect(
+            x: safe.width >= width ? min(max(fallback.minX, safe.minX), safe.maxX - width) : safe.midX - width / 2,
+            y: safe.height >= height ? min(max(fallback.minY, safe.minY), safe.maxY - height) : safe.midY - height / 2,
+            width: width,
+            height: height
+        )
         return ArcWindowShelfLayout(
-            cornerX: best.x,
-            cornerY: best.y,
-            center: CGPoint(
-                x: best.x * (half - edgeMargin - size.width / 2),
-                y: best.y * (half - edgeMargin - size.height / 2)
-            ),
-            size: size
+            cornerX: rankedCorners[0].x,
+            cornerY: rankedCorners[0].y,
+            center: CGPoint(x: clamped.midX, y: clamped.midY),
+            size: clamped.size
         )
     }
 }

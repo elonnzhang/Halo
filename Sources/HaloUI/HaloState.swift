@@ -117,6 +117,14 @@ public final class HaloState: ObservableObject {
     /// menu bar (and inversely at the bottom edge).
     @Published public var edgeAnchor: SummonEdgeAnchor = .none
 
+    /// Part of the panel canvas that lies inside the screen's
+    /// `visibleFrame`, in unscaled canvas points with the origin at the
+    /// wheel centre and SwiftUI's y-down axis. `nil` means the whole canvas
+    /// is visible. Set by `HaloWindow` after each panel placement; the
+    /// Action Arc's window capsules stay inside it when the panel pokes
+    /// past a screen edge.
+    @Published public var visibleCanvasBounds: CGRect?
+
     /// Drives the summon "explosion from centre" animation (motion ①):
     /// 0 = collapsed at the hub, 1 = full radius. `HaloWindow.summon`
     /// sets this 0→1 inside a `withAnimation` block; `RadialView` reads

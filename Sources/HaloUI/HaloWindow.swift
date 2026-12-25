@@ -593,7 +593,44 @@ public final class HaloWindow {
         if state.center != center {
             state.center = center
         }
+        let visibleBounds = Self.visibleCanvasBounds(
+            visibleFrame: screen.visibleFrame,
+            panelFrame: frame,
+            wheelScale: scale,
+            canvasDiameter: layout.totalDiameter
+        )
+        if state.visibleCanvasBounds != visibleBounds {
+            state.visibleCanvasBounds = visibleBounds
+        }
         return RadialPanelPlacement(frame: frame, edgeAnchor: resolvedEdgeAnchor)
+    }
+
+    /// The part of the panel canvas inside `visibleFrame`, in unscaled
+    /// canvas points (origin at the wheel centre, SwiftUI y-down). Returns
+    /// nil when the whole canvas is on screen, or when none of it is.
+    static func visibleCanvasBounds(
+        visibleFrame: CGRect,
+        panelFrame: CGRect,
+        wheelScale: CGFloat,
+        canvasDiameter: CGFloat
+    ) -> CGRect? {
+        let scale = max(wheelScale, 0.001)
+        let half = canvasDiameter / 2
+        let canvas = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
+        // Cocoa screen coords are y-up; flip into the canvas's y-down space.
+        let minX = (visibleFrame.minX - panelFrame.midX) / scale
+        let maxX = (visibleFrame.maxX - panelFrame.midX) / scale
+        let minY = (panelFrame.midY - visibleFrame.maxY) / scale
+        let maxY = (panelFrame.midY - visibleFrame.minY) / scale
+        let visible = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            .intersection(canvas)
+        guard !visible.isNull, !visible.isEmpty else { return nil }
+        let tolerance: CGFloat = 0.5
+        let coversCanvas = visible.minX <= canvas.minX + tolerance
+            && visible.maxX >= canvas.maxX - tolerance
+            && visible.minY <= canvas.minY + tolerance
+            && visible.maxY >= canvas.maxY - tolerance
+        return coversCanvas ? nil : visible
     }
 
     private func syncVisiblePresentation(on screen: NSScreen) {

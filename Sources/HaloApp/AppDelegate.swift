@@ -50,6 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
     private var displaySwitchTask: Task<Void, Never>?
+    /// Set when a display change arrives while the wheel or ALL is visible;
+    /// `phaseObserver` replays the check once the launcher is hidden again.
+    private var pendingDisplayTopologyCheck = false
+    private var phaseObserver: AnyCancellable?
     private var isLaunchingScene = false
     private var nameCache: [String: String] = [:]
     /// `nil` entries record icons with no chromatic pixels, so the observer
@@ -127,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             gridWindow: gridWindow,
             switcher: switcher
         )
+        grid.onDidDismissForExternalAction = { [weak self] in self?.refreshSlots() }
         arc = ActionArcController(
             state: state,
             prefs: prefs,
@@ -231,6 +236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        phaseObserver?.cancel()
+        phaseObserver = nil
         HaloLog.flush()
         usageStore.flush()
     }
@@ -359,6 +366,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Seed initial topology and apply any matching display rule right away.
         applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
 
+        // `@Published` emits in willSet, so defer one main-actor hop until
+        // `state.phase` actually reads `.hidden`. One guard here covers every
+        // exit path (commit, cancel, Action Arc, ALL dismissals).
+        phaseObserver = state.$phase
+            .removeDuplicates()
+            .sink { [weak self] phase in
+                guard phase == .hidden else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.pendingDisplayTopologyCheck, self.state.phase == .hidden else { return }
+                    self.pendingDisplayTopologyCheck = false
+                    self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+                }
+            }
+
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -379,8 +400,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyDisplayAutoSwitch(for topology: DisplayTopology) {
         // Don't mutate `autoSwitcher.lastTopology` while the wheel or ALL grid
         // is visible, otherwise a display change during summon would be marked
-        // seen and permanently skipped.
-        guard state.phase == .hidden else { return }
+        // seen and permanently skipped. Defer the check until hidden instead.
+        guard state.phase == .hidden else {
+            pendingDisplayTopologyCheck = true
+            return
+        }
         guard let targetID = autoSwitcher.targetProfile(
             forDisplayTopology: topology,
             profiles: prefs.profiles,

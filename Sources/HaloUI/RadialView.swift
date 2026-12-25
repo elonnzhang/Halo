@@ -157,7 +157,8 @@ public struct RadialView: View {
                     hoverChip: state.arcHoverChip,
                     sectorCount: state.slotCount,
                     ringLayout: ringLayout,
-                    isHighContrast: isHighContrast
+                    isHighContrast: isHighContrast,
+                    visibleBounds: state.visibleCanvasBounds
                 )
             }
             // Profile tab strip — sits above the wheel inside the
@@ -302,18 +303,89 @@ public struct RadialView: View {
         // `.onTapGesture` gets swallowed by this drag on the mouseDown, which
         // is why menu-bar-summon → click never committed before — the tap
         // recogniser never won.
+        //
+        // Action Arc chips are `allowsHitTesting(false)` and sit outside the
+        // arc-mode slot reach (`visibleOuterRadius`), so they're tested here
+        // first; otherwise a left click on a chip would fall through to
+        // nothing.
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if let practice, !practice.interactive { return }
+                if practice == nil, let arc = state.activeArc {
+                    let chip = arcChipIndex(atGestureLocation: value.location, for: arc)
+                    if state.arcHoverChip != chip {
+                        state.arcHoverChip = chip
+                    }
+                    if chip != nil { return }
+                }
                 state.updateHover(slot: sectorIndex(at: value.location))
             }
             .onEnded { value in
                 if let practice, !practice.interactive { return }
+                if practice == nil, let arc = state.activeArc {
+                    if let chip = arcChipIndex(atGestureLocation: value.location, for: arc) {
+                        state.arcHoverChip = chip
+                        state.onCommit?()
+                        return
+                    }
+                    // A stale chip hover must not hijack a slot commit.
+                    if state.arcHoverChip != nil {
+                        state.arcHoverChip = nil
+                    }
+                }
                 if let i = sectorIndex(at: value.location) {
                     state.phase = .previewing(i)
                     state.onCommit?()
                 }
             }
+    }
+
+    private func arcChipIndex(atGestureLocation location: CGPoint, for arc: ActiveArc) -> Int? {
+        Self.arcChipIndex(
+            atGestureLocation: location,
+            for: arc,
+            layout: ringLayout,
+            panelScale: effectiveScale,
+            canvasDiameter: canvasDiameter
+        )
+    }
+
+    /// Converts a SwiftUI gesture location (y-down, origin at the top-left of
+    /// the scaled `canvasDiameter` frame) to unscaled wheel-centre y-up
+    /// coordinates, matching the cursor poll's `centeredPoint`.
+    static func centeredPoint(
+        forGestureLocation location: CGPoint,
+        panelScale: CGFloat,
+        canvasDiameter: CGFloat
+    ) -> CGPoint {
+        let scale = max(panelScale, 0.001)
+        return CGPoint(
+            x: location.x / scale - canvasDiameter / 2,
+            y: canvasDiameter / 2 - location.y / scale
+        )
+    }
+
+    /// Action Arc chip under a SwiftUI gesture location, or nil. Shares
+    /// `ActionArcGeometry.chipIndex` with the cursor poll so click and hover
+    /// agree on every chip.
+    @MainActor
+    static func arcChipIndex(
+        atGestureLocation location: CGPoint,
+        for arc: ActiveArc,
+        layout: RadialRingLayout,
+        panelScale: CGFloat,
+        canvasDiameter: CGFloat
+    ) -> Int? {
+        ActionArcGeometry.chipIndex(
+            forCenteredPoint: centeredPoint(
+                forGestureLocation: location,
+                panelScale: panelScale,
+                canvasDiameter: canvasDiameter
+            ),
+            slotIndex: arc.slotIndex,
+            layout: layout,
+            chipCount: arc.chips.count
+        )
     }
 
     private func sectorIndex(at location: CGPoint) -> Int? {

@@ -410,6 +410,39 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         XCTAssertNil(switcher.manualOverrideAppBundleID)
     }
 
+    func test_displayTopology_deferredUntilHidden_stillSwitchesOnSameNewTopology() {
+        let general = BindingProfile(name: "General", displayTrigger: .any)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+        let profiles = [general, desk]
+
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let external = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+        var switcher = ProfileAutoSwitcher(lastTopology: builtIn)
+
+        // The monitor is plugged in while the launcher is visible: AppDelegate
+        // skips the query entirely, so the switcher must not have consumed it.
+        XCTAssertEqual(switcher.lastTopology, builtIn)
+
+        // Once hidden, the replayed check sees the same new topology and switches.
+        let replayed = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(replayed, desk.id)
+        XCTAssertEqual(switcher.lastTopology, external)
+
+        // A late debounced notification for that topology is a duplicate.
+        let duplicate = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: desk.id,
+            isEnabled: true
+        )
+        XCTAssertNil(duplicate)
+    }
+
     func test_displayTopology_returnsNilWhenDisabled_andAnyTriggerNeverTriggers() {
         let onlyAny = BindingProfile(name: "AnyA", displayTrigger: .any)
         let onlyAny2 = BindingProfile(name: "AnyB", displayTrigger: .any)

@@ -718,4 +718,5 @@ public final class GridState: ObservableObject {
 @MainActor
 public enum LiveCurationFeedback {
     public static func selectionTick() { HapticFeedback.selectionTick() }
+    public static func commit() { HapticFeedback.commit() }
 }

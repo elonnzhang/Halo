@@ -286,10 +286,7 @@
 "Switch to %@ profile" = "Switch to %@ profile";
 "Add app…" = "Add app…";
 "Pick an app on the left, or add one" = "Pick an app on the left, or add one";
-"Remove this app's custom action" = "Remove this app's custom action";
 "Arc chips" = "Arc chips";
-"Three system chips are fixed across every app. The fourth is yours." = "Three system chips are fixed across every app. The fourth is yours.";
-"Your custom chip" = "Your custom chip";
 "Edit" = "Edit";
 "Add custom action…" = "Add custom action…";
 "Add custom action" = "Add custom action";
@@ -589,7 +586,6 @@
 "Profile: %@" = "Profile: %@";
 
 /* Settings UI polish: toasts & undo */
-"Removed custom action for %@" = "Removed custom action for %@";
 "Diagnostic log exported" = "Diagnostic log exported";
 "Could not export diagnostic log: %@" = "Could not export diagnostic log: %@";
 "Dismiss" = "Dismiss";

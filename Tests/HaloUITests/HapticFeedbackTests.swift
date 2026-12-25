@@ -123,6 +123,29 @@ final class HapticFeedbackTests: XCTestCase {
         XCTAssertEqual(fired, [.alignment, .levelChange, .generic, .alignment])
     }
 
+    func test_feedback_commitAndSelectionTick_doNotBlockEachOther() {
+        var now: TimeInterval = 50
+        var fired: [HapticFeedback.Pattern] = []
+        let feedback = HapticFeedback(
+            clock: { now },
+            isEnabled: { true },
+            perform: { fired.append($0) }
+        )
+
+        // ALL commit right after a selection tick: commit must still fire.
+        feedback.selectionTick()
+        now += 0.002
+        feedback.commit()
+        XCTAssertEqual(fired, [.alignment, .generic])
+
+        // A selection tick right after commit must still fire too.
+        now += 0.030
+        feedback.commit()
+        now += 0.002
+        feedback.selectionTick()
+        XCTAssertEqual(fired, [.alignment, .generic, .generic, .alignment])
+    }
+
     func test_feedback_disabledSuppressesEveryChannel() {
         var now: TimeInterval = 0
         var fired: [HapticFeedback.Pattern] = []

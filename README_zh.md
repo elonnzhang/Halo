@@ -67,12 +67,12 @@ watchOS 风格的全屏蜂窝网格，把全部安装的应用平铺出来 —�
 侧栏可直接打开七个页面。窗口默认 960 × 760，最小 900 × 640，可缩放。
 
 - **召唤与切换** —— 设置快捷键、召唤位置、双击间隔和轮盘导航，或直接打开当前场景。录制快捷键时按 Esc 可取消。
-- **外观** —— 调整主题、背景不透明度、音效与触觉反馈、方向光束、轮盘尺寸和 ALL 网格的透镜效果。
+- **外观** —— 调整主题、背景不透明度、音效与触觉反馈、方向光束、可读性选项（含不覆盖原有偏好的**演示模式 / Presenter mode**）、轮盘尺寸和 ALL 网格的透镜效果。
 - **应用与场景** —— 用绑定轮盘把应用钉到槽位；每个槽位弹窗内可改身份色或取消 pin。顶部一排会自动换行的场景胶囊（所有场景始终可见）在多个 **profile** 之间切换；每个场景各自记住 pin、槽位数、环境色、排序方式（MFU / 平衡 / MRU）、可选的前台应用与显示器自动切换规则，并支持一键**启动此场景**；`⋯` 或右键菜单支持导入导出 `.haloprofile` 与导出 Retina 视觉分享卡。胶囊旁的 **Show ALL** 开关加入内置的 ALL 场景。
 - **操作** —— 为每个应用配置最多 3 枚 Action Arc 自定义芯片（打开文件夹 / 打开链接 / 键盘快捷键 / Run Shortcut / AppleScript）并提供常用模板。
 - **排除应用** —— 在指定 bundle ID 内屏蔽 Halo 触发（IDE、设计工具、远程桌面、游戏）。「应用推荐」按系统中实际安装的应用过滤。
-- **系统** —— 管理登录自启、语言、使用引导、互动手感训练场、配置体检和日志导出。
-- **关于** —— 版本号、GitHub / 许可证链接、运行时元数据、诊断日志与排序洞察查看器及日志导出。
+- **系统** —— 管理登录自启、语言、使用引导、互动手感训练场（Practice Arena，含各模式个人最佳纪录与连击统计）、**Config Doctor 2.0** 配置体检（含失效「打开文件夹」目录与无效「打开链接」检查）和诊断日志导出。
+- **关于** —— 版本号、GitHub / 许可证链接、运行时元数据、诊断与排序洞察查看器（含活动日志、7 天排序洞察、7 天**应用星图 / App Constellation** 与本地匿名调试快照 **Export Debug Snapshot…**）及诊断日志导出。
 
 规格文档：[产品设计](docs/PRODUCT.md) · [交互规格](docs/INTERACTION.md) · [视觉规格](docs/VISUAL.md) · [设置规格](docs/SETTING.md)。主要工作语言是中文。
 
@@ -110,13 +110,13 @@ docs/                   产品 / 交互 / 视觉 / 设置规格（中文）
 
 Halo 核心切换 **不需要辅助功能权限**。两条触发路径都是被动状态查询：Carbon `RegisterEventHotKey` 主热键；`CGEventSource.keyState` + `NSEvent.pressedMouseButtons` 轮询双击辅助键。激活追踪走 `NSWorkspace` 通知。无 event tap、不读辅助功能树、无输入监控。
 
-仅当你触发了需要权限的 Action Arc chip（Fullscreen toggle、自定义键盘快捷键）时才会请求辅助功能。未授权时 chip 会变暗显示黄色提示。触发变暗的 chip 会打开「系统设置 → 隐私与安全性 → 辅助功能」，并在窗口旁浮出一个跟随窗口的小面板——把面板里的 Halo 拖进列表即可授权。该引导由 [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 提供。
+仅当你触发了需要权限的 Action Arc chip（Fullscreen toggle、自定义键盘快捷键）时才会请求辅助功能。未授权时 chip 会变暗显示黄色提示。触发变暗的 chip 会打开「系统设置 → 隐私与安全性 → 辅助功能」，并在窗口旁浮出一个跟随窗口的小面板——把面板里的 Halo 拖进列表即可授权。该引导由 [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 提供。若系统已授予辅助功能权限且目标应用存在多个窗口，Action Arc 还会异步提供可选同应用窗口胶囊以便直达特定窗口（核心切换流程从不弹窗索要权限；窗口标题仅驻留内存，不写日志、不落盘）。
 
 ## 数据与隐私
 
-Halo 在本机运行。点击生成时，工坊把创作需求交给指定的本机工具。Codex 通过本机回环地址调用 Ollama，检测工具和生图进程禁用网络。主题和诊断日志导出为本地文件，由用户决定是否分享。
+Halo 在本机运行。点击生成时，工坊把创作需求交给指定的本机工具。Codex 通过本机回环地址调用 Ollama，检测工具和生图进程禁用网络。主题、诊断日志与匿名调试快照均仅导出为本地文件，由用户决定是否分享。
 
-存了什么：`com.halo.launcher` 下的 user defaults（槽位配置、热键、pin、覆写、profile、Custom 动作、7 天使用日志）、`~/Library/Logs/Halo/` 下的文本活动日志、启用自启时通过 `SMAppService.mainApp` 注册的 macOS 登录项。日志包含切换过的应用 bundle ID —— 不含应用内容、按键、窗口标题、截图。
+存了什么：`com.halo.launcher` 下的 user defaults（槽位配置、热键、pin、覆写、profile、Custom 动作、7 天使用日志）、`~/Library/Logs/Halo/` 下的文本活动日志、启用自启时通过 `SMAppService.mainApp` 注册的 macOS 登录项。日志包含切换过的应用 bundle ID —— 不含应用内容、按键、窗口标题、截图（即使已授权辅助功能启用 Action Arc 同应用窗口胶囊，窗口标题也仅驻留内存，绝不写日志、不落盘）。
 
 完整存储清单、重置与卸载脚本、perf 埋点 env：[docs/STORAGE.md](docs/STORAGE.md)。
 
