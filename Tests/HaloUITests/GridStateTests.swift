@@ -282,4 +282,168 @@ final class GridStateTests: XCTestCase {
         XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID), "background task decoded and cached the icon")
         XCTAssertNotNil(state.identityColor(for: Self.finderID))
     }
+
+    // MARK: - Running-Only filter
+
+    func test_runningOnlyFilter_filtersToRunningBundleIDsPreservingUsageRankOrder() {
+        let state = GridState()
+        // Ordered by usage rank (index 0 is highest rank).
+        state.apps = [
+            app("com.example.rank0", "Xcode"),
+            app("com.example.rank1", "Safari"),
+            app("com.example.rank2", "Notes"),
+            app("com.example.rank3", "Terminal"),
+        ]
+        state.runningBundleIDs = ["com.example.rank3", "com.example.rank1", "com.example.uncatalogued"]
+
+        XCTAssertEqual(state.runningAppsCount, 2)
+        XCTAssertEqual(state.filteredApps.count, 4)
+
+        state.runningOnlyFilter = true
+
+        XCTAssertEqual(
+            state.filteredApps.map(\.bundleID),
+            ["com.example.rank1", "com.example.rank3"],
+            "running-only filter must preserve usage rank order from apps"
+        )
+    }
+
+    func test_runningOnlyFilter_combinedWithSearchQuery_intersectsCleanly() {
+        let state = GridState()
+        state.apps = [
+            app("com.apple.Safari", "Safari"),
+            app("com.tinyspeck.slackmacgap", "Slack"),
+            app("com.spotify.client", "Spotify"),
+            app("com.apple.mail", "Mail"),
+        ]
+        state.runningBundleIDs = ["com.tinyspeck.slackmacgap", "com.apple.mail"]
+
+        state.searchQuery = "s"
+        XCTAssertEqual(
+            state.filteredApps.map(\.bundleID),
+            ["com.tinyspeck.slackmacgap", "com.apple.Safari", "com.spotify.client"]
+        )
+
+        state.runningOnlyFilter = true
+        XCTAssertEqual(
+            state.filteredApps.map(\.bundleID),
+            ["com.tinyspeck.slackmacgap"],
+            "running-only + searchQuery must return only running apps matching the query"
+        )
+
+        state.searchQuery = "safari"
+        XCTAssertTrue(state.filteredApps.isEmpty, "non-running exact search match is excluded while runningOnlyFilter is on")
+
+        state.runningOnlyFilter = false
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.apple.Safari"])
+    }
+
+    func test_searchMatchSummary_isNonNilWhenRunningOnlyFilterActiveWithEmptyQuery() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.b", "Beta"),
+            app("com.example.c", "Gamma"),
+        ]
+        state.runningBundleIDs = ["com.example.a", "com.example.c"]
+
+        XCTAssertNil(state.searchMatchSummary)
+
+        state.runningOnlyFilter = true
+        XCTAssertEqual(state.searchMatchSummary?.matched, 2)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.searchQuery = "   "
+        XCTAssertEqual(state.searchMatchSummary?.matched, 2)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.searchQuery = "gamma"
+        XCTAssertEqual(state.searchMatchSummary?.matched, 1)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+
+        state.runningBundleIDs = []
+        state.searchQuery = ""
+        XCTAssertEqual(state.searchMatchSummary?.matched, 0)
+        XCTAssertEqual(state.searchMatchSummary?.total, 3)
+    }
+
+    func test_runningBundleIDsChange_whileRunningOnlyFilterActive_updatesFilteredAppsAndShiftsSelection() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.b", "Beta"),
+            app("com.example.c", "Gamma"),
+        ]
+        state.runningBundleIDs = ["com.example.a", "com.example.b", "com.example.c"]
+        state.runningOnlyFilter = true
+        state.selectedBundleID = "com.example.b"
+        state.hoveredBundleID = "com.example.b"
+
+        // Quitting the currently selected app shifts selection onto a valid remaining app.
+        state.runningBundleIDs.remove("com.example.b")
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.a", "com.example.c"])
+        XCTAssertEqual(state.selectedBundleID, "com.example.a")
+        XCTAssertNil(state.hoveredBundleID)
+
+        // Quitting a non-selected running app preserves the still-valid selection.
+        state.runningBundleIDs.remove("com.example.c")
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.a"])
+        XCTAssertEqual(state.selectedBundleID, "com.example.a")
+
+        // Quitting the last remaining running app leaves filteredApps empty and selection nil.
+        state.runningBundleIDs.remove("com.example.a")
+        XCTAssertTrue(state.filteredApps.isEmpty)
+        XCTAssertNil(state.selectedBundleID)
+    }
+
+    func test_toggleRunningOnlyFilter_reconcilesSelectionAndRestoresList() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.b", "Beta"),
+            app("com.example.c", "Gamma"),
+        ]
+        state.runningBundleIDs = ["com.example.b", "com.example.c"]
+        state.selectedBundleID = "com.example.a"
+        state.hoveredBundleID = "com.example.a"
+
+        state.toggleRunningOnlyFilter()
+        XCTAssertTrue(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.b", "com.example.c"])
+        XCTAssertEqual(state.selectedBundleID, "com.example.b")
+        XCTAssertNil(state.hoveredBundleID)
+
+        // Keeping selection on a valid running app when already selected.
+        state.selectedBundleID = "com.example.c"
+        state.toggleRunningOnlyFilter()
+        XCTAssertFalse(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.count, 3)
+        XCTAssertEqual(state.selectedBundleID, "com.example.c")
+
+        state.toggleRunningOnlyFilter()
+        XCTAssertTrue(state.runningOnlyFilter)
+        XCTAssertEqual(state.selectedBundleID, "com.example.c")
+    }
+
+    func test_endVisitPreservesRunningOnlyFilter_resetViewportClearsIt() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.b", "Beta"),
+        ]
+        state.runningBundleIDs = ["com.example.b"]
+
+        state.runningOnlyFilter = true
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.b"])
+
+        // endVisit() keeps the on-screen filter intact while ALL fades out.
+        state.endVisit()
+        XCTAssertTrue(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.b"])
+
+        // Next visit's resetViewport() clears the filter cleanly.
+        state.resetViewport()
+        XCTAssertFalse(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.count, 2)
+    }
 }

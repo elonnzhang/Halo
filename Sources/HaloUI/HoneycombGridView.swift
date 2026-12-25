@@ -51,6 +51,12 @@ public struct HoneycombGridView: View {
                         topSafeInset: topSafeInset,
                         onCommit: { state.onCommit?() }
                     )
+                    if gridState.runningOnlyFilter
+                        && gridState.searchQuery.isEmpty
+                        && gridState.filteredApps.isEmpty {
+                        emptyRunningView
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
 
                 topChrome
@@ -137,7 +143,7 @@ public struct HoneycombGridView: View {
         }
     }
 
-    // MARK: - Unified top chrome (ProfileTabBar + subtle search pill)
+    // MARK: - Unified top chrome (ProfileTabBar + subtle search bar row)
 
     @ViewBuilder
     private var topChrome: some View {
@@ -150,10 +156,19 @@ public struct HoneycombGridView: View {
                 )
                 .scaleEffect(min(HaloUI.Geometry.panelScale, 1.15))
             }
-            searchPill
+            searchBarRow
         }
         .padding(.top, max(18, gridState.menuBarInset + 10))
         .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var searchBarRow: some View {
+        HStack(spacing: 8) {
+            searchPill
+            runningFilterPill
+        }
+        .compatGlassEffectContainer(spacing: 8)
     }
 
     @ViewBuilder
@@ -171,18 +186,7 @@ public struct HoneycombGridView: View {
                     .lineLimit(1)
 
                 if let summary = gridState.searchMatchSummary {
-                    let noMatch = summary.matched == 0
-                    Text(verbatim: "\(summary.matched) / \(summary.total)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(noMatch ? Color.orange.opacity(0.85) : Color.white.opacity(0.62))
-                        .fixedSize()
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(noMatch ? Color.orange.opacity(0.14) : Color.white.opacity(0.10))
-                        )
-                        .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
+                    searchMatchSummaryBadge(summary)
                 }
 
                 Button {
@@ -198,10 +202,15 @@ public struct HoneycombGridView: View {
                 Text("Type to search")
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(Color.white.opacity(0.45))
+
+                if let summary = gridState.searchMatchSummary {
+                    searchMatchSummaryBadge(summary)
+                }
             }
         }
         .padding(.horizontal, hasQuery ? 14 : 12)
         .padding(.vertical, hasQuery ? 7 : 5)
+        .frame(minHeight: 27)
         .background(GlassCapsuleSurface(emphasized: hasQuery))
         .overlay(
             Capsule(style: .continuous)
@@ -211,6 +220,147 @@ public struct HoneycombGridView: View {
         .opacity(hasQuery ? 1.0 : 0.72)
         .allowsHitTesting(hasQuery)
         .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: hasQuery)
+        .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: gridState.runningOnlyFilter)
+    }
+
+    @ViewBuilder
+    private func searchMatchSummaryBadge(_ summary: (matched: Int, total: Int)) -> some View {
+        let noMatch = summary.matched == 0
+        Text(verbatim: "\(summary.matched) / \(summary.total)")
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(noMatch ? Color.orange.opacity(0.85) : Color.white.opacity(0.62))
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(noMatch ? Color.orange.opacity(0.14) : Color.white.opacity(0.10))
+            )
+            .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
+    }
+
+    @ViewBuilder
+    private var runningFilterPill: some View {
+        let isActive = gridState.runningOnlyFilter
+        let runningCount = gridState.runningAppsCount
+        let tooltip = NSLocalizedString(
+            "Show running apps only (⌘L)",
+            bundle: .main,
+            comment: "ALL running-only filter pill tooltip"
+        )
+        Button {
+            gridState.toggleRunningOnlyFilter()
+            LiveCurationFeedback.selectionTick()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 6, weight: .regular))
+                    .foregroundStyle(isActive ? Self.runningDotGreen : Self.runningDotGreen.opacity(0.75))
+                    .shadow(
+                        color: Self.runningDotGreen.opacity(isActive ? 0.85 : 0.35),
+                        radius: isActive ? 3 : 1.5
+                    )
+
+                Text("Running")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(isActive ? 0.96 : 0.76))
+
+                Text(verbatim: "\(runningCount)")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(
+                        isActive
+                            ? Self.runningDotGreen.opacity(0.95)
+                            : Color.white.opacity(0.55)
+                    )
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                isActive
+                                    ? Self.runningDotGreen.opacity(0.18)
+                                    : Color.white.opacity(0.09)
+                            )
+                    )
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .frame(minHeight: 27)
+            .background(
+                GlassCapsuleSurface(
+                    emphasized: isActive,
+                    tint: isActive ? Self.runningDotGreen.opacity(0.28) : nil,
+                    interactive: true
+                )
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isActive
+                            ? Self.runningDotGreen.opacity(0.48)
+                            : Color.white.opacity(0.10),
+                        lineWidth: isActive ? 0.8 : 0.6
+                    )
+            )
+            .shadow(
+                color: .black.opacity(isActive ? 0.34 : 0.16),
+                radius: isActive ? 8 : 5,
+                y: 2
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(isActive ? 1.0 : 0.82)
+        .fixedSize()
+        .help(tooltip)
+        .accessibilityLabel(Text("Running"))
+        .accessibilityValue(Text(verbatim: "\(runningCount)"))
+        .accessibilityHint(Text(tooltip))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: isActive)
+    }
+
+    @ViewBuilder
+    private var emptyRunningView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "circle.fill")
+                .font(.system(size: 10, weight: .regular))
+                .foregroundStyle(Self.runningDotGreen.opacity(0.45))
+
+            Text("No running apps")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.86))
+
+            Button {
+                gridState.toggleRunningOnlyFilter()
+                LiveCurationFeedback.selectionTick()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("All applications")
+                        .font(.system(size: 12, weight: .medium))
+                    Text(verbatim: "⌘L")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.62))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.white.opacity(0.12))
+                        )
+                }
+                .foregroundStyle(Color.white.opacity(0.92))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                )
+                .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
     }
 
     // MARK: - Bottom chrome (isolated zoom pill + selection capsule)
@@ -322,23 +472,31 @@ private struct ZoomBadgeOverlay: View {
 /// `NSVisualEffectView` fallback).
 private struct GlassCapsuleSurface: View {
     let emphasized: Bool
+    var tint: Color? = nil
+    var interactive: Bool = false
 
     var body: some View {
         if #available(macOS 26.0, *) {
             Capsule(style: .continuous)
                 .fill(.clear)
-                .glassEffect(.regular, in: Capsule(style: .continuous))
+                .glassEffect(.regular.tint(tint).interactive(interactive), in: Capsule(style: .continuous))
         } else {
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(emphasized ? 0.36 : 0.24))
-                .background(
-                    VisualEffectBackground(
-                        material: .hudWindow,
-                        blendingMode: .behindWindow,
-                        state: .active
-                    )
-                    .clipShape(Capsule(style: .continuous))
+            ZStack {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: .behindWindow,
+                    state: .active
                 )
+                .clipShape(Capsule(style: .continuous))
+
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(emphasized ? 0.36 : 0.24))
+
+                if let tint {
+                    Capsule(style: .continuous)
+                        .fill(tint)
+                }
+            }
         }
     }
 }

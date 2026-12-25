@@ -295,4 +295,216 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertNil(PracticeSession.compassLabel(slot: 1, slotCount: 6))
         XCTAssertNil(PracticeSession.compassLabel(slot: 9, slotCount: 8))
     }
+
+    func test_directionLabel_singleRingAndMultiRing() {
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 0, slotCount: 8), "N")
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 3, slotCount: 8), "SE")
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 1, slotCount: 12), "2")
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 3, slotCount: 12), "E")
+        // Multi-ring wheels (>12 slots) always fall back to 1-based slot numbers.
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 0, slotCount: 16), "1")
+        XCTAssertEqual(PracticeSession.directionLabel(slot: 4, slotCount: 16), "5")
+    }
+
+    // MARK: Weakest-direction coach
+
+    func test_weakestDirection_nilOnGuidedInProgressUnavailableAndSingleDistinctSlot() {
+        // Guided mode always returns nil even with misses and huge slowdowns.
+        var guided = PracticeSession(mode: .guided, slots: makeSlots(8), seed: 0)
+        play(&guided, pattern: [true, false, true, true], times: [200, 1200, 200, 200])
+        XCTAssertTrue(guided.isCompleted)
+        XCTAssertNil(guided.weakestDirection)
+
+        // In-progress Speed Drill returns nil until completed.
+        var inProgress = PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 4)
+        XCTAssertNil(inProgress.weakestDirection)
+        if let first = inProgress.currentTarget {
+            inProgress.submit(slotIndex: (first.slotIndex + 1) % 8, elapsedMs: 900)
+        }
+        XCTAssertNil(inProgress.weakestDirection)
+
+        // Unavailable Speed Drill returns nil.
+        let unavailable = PracticeSession(mode: .speedDrill, slots: makeSlots(8, pinned: 1), seed: 4)
+        XCTAssertNil(unavailable.weakestDirection)
+
+        // Fewer than 2 distinct quizzed slots returns nil even with misses.
+        let slots = makeSlots(8)
+        let singleSlotAttempts = [
+            PracticeAttempt(targetSlot: 2, chosenSlot: 3, isCorrect: false, reactionTimeMs: 900),
+            PracticeAttempt(targetSlot: 2, chosenSlot: 3, isCorrect: false, reactionTimeMs: 950),
+        ]
+        XCTAssertNil(PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: singleSlotAttempts,
+            medianReactionMs: 300
+        ))
+    }
+
+    func test_weakestDirection_nilOnFlawlessUniformOrWithinThresholdRun() {
+        // Completely uniform hit times -> nil (no nitpicky coaching noise).
+        var uniform = PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 9)
+        play(&uniform, pattern: Array(repeating: true, count: 8), times: Array(repeating: 300, count: 8))
+        XCTAssertNil(uniform.weakestDirection)
+
+        // Slowest slot is exactly median + 40 ms (boundary is strictly > median + 40) -> nil.
+        let slots = makeSlots(8)
+        let boundaryAttempts = [
+            PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: 300),
+            PracticeAttempt(targetSlot: 1, chosenSlot: 1, isCorrect: true, reactionTimeMs: 300),
+            PracticeAttempt(targetSlot: 2, chosenSlot: 2, isCorrect: true, reactionTimeMs: 300),
+            PracticeAttempt(targetSlot: 3, chosenSlot: 3, isCorrect: true, reactionTimeMs: 340),
+        ]
+        XCTAssertNil(PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: boundaryAttempts,
+            medianReactionMs: 300
+        ))
+    }
+
+    func test_weakestDirection_picksHighestMissOverSlowHitTarget() {
+        var session = PracticeSession(mode: .speedDrill, slots: makeSlots(8), seed: 12)
+        let targetSlots = session.targets.map(\.slotIndex)
+        let missedSlot = targetSlots[0]
+        let slowSlot = targetSlots.first { $0 != missedSlot }!
+
+        for slot in targetSlots {
+            if slot == missedSlot {
+                // Fast miss on missedSlot.
+                session.submit(slotIndex: (slot + 1) % 8, elapsedMs: 220)
+            } else if slot == slowSlot {
+                // Very slow hit on slowSlot.
+                session.submit(slotIndex: slot, elapsedMs: 980)
+            } else {
+                session.submit(slotIndex: slot, elapsedMs: 280)
+            }
+        }
+
+        let insight = session.weakestDirection
+        XCTAssertNotNil(insight)
+        XCTAssertEqual(insight?.slotIndex, missedSlot)
+        XCTAssertEqual(insight?.appName, "App \(missedSlot)")
+        XCTAssertEqual(insight?.directionLabel, PracticeSession.directionLabel(slot: missedSlot, slotCount: 8))
+        XCTAssertEqual(insight?.missCount, targetSlots.filter { $0 == missedSlot }.count)
+        XCTAssertEqual(insight?.attempts, targetSlots.filter { $0 == missedSlot }.count)
+        XCTAssertEqual(insight?.averageReactionMs, 220)
+    }
+
+    func test_weakestDirection_picksSlowestExceedingMedianPlus40_andWorksInColorMemory() {
+        var session = PracticeSession(mode: .colorMemory, slots: makeSlots(8), seed: 19)
+        let targetSlots = session.targets.map(\.slotIndex)
+        let slowSlot = targetSlots[0]
+
+        for slot in targetSlots {
+            let ms = (slot == slowSlot) ? 460 : 300
+            session.submit(slotIndex: slot, elapsedMs: ms)
+        }
+
+        let insight = session.weakestDirection
+        XCTAssertEqual(
+            insight,
+            PracticeDirectionInsight(
+                slotIndex: slowSlot,
+                appName: "App \(slowSlot)",
+                directionLabel: PracticeSession.directionLabel(slot: slowSlot, slotCount: 8),
+                averageReactionMs: 460,
+                missCount: 0,
+                attempts: targetSlots.filter { $0 == slowSlot }.count
+            )
+        )
+    }
+
+    func test_weakestDirection_tieBreaking_missesThenAverageReactionThenSlotIndex() {
+        let slots = makeSlots(8)
+
+        // Same miss count (1 each) -> slower average reaction wins.
+        let slowTieAttempts = [
+            PracticeAttempt(targetSlot: 1, chosenSlot: 0, isCorrect: false, reactionTimeMs: 320),
+            PracticeAttempt(targetSlot: 5, chosenSlot: 0, isCorrect: false, reactionTimeMs: 640),
+            PracticeAttempt(targetSlot: 2, chosenSlot: 2, isCorrect: true, reactionTimeMs: 260),
+        ]
+        let slowerWin = PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: slowTieAttempts,
+            medianReactionMs: 260
+        )
+        XCTAssertEqual(slowerWin?.slotIndex, 5)
+        XCTAssertEqual(slowerWin?.directionLabel, "SW")
+
+        // Same miss count (0 each) and same average reaction (420 > 300 + 40) -> lower slotIndex wins.
+        let indexTieAttempts = [
+            PracticeAttempt(targetSlot: 6, chosenSlot: 6, isCorrect: true, reactionTimeMs: 420),
+            PracticeAttempt(targetSlot: 2, chosenSlot: 2, isCorrect: true, reactionTimeMs: 420),
+            PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: 300),
+            PracticeAttempt(targetSlot: 4, chosenSlot: 4, isCorrect: true, reactionTimeMs: 300),
+        ]
+        let lowerIndexWin = PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: indexTieAttempts,
+            medianReactionMs: 300
+        )
+        XCTAssertEqual(lowerIndexWin?.slotIndex, 2)
+        XCTAssertEqual(lowerIndexWin?.directionLabel, "E")
+    }
+
+    // MARK: Shareable summary text
+
+    func test_shareableSummaryText_exactFormatAndPrivacySafe() {
+        let summary = PracticeSummary(
+            mode: .speedDrill,
+            totalRounds: 25,
+            correctCount: 24,
+            accuracy: 0.96,
+            medianReactionMs: 412,
+            bestReactionMs: 280,
+            longestStreak: 8
+        )
+        XCTAssertEqual(
+            summary.shareableSummaryText(modeLabel: "Speed Drill"),
+            "Halo Practice · Speed Drill · 96% accuracy · 412 ms median · 280 ms fastest · 8 streak"
+        )
+
+        // Session wrapper must never leak bundle IDs, app names, or paths.
+        let sensitiveSlots = [
+            PracticeTarget(slotIndex: 0, appName: "SecretClient", bundleID: "com.acme.secret.client", color: IdentityColor(lightness: 0.7, chroma: 0.15, hue: 30)),
+            PracticeTarget(slotIndex: 1, appName: "/Users/alice/Private.app", bundleID: "com.acme.private.vault", color: IdentityColor(lightness: 0.7, chroma: 0.15, hue: 150)),
+            PracticeTarget(slotIndex: 2, appName: "FinanceTool", bundleID: "com.acme.finance", color: IdentityColor(lightness: 0.7, chroma: 0.15, hue: 260)),
+            PracticeTarget(slotIndex: 3, appName: "InternalChat", bundleID: "com.acme.chat", color: IdentityColor(lightness: 0.7, chroma: 0.15, hue: 330)),
+        ]
+        var session = PracticeSession(mode: .speedDrill, slots: sensitiveSlots, seed: 5)
+        play(&session,
+             pattern: [true, true, true, true, true, true, false, true],
+             times:   [400,  320,  280,  440,  380,  360,  500,   420])
+        // Sorted hits (7): 280, 320, 360, 380, 400, 420, 440 -> median 380, fastest 280, streak 6, accuracy 7/8 = 88%.
+        let text = session.shareableSummaryText(modeLabel: "Speed Drill")
+        XCTAssertEqual(
+            text,
+            "Halo Practice · Speed Drill · 88% accuracy · 380 ms median · 280 ms fastest · 6 streak"
+        )
+        XCTAssertFalse(text.contains("\n"))
+        for forbidden in ["com.acme", "SecretClient", "/Users/", "Private.app", "FinanceTool", "InternalChat"] {
+            XCTAssertFalse(text.contains(forbidden), "Leaked sensitive token \(forbidden) in: \(text)")
+        }
+
+        // All misses uses em-dash placeholders rather than misleading 0 ms.
+        var allMiss = PracticeSession(mode: .colorMemory, slots: sensitiveSlots, seed: 3)
+        play(&allMiss, pattern: Array(repeating: false, count: 8), times: Array(repeating: 400, count: 8))
+        XCTAssertEqual(
+            allMiss.shareableSummaryText(modeLabel: "Color Memory"),
+            "Halo Practice · Color Memory · 0% accuracy · — median · — fastest · 0 streak"
+        )
+
+        // Blank or multi-line modeLabel is sanitized cleanly to a single line.
+        XCTAssertEqual(
+            summary.shareableSummaryText(modeLabel: "  \n  "),
+            "Halo Practice · Speed Drill · 96% accuracy · 412 ms median · 280 ms fastest · 8 streak"
+        )
+        XCTAssertEqual(
+            summary.shareableSummaryText(modeLabel: "Speed\nDrill"),
+            "Halo Practice · Speed Drill · 96% accuracy · 412 ms median · 280 ms fastest · 8 streak"
+        )
+    }
 }

@@ -423,33 +423,66 @@ struct HoneycombLensView: View {
                     .foregroundStyle(Color.white.opacity(0.48))
             }
 
-            Button {
-                gridState.clearSearch()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Clear search")
-                        .font(.system(size: 12, weight: .medium))
-                    Text(verbatim: "⌘⌫")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.62))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.white.opacity(0.12))
-                        )
+            HStack(spacing: 8) {
+                Button {
+                    gridState.clearSearch()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Clear search")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(verbatim: "⌘⌫")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.white.opacity(0.12))
+                            )
+                    }
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                    )
+                    .contentShape(Capsule(style: .continuous))
                 }
-                .foregroundStyle(Color.white.opacity(0.92))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                )
-                .contentShape(Capsule(style: .continuous))
+                .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
+
+                if gridState.runningOnlyFilter {
+                    Button {
+                        gridState.toggleRunningOnlyFilter()
+                        LiveCurationFeedback.selectionTick()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("All applications")
+                                .font(.system(size: 12, weight: .medium))
+                            Text(verbatim: "⌘L")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Color.white.opacity(0.62))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.white.opacity(0.12))
+                                )
+                        }
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                        )
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
+                }
             }
-            .buttonStyle(EmptySearchClearButtonStyle(reduceMotion: reduceMotion))
             .padding(.top, 4)
         }
     }

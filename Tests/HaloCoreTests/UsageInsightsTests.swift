@@ -216,6 +216,104 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertTrue(report.runnerUps.isEmpty)
     }
 
+    func test_analyze_spatialMemoryMode_keepsOnlyPinsAndPreservesRunnerUps() {
+        let records = makeSampleRecords()
+        let report = UsageInsights.analyze(
+            slotCount: 6,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app2", nil, "com.example.untracked", nil, nil, nil],
+            records: records,
+            now: now,
+            spatialMemoryMode: true,
+            displayName: { $0 == "com.example.untracked" ? "Untracked" : nil }
+        )
+
+        XCTAssertEqual(report.slotCount, 6)
+        XCTAssertEqual(report.mfuQuota, 0)
+        XCTAssertEqual(report.mruQuota, 0)
+        XCTAssertEqual(report.slots.count, 6)
+        XCTAssertEqual(report.slots[0].bundleID, "com.example.app2")
+        XCTAssertEqual(report.slots[0].source, .pinned)
+        XCTAssertEqual(report.slots[2].bundleID, "com.example.untracked")
+        XCTAssertEqual(report.slots[2].appName, "Untracked")
+        XCTAssertEqual(report.slots[2].source, .pinned)
+        for emptyIdx in [1, 3, 4, 5] {
+            XCTAssertEqual(report.slots[emptyIdx].source, .empty)
+            XCTAssertNil(report.slots[emptyIdx].bundleID)
+        }
+        // All 9 unpinned 7-day tracked apps remain in runnerUps.
+        XCTAssertEqual(report.runnerUps.count, 9)
+        XCTAssertFalse(report.runnerUps.contains { $0.bundleID == "com.example.app2" })
+        XCTAssertEqual(report.runnerUps.first?.bundleID, "com.example.app0")
+    }
+
+    func test_analyze_runningDockApps_dedupsFiltersCapsAndExcludesFromRunnerUps() {
+        let records = makeSampleRecords()
+        let running = [
+            "com.apple.dock",          // blocklisted
+            "com.example.app3",        // tracked
+            "com.example.app3",        // duplicate
+            "com.example.freshDock",   // untracked
+        ]
+        // Unpinned runningDockApps: dynamic slots for open Dock apps only.
+        let unpinnedReport = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: running,
+            spatialMemoryMode: true,   // ignored in .runningDockApps
+            displayName: { $0 == "com.example.freshDock" ? "FreshDock" : nil }
+        )
+
+        XCTAssertEqual(unpinnedReport.mfuQuota, 0)
+        XCTAssertEqual(unpinnedReport.mruQuota, 0)
+        XCTAssertEqual(unpinnedReport.slotCount, 2)
+        XCTAssertEqual(unpinnedReport.slots.map(\.bundleID), ["com.example.app3", "com.example.freshDock"])
+        XCTAssertEqual(unpinnedReport.slots.map(\.source), [.openApp, .openApp])
+        XCTAssertEqual(unpinnedReport.slots[0].activations7d, 85)
+        XCTAssertEqual(unpinnedReport.slots[1].appName, "FreshDock")
+        XCTAssertEqual(unpinnedReport.slots[1].activations7d, 0)
+        XCTAssertEqual(unpinnedReport.runnerUps.count, 9)
+        XCTAssertFalse(unpinnedReport.runnerUps.contains { $0.bundleID == "com.example.app3" })
+
+        // Pinned runningDockApps mirrors WheelSlotResolver: pins lock their indices,
+        // unpinned slots fill from open apps (deduped against pins), overflow appends.
+        let pinnedReport = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, "com.example.app3", nil],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.example.app3", "com.example.freshDock", "com.example.app1", "com.example.app2"],
+            displayName: { $0 == "com.example.freshDock" ? "FreshDock" : nil }
+        )
+        XCTAssertEqual(pinnedReport.slotCount, 5) // 4 configured + 1 overflow open app
+        XCTAssertEqual(
+            pinnedReport.slots.map(\.bundleID),
+            ["com.example.app0", "com.example.freshDock", "com.example.app3", "com.example.app1", "com.example.app2"]
+        )
+        XCTAssertEqual(pinnedReport.slots.map(\.source), [.pinned, .openApp, .pinned, .openApp, .openApp])
+        XCTAssertEqual(pinnedReport.runnerUps.count, 6) // 10 tracked - 4 displayed tracked
+
+        // Empty running list with no pins yields a single empty placeholder slot.
+        let emptyOpen = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.dock"]
+        )
+        XCTAssertEqual(emptyOpen.slotCount, 1)
+        XCTAssertEqual(emptyOpen.slots.map(\.source), [.empty])
+        XCTAssertEqual(emptyOpen.runnerUps.count, 10)
+    }
+
     // MARK: - DiagnosticLogParser
 
     func test_parser_normalAndMultiWordMessages() {

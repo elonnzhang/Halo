@@ -284,6 +284,13 @@ final class GridModeController {
         }
         // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0.
         if event.modifierFlags.contains(.command) {
+            // ⌘L → toggle Running-Only filter in ALL.
+            if keyCode == 37,
+               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                state.gridState.toggleRunningOnlyFilter()
+                LiveCurationFeedback.selectionTick()
+                return .handled
+            }
             // ⌘P → pin / unpin the selected app in the active profile
             // without leaving ALL.
             if keyCode == 35,

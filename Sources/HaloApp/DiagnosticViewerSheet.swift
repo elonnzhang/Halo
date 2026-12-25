@@ -472,19 +472,21 @@ struct DiagnosticViewerSheet: View {
 
     private func sourceColor(_ source: SlotSource) -> Color {
         switch source {
-        case .pinned: return .accentColor
-        case .mfu:    return .purple
-        case .mru:    return .teal
-        case .empty:  return .secondary
+        case .pinned:  return .accentColor
+        case .mfu:     return .purple
+        case .mru:     return .teal
+        case .openApp: return .green
+        case .empty:   return .secondary
         }
     }
 
     private func sourceLabel(_ source: SlotSource) -> LocalizedStringKey {
         switch source {
-        case .pinned: return "Pinned"
-        case .mfu:    return "MFU"
-        case .mru:    return "MRU"
-        case .empty:  return "Empty"
+        case .pinned:  return "Pinned"
+        case .mfu:     return "MFU"
+        case .mru:     return "MRU"
+        case .openApp: return "Open"
+        case .empty:   return "Empty"
         }
     }
 
@@ -753,157 +755,20 @@ struct DiagnosticViewerSheet: View {
         refreshConstellation()
     }
 
-    /// Builds the ranking report for the active profile.
-    /// - `.runningDockApps`: mirrors the live running Dock apps (same ordering
-    ///   and blocklist filtering as `WheelSlotResolver`), keeping non-displayed
-    ///   7-day apps in `runnerUps`.
-    /// - Spatial Memory mode: unpinned wheel slots stay open (no automatic
-    ///   MFU/MRU fill), while all unpinned 7-day apps remain in `runnerUps` so
-    ///   the Constellation and 7-day metrics stay complete.
     private func buildInsightsReport(rawRecords: [UsageRecord], now: Date) -> UsageInsightsReport {
-        let base = UsageInsights.analyze(
+        let runningBundleIDs = prefs.slotSource == .runningDockApps
+            ? AppDelegate.orderedRunningDockBundleIDs()
+            : []
+        return UsageInsights.analyze(
             slotCount: prefs.slotCount,
             frequencyProfile: prefs.frequencyProfile,
             pinnedBundleIDs: prefs.pinnedBundleIDs,
             records: rawRecords,
-            now: now
-        )
-
-        if prefs.slotSource == .runningDockApps {
-            let summariesByID: [String: AppUsageSummary] = {
-                var map: [String: AppUsageSummary] = [:]
-                for slot in base.slots {
-                    guard let id = slot.bundleID, !id.isEmpty else { continue }
-                    map[id] = AppUsageSummary(
-                        bundleID: id,
-                        appName: slot.appName ?? id,
-                        activations7d: slot.activations7d,
-                        lastUsed: slot.lastUsed ?? base.generatedAt,
-                        normalizedScore: slot.normalizedScore,
-                        activationShare: slot.activationShare
-                    )
-                }
-                for item in base.runnerUps where map[item.bundleID] == nil {
-                    map[item.bundleID] = item
-                }
-                return map
-            }()
-
-            let running = AppDelegate.orderedRunningDockBundleIDs()
-                .filter { !UsageInsights.systemBundleBlocklist.contains($0) }
-                .prefix(WheelSlotResolver.maxDynamicSlotCount)
-            let runningList = Array(running)
-            let displayedSet = Set(runningList)
-
-            let openSlots: [SlotExplanation]
-            if runningList.isEmpty {
-                openSlots = [
-                    SlotExplanation(
-                        slotIndex: 0,
-                        bundleID: nil,
-                        appName: nil,
-                        source: .empty,
-                        activations7d: 0,
-                        lastUsed: nil,
-                        normalizedScore: 0,
-                        activationShare: 0
-                    )
-                ]
-            } else {
-                openSlots = runningList.enumerated().map { index, bundleID in
-                    let summary = summariesByID[bundleID]
-                    return SlotExplanation(
-                        slotIndex: index,
-                        bundleID: bundleID,
-                        appName: summary?.appName ?? displayName(for: bundleID, fallback: nil),
-                        source: .mru,
-                        activations7d: summary?.activations7d ?? 0,
-                        lastUsed: summary?.lastUsed,
-                        normalizedScore: summary?.normalizedScore ?? 0,
-                        activationShare: summary?.activationShare ?? 0
-                    )
-                }
-            }
-
-            let runnerUps = summariesByID.values
-                .filter { !displayedSet.contains($0.bundleID) }
-                .sorted { lhs, rhs in
-                    if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
-                    if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-                    return lhs.bundleID < rhs.bundleID
-                }
-
-            return UsageInsightsReport(
-                slotCount: openSlots.count,
-                frequencyProfile: base.frequencyProfile,
-                generatedAt: base.generatedAt,
-                slots: openSlots,
-                runnerUps: runnerUps,
-                totalActivations7d: base.totalActivations7d,
-                trackedAppCount: base.trackedAppCount,
-                mfuQuota: 0,
-                mruQuota: 0
-            )
-        }
-
-        guard prefs.activeProfile.isSpatialMemoryActive else { return base }
-
-        var pinnedBySlot: [Int: SlotExplanation] = [:]
-        var demotedRunnerUps: [AppUsageSummary] = []
-        for slot in base.slots {
-            if slot.source == .pinned {
-                pinnedBySlot[slot.slotIndex] = slot
-            } else if let bundleID = slot.bundleID, !bundleID.isEmpty {
-                demotedRunnerUps.append(
-                    AppUsageSummary(
-                        bundleID: bundleID,
-                        appName: slot.appName ?? bundleID,
-                        activations7d: slot.activations7d,
-                        lastUsed: slot.lastUsed ?? base.generatedAt,
-                        normalizedScore: slot.normalizedScore,
-                        activationShare: slot.activationShare
-                    )
-                )
-            }
-        }
-
-        let spatialSlots: [SlotExplanation] = (0..<base.slotCount).map { index in
-            if let pinned = pinnedBySlot[index] {
-                return pinned
-            }
-            return SlotExplanation(
-                slotIndex: index,
-                bundleID: nil,
-                appName: nil,
-                source: .empty,
-                activations7d: 0,
-                lastUsed: nil,
-                normalizedScore: 0,
-                activationShare: 0
-            )
-        }
-
-        let mergedRunnerUps = (demotedRunnerUps + base.runnerUps).sorted { lhs, rhs in
-            if base.frequencyProfile == .mruOnly {
-                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-                if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
-            } else {
-                if lhs.activations7d != rhs.activations7d { return lhs.activations7d > rhs.activations7d }
-                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            }
-            return lhs.bundleID < rhs.bundleID
-        }
-
-        return UsageInsightsReport(
-            slotCount: base.slotCount,
-            frequencyProfile: base.frequencyProfile,
-            generatedAt: base.generatedAt,
-            slots: spatialSlots,
-            runnerUps: mergedRunnerUps,
-            totalActivations7d: base.totalActivations7d,
-            trackedAppCount: base.trackedAppCount,
-            mfuQuota: 0,
-            mruQuota: 0
+            now: now,
+            slotSource: prefs.slotSource,
+            runningBundleIDs: runningBundleIDs,
+            spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive,
+            displayName: { displayName(for: $0, fallback: nil) }
         )
     }
 

@@ -38,7 +38,21 @@ public final class GridState: ObservableObject {
         didSet { invalidateFilteredAppsCache() }
     }
     /// Regular apps currently running on macOS; refreshed on every ALL entry.
-    @Published public var runningBundleIDs: Set<String> = []
+    @Published public var runningBundleIDs: Set<String> = [] {
+        didSet {
+            guard runningBundleIDs != oldValue else { return }
+            guard runningOnlyFilter else { return }
+            invalidateFilteredAppsCache()
+            reconcileFilterSelection()
+        }
+    }
+    /// When true, restricts ALL to currently running apps only (`⌘L` or toggle pill).
+    @Published public var runningOnlyFilter: Bool = false {
+        didSet {
+            guard runningOnlyFilter != oldValue else { return }
+            invalidateFilteredAppsCache()
+        }
+    }
     /// Suppresses hover retargeting while the grid entry animation plays.
     public var pointerSelectionSuppressed = false
     /// Bundle ID actively selected (via pointer hover, keyboard navigation,
@@ -261,23 +275,39 @@ public final class GridState: ObservableObject {
 
     private var filteredAppsCache: [GridApp]?
     private var filteredAppsCacheQuery: String?
+    private var filteredAppsCacheRunningOnly: Bool?
 
-    /// Apps matching `searchQuery`, ranked by match quality (exact → prefix →
-    /// word/CamelCase acronym → substring → fuzzy subsequence → bundleID) with
-    /// existing usage order breaking ties.
+    /// Number of catalogued apps in the grid that are currently running.
+    public var runningAppsCount: Int {
+        apps.reduce(into: 0) { count, app in
+            if runningBundleIDs.contains(app.bundleID) {
+                count += 1
+            }
+        }
+    }
+
+    /// Apps matching `runningOnlyFilter` and `searchQuery`, ranked by match
+    /// quality (exact → prefix → word/CamelCase acronym → substring → fuzzy
+    /// subsequence → bundleID) with existing usage order breaking ties.
     public var filteredApps: [GridApp] {
         let query = searchQuery.trimmingCharacters(in: .whitespaces)
-        if filteredAppsCacheQuery == query, let cached = filteredAppsCache {
+        if filteredAppsCacheQuery == query,
+           filteredAppsCacheRunningOnly == runningOnlyFilter,
+           let cached = filteredAppsCache {
             return cached
         }
+        let candidates: [GridApp] = runningOnlyFilter
+            ? apps.filter { runningBundleIDs.contains($0.bundleID) }
+            : apps
         guard !query.isEmpty else {
             filteredAppsCacheQuery = query
-            filteredAppsCache = apps
-            return apps
+            filteredAppsCacheRunningOnly = runningOnlyFilter
+            filteredAppsCache = candidates
+            return candidates
         }
         var scored: [(app: GridApp, score: Int, order: Int)] = []
-        scored.reserveCapacity(apps.count)
-        for (order, app) in apps.enumerated() {
+        scored.reserveCapacity(candidates.count)
+        for (order, app) in candidates.enumerated() {
             if let score = Self.fuzzyScore(query: query, name: app.name, bundleID: app.bundleID) {
                 scored.append((app, score, order))
             }
@@ -288,14 +318,16 @@ public final class GridState: ObservableObject {
         }
         let filtered = scored.map(\.app)
         filteredAppsCacheQuery = query
+        filteredAppsCacheRunningOnly = runningOnlyFilter
         filteredAppsCache = filtered
         return filtered
     }
 
-    /// Search hit count for the search pill: `(filteredApps.count, apps.count)`
-    /// while a non-blank query is active, otherwise `nil`.
+    /// Search / filter hit count for the search pill: `(filteredApps.count, apps.count)`
+    /// whenever a non-blank query or `runningOnlyFilter` is active, otherwise `nil`.
     public var searchMatchSummary: (matched: Int, total: Int)? {
-        guard !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        guard hasQuery || runningOnlyFilter else { return nil }
         return (filteredApps.count, apps.count)
     }
 
@@ -422,6 +454,7 @@ public final class GridState: ObservableObject {
     private func invalidateFilteredAppsCache() {
         filteredAppsCache = nil
         filteredAppsCacheQuery = nil
+        filteredAppsCacheRunningOnly = nil
     }
 
     // MARK: - Viewport geometry
@@ -620,6 +653,7 @@ public final class GridState: ObservableObject {
         selectedBundleID = nil
         hoveredBundleID = nil
         searchQuery = ""
+        runningOnlyFilter = false
         committingBundleID = nil
         isContextMenuOpen = false
     }
@@ -692,6 +726,30 @@ public final class GridState: ObservableObject {
         hoveredBundleID = nil
         searchQuery = ""
         reconcileSearchSelection()
+    }
+
+    /// Toggle the Running-Only filter (`⌘L` or the top-bar pill), keeping
+    /// selection valid on a matching running app and resetting zoom gently.
+    /// Lens centering is handled by `HoneycombLensView`'s model sync once the
+    /// filtered cell layout updates.
+    public func toggleRunningOnlyFilter() {
+        hoveredBundleID = nil
+        runningOnlyFilter.toggle()
+        reconcileFilterSelection()
+        if abs(lens.zoom - 1.0) > 0.02 {
+            lens.resetZoom()
+        }
+    }
+
+    private func reconcileFilterSelection() {
+        let filtered = filteredApps
+        if let hovered = hoveredBundleID, !filtered.contains(where: { $0.bundleID == hovered }) {
+            hoveredBundleID = nil
+        }
+        if let id = selectedBundleID, filtered.contains(where: { $0.bundleID == id }) {
+            return
+        }
+        selectedBundleID = filtered.first?.bundleID
     }
 
     private func reconcileSearchSelection() {

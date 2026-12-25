@@ -797,3 +797,13 @@
 "Halo action arc for %@" = "%@ 的 Halo 操作弧";
 "Halo radial app launcher" = "Halo 环形应用启动器";
 "6.0 · macOS 13+ universal" = "6.0 · macOS 13+ 通用版";
+
+/* Practice Arena 教练提示与成绩单复制 */
+"Copy result" = "复制结果";
+"Focus next: %@ · %@ (%d ms)" = "下次重点：%@ · %@（%d ms）";
+"Focus next: %@ · %@ (%d miss · %d ms)" = "下次重点：%@ · %@（%d 次失误 · %d ms）";
+"Focus next: %@ · %@ (%d misses · %d ms)" = "下次重点：%@ · %@（%d 次失误 · %d ms）";
+
+/* ALL Launchpad 仅运行中应用过滤 */
+"Show running apps only (⌘L)" = "仅显示运行中的 App (⌘L)";
+"No running apps" = "没有正在运行的 App";

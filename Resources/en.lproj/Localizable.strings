@@ -797,3 +797,13 @@
 "Halo action arc for %@" = "Halo action arc for %@";
 "Halo radial app launcher" = "Halo radial app launcher";
 "6.0 · macOS 13+ universal" = "6.0 · macOS 13+ universal";
+
+/* Practice Arena coach & copyable summary */
+"Copy result" = "Copy result";
+"Focus next: %@ · %@ (%d ms)" = "Focus next: %@ · %@ (%d ms)";
+"Focus next: %@ · %@ (%d miss · %d ms)" = "Focus next: %@ · %@ (%d miss · %d ms)";
+"Focus next: %@ · %@ (%d misses · %d ms)" = "Focus next: %@ · %@ (%d misses · %d ms)";
+
+/* ALL Launchpad running-only filter */
+"Show running apps only (⌘L)" = "Show running apps only (⌘L)";
+"No running apps" = "No running apps";

@@ -218,6 +218,9 @@ public struct AppConstellationView: View {
             legendDot(Self.pinnedColor, "Pinned")
             legendDot(Self.mfuColor, "MFU")
             legendDot(Self.mruColor, "MRU")
+            if nodes.contains(where: { $0.isSlotted && $0.source == .openApp }) {
+                legendDot(Self.openAppColor, "Open")
+            }
             legendDot(Self.runnerUpColor, "Runner-up")
         }
         .font(.system(size: 10.5))
@@ -281,15 +284,17 @@ public struct AppConstellationView: View {
     private static let pinnedColor = Color.accentColor
     private static let mfuColor = Color.purple
     private static let mruColor = Color.teal
+    private static let openAppColor = Color.green
     private static let runnerUpColor = Color.white.opacity(0.5)
 
     private func sourceColor(for node: ConstellationNodeInput) -> Color {
         guard node.isSlotted else { return Self.runnerUpColor }
         switch node.source {
-        case .pinned: return Self.pinnedColor
-        case .mfu:    return Self.mfuColor
-        case .mru:    return Self.mruColor
-        case .empty:  return Self.runnerUpColor
+        case .pinned:  return Self.pinnedColor
+        case .mfu:     return Self.mfuColor
+        case .mru:     return Self.mruColor
+        case .openApp: return Self.openAppColor
+        case .empty:   return Self.runnerUpColor
         }
     }
 
@@ -304,10 +309,11 @@ public struct AppConstellationView: View {
         )
         let source: String
         switch node.source {
-        case .pinned: source = NSLocalizedString("Pinned", bundle: .main, comment: "Slot source")
-        case .mfu:    source = NSLocalizedString("MFU", bundle: .main, comment: "Slot source")
-        case .mru:    source = NSLocalizedString("MRU", bundle: .main, comment: "Slot source")
-        case .empty:  return slot
+        case .pinned:  source = NSLocalizedString("Pinned", bundle: .main, comment: "Slot source")
+        case .mfu:     source = NSLocalizedString("MFU", bundle: .main, comment: "Slot source")
+        case .mru:     source = NSLocalizedString("MRU", bundle: .main, comment: "Slot source")
+        case .openApp: source = NSLocalizedString("Open", bundle: .main, comment: "Slot source: open Dock app")
+        case .empty:   return slot
         }
         return "\(slot) · \(source)"
     }

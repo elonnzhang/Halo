@@ -835,6 +835,14 @@ private extension PracticeMode {
         }
     }
 
+    var englishTitle: String {
+        switch self {
+        case .guided: return "Guided"
+        case .speedDrill: return "Speed Drill"
+        case .colorMemory: return "Color Memory"
+        }
+    }
+
     var blurb: LocalizedStringKey {
         switch self {
         case .guided: return "Point at the four main directions, one at a time."
@@ -1231,11 +1239,71 @@ private struct PracticeSpeedDeltaBadge: View {
     }
 }
 
+/// Subtle 1-line coaching strip pointing to the weakest direction from a
+/// finished Speed Drill or Color Memory run.
+private struct PracticeWeakestDirectionStrip: View {
+    let insight: PracticeDirectionInsight
+
+    private var coachingText: String {
+        if insight.missCount > 0 {
+            let format = NSLocalizedString(
+                insight.missCount == 1
+                    ? "Focus next: %@ · %@ (%d miss · %d ms)"
+                    : "Focus next: %@ · %@ (%d misses · %d ms)",
+                comment: "Practice weakest direction coaching hint with misses"
+            )
+            return String(
+                format: format,
+                insight.directionLabel,
+                insight.appName,
+                insight.missCount,
+                insight.averageReactionMs
+            )
+        }
+        return String(
+            format: NSLocalizedString(
+                "Focus next: %@ · %@ (%d ms)",
+                comment: "Practice weakest direction coaching hint without misses"
+            ),
+            insight.directionLabel,
+            insight.appName,
+            insight.averageReactionMs
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "scope")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(insight.missCount > 0 ? PracticePalette.miss : .secondary)
+            Text(verbatim: coachingText)
+                .font(HaloFont.captionMedium)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 420)
+        .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+        .help(coachingText)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - Summary
 
 private struct PracticeSummaryView: View {
     let summary: PracticeSummary
     @ObservedObject var model: PracticeArenaModel
+    @State private var justCopied = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private var isCompetitiveDrill: Bool {
+        summary.mode == .speedDrill || summary.mode == .colorMemory
+    }
 
     private var speedImprovementMs: Int? {
         guard let delta = model.lastRunDelta,
@@ -1248,7 +1316,7 @@ private struct PracticeSummaryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(PracticePalette.hit)
@@ -1283,6 +1351,10 @@ private struct PracticeSummaryView: View {
                 PracticeRecordComparison(delta: delta)
             }
 
+            if isCompetitiveDrill, let weakest = model.session.weakestDirection {
+                PracticeWeakestDirectionStrip(insight: weakest)
+            }
+
             HStack(spacing: 12) {
                 Button {
                     model.playAgain()
@@ -1292,6 +1364,19 @@ private struct PracticeSummaryView: View {
                 }
                 .compatGlassProminentButtonStyle()
                 .controlSize(.large)
+
+                if isCompetitiveDrill {
+                    Button {
+                        copySummaryResult()
+                    } label: {
+                        Label(
+                            justCopied ? LocalizedStringKey("Copied") : LocalizedStringKey("Copy result"),
+                            systemImage: justCopied ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .compatGlassButtonStyle()
+                    .controlSize(.large)
+                }
 
                 Menu {
                     ForEach(PracticeMode.allCases.filter { $0 != summary.mode }, id: \.self) { mode in
@@ -1304,6 +1389,23 @@ private struct PracticeSummaryView: View {
                 .fixedSize()
                 .controlSize(.large)
             }
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    private func copySummaryResult() {
+        let payload = model.session.shareableSummaryText(modeLabel: summary.mode.englishTitle)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(payload, forType: .string)
+        justCopied = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            justCopied = false
         }
     }
 

@@ -19,6 +19,14 @@ public enum PracticeMode: String, CaseIterable, Sendable {
         case .speedDrill, .colorMemory: return 8
         }
     }
+
+    var defaultShareLabel: String {
+        switch self {
+        case .guided: return "Guided"
+        case .speedDrill: return "Speed Drill"
+        case .colorMemory: return "Color Memory"
+        }
+    }
 }
 
 /// One wheel slot as the session sees it. The App layer resolves the name,
@@ -121,6 +129,48 @@ public struct PracticeSummary: Equatable, Sendable {
         self.medianReactionMs = medianReactionMs
         self.bestReactionMs = bestReactionMs
         self.longestStreak = longestStreak
+    }
+
+    /// Privacy-safe 1-line plain-text summary suitable for copying or sharing.
+    /// Contains only `modeLabel` and aggregate performance stats — never bundle
+    /// IDs, file paths, or app names.
+    public func shareableSummaryText(modeLabel: String) -> String {
+        let sanitizedMode = modeLabel
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let resolvedMode = sanitizedMode.isEmpty ? mode.defaultShareLabel : sanitizedMode
+        let accuracyPercent = Int((accuracy * 100).rounded())
+        let medianText = correctCount > 0 ? "\(medianReactionMs) ms median" : "— median"
+        let fastestText = correctCount > 0 ? "\(bestReactionMs) ms fastest" : "— fastest"
+        return "Halo Practice · \(resolvedMode) · \(accuracyPercent)% accuracy · \(medianText) · \(fastestText) · \(longestStreak) streak"
+    }
+}
+
+/// Coaching insight pointing to the single wheel direction with the most misses
+/// or slowest reaction time in a finished Speed Drill or Color Memory run.
+public struct PracticeDirectionInsight: Equatable, Sendable {
+    public var slotIndex: Int
+    public var appName: String
+    public var directionLabel: String
+    public var averageReactionMs: Int
+    public var missCount: Int
+    public var attempts: Int
+
+    public init(
+        slotIndex: Int,
+        appName: String,
+        directionLabel: String,
+        averageReactionMs: Int,
+        missCount: Int,
+        attempts: Int
+    ) {
+        self.slotIndex = slotIndex
+        self.appName = appName
+        self.directionLabel = directionLabel
+        self.averageReactionMs = averageReactionMs
+        self.missCount = missCount
+        self.attempts = attempts
     }
 }
 
@@ -364,6 +414,82 @@ public struct PracticeSession: Equatable, Sendable {
         return result
     }
 
+    // MARK: - Coaching & Sharing
+
+    /// Aggregates per-slot reaction times and misses across a finished Speed
+    /// Drill or Color Memory run and returns the single weakest direction to
+    /// practise next.
+    ///
+    /// Returns `nil` when the session is not completed, for `.guided` mode,
+    /// when fewer than 2 distinct slots were quizzed, or when the worst slot
+    /// had zero misses and its average reaction time is within
+    /// `medianReactionMs + 40`.
+    public var weakestDirection: PracticeDirectionInsight? {
+        guard case .completed(let summary) = state else { return nil }
+        return Self.computeWeakestDirection(
+            mode: mode,
+            slots: slots,
+            attempts: attempts,
+            medianReactionMs: summary.medianReactionMs
+        )
+    }
+
+    static func computeWeakestDirection(
+        mode: PracticeMode,
+        slots: [PracticeTarget],
+        attempts: [PracticeAttempt],
+        medianReactionMs: Int
+    ) -> PracticeDirectionInsight? {
+        guard mode == .speedDrill || mode == .colorMemory else { return nil }
+
+        var bySlot: [Int: [PracticeAttempt]] = [:]
+        for attempt in attempts where slots.indices.contains(attempt.targetSlot) {
+            bySlot[attempt.targetSlot, default: []].append(attempt)
+        }
+        guard bySlot.count >= 2 else { return nil }
+
+        let insights: [PracticeDirectionInsight] = bySlot.compactMap { slotIndex, slotAttempts in
+            guard !slotAttempts.isEmpty else { return nil }
+            let totalReactionMs = slotAttempts.reduce(0) { $0 + $1.reactionTimeMs }
+            let avgMs = totalReactionMs / slotAttempts.count
+            let misses = slotAttempts.reduce(0) { $0 + ($1.isCorrect ? 0 : 1) }
+            let slot = slots[slotIndex]
+            return PracticeDirectionInsight(
+                slotIndex: slotIndex,
+                appName: slot.appName,
+                directionLabel: Self.directionLabel(slot: slotIndex, slotCount: slots.count),
+                averageReactionMs: avgMs,
+                missCount: misses,
+                attempts: slotAttempts.count
+            )
+        }
+
+        guard let weakest = insights.min(by: { lhs, rhs in
+            if lhs.missCount != rhs.missCount { return lhs.missCount > rhs.missCount }
+            if lhs.averageReactionMs != rhs.averageReactionMs { return lhs.averageReactionMs > rhs.averageReactionMs }
+            return lhs.slotIndex < rhs.slotIndex
+        }) else {
+            return nil
+        }
+
+        guard weakest.missCount > 0 || weakest.averageReactionMs > medianReactionMs + 40 else {
+            return nil
+        }
+        return weakest
+    }
+
+    /// Privacy-safe 1-line plain-text summary of this session's performance.
+    /// Zero bundle IDs, zero paths, zero app names.
+    public func shareableSummaryText(modeLabel: String) -> String {
+        let summary: PracticeSummary
+        if case .completed(let completed) = state {
+            summary = completed
+        } else {
+            summary = makeSummary()
+        }
+        return summary.shareableSummaryText(modeLabel: modeLabel)
+    }
+
     // MARK: - Direction labels
 
     /// Compass label ("N", "NE", … "NW") for a slot sitting exactly on one
@@ -376,5 +502,15 @@ public struct PracticeSession: Equatable, Sendable {
         guard scaled % n == 0 else { return nil }
         let labels = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
         return labels[(scaled / n) % 8]
+    }
+
+    /// Display direction label for a slot: compass point on single-ring wheels
+    /// (`slotCount <= 12`) when aligned to an 8-point compass direction, else
+    /// the 1-based slot number.
+    public static func directionLabel(slot: Int, slotCount n: Int) -> String {
+        if n <= 12, let compass = compassLabel(slot: slot, slotCount: n) {
+            return compass
+        }
+        return "\(slot + 1)"
     }
 }

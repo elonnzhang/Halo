@@ -51,7 +51,7 @@ A full-screen watchOS-style honeycomb of every installed app, for when the wheel
 - **Search** — start typing. Fuzzy and acronym matching across app name and bundle ID (`⌘⌫` clears the query); matched apps reflow into a compact cluster on the central plateau.
 - **Navigate** — hover selects an app in place; arrow keys step through neighbouring cells and pan the selection into view.
 - **Launch** — `Return` / `Space` / click. Releasing the summon trigger keeps ALL open.
-- **Curate & manage in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, `⌘R` in ALL to reveal it in Finder, `⌘Q` in ALL to quit a running app while staying in ALL, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit. The search pill shows a live `matched / total` counter as you type.
+- **Curate & manage in place** — press `⌘P` on the wheel or in ALL to pin/unpin the highlighted app in the active profile, `⌘L` (or the **Running** pill) in ALL to filter to currently running apps only, `⌘R` in ALL to reveal it in Finder, `⌘Q` in ALL to quit a running app while staying in ALL, or right-click any app in ALL to pin/unpin, reveal in Finder, suppress/resume Halo, or quit. The search pill shows a live `matched / total` counter as you type or filter.
 - **Pan & zoom** — two-finger trackpad scroll or drag for free inertial panning with rubber-band edge bounce; pinch on the trackpad, scroll a mouse wheel, or press `⌘+` / `⌘-` / `⌘0` for continuous Digital Crown zoom anchored at the cursor.
 - **Cancel** — `ESC`.
 

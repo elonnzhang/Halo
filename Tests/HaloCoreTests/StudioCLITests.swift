@@ -133,6 +133,32 @@ final class StudioCLITests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty, "Workspace leaked: \(remaining)", file: file, line: line)
     }
 
+    /// Canonicalizes a path via POSIX `realpath`, resolving the deepest existing
+    /// ancestor when the leaf was already cleaned up (e.g. an ephemeral workspace
+    /// removed before returning). Unlike Foundation's `resolvingSymlinksInPath()`
+    /// and `NSString.standardizingPath`, `realpath` never strips `/private` on
+    /// macOS, keeping `/tmp/...` and `/private/tmp/...` consistent.
+    private func canonicalPath(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var probe = url
+        var suffix: [String] = []
+        while true {
+            if let resolved = Darwin.realpath(probe.path, nil) {
+                defer { free(resolved) }
+                let base = String(cString: resolved)
+                guard !suffix.isEmpty else { return base }
+                let trimmedBase = base == "/" ? "" : base
+                return trimmedBase + "/" + suffix.reversed().joined(separator: "/")
+            }
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path {
+                return url.path
+            }
+            suffix.append(probe.lastPathComponent)
+            probe = parent
+        }
+    }
+
     private func assertThrowsCLIError(
         _ expected: StudioCLIError,
         file: StaticString = #filePath,
@@ -289,7 +315,7 @@ final class StudioCLITests: XCTestCase {
         let config = makeConfig(environment: ["PATH": "/usr/bin:/bin"])
 
         let codex = await StudioCLI.detect(.codex, path: nil, config: config)
-        XCTAssertEqual(codex.path, localBin.appendingPathComponent("codex").path)
+        XCTAssertEqual(codex.path.map(canonicalPath), canonicalPath(localBin.appendingPathComponent("codex").path))
         XCTAssertEqual(codex.version, "codex-cli 0.180.0")
         XCTAssertTrue(codex.canGenerate)
         XCTAssertEqual(codex.detail, StudioCLI.DetailKey.codexLocalReady)
@@ -324,7 +350,7 @@ final class StudioCLITests: XCTestCase {
         let config = makeConfig(environment: ["PATH": ""])
 
         let legacyInfo = await StudioCLI.detect(.codex, path: "~/custom/legacy-codex", config: config)
-        XCTAssertEqual(legacyInfo.path, legacyCodex.path)
+        XCTAssertEqual(legacyInfo.path.map(canonicalPath), canonicalPath(legacyCodex.path))
         XCTAssertFalse(legacyInfo.canGenerate)
         XCTAssertEqual(legacyInfo.detail, StudioCLI.DetailKey.codexUpgradeRequired)
 
@@ -535,10 +561,10 @@ final class StudioCLITests: XCTestCase {
         }
 
         // Workspace isolation & complete cleanup:
-        let expectedPrefix = tempBase.resolvingSymlinksInPath().path + "/halo-studio-cli-"
+        let expectedPrefix = canonicalPath(tempBase.path) + "/halo-studio-cli-"
         for key in ["pwd", "home", "tmpdir", "codex_home"] {
             let p = try XCTUnwrap(report[key] as? String)
-            XCTAssertTrue(URL(fileURLWithPath: p).resolvingSymlinksInPath().path.hasPrefix(expectedPrefix), "\(key) escaped workspace: \(p)")
+            XCTAssertTrue(canonicalPath(p).hasPrefix(expectedPrefix), "\(key) escaped workspace: \(p)")
         }
         try assertNoWorkspaceLeak()
     }

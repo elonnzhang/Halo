@@ -7,6 +7,7 @@ public enum SlotSource: String, Sendable, Equatable, Hashable, Codable {
     case pinned
     case mfu
     case mru
+    case openApp
     case empty
 }
 
@@ -134,7 +135,11 @@ public enum UsageInsights {
         frequencyProfile: FrequencyProfile,
         pinnedBundleIDs: [String?],
         records: [UsageRecord],
-        now: Date = Date()
+        now: Date = Date(),
+        slotSource: ProfileSlotSource = .usageAndPins,
+        runningBundleIDs: [String] = [],
+        spatialMemoryMode: Bool = false,
+        displayName: (String) -> String? = { _ in nil }
     ) -> UsageInsightsReport {
         let clampedCount = max(4, min(12, slotCount))
         let cutoff = now.addingTimeInterval(-UsageStore.windowSeconds)
@@ -149,6 +154,28 @@ public enum UsageInsights {
         let trackedAppCount = canonicalRecords.count
         let maxActivations = canonicalRecords.map(\.activations).max() ?? 0
 
+        func score(for activations: Int) -> Double {
+            guard maxActivations > 0 else { return 0 }
+            return Double(activations) / Double(maxActivations)
+        }
+
+        func share(for activations: Int) -> Double {
+            guard totalActivations7d > 0 else { return 0 }
+            return Double(activations) / Double(totalActivations7d)
+        }
+
+        let mfuSorted = canonicalRecords.sorted { lhs, rhs in
+            if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+            return lhs.app.bundleID < rhs.app.bundleID
+        }
+
+        let mruSorted = canonicalRecords.sorted { lhs, rhs in
+            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+            if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+            return lhs.app.bundleID < rhs.app.bundleID
+        }
+
         // 1. Place explicit pins at their configured slot positions, deduped by bundleID.
         var pinnedAtSlot: [Int: String] = [:]
         var pinnedSet: Set<String> = []
@@ -162,22 +189,152 @@ public enum UsageInsights {
         }
         let hasPins = !pinnedSet.isEmpty
 
+        // Open Dock Apps mode mirrors `WheelSlotResolver.resolve(slotSource: .runningDockApps)`:
+        // explicit pins stay locked in `0..<clampedCount`, unpinned indices fill from
+        // currently open Dock apps, and overflow open apps append up to `maxDynamicSlotCount`.
+        if slotSource == .runningDockApps {
+            var seenRunning: Set<String> = []
+            var filteredRunning: [String] = []
+            for id in runningBundleIDs where !id.isEmpty && !systemBundleBlocklist.contains(id) && !pinnedSet.contains(id) {
+                if seenRunning.insert(id).inserted {
+                    filteredRunning.append(id)
+                }
+            }
+
+            func makeExplanation(slotIndex: Int, bundleID: String?, source: SlotSource) -> SlotExplanation {
+                guard let bundleID else {
+                    return SlotExplanation(
+                        slotIndex: slotIndex,
+                        bundleID: nil,
+                        appName: nil,
+                        source: .empty,
+                        activations7d: 0,
+                        lastUsed: nil,
+                        normalizedScore: 0,
+                        activationShare: 0
+                    )
+                }
+                let rec = recordByID[bundleID]
+                let count = rec?.activations ?? 0
+                return SlotExplanation(
+                    slotIndex: slotIndex,
+                    bundleID: bundleID,
+                    appName: rec?.app.name ?? displayName(bundleID) ?? bundleID,
+                    source: source,
+                    activations7d: count,
+                    lastUsed: rec?.lastUsed,
+                    normalizedScore: score(for: count),
+                    activationShare: share(for: count)
+                )
+            }
+
+            let openSlots: [SlotExplanation]
+            if hasPins {
+                var runningIter = filteredRunning.makeIterator()
+                var dynamicSlots: [SlotExplanation] = (0..<clampedCount).map { index in
+                    if let pinnedID = pinnedAtSlot[index] {
+                        return makeExplanation(slotIndex: index, bundleID: pinnedID, source: .pinned)
+                    }
+                    if let nextID = runningIter.next() {
+                        return makeExplanation(slotIndex: index, bundleID: nextID, source: .openApp)
+                    }
+                    return makeExplanation(slotIndex: index, bundleID: nil, source: .empty)
+                }
+                while dynamicSlots.count < WheelSlotResolver.maxDynamicSlotCount, let extraID = runningIter.next() {
+                    dynamicSlots.append(makeExplanation(slotIndex: dynamicSlots.count, bundleID: extraID, source: .openApp))
+                }
+                openSlots = dynamicSlots
+            } else if !filteredRunning.isEmpty {
+                openSlots = filteredRunning.prefix(WheelSlotResolver.maxDynamicSlotCount).enumerated().map { index, bundleID in
+                    makeExplanation(slotIndex: index, bundleID: bundleID, source: .openApp)
+                }
+            } else {
+                openSlots = [makeExplanation(slotIndex: 0, bundleID: nil, source: .empty)]
+            }
+
+            let displayedSet = Set(openSlots.compactMap(\.bundleID))
+            let runnerUps: [AppUsageSummary] = mfuSorted.compactMap { record in
+                guard !displayedSet.contains(record.app.bundleID) else { return nil }
+                return AppUsageSummary(
+                    bundleID: record.app.bundleID,
+                    appName: record.app.name,
+                    activations7d: record.activations,
+                    lastUsed: record.lastUsed,
+                    normalizedScore: score(for: record.activations),
+                    activationShare: share(for: record.activations)
+                )
+            }
+            return UsageInsightsReport(
+                slotCount: openSlots.count,
+                frequencyProfile: frequencyProfile,
+                generatedAt: now,
+                slots: openSlots,
+                runnerUps: runnerUps,
+                totalActivations7d: totalActivations7d,
+                trackedAppCount: trackedAppCount,
+                mfuQuota: 0,
+                mruQuota: 0
+            )
+        }
+
+        // Spatial Memory Mode keeps every slot fixed to explicit pins —
+        // unpinned slots stay empty and all unpinned 7-day apps remain in runnerUps.
+        if spatialMemoryMode {
+            let spatialSlots: [SlotExplanation] = (0..<clampedCount).map { index in
+                if let pinnedID = pinnedAtSlot[index] {
+                    let rec = recordByID[pinnedID]
+                    let count = rec?.activations ?? 0
+                    return SlotExplanation(
+                        slotIndex: index,
+                        bundleID: pinnedID,
+                        appName: rec?.app.name ?? displayName(pinnedID),
+                        source: .pinned,
+                        activations7d: count,
+                        lastUsed: rec?.lastUsed,
+                        normalizedScore: score(for: count),
+                        activationShare: share(for: count)
+                    )
+                }
+                return SlotExplanation(
+                    slotIndex: index,
+                    bundleID: nil,
+                    appName: nil,
+                    source: .empty,
+                    activations7d: 0,
+                    lastUsed: nil,
+                    normalizedScore: 0,
+                    activationShare: 0
+                )
+            }
+            let runnerUpOrder = frequencyProfile == .mruOnly ? mruSorted : mfuSorted
+            let runnerUps: [AppUsageSummary] = runnerUpOrder.compactMap { record in
+                guard !pinnedSet.contains(record.app.bundleID) else { return nil }
+                return AppUsageSummary(
+                    bundleID: record.app.bundleID,
+                    appName: record.app.name,
+                    activations7d: record.activations,
+                    lastUsed: record.lastUsed,
+                    normalizedScore: score(for: record.activations),
+                    activationShare: share(for: record.activations)
+                )
+            }
+            return UsageInsightsReport(
+                slotCount: clampedCount,
+                frequencyProfile: frequencyProfile,
+                generatedAt: now,
+                slots: spatialSlots,
+                runnerUps: runnerUps,
+                totalActivations7d: totalActivations7d,
+                trackedAppCount: trackedAppCount,
+                mfuQuota: 0,
+                mruQuota: 0
+            )
+        }
+
         // 2. Mirror `AppDelegate.refreshSlotsBody()` + `HaloEngine(profile:, pinned: []).top(n: clampedCount)`:
         // compute the full configured top-N with MFU/MRU quotas first, then filter out
         // pinned bundle IDs to fill unpinned slots in order.
         let (mfuQuota, mruQuota) = quotas(for: clampedCount, profile: frequencyProfile)
-
-        let mfuSorted = canonicalRecords.sorted { lhs, rhs in
-            if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            return lhs.app.bundleID < rhs.app.bundleID
-        }
-
-        let mruSorted = canonicalRecords.sorted { lhs, rhs in
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            return lhs.app.bundleID < rhs.app.bundleID
-        }
 
         var topSeen: Set<String> = []
         var freqTopN: [(record: UsageRecord, source: SlotSource)] = []
@@ -221,16 +378,6 @@ public enum UsageInsights {
             }
         }
 
-        func score(for activations: Int) -> Double {
-            guard maxActivations > 0 else { return 0 }
-            return Double(activations) / Double(maxActivations)
-        }
-
-        func share(for activations: Int) -> Double {
-            guard totalActivations7d > 0 else { return 0 }
-            return Double(activations) / Double(totalActivations7d)
-        }
-
         // 4. Assemble slot explanations in visual slot order.
         let slots: [SlotExplanation] = (0..<displayN).map { index in
             if let pinnedID = pinnedAtSlot[index] {
@@ -239,7 +386,7 @@ public enum UsageInsights {
                 return SlotExplanation(
                     slotIndex: index,
                     bundleID: pinnedID,
-                    appName: rec?.app.name,
+                    appName: rec?.app.name ?? displayName(pinnedID),
                     source: .pinned,
                     activations7d: count,
                     lastUsed: rec?.lastUsed,
