@@ -86,10 +86,19 @@ public final class HaloGridWindow {
         let cursor = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(cursor) }
             ?? NSScreen.main
-            ?? NSScreen.screens.first!
-        let frame = screen.frame
-        let visible = screen.visibleFrame
-        state.gridState.menuBarInset = max(0, frame.maxY - visible.maxY)
+            ?? NSScreen.screens.first
+        let frame: NSRect
+        if let screen {
+            frame = screen.frame
+            let visible = screen.visibleFrame
+            state.gridState.menuBarInset = max(0, frame.maxY - visible.maxY)
+        } else {
+            let current = panel.frame
+            frame = (current.width > 0 && current.height > 0)
+                ? current
+                : NSRect(x: 0, y: 0, width: 1440, height: 900)
+            state.gridState.menuBarInset = 0
+        }
         panel.setFrame(frame, display: true)
 
         presentation &+= 1
@@ -114,7 +123,7 @@ public final class HaloGridWindow {
         startHoverTimer()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
@@ -187,7 +196,7 @@ public final class HaloGridWindow {
             let panel = self.panel
             let presentation = self.presentation
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.16
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 panel.animator().alphaValue = 0
             }, completionHandler: { [weak self] in

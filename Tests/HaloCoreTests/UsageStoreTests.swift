@@ -108,4 +108,160 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.first?.activations, 1)
         XCTAssertEqual(reloaded.first?.lastUsed, laterTime)
     }
+
+    func test_duplicateEntryBlobInDefaults_decodesWithoutCrashingAndMergesTimestamps() throws {
+        struct RawEntry: Encodable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Encodable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        let now = t1.addingTimeInterval(180)
+        let defaults = makeIsolatedDefaults()
+
+        let rawBlob = RawBlob(
+            entries: [
+                RawEntry(app: safari, stamps: [t1]),
+                RawEntry(app: slack, stamps: [t2]),
+                RawEntry(app: safari, stamps: [t2, t3]),
+            ],
+            names: [
+                safari.bundleID: safari.name,
+                slack.bundleID: slack.name,
+            ]
+        )
+        let data = try JSONEncoder().encode(rawBlob)
+        defaults.set(data, forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let records = store.allRecords()
+
+        let safariRec = records.first { $0.app.bundleID == safari.bundleID }
+        let slackRec = records.first { $0.app.bundleID == slack.bundleID }
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(safariRec?.app, safari)
+        XCTAssertEqual(safariRec?.activations, 3)
+        XCTAssertEqual(safariRec?.lastUsed, t3)
+        XCTAssertEqual(slackRec?.app, slack)
+        XCTAssertEqual(slackRec?.activations, 1)
+        XCTAssertEqual(slackRec?.lastUsed, t2)
+    }
+
+    func test_corruptBlobInDefaults_decodesGracefullyAndAllowsSubsequentRecording() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data("{corrupt-json".utf8), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        XCTAssertTrue(store.allRecords().isEmpty)
+
+        store.recordActivation(of: safari)
+        store.flush()
+
+        let reloaded = UsageStore(defaults: defaults, clock: { now }).allRecords()
+        XCTAssertEqual(reloaded.count, 1)
+        XCTAssertEqual(reloaded.first?.app, safari)
+        XCTAssertEqual(reloaded.first?.activations, 1)
+    }
+
+    func test_renamedApp_allRecordsReturnsLatestDisplayName_inMemoryAndAfterReload() {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        var current = t1
+        let defaults = makeIsolatedDefaults()
+
+        let oldApp = AppRef(bundleID: "com.example.renamed", name: "Old Name")
+        let newApp = AppRef(bundleID: "com.example.renamed", name: "New Name")
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: oldApp)
+        current = t2
+        store.recordActivation(of: newApp)
+
+        let inMemory = store.allRecords().filter { $0.app.bundleID == oldApp.bundleID }
+        XCTAssertEqual(inMemory.count, 1)
+        XCTAssertEqual(inMemory.first?.app.name, "New Name")
+        XCTAssertEqual(inMemory.first?.activations, 2)
+        XCTAssertEqual(inMemory.first?.lastUsed, t2)
+
+        store.flush()
+
+        let reloaded = UsageStore(defaults: defaults, clock: { current })
+            .allRecords()
+            .filter { $0.app.bundleID == oldApp.bundleID }
+        XCTAssertEqual(reloaded.count, 1)
+        XCTAssertEqual(reloaded.first?.app.name, "New Name")
+        XCTAssertEqual(reloaded.first?.activations, 2)
+        XCTAssertEqual(reloaded.first?.lastUsed, t2)
+    }
+
+    func test_concurrentActivationsAndFlush_persistsAllRecordsWithoutDeadlock() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let app = safari
+        let iterations = 20
+
+        let group = DispatchGroup()
+        let workerQueue = DispatchQueue(label: "test.usage-store.concurrent", attributes: .concurrent)
+
+        for _ in 0..<iterations {
+            group.enter()
+            workerQueue.async {
+                store.recordActivation(of: app)
+                group.leave()
+            }
+            group.enter()
+            workerQueue.async {
+                store.flush()
+                group.leave()
+            }
+        }
+        group.wait()
+        store.flush()
+
+        let reloaded = UsageStore(defaults: defaults, clock: { now }).allRecords()
+        let rec = reloaded.first { $0.app == app }
+        XCTAssertEqual(rec?.activations, iterations)
+    }
+
+    func test_concurrentActivationsResetAndFlush_remainsConsistentWithoutDeadlock() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let app = safari
+
+        let group = DispatchGroup()
+        let workerQueue = DispatchQueue(label: "test.usage-store.reset-stress", attributes: .concurrent)
+
+        for i in 0..<24 {
+            group.enter()
+            workerQueue.async {
+                if i.isMultiple(of: 6) {
+                    store.reset()
+                } else {
+                    store.recordActivation(of: app)
+                }
+                group.leave()
+            }
+            group.enter()
+            workerQueue.async {
+                store.flush()
+                group.leave()
+            }
+        }
+        group.wait()
+
+        // Final reset + flush must leave both memory and UserDefaults empty.
+        store.reset()
+        store.flush()
+        XCTAssertTrue(store.allRecords().isEmpty)
+        XCTAssertTrue(UsageStore(defaults: defaults, clock: { now }).allRecords().isEmpty)
+    }
 }

@@ -15,6 +15,7 @@ struct ActionsTab: View {
     @Binding var focusBundleID: String?
 
     @State private var selectedBundleID: String?
+    @State private var draftBundleID: String?
     @State private var sheet: Destination?
 
     private enum Destination: Identifiable {
@@ -30,6 +31,7 @@ struct ActionsTab: View {
     }
 
     var body: some View {
+        let apps = sortedBundleIDs
         VStack(alignment: .leading, spacing: 0) {
             SettingsPageHeader(
                 .actions,
@@ -41,7 +43,6 @@ struct ActionsTab: View {
                 .compatGlassProminentButtonStyle()
             }
             Group {
-                let apps = sortedBundleIDs
                 if apps.isEmpty {
                     VStack(spacing: 16) {
                         SettingsEmptyState(
@@ -77,13 +78,29 @@ struct ActionsTab: View {
         }
         .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .onAppear {
-            selectedBundleID = focusBundleID ?? sortedBundleIDs.first
-            focusBundleID = nil
+            if let id = focusBundleID {
+                applyFocusBundleID(id)
+            } else if let selectedBundleID, apps.contains(selectedBundleID) {
+                return
+            } else {
+                selectedBundleID = apps.first
+            }
         }
         .compatOnChange(of: focusBundleID) { id in
             guard let id else { return }
-            selectedBundleID = id
-            focusBundleID = nil
+            applyFocusBundleID(id)
+        }
+        .compatOnChange(of: apps) { newIDs in
+            if let selectedBundleID, !newIDs.contains(selectedBundleID) {
+                self.selectedBundleID = newIDs.first
+            } else if selectedBundleID == nil {
+                self.selectedBundleID = newIDs.first
+            }
+        }
+        .compatOnChange(of: selectedBundleID) { newSelection in
+            if let draftBundleID, newSelection != draftBundleID {
+                self.draftBundleID = nil
+            }
         }
         .sheet(item: $sheet) { destination in
             switch destination {
@@ -107,17 +124,29 @@ struct ActionsTab: View {
                     } else {
                         prefs.appendAction(saved, forBundleID: target.bundleID)
                     }
+                    if draftBundleID == target.bundleID {
+                        draftBundleID = nil
+                    }
                     selectedBundleID = target.bundleID
                 }
             }
         }
     }
 
+    private func applyFocusBundleID(_ id: String) {
+        draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
+        selectedBundleID = id
+        focusBundleID = nil
+    }
+
     /// Picker / empty-chip entry: add a new action while below the cap,
     /// otherwise just select the app so its list is shown.
     private func editAction(for id: String) {
-        selectedBundleID = id
-        guard prefs.actions(forBundleID: id).count < HaloAction.maxCustomChipsPerApp else {
+        let count = prefs.actions(forBundleID: id).count
+        if count > 0 {
+            selectedBundleID = id
+        }
+        guard count < HaloAction.maxCustomChipsPerApp else {
             sheet = nil
             return
         }
@@ -152,6 +181,14 @@ struct ActionsTab: View {
         guard previous.indices.contains(index) else { return }
         let removedLabel = previous[index].label
         prefs.removeAction(at: index, forBundleID: id)
+        if previous.count == 1 {
+            if draftBundleID == id {
+                draftBundleID = nil
+            }
+            if selectedBundleID == id {
+                selectedBundleID = sortedBundleIDs.first { $0 != id }
+            }
+        }
         let message = String(
             format: NSLocalizedString(
                 "Removed custom action %@",
@@ -172,20 +209,111 @@ struct ActionsTab: View {
         }
     }
 
+    private func removeAllActions(for id: String) {
+        let removed = prefs.actions(forBundleID: id)
+        guard !removed.isEmpty else { return }
+        let appName = ProfileTransferUI.displayName(for: id)
+        if draftBundleID == id {
+            draftBundleID = nil
+        }
+        prefs.setActions([], forBundleID: id)
+        if selectedBundleID == id {
+            selectedBundleID = sortedBundleIDs.first { $0 != id }
+        }
+        let message = String(
+            format: NSLocalizedString(
+                "Removed custom actions for %@",
+                comment: "Toast message shown after removing all of an app's custom actions"
+            ),
+            appName
+        )
+        SettingsToastCenter.shared.show(
+            message,
+            systemImage: "trash",
+            tone: .neutral,
+            duration: 5.0,
+            actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
+        ) {
+            prefs.setActions(removed, forBundleID: id)
+            selectedBundleID = id
+            SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
+        }
+    }
+
+    private func revealInFinder(bundleID id: String) {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            SettingsToastCenter.shared.show(
+                NSLocalizedString(
+                    "This app is no longer installed on this Mac.",
+                    comment: "Toast when revealing an uninstalled app in Finder"
+                ),
+                systemImage: "info.circle",
+                tone: .neutral,
+                duration: 3.5
+            )
+        }
+    }
+
     private func appList(_ apps: [String]) -> some View {
         List(apps, id: \.self, selection: $selectedBundleID) { id in
+            let actionCount = prefs.actions(forBundleID: id).count
             HStack(spacing: 8) {
                 if let icon = AppIconResolver.icon(for: id) {
-                    Image(nsImage: icon).resizable().frame(width: 24, height: 24)
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                } else {
+                    Image(systemName: "app.dashed")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
                 }
                 Text(ProfileTransferUI.displayName(for: id)).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(actionCount)")
+                    .font(HaloFont.monoCaption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
             .padding(.vertical, 5)
+            .contentShape(Rectangle())
             .help(id)
+            .contextMenu {
+                if actionCount < HaloAction.maxCustomChipsPerApp {
+                    Button {
+                        addAction(for: id)
+                    } label: {
+                        Label("Add custom action…", systemImage: "plus")
+                    }
+                }
+                Button {
+                    revealInFinder(bundleID: id)
+                } label: {
+                    Label("Reveal in Finder", systemImage: "folder")
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(id, forType: .string)
+                } label: {
+                    Label("Copy Bundle ID", systemImage: "doc.on.doc")
+                }
+                if actionCount > 0 {
+                    Divider()
+                    Button(role: .destructive) {
+                        removeAllActions(for: id)
+                    } label: {
+                        Label("Remove all custom actions for this app", systemImage: "trash")
+                    }
+                }
+            }
             .tag(id)
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
+        .onDeleteCommand(perform: selectedBundleID.flatMap { id in
+            prefs.actions(forBundleID: id).isEmpty ? nil : { removeAllActions(for: id) }
+        })
         .accessibilityLabel(Text("Apps"))
     }
 
@@ -218,6 +346,10 @@ struct ActionsTab: View {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 28, height: 28)
+            } else {
+                Image(systemName: "app.dashed")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(ProfileTransferUI.displayName(for: id))
@@ -232,28 +364,7 @@ struct ActionsTab: View {
             Spacer()
             if !prefs.actions(forBundleID: id).isEmpty {
                 Button(role: .destructive) {
-                    let removed = prefs.actions(forBundleID: id)
-                    let appName = ProfileTransferUI.displayName(for: id)
-                    prefs.setActions([], forBundleID: id)
-                    selectedBundleID = sortedBundleIDs.first { $0 != id }
-                    let message = String(
-                        format: NSLocalizedString(
-                            "Removed custom actions for %@",
-                            comment: "Toast message shown after removing all of an app's custom actions"
-                        ),
-                        appName
-                    )
-                    SettingsToastCenter.shared.show(
-                        message,
-                        systemImage: "trash",
-                        tone: .neutral,
-                        duration: 5.0,
-                        actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
-                    ) {
-                        prefs.setActions(removed, forBundleID: id)
-                        selectedBundleID = id
-                        SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
-                    }
+                    removeAllActions(for: id)
                 } label: {
                     Label("Remove all custom actions for this app", systemImage: "trash")
                         .labelStyle(.iconOnly)
@@ -473,8 +584,8 @@ struct ActionsTab: View {
     /// A deep link from an empty Arc slot selects an app before its first save.
     private var sortedBundleIDs: [String] {
         var ids = prefs.actionBoundBundleIDs
-        if let selectedBundleID, !ids.contains(selectedBundleID) {
-            ids.append(selectedBundleID)
+        if let draftBundleID, !ids.contains(draftBundleID) {
+            ids.append(draftBundleID)
         }
         // Resolve each app name once per sort instead of during every comparison.
         let names = ids.map { (id: $0, name: ProfileTransferUI.displayName(for: $0)) }

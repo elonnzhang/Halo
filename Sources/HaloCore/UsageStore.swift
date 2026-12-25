@@ -48,13 +48,35 @@ public final class UsageStore: @unchecked Sendable {
             let now = clock()
             let cutoff = now.addingTimeInterval(-Self.windowSeconds)
 
-            return blob.timestamps.compactMap { app, stamps in
+            // Merge by bundleID so an app that was renamed over the 7-day
+            // window still produces a single consolidated UsageRecord with its
+            // latest display name, summed count, and newest timestamp.
+            var merged: [String: (name: String, activations: Int, lastUsed: Date)] = [:]
+            for (app, stamps) in blob.timestamps {
                 let recent = stamps.filter { $0 >= cutoff }
-                guard !recent.isEmpty else { return nil }
-                return UsageRecord(
-                    app: app,
-                    activations: recent.count,
-                    lastUsed: recent.max() ?? now
+                guard !recent.isEmpty else { continue }
+                let latest = recent.max() ?? now
+                let resolvedName = blob.names[app.bundleID] ?? app.name
+                if let existing = merged[app.bundleID] {
+                    merged[app.bundleID] = (
+                        name: resolvedName,
+                        activations: existing.activations + recent.count,
+                        lastUsed: max(existing.lastUsed, latest)
+                    )
+                } else {
+                    merged[app.bundleID] = (
+                        name: resolvedName,
+                        activations: recent.count,
+                        lastUsed: latest
+                    )
+                }
+            }
+
+            return merged.map { bundleID, entry in
+                UsageRecord(
+                    app: AppRef(bundleID: bundleID, name: entry.name),
+                    activations: entry.activations,
+                    lastUsed: entry.lastUsed
                 )
             }
         }
@@ -99,6 +121,7 @@ public final class UsageStore: @unchecked Sendable {
 
     /// Blocks until every earlier change is written to defaults.
     public func flush() {
+        queue.sync {}
         saveQueue.sync { writePending() }
     }
 
@@ -121,7 +144,7 @@ public final class UsageStore: @unchecked Sendable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let entries = (try? c.decode([Entry].self, forKey: .entries)) ?? []
-            self.timestamps = Dictionary(uniqueKeysWithValues: entries.map { ($0.app, $0.stamps) })
+            self.timestamps = Dictionary(entries.map { ($0.app, $0.stamps) }, uniquingKeysWith: +)
             self.names = (try? c.decode([String: String].self, forKey: .names)) ?? [:]
         }
 

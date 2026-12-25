@@ -75,7 +75,7 @@ final class GridModeController {
         // orderOut so it doesn't intercept clicks under the grid.
         let wheelPanel = wheel.panel
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             wheelPanel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
@@ -113,7 +113,7 @@ final class GridModeController {
         wheelPanel.orderFrontRegardless()
         wheelPanel.makeKey()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             wheelPanel.animator().alphaValue = 1
         }
@@ -200,8 +200,7 @@ final class GridModeController {
             })
         }
         menu.addItem(ClosureMenuItem(title: NSLocalizedString("Reveal in Finder", comment: "ALL context menu: show the app bundle in Finder")) { [weak self] in
-            self?.dismissForExternalAction()
-            NSWorkspace.shared.activateFileViewerSelecting([app.url])
+            self?.revealInFinder(app)
         })
         let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
             ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
@@ -225,6 +224,18 @@ final class GridModeController {
         defer { state.gridState.isContextMenuOpen = false }
         // Blocks in a menu tracking loop until the user picks or dismisses.
         menu.popUp(positioning: nil, at: screenPoint, in: nil)
+    }
+
+    /// Reveal `app` in Finder, dismissing ALL only when the bundle still
+    /// exists on disk so an app uninstalled mid-session doesn't dismiss ALL
+    /// into nothing.
+    private func revealInFinder(_ app: GridState.GridApp) {
+        guard FileManager.default.fileExists(atPath: app.url.path) else {
+            HaloLog.switcher.info("ALL reveal skipped missing bundle path=\(app.url.path)")
+            return
+        }
+        dismissForExternalAction()
+        NSWorkspace.shared.activateFileViewerSelecting([app.url])
     }
 
     /// Dismiss ALL and the hidden wheel without restoring the pre-summon app
@@ -304,8 +315,7 @@ final class GridModeController {
             if keyCode == 15,
                event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
                 if let app = selectedGridApp() {
-                    dismissForExternalAction()
-                    NSWorkspace.shared.activateFileViewerSelecting([app.url])
+                    revealInFinder(app)
                 }
                 return .handled
             }
@@ -321,14 +331,20 @@ final class GridModeController {
                 return .handled
             }
             switch keyCode {
-            case 24, 69: // = / + (main & keypad)
-                state.gridState.lens.zoomBy(factor: 1.18)
+            case 24, 69: // = / + (main & keypad); allow ⇧ since + is ⇧=
+                if event.modifierFlags.intersection([.option, .control]).isEmpty {
+                    state.gridState.lens.zoomBy(factor: 1.18)
+                }
                 return .handled
             case 27, 78: // - (main & keypad)
-                state.gridState.lens.zoomBy(factor: 1 / 1.18)
+                if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                    state.gridState.lens.zoomBy(factor: 1 / 1.18)
+                }
                 return .handled
             case 29, 82: // 0 (main & keypad)
-                state.gridState.lens.resetZoom()
+                if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                    state.gridState.lens.resetZoom()
+                }
                 return .handled
             default:
                 return .handled
