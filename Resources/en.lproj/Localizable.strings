@@ -871,3 +871,29 @@
 /* Import preview: conflicting display trigger disclosure */
 "%@ (skipped)" = "%@ (skipped)";
 "Display trigger skipped — already assigned to another profile." = "Display trigger skipped — already assigned to another profile.";
+
+/* Keyboard Shortcuts reference sheet & About tab entry */
+"Shortcuts" = "Shortcuts";
+"Keyboard shortcuts" = "Keyboard shortcuts";
+"View shortcuts…" = "View shortcuts…";
+"Keyboard Shortcuts" = "Keyboard Shortcuts";
+"Quick reference for Halo's wheel, actions, and search." = "Quick reference for Halo's wheel, actions, and search.";
+"Customize the summon hotkey in Controls." = "Customize the summon hotkey in Controls.";
+"Summon & release to switch" = "Summon & release to switch";
+"Switch profiles & enter ALL" = "Switch profiles & enter ALL";
+"Jump directly to slot" = "Jump directly to slot";
+"Open Action Arc" = "Open Action Arc";
+"Pin or unpin hovered app" = "Pin or unpin hovered app";
+"Cancel without switching" = "Cancel without switching";
+"Run built-in or custom chip" = "Run built-in or custom chip";
+"Select open window capsule" = "Select open window capsule";
+"Raise selected window" = "Raise selected window";
+"ALL Launchpad" = "ALL Launchpad";
+"Toggle running apps only" = "Toggle running apps only";
+"Reveal selected app in Finder" = "Reveal selected app in Finder";
+"Quit running selected app" = "Quit running selected app";
+"Zoom grid in, out, or reset" = "Zoom grid in, out, or reset";
+"Clear search query" = "Clear search query";
+"Settings & Practice" = "Settings & Practice";
+"Jump between Settings tabs" = "Jump between Settings tabs";
+"Replay or copy Practice summary" = "Replay or copy Practice summary";

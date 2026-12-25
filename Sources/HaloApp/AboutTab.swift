@@ -5,6 +5,7 @@ import HaloCore
 struct AboutTab: View {
     @ObservedObject var prefs: AppPreferences
     @State private var showingDiagnostics = false
+    @State private var showingShortcuts = false
 
     var body: some View {
         SettingsForm(section: .about) {
@@ -42,6 +43,13 @@ struct AboutTab: View {
             }
             .textSelection(.enabled)
 
+            Section("Shortcuts") {
+                LabeledContent("Keyboard shortcuts") {
+                    Button("View shortcuts…") { showingShortcuts = true }
+                        .compatGlassButtonStyle()
+                }
+            }
+
             Section("Diagnostics") {
                 LabeledContent("Logs & Insights") {
                     Button("Inspect Logs & Insights…") { showingDiagnostics = true }
@@ -58,6 +66,9 @@ struct AboutTab: View {
                 prefs: prefs,
                 usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore
             )
+        }
+        .sheet(isPresented: $showingShortcuts) {
+            KeyboardShortcutsSheet(prefs: prefs)
         }
     }
 }

@@ -101,6 +101,9 @@ public struct SnapshotUsageEntry: Codable, Equatable, Sendable {
 
 /// Non-sensitive global settings that affect summon, layout, and switching.
 public struct SnapshotSettings: Codable, Equatable, Sendable {
+    /// Mirrors `AppPreferences.backdropOpacityDefault` for nonisolated decoding/defaults.
+    public static let defaultBackdropOpacity: Double = 0.78
+
     public let summonPosition: SummonPosition
     public let doubleTapTrigger: DoubleTapTrigger
     public let panelScale: Double
@@ -111,6 +114,14 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
     public let hapticFeedbackEnabled: Bool
     public let directionalBeamEnabled: Bool
     public let presenterModeEnabled: Bool
+    public let appearanceMode: AppearanceMode
+    public let backdropOpacity: Double
+    public let alwaysShowSlotLabels: Bool
+    public let largeSlotNumbers: Bool
+    public let highContrastWheel: Bool
+    public let scrollToSwitch: Bool
+    public let numberKeyCommit: Bool
+    public let whitelistCount: Int
 
     private enum CodingKeys: String, CodingKey {
         case summonPosition
@@ -123,6 +134,14 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         case hapticFeedbackEnabled
         case directionalBeamEnabled
         case presenterModeEnabled
+        case appearanceMode
+        case backdropOpacity
+        case alwaysShowSlotLabels
+        case largeSlotNumbers
+        case highContrastWheel
+        case scrollToSwitch
+        case numberKeyCommit
+        case whitelistCount
     }
 
     public init(
@@ -135,7 +154,15 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         autoSwitchEnabled: Bool,
         hapticFeedbackEnabled: Bool,
         directionalBeamEnabled: Bool,
-        presenterModeEnabled: Bool = false
+        presenterModeEnabled: Bool = false,
+        appearanceMode: AppearanceMode = .system,
+        backdropOpacity: Double = SnapshotSettings.defaultBackdropOpacity,
+        alwaysShowSlotLabels: Bool = false,
+        largeSlotNumbers: Bool = false,
+        highContrastWheel: Bool = false,
+        scrollToSwitch: Bool = true,
+        numberKeyCommit: Bool = true,
+        whitelistCount: Int = 0
     ) {
         self.summonPosition = summonPosition
         self.doubleTapTrigger = doubleTapTrigger
@@ -147,6 +174,14 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         self.hapticFeedbackEnabled = hapticFeedbackEnabled
         self.directionalBeamEnabled = directionalBeamEnabled
         self.presenterModeEnabled = presenterModeEnabled
+        self.appearanceMode = appearanceMode
+        self.backdropOpacity = backdropOpacity
+        self.alwaysShowSlotLabels = alwaysShowSlotLabels
+        self.largeSlotNumbers = largeSlotNumbers
+        self.highContrastWheel = highContrastWheel
+        self.scrollToSwitch = scrollToSwitch
+        self.numberKeyCommit = numberKeyCommit
+        self.whitelistCount = whitelistCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -161,6 +196,14 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         self.hapticFeedbackEnabled = try c.decode(Bool.self, forKey: .hapticFeedbackEnabled)
         self.directionalBeamEnabled = try c.decode(Bool.self, forKey: .directionalBeamEnabled)
         self.presenterModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .presenterModeEnabled) ?? false
+        self.appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+        self.backdropOpacity = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? Self.defaultBackdropOpacity
+        self.alwaysShowSlotLabels = try c.decodeIfPresent(Bool.self, forKey: .alwaysShowSlotLabels) ?? false
+        self.largeSlotNumbers = try c.decodeIfPresent(Bool.self, forKey: .largeSlotNumbers) ?? false
+        self.highContrastWheel = try c.decodeIfPresent(Bool.self, forKey: .highContrastWheel) ?? false
+        self.scrollToSwitch = try c.decodeIfPresent(Bool.self, forKey: .scrollToSwitch) ?? true
+        self.numberKeyCommit = try c.decodeIfPresent(Bool.self, forKey: .numberKeyCommit) ?? true
+        self.whitelistCount = try c.decodeIfPresent(Int.self, forKey: .whitelistCount) ?? 0
     }
 
     @MainActor
@@ -175,7 +218,15 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
             autoSwitchEnabled: prefs.autoSwitchProfileEnabled,
             hapticFeedbackEnabled: prefs.hapticFeedbackEnabled,
             directionalBeamEnabled: prefs.directionalBeamEnabled,
-            presenterModeEnabled: prefs.presenterModeEnabled
+            presenterModeEnabled: prefs.presenterModeEnabled,
+            appearanceMode: prefs.appearanceMode,
+            backdropOpacity: prefs.backdropOpacity,
+            alwaysShowSlotLabels: prefs.alwaysShowSlotLabels,
+            largeSlotNumbers: prefs.largeSlotNumbers,
+            highContrastWheel: prefs.highContrastWheel,
+            scrollToSwitch: prefs.scrollToSwitch,
+            numberKeyCommit: prefs.numberKeyCommit,
+            whitelistCount: prefs.whitelistedBundleIDs.count
         )
     }
 }

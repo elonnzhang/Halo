@@ -97,105 +97,32 @@ actor StudioStorage {
         activeProfileIDs: Set<UUID>? = nil,
         keeping extraReferenced: Set<UUID> = []
     ) -> Int {
-        let fm = FileManager.default
-        var assetsIsDir: ObjCBool = false
-        let hasAssetsDir = fm.fileExists(atPath: assetsDir.path, isDirectory: &assetsIsDir) && assetsIsDir.boolValue
-        if !hasAssetsDir && activeProfileIDs == nil {
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: activeProfileIDs,
+            extraReferenced: extraReferenced,
+            loadTheme: { try loadTheme(at: $0) }
+        )
+
+        if report.removedThemes > 0 {
+            HaloLog.settings.info("Pruned \(report.removedThemes) stale Studio theme file(s)")
+        }
+
+        if report.abortedDueToUnreadableTheme {
+            HaloLog.settings.debug("Skipped Studio orphan asset pruning: themes directory or live theme unreadable")
             return 0
         }
 
-        var referenced = extraReferenced
-        var removedThemes = 0
-        defer {
-            if removedThemes > 0 {
-                HaloLog.settings.info("Pruned \(removedThemes) stale Studio theme file(s)")
-            }
-        }
-
-        var themesIsDir: ObjCBool = false
-        if fm.fileExists(atPath: themesDir.path, isDirectory: &themesIsDir) {
-            guard themesIsDir.boolValue,
-                  let themeFiles = try? fm.contentsOfDirectory(
-                      at: themesDir,
-                      includingPropertiesForKeys: [.isRegularFileKey],
-                      options: [.skipsHiddenFiles]
-                  )
-            else {
-                HaloLog.settings.debug("Skipped Studio orphan asset pruning: themes directory unreadable")
-                return 0
-            }
-
-            var liveDecodeFailed = false
-            for fileURL in themeFiles where fileURL.pathExtension.lowercased() == "json" {
-                let stem = fileURL.deletingPathExtension().lastPathComponent
-                guard let profileID = UUID(uuidString: stem) else { continue }
-
-                if let activeProfileIDs, !activeProfileIDs.contains(profileID) {
-                    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-                        continue
-                    }
-                    do {
-                        try fm.removeItem(at: fileURL)
-                        removedThemes += 1
-                    } catch {
-                        continue
-                    }
-                    continue
-                }
-
-                guard hasAssetsDir, !liveDecodeFailed else { continue }
-                do {
-                    let theme = try loadTheme(at: fileURL)
-                    referenced.formUnion(theme.referencedAssetIDs)
-                } catch {
-                    HaloLog.settings.debug("Skipped Studio orphan asset pruning: failed to decode theme \(fileURL.lastPathComponent)")
-                    liveDecodeFailed = true
-                }
-            }
-
-            if liveDecodeFailed {
-                return 0
-            }
-        }
-
-        guard hasAssetsDir else { return 0 }
-
-        guard let assetFiles = try? fm.contentsOfDirectory(
-            at: assetsDir,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return 0
-        }
-
-        var onDiskByID: [UUID: URL] = [:]
-        for fileURL in assetFiles where fileURL.pathExtension.lowercased() == "png" {
-            guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-                continue
-            }
-            let stem = fileURL.deletingPathExtension().lastPathComponent
-            guard let id = UUID(uuidString: stem) else { continue }
-            onDiskByID[id] = fileURL
-        }
-
-        let orphans = StudioTheme.orphanAssetIDs(onDisk: Set(onDiskByID.keys), referenced: referenced)
-        var removed = 0
-        for id in orphans {
-            let url = onDiskByID[id] ?? assetURL(for: id)
-            do {
-                try fm.removeItem(at: url)
+        if !report.removedAssetIDs.isEmpty {
+            for id in report.removedAssetIDs {
                 cache.removeValue(forKey: id)
-                cacheOrder.removeAll { $0 == id }
-                removed += 1
-            } catch {
-                continue
             }
+            cacheOrder.removeAll { report.removedAssetIDs.contains($0) }
+            HaloLog.settings.info("Pruned \(report.removedAssetIDs.count) orphaned Studio image asset(s)")
         }
 
-        if removed > 0 {
-            HaloLog.settings.info("Pruned \(removed) orphaned Studio image asset(s)")
-        }
-        return removed
+        return report.removedAssetIDs.count
     }
 
     // MARK: - Anonymous `.halotheme` Export & Import

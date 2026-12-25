@@ -871,3 +871,29 @@
 /* 导入预览：冲突的显示器触发条件披露 */
 "%@ (skipped)" = "%@（已跳过）";
 "Display trigger skipped — already assigned to another profile." = "显示器触发已跳过 — 已分配给其他场景。";
+
+/* 快捷键速查表与关于页入口 */
+"Shortcuts" = "快捷键";
+"Keyboard shortcuts" = "键盘快捷键";
+"View shortcuts…" = "查看快捷键…";
+"Keyboard Shortcuts" = "键盘快捷键";
+"Quick reference for Halo's wheel, actions, and search." = "Halo 轮盘、操作与搜索快捷键速查。";
+"Customize the summon hotkey in Controls." = "可在「召唤与切换」中自定义召唤快捷键。";
+"Summon & release to switch" = "召唤并松手切换应用";
+"Switch profiles & enter ALL" = "切换场景或进入 ALL";
+"Jump directly to slot" = "直接跳转到对应槽位";
+"Open Action Arc" = "打开 Action Arc 操作";
+"Pin or unpin hovered app" = "固定或取消固定悬停应用";
+"Cancel without switching" = "取消并不切换";
+"Run built-in or custom chip" = "执行内置或自定义操作项";
+"Select open window capsule" = "选择已打开的窗口胶囊";
+"Raise selected window" = "切到所选窗口";
+"ALL Launchpad" = "ALL 应用网格";
+"Toggle running apps only" = "切换仅显示运行中的应用";
+"Reveal selected app in Finder" = "在访达中显示所选应用";
+"Quit running selected app" = "退出正在运行的所选应用";
+"Zoom grid in, out, or reset" = "放大、缩小或重置网格";
+"Clear search query" = "清空搜索内容";
+"Settings & Practice" = "设置与练习";
+"Jump between Settings tabs" = "切换设置标签页";
+"Replay or copy Practice summary" = "重玩或复制练习摘要";

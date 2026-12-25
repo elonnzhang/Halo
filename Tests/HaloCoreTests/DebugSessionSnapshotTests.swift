@@ -317,5 +317,140 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertEqual(decoded.profiles.count, 1)
         XCTAssertFalse(decoded.profiles[0].spatialMemoryMode)
         XCTAssertFalse(decoded.settings.presenterModeEnabled)
+        XCTAssertEqual(decoded.settings.appearanceMode, .system)
+        XCTAssertEqual(decoded.settings.backdropOpacity, SnapshotSettings.defaultBackdropOpacity)
+        XCTAssertFalse(decoded.settings.alwaysShowSlotLabels)
+        XCTAssertFalse(decoded.settings.largeSlotNumbers)
+        XCTAssertFalse(decoded.settings.highContrastWheel)
+        XCTAssertTrue(decoded.settings.scrollToSwitch)
+        XCTAssertTrue(decoded.settings.numberKeyCommit)
+        XCTAssertEqual(decoded.settings.whitelistCount, 0)
+    }
+
+    @MainActor
+    func test_makeFromPreferences_populatesExpandedSettingsAndRedactsWhitelistBundleIDs() throws {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        XCTAssertEqual(SnapshotSettings.defaultBackdropOpacity, AppPreferences.backdropOpacityDefault)
+        prefs.appearanceMode = .dark
+        prefs.backdropOpacity = 0.55
+        prefs.alwaysShowSlotLabels = true
+        prefs.largeSlotNumbers = true
+        prefs.highContrastWheel = true
+        prefs.scrollToSwitch = false
+        prefs.numberKeyCommit = false
+        prefs.whitelistedBundleIDs = [
+            "com.secret.GameEngine",
+            "com.acme.FullscreenApp",
+            "org.private.VaultViewer",
+        ]
+
+        let snapshot = DebugSessionSnapshot.make(preferences: prefs, usageRecords: [], anonymize: true, now: now)
+
+        XCTAssertEqual(snapshot.settings.appearanceMode, .dark)
+        XCTAssertEqual(snapshot.settings.backdropOpacity, 0.55, accuracy: 1e-9)
+        XCTAssertTrue(snapshot.settings.alwaysShowSlotLabels)
+        XCTAssertTrue(snapshot.settings.largeSlotNumbers)
+        XCTAssertTrue(snapshot.settings.highContrastWheel)
+        XCTAssertFalse(snapshot.settings.scrollToSwitch)
+        XCTAssertFalse(snapshot.settings.numberKeyCommit)
+        XCTAssertEqual(snapshot.settings.whitelistCount, 3)
+
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.settings, snapshot.settings)
+
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        for bundleID in prefs.whitelistedBundleIDs {
+            XCTAssertFalse(json.contains(bundleID), "Anonymized snapshot must not leak whitelisted bundle ID \(bundleID)")
+        }
+        XCTAssertFalse(json.contains("GameEngine"))
+        XCTAssertFalse(json.contains("FullscreenApp"))
+        XCTAssertFalse(json.contains("VaultViewer"))
+    }
+
+    func test_expandedSettings_fullJSONRoundTripPreservesAllFields() throws {
+        let expanded = SnapshotSettings(
+            summonPosition: .center,
+            doubleTapTrigger: .rightOption,
+            panelScale: 1.25,
+            iconSize: 64,
+            hudDiameter: 420,
+            showAllProfile: true,
+            autoSwitchEnabled: true,
+            hapticFeedbackEnabled: false,
+            directionalBeamEnabled: true,
+            presenterModeEnabled: true,
+            appearanceMode: .light,
+            backdropOpacity: 0.42,
+            alwaysShowSlotLabels: true,
+            largeSlotNumbers: true,
+            highContrastWheel: true,
+            scrollToSwitch: false,
+            numberKeyCommit: false,
+            whitelistCount: 4
+        )
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: [],
+            settings: expanded,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.settings, expanded)
+        XCTAssertEqual(decoded.settings.appearanceMode, .light)
+        XCTAssertEqual(decoded.settings.backdropOpacity, 0.42, accuracy: 1e-9)
+        XCTAssertTrue(decoded.settings.alwaysShowSlotLabels)
+        XCTAssertTrue(decoded.settings.largeSlotNumbers)
+        XCTAssertTrue(decoded.settings.highContrastWheel)
+        XCTAssertFalse(decoded.settings.scrollToSwitch)
+        XCTAssertFalse(decoded.settings.numberKeyCommit)
+        XCTAssertEqual(decoded.settings.whitelistCount, 4)
+    }
+
+    func test_legacyV1SnapshotSettingsJSON_missingExpandedKeys_decodesDefaults() throws {
+        let legacySettingsJSON = """
+        {
+          "autoSwitchEnabled" : true,
+          "directionalBeamEnabled" : true,
+          "doubleTapTrigger" : "command",
+          "hapticFeedbackEnabled" : false,
+          "hudDiameter" : 360,
+          "iconSize" : 52,
+          "panelScale" : 1.1,
+          "presenterModeEnabled" : true,
+          "showAllProfile" : false,
+          "summonPosition" : "center"
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(SnapshotSettings.self, from: Data(legacySettingsJSON.utf8))
+        XCTAssertEqual(decoded.summonPosition, .center)
+        XCTAssertEqual(decoded.doubleTapTrigger, .command)
+        XCTAssertEqual(decoded.panelScale, 1.1, accuracy: 1e-9)
+        XCTAssertEqual(decoded.iconSize, 52, accuracy: 1e-9)
+        XCTAssertEqual(decoded.hudDiameter, 360, accuracy: 1e-9)
+        XCTAssertFalse(decoded.showAllProfile)
+        XCTAssertTrue(decoded.autoSwitchEnabled)
+        XCTAssertFalse(decoded.hapticFeedbackEnabled)
+        XCTAssertTrue(decoded.directionalBeamEnabled)
+        XCTAssertTrue(decoded.presenterModeEnabled)
+        XCTAssertEqual(decoded.appearanceMode, .system)
+        XCTAssertEqual(decoded.backdropOpacity, SnapshotSettings.defaultBackdropOpacity, accuracy: 1e-9)
+        XCTAssertFalse(decoded.alwaysShowSlotLabels)
+        XCTAssertFalse(decoded.largeSlotNumbers)
+        XCTAssertFalse(decoded.highContrastWheel)
+        XCTAssertTrue(decoded.scrollToSwitch)
+        XCTAssertTrue(decoded.numberKeyCommit)
+        XCTAssertEqual(decoded.whitelistCount, 0)
     }
 }
