@@ -82,7 +82,10 @@ enum ProfileTransferUI {
     }
 
     /// Open a native `NSOpenPanel` for `.haloprofile` / `.json`, decode and build an import preview.
-    static func chooseImportFile(existingProfileNames: [String]) -> PendingProfileImport? {
+    static func chooseImportFile(
+        existingProfileNames: [String],
+        existingActionBundleIDs: Set<String>? = nil
+    ) -> PendingProfileImport? {
         let panel = NSOpenPanel()
         panel.title = NSLocalizedString("Import Profile", comment: "")
         panel.allowedContentTypes = allowedTransferTypes
@@ -95,9 +98,13 @@ enum ProfileTransferUI {
         do {
             let data = try Data(contentsOf: url)
             let document = try ProfileTransfer.decode(data)
+            let resolvedExistingActionBundleIDs = existingActionBundleIDs ?? Set(
+                AppPreferences.shared.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key }
+            )
             let preview = ProfileImportPreview(
                 document: document,
                 existingProfileNames: existingProfileNames,
+                existingActionBundleIDs: resolvedExistingActionBundleIDs,
                 isAppInstalled: isAppInstalled
             )
             return PendingProfileImport(sourceFilename: url.lastPathComponent, preview: preview)
@@ -175,6 +182,12 @@ struct ProfileImportPreviewSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 profileList
+                if preview.profiles.count > 1 {
+                    let docBreakdown = preview.actionBreakdown(skipMissingApps: skipMissingApps)
+                    if docBreakdown.totalCount > 0 {
+                        documentActionsSummary(docBreakdown)
+                    }
+                }
                 if preview.hasMissingApps {
                     missingAppsToggle
                 }
@@ -201,6 +214,21 @@ struct ProfileImportPreviewSheet: View {
         return "\(pending.sourceFilename) · \(countText)"
     }
 
+    private func documentActionsSummary(_ breakdown: ActionImportBreakdown) -> some View {
+        let text = breakdown.skippedExistingCount > 0
+            ? customActionBreakdownText(breakdown)
+            : customActionCountText(breakdown.willAddCount)
+        return HStack(spacing: 8) {
+            statusPill(
+                systemImage: "bolt.circle.fill",
+                text: text,
+                color: breakdown.willAddCount > 0 ? .accentColor : .secondary
+            )
+            Spacer(minLength: 0)
+        }
+        .help(Text("Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported."))
+    }
+
     private var profileList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
@@ -213,7 +241,8 @@ struct ProfileImportPreviewSheet: View {
     }
 
     private func profileCard(_ entry: ProfileImportPreview.ProfileEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let actionBreakdown = entry.actionBreakdown(skipMissingApps: skipMissingApps)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(entry.ambientTint?.swiftUIColor ?? Color.secondary.opacity(0.45))
@@ -226,6 +255,23 @@ struct ProfileImportPreviewSheet: View {
                     tint: .secondary
                 )
                 metaBadge(frequencyLabel(entry.frequencyProfile), tint: .secondary)
+            }
+
+            if entry.spatialMemoryMode || entry.displayTrigger != .any {
+                HStack(spacing: 6) {
+                    if entry.spatialMemoryMode {
+                        quietMetaPill(
+                            systemImage: "scope",
+                            text: NSLocalizedString("Spatial memory mode", comment: "")
+                        )
+                    }
+                    if let triggerText = displayTriggerLabel(entry.displayTrigger) {
+                        quietMetaPill(
+                            systemImage: displayTriggerIcon(entry.displayTrigger),
+                            text: triggerText
+                        )
+                    }
+                }
             }
 
             if entry.resolvedName != entry.originalName {
@@ -256,14 +302,23 @@ struct ProfileImportPreviewSheet: View {
                         color: .orange
                     )
                 }
-                if entry.customActionCount > 0 {
+                if actionBreakdown.totalCount > 0 && actionBreakdown.skippedExistingCount == 0 {
                     statusPill(
                         systemImage: "bolt.circle.fill",
-                        text: customActionCountText(entry.customActionCount),
-                        color: .accentColor
+                        text: customActionCountText(actionBreakdown.willAddCount),
+                        color: actionBreakdown.willAddCount > 0 ? .accentColor : .secondary
                     )
                     .help(Text("Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported."))
                 }
+            }
+
+            if actionBreakdown.totalCount > 0 && actionBreakdown.skippedExistingCount > 0 {
+                statusPill(
+                    systemImage: "bolt.circle.fill",
+                    text: customActionBreakdownText(actionBreakdown),
+                    color: actionBreakdown.willAddCount > 0 ? .accentColor : .secondary
+                )
+                .help(Text("Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported."))
             }
 
             if entry.totalAppCount == 0 {
@@ -344,6 +399,21 @@ struct ProfileImportPreviewSheet: View {
             .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
     }
 
+    private func quietMetaPill(systemImage: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 9.5, weight: .medium))
+            Text(text)
+                .font(HaloFont.micro)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(SettingsLayout.controlFill))
+        .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+    }
+
     private func statusPill(systemImage: String, text: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
@@ -357,6 +427,41 @@ struct ProfileImportPreviewSheet: View {
     private func customActionCountText(_ count: Int) -> String {
         let key = count == 1 ? "%d custom action" : "%d custom actions"
         return String(format: NSLocalizedString(key, comment: "Import preview: safe custom actions bundled with a profile"), count)
+    }
+
+    private func customActionBreakdownText(_ breakdown: ActionImportBreakdown) -> String {
+        let totalText = customActionCountText(breakdown.totalCount)
+        let mergeText = String(
+            format: NSLocalizedString(
+                "%d will be added · %d skipped (already configured)",
+                comment: "Import preview: custom actions merge breakdown"
+            ),
+            breakdown.willAddCount,
+            breakdown.skippedExistingCount
+        )
+        return "\(totalText) · \(mergeText)"
+    }
+
+    private func displayTriggerLabel(_ trigger: ProfileDisplayTrigger) -> String? {
+        switch trigger {
+        case .any:
+            return nil
+        case .builtInOnly:
+            return NSLocalizedString("Built-in display only", comment: "")
+        case .externalDisplay:
+            return NSLocalizedString("External display connected", comment: "")
+        }
+    }
+
+    private func displayTriggerIcon(_ trigger: ProfileDisplayTrigger) -> String {
+        switch trigger {
+        case .any:
+            return "display"
+        case .builtInOnly:
+            return "laptopcomputer"
+        case .externalDisplay:
+            return "display"
+        }
     }
 
     private func frequencyLabel(_ profile: FrequencyProfile) -> String {

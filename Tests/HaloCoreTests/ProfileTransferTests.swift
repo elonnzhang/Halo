@@ -682,4 +682,225 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(safe.map(\.label), ["Docs", "Issues"])
         XCTAssertNotEqual(safe[0].id, safe[1].id, "duplicate UUIDs must be deduplicated for SwiftUI ForEach")
     }
+
+    // MARK: - Import preview metadata & action merge breakdown
+
+    func test_importPreview_exposesSpatialMemoryModeAndDisplayTrigger_includingLegacyDefaults() throws {
+        let modernDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Desk",
+                slotCount: 6,
+                pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil, nil, nil],
+                displayTrigger: .externalDisplay,
+                spatialMemoryMode: true
+            ),
+            ExportedProfile(
+                name: "Mobile",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+                displayTrigger: .builtInOnly,
+                spatialMemoryMode: false
+            ),
+            ExportedProfile(
+                name: "General",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4)
+            ),
+        ])
+
+        let modernPreview = ProfileTransfer.preview(modernDoc, isAppInstalled: { _ in true })
+        XCTAssertEqual(modernPreview.profiles.count, 3)
+
+        XCTAssertTrue(modernPreview.profiles[0].spatialMemoryMode)
+        XCTAssertEqual(modernPreview.profiles[0].displayTrigger, .externalDisplay)
+
+        XCTAssertFalse(modernPreview.profiles[1].spatialMemoryMode)
+        XCTAssertEqual(modernPreview.profiles[1].displayTrigger, .builtInOnly)
+
+        XCTAssertFalse(modernPreview.profiles[2].spatialMemoryMode)
+        XCTAssertEqual(modernPreview.profiles[2].displayTrigger, .any)
+
+        // Legacy file omitting both spatialMemoryMode and displayTrigger defaults cleanly.
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Legacy",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null]
+            }
+          ]
+        }
+        """
+        let legacyDoc = try ProfileTransfer.decode(Data(legacyJSON.utf8))
+        let legacyPreview = ProfileTransfer.preview(legacyDoc, isAppInstalled: { _ in true })
+        let legacyEntry = try XCTUnwrap(legacyPreview.profiles.first)
+        XCTAssertFalse(legacyEntry.spatialMemoryMode)
+        XCTAssertEqual(legacyEntry.displayTrigger, .any)
+    }
+
+    @MainActor
+    func test_importPreview_actionBreakdown_partitionsAgainstExistingAndMatchesImportProfiles() throws {
+        let finderA = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let finderB = HaloAction(label: "Desktop", kind: .openFolder, payload: "~/Desktop")
+        let termA = HaloAction(label: "Clear", kind: .keyboardShortcut, payload: "cmd+k")
+        let codeA = HaloAction(label: "Docs", kind: .openURL, payload: "https://code.visualstudio.com")
+        let codeB = HaloAction(label: "Issues", kind: .openURL, payload: "https://github.com/microsoft/vscode/issues")
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Shared",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Finder", "com.missing.Code", nil, nil],
+                overflowPins: ["com.apple.Terminal"],
+                customActions: [
+                    "com.apple.Finder": [finderA, finderB],
+                    "com.apple.Terminal": [termA],
+                    "com.missing.Code": [codeA, codeB],
+                ]
+            ),
+        ])
+
+        let installed: Set<String> = ["com.apple.Finder", "com.apple.Terminal"]
+
+        // Backwards-compatible default (empty existingActionBundleIDs) counts all incoming actions as willAdd.
+        let defaultPreview = ProfileTransfer.preview(doc, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(defaultPreview.actionBreakdown, ActionImportBreakdown(willAddCount: 5, skippedExistingCount: 0))
+        XCTAssertEqual(defaultPreview.profiles[0].actionBreakdown, ActionImportBreakdown(willAddCount: 5, skippedExistingCount: 0))
+
+        // With local actions already configured on Finder:
+        let localFinder = HaloAction(label: "Mine", kind: .openFolder, payload: "~/Mine")
+        let prefsSkipMissing = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsSkipMissing.setActions([localFinder], forBundleID: "com.apple.Finder")
+
+        let existingIDs = Set(prefsSkipMissing.allActionBindings.keys)
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingProfileNames: prefsSkipMissing.profiles.map(\.name),
+            existingActionBundleIDs: existingIDs,
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        let entry = try XCTUnwrap(preview.profiles.first)
+        XCTAssertEqual(entry.customActionCount, 5)
+        XCTAssertEqual(entry.actionBreakdown, ActionImportBreakdown(willAddCount: 3, skippedExistingCount: 2))
+        XCTAssertEqual(entry.actionBreakdown(skipMissingApps: false), ActionImportBreakdown(willAddCount: 3, skippedExistingCount: 2))
+        XCTAssertEqual(entry.actionBreakdown(skipMissingApps: true), ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 2))
+        XCTAssertEqual(preview.actionBreakdown(skipMissingApps: false), ActionImportBreakdown(willAddCount: 3, skippedExistingCount: 2))
+        XCTAssertEqual(preview.actionBreakdown(skipMissingApps: true), ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 2))
+
+        // Verify skipMissingApps == true matches actual importProfiles behavior.
+        let beforeSkipMissingCount = prefsSkipMissing.allActionBindings.values.reduce(0) { $0 + $1.count }
+        prefsSkipMissing.importProfiles(from: doc, skipMissingApps: { installed.contains($0) })
+        let afterSkipMissingCount = prefsSkipMissing.allActionBindings.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(afterSkipMissingCount - beforeSkipMissingCount, preview.actionBreakdown(skipMissingApps: true).willAddCount)
+        XCTAssertEqual(prefsSkipMissing.actions(forBundleID: "com.apple.Finder"), [localFinder])
+        XCTAssertEqual(prefsSkipMissing.actions(forBundleID: "com.apple.Terminal"), [termA])
+        XCTAssertTrue(prefsSkipMissing.actions(forBundleID: "com.missing.Code").isEmpty)
+
+        // Verify skipMissingApps == false matches actual importProfiles behavior.
+        let prefsKeepMissing = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsKeepMissing.setActions([localFinder], forBundleID: "com.apple.Finder")
+        let beforeKeepMissingCount = prefsKeepMissing.allActionBindings.values.reduce(0) { $0 + $1.count }
+        prefsKeepMissing.importProfiles(from: doc)
+        let afterKeepMissingCount = prefsKeepMissing.allActionBindings.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(afterKeepMissingCount - beforeKeepMissingCount, preview.actionBreakdown(skipMissingApps: false).willAddCount)
+        XCTAssertEqual(prefsKeepMissing.actions(forBundleID: "com.apple.Finder"), [localFinder])
+        XCTAssertEqual(prefsKeepMissing.actions(forBundleID: "com.apple.Terminal"), [termA])
+        XCTAssertEqual(prefsKeepMissing.actions(forBundleID: "com.missing.Code"), [codeA, codeB])
+    }
+
+    @MainActor
+    func test_importPreview_actionBreakdown_multiProfileDeduplicatesSharedBundleIDsToMatchImport() {
+        let finder1 = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let finder2 = HaloAction(label: "Desktop", kind: .openFolder, payload: "~/Desktop")
+        let finderAlt = HaloAction(label: "Other", kind: .openFolder, payload: "~/Other")
+        let safari1 = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+        let notes1 = HaloAction(label: "New Note", kind: .keyboardShortcut, payload: "cmd+n")
+        let notes2 = HaloAction(label: "Search", kind: .keyboardShortcut, payload: "cmd+f")
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Work",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Finder", "com.apple.Safari", nil, nil],
+                customActions: [
+                    "com.apple.Finder": [finder1, finder2],
+                    "com.apple.Safari": [safari1],
+                ]
+            ),
+            ExportedProfile(
+                name: "Writing",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Finder", "com.apple.Notes", nil, nil],
+                customActions: [
+                    "com.apple.Finder": [finder1, finder2, finderAlt],
+                    "com.apple.Notes": [notes1, notes2],
+                ]
+            ),
+        ])
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let localSafari = HaloAction(label: "Local", kind: .openURL, payload: "https://local.example")
+        prefs.setActions([localSafari], forBundleID: "com.apple.Safari")
+
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingProfileNames: prefs.profiles.map(\.name),
+            existingActionBundleIDs: Set(prefs.allActionBindings.keys),
+            isAppInstalled: { _ in true }
+        )
+
+        // Per-profile breakdowns reflect each profile's own bundled actions against existing local actions.
+        XCTAssertEqual(preview.profiles[0].actionBreakdown, ActionImportBreakdown(willAddCount: 2, skippedExistingCount: 1))
+        XCTAssertEqual(preview.profiles[1].actionBreakdown, ActionImportBreakdown(willAddCount: 5, skippedExistingCount: 0))
+
+        // Document-level breakdown uses first-profile-wins per bundle ID:
+        // Finder (2 from Work) + Notes (2 from Writing) = 4 willAdd; Safari (1) = 1 skippedExisting.
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 4, skippedExistingCount: 1))
+
+        let restorableCount = ProfileTransfer.restorableActions(
+            in: doc,
+            existing: prefs.allActionBindings
+        ).values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(preview.actionBreakdown.willAddCount, restorableCount)
+
+        let beforeCount = prefs.allActionBindings.values.reduce(0) { $0 + $1.count }
+        prefs.importProfiles(from: doc)
+        let afterCount = prefs.allActionBindings.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(afterCount - beforeCount, preview.actionBreakdown.willAddCount)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [finder1, finder2])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [localSafari])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes"), [notes1, notes2])
+    }
+
+    @MainActor
+    func test_importPreview_actionBreakdown_allSkippedWhenEveryAppAlreadyConfigured() {
+        let incoming = HaloAction(label: "Incoming", kind: .openFolder, payload: "~/Incoming")
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Conflict",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Finder", nil, nil, nil],
+                customActions: ["com.apple.Finder": [incoming]]
+            ),
+        ])
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let local = HaloAction(label: "Local", kind: .openFolder, payload: "~/Local")
+        prefs.setActions([local], forBundleID: "com.apple.Finder")
+
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingActionBundleIDs: Set(prefs.allActionBindings.keys),
+            isAppInstalled: { _ in true }
+        )
+
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 0, skippedExistingCount: 1))
+        XCTAssertEqual(preview.profiles[0].actionBreakdown, ActionImportBreakdown(willAddCount: 0, skippedExistingCount: 1))
+
+        prefs.importProfiles(from: doc)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [local])
+    }
 }

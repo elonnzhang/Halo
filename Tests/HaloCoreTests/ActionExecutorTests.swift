@@ -220,6 +220,76 @@ final class ActionExecutorTests: XCTestCase {
             .failed
         )
     }
+
+    // MARK: - Pre-flight validation
+
+    func test_validate_emptyOrWhitespacePayload_returnsEmptyPayloadForAllKinds() {
+        for kind in HaloActionKind.allCases {
+            for payload in ["", "   ", "\n\t "] {
+                let action = HaloAction(label: "Test", kind: kind, payload: payload)
+                let result = ActionExecutor.validate(action)
+                XCTAssertEqual(result, .emptyPayload, "\(kind.rawValue) with \(payload.debugDescription)")
+                XCTAssertFalse(result.isValid)
+            }
+        }
+    }
+
+    func test_validate_validPayloads_returnsValidForAllKinds() {
+        let validSamples: [(HaloActionKind, String)] = [
+            (.openFolder, "~/Documents"),
+            (.openFolder, "  /Applications  "),
+            (.openURL, "https://example.com"),
+            (.openURL, "obsidian://open"),
+            (.openURL, "  vscode://file/Users/me/project  "),
+            (.openURL, "mailto:me@example.com"),
+            (.keyboardShortcut, "cmd+n"),
+            (.keyboardShortcut, "⌃⌥F"),
+            (.keyboardShortcut, "cmd+shift+space"),
+            (.keyboardShortcut, "F5"),
+            (.runShortcut, "Daily Plan"),
+            (.runShortcut, "  Daily Build & Ship  "),
+            (.appleScript, "tell application \"Finder\" to activate"),
+        ]
+        for (kind, payload) in validSamples {
+            let action = HaloAction(label: "Test", kind: kind, payload: payload)
+            let result = ActionExecutor.validate(action)
+            XCTAssertEqual(result, .valid, "\(kind.rawValue) with \(payload)")
+            XCTAssertTrue(result.isValid)
+        }
+    }
+
+    func test_validate_openURL_rejectsInvalidURLs() {
+        let invalidURLs = [
+            "example.com",
+            "github.com/halo",
+            "/Users/me/Documents",
+            "/tmp/folder",
+            "https://",
+            "obsidian:",
+            "vscode:///",
+        ]
+        for payload in invalidURLs {
+            let action = HaloAction(label: "Link", kind: .openURL, payload: payload)
+            let result = ActionExecutor.validate(action)
+            XCTAssertEqual(result, .invalidURL, payload)
+            XCTAssertFalse(result.isValid)
+        }
+    }
+
+    func test_validate_keyboardShortcut_rejectsInvalidShortcuts() {
+        let invalidShortcuts = [
+            "cmd+yodelay",
+            "cmd+shift",
+            "cmd+a+b",
+            "not a shortcut",
+        ]
+        for payload in invalidShortcuts {
+            let action = HaloAction(label: "Shortcut", kind: .keyboardShortcut, payload: payload)
+            let result = ActionExecutor.validate(action)
+            XCTAssertEqual(result, .invalidShortcut, payload)
+            XCTAssertFalse(result.isValid)
+        }
+    }
 }
 
 final class KeyboardShortcutTests: XCTestCase {

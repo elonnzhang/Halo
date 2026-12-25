@@ -807,3 +807,12 @@
 /* ALL Launchpad 仅运行中应用过滤 */
 "Show running apps only (⌘L)" = "仅显示运行中的 App (⌘L)";
 "No running apps" = "没有正在运行的 App";
+
+/* 操作编辑器：测试按钮、行内状态反馈与「文稿」模板 */
+"Test" = "测试";
+"Documents" = "文稿";
+"Succeeded" = "成功";
+"Needs Accessibility permission" = "需要辅助功能权限";
+
+/* 导入预览：自定义操作合并明细 */
+"%d will be added · %d skipped (already configured)" = "将添加 %d 个 · 跳过 %d 个（已配置）";

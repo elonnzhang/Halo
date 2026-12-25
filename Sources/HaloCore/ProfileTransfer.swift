@@ -289,9 +289,29 @@ public struct ProfileTransferDocument: Codable, Equatable, Sendable {
     }
 }
 
+/// Partition of incoming privacy-safe custom actions into those that will be
+/// added vs. those skipped to preserve existing local actions on this Mac.
+public struct ActionImportBreakdown: Equatable, Sendable {
+    public let willAddCount: Int
+    public let skippedExistingCount: Int
+
+    public init(willAddCount: Int = 0, skippedExistingCount: Int = 0) {
+        self.willAddCount = willAddCount
+        self.skippedExistingCount = skippedExistingCount
+    }
+
+    public var totalCount: Int {
+        willAddCount + skippedExistingCount
+    }
+
+    public var isEmpty: Bool {
+        totalCount == 0
+    }
+}
+
 /// Pre-import inspection summary showing each profile's resolved name,
-/// slot count, and which referenced bundle IDs are installed vs missing
-/// on this Mac.
+/// slot count, mode/trigger metadata, custom action merge breakdown, and
+/// which referenced bundle IDs are installed vs missing on this Mac.
 public struct ProfileImportPreview: Equatable, Sendable {
     public struct ProfileEntry: Identifiable, Equatable, Sendable {
         public let id: Int
@@ -300,23 +320,75 @@ public struct ProfileImportPreview: Equatable, Sendable {
         public let slotCount: Int
         public let ambientTint: IdentityColor?
         public let frequencyProfile: FrequencyProfile
+        public let spatialMemoryMode: Bool
+        public let displayTrigger: ProfileDisplayTrigger
         public let installedBundleIDs: [String]
         public let missingBundleIDs: [String]
         /// Safe custom actions bundled with this profile (AppleScript is
         /// already stripped at decode time).
         public let customActionCount: Int
+        /// Partition of this profile's bundled custom actions into actions
+        /// that will be added vs. skipped because those apps already have
+        /// local custom actions on this Mac.
+        public let actionBreakdown: ActionImportBreakdown
+        /// Same partition when uninstalled apps are skipped during import.
+        public let actionBreakdownSkippingMissing: ActionImportBreakdown
+
+        public init(
+            id: Int,
+            originalName: String,
+            resolvedName: String,
+            slotCount: Int,
+            ambientTint: IdentityColor?,
+            frequencyProfile: FrequencyProfile,
+            spatialMemoryMode: Bool = false,
+            displayTrigger: ProfileDisplayTrigger = .any,
+            installedBundleIDs: [String],
+            missingBundleIDs: [String],
+            customActionCount: Int,
+            actionBreakdown: ActionImportBreakdown? = nil,
+            actionBreakdownSkippingMissing: ActionImportBreakdown? = nil
+        ) {
+            self.id = id
+            self.originalName = originalName
+            self.resolvedName = resolvedName
+            self.slotCount = slotCount
+            self.ambientTint = ambientTint
+            self.frequencyProfile = frequencyProfile
+            self.spatialMemoryMode = spatialMemoryMode
+            self.displayTrigger = displayTrigger
+            self.installedBundleIDs = installedBundleIDs
+            self.missingBundleIDs = missingBundleIDs
+            self.customActionCount = customActionCount
+            let defaultBreakdown = actionBreakdown ?? ActionImportBreakdown(
+                willAddCount: customActionCount,
+                skippedExistingCount: 0
+            )
+            self.actionBreakdown = defaultBreakdown
+            self.actionBreakdownSkippingMissing = actionBreakdownSkippingMissing ?? defaultBreakdown
+        }
 
         public var totalAppCount: Int {
             installedBundleIDs.count + missingBundleIDs.count
+        }
+
+        public func actionBreakdown(skipMissingApps: Bool) -> ActionImportBreakdown {
+            skipMissingApps ? actionBreakdownSkippingMissing : actionBreakdown
         }
     }
 
     public let document: ProfileTransferDocument
     public let profiles: [ProfileEntry]
+    /// Document-level breakdown of incoming custom actions (first profile
+    /// wins per bundle ID, matching `ProfileTransfer.restorableActions`).
+    public let actionBreakdown: ActionImportBreakdown
+    /// Document-level breakdown when uninstalled apps are skipped during import.
+    public let actionBreakdownSkippingMissing: ActionImportBreakdown
 
     public init(
         document: ProfileTransferDocument,
         existingProfileNames: [String] = [],
+        existingActionBundleIDs: Set<String> = [],
         isAppInstalled: (String) -> Bool
     ) {
         self.document = document
@@ -346,6 +418,17 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 }
             }
 
+            let entryBreakdown = ProfileTransfer.computeProfileActionBreakdown(
+                customActions: profile.customActions,
+                existingActionBundleIDs: existingActionBundleIDs,
+                includeBundleID: { _ in true }
+            )
+            let entryBreakdownSkippingMissing = ProfileTransfer.computeProfileActionBreakdown(
+                customActions: profile.customActions,
+                existingActionBundleIDs: existingActionBundleIDs,
+                includeBundleID: isAppInstalled
+            )
+
             entries.append(ProfileEntry(
                 id: index,
                 originalName: profile.name,
@@ -353,13 +436,31 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 slotCount: profile.slotCount,
                 ambientTint: profile.ambientTint,
                 frequencyProfile: profile.frequencyProfile,
+                spatialMemoryMode: profile.spatialMemoryMode ?? false,
+                displayTrigger: profile.displayTrigger ?? .any,
                 installedBundleIDs: installed,
                 missingBundleIDs: missing,
-                customActionCount: profile.customActions?.values.reduce(0) { $0 + $1.count } ?? 0
+                customActionCount: profile.customActions?.values.reduce(0) { $0 + $1.count } ?? 0,
+                actionBreakdown: entryBreakdown,
+                actionBreakdownSkippingMissing: entryBreakdownSkippingMissing
             ))
         }
 
         self.profiles = entries
+        self.actionBreakdown = ProfileTransfer.computeDocumentActionBreakdown(
+            profiles: document.profiles,
+            existingActionBundleIDs: existingActionBundleIDs,
+            includeBundleID: { _ in true }
+        )
+        self.actionBreakdownSkippingMissing = ProfileTransfer.computeDocumentActionBreakdown(
+            profiles: document.profiles,
+            existingActionBundleIDs: existingActionBundleIDs,
+            includeBundleID: isAppInstalled
+        )
+    }
+
+    public func actionBreakdown(skipMissingApps: Bool) -> ActionImportBreakdown {
+        skipMissingApps ? actionBreakdownSkippingMissing : actionBreakdown
     }
 
     public var totalInstalledCount: Int {
@@ -586,6 +687,90 @@ public enum ProfileTransfer {
         return out.isEmpty ? nil : out
     }
 
+    /// Partition a single profile's sanitized custom action map into actions
+    /// that will be added vs. skipped because those apps already have local
+    /// actions in `existingActionBundleIDs`.
+    public static func actionBreakdown(
+        for customActions: [String: [HaloAction]]?,
+        existingActionBundleIDs: Set<String>,
+        skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
+    ) -> ActionImportBreakdown {
+        computeProfileActionBreakdown(
+            customActions: customActions,
+            existingActionBundleIDs: existingActionBundleIDs,
+            includeBundleID: { isAppInstalled?($0) ?? true }
+        )
+    }
+
+    /// Partition all incoming sanitized custom actions in `document` into
+    /// actions that will be added vs. skipped because those apps already have
+    /// local actions in `existingActionBundleIDs`. When several profiles carry
+    /// actions for the same app, the first profile wins — matching
+    /// `restorableActions(in:existing:skipMissingApps:)`.
+    public static func actionBreakdown(
+        in document: ProfileTransferDocument,
+        existingActionBundleIDs: Set<String>,
+        skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
+    ) -> ActionImportBreakdown {
+        computeDocumentActionBreakdown(
+            profiles: document.profiles,
+            existingActionBundleIDs: existingActionBundleIDs,
+            includeBundleID: { isAppInstalled?($0) ?? true }
+        )
+    }
+
+    static func computeProfileActionBreakdown(
+        customActions: [String: [HaloAction]]?,
+        existingActionBundleIDs: Set<String>,
+        includeBundleID: (String) -> Bool
+    ) -> ActionImportBreakdown {
+        guard let map = customActions else { return ActionImportBreakdown() }
+        var willAdd = 0
+        var skippedExisting = 0
+        for bundleID in map.keys.sorted() {
+            guard let list = map[bundleID], !list.isEmpty,
+                  includeBundleID(bundleID)
+            else { continue }
+            if existingActionBundleIDs.contains(bundleID) {
+                skippedExisting += list.count
+            } else {
+                willAdd += list.count
+            }
+        }
+        return ActionImportBreakdown(
+            willAddCount: willAdd,
+            skippedExistingCount: skippedExisting
+        )
+    }
+
+    static func computeDocumentActionBreakdown(
+        profiles: [ExportedProfile],
+        existingActionBundleIDs: Set<String>,
+        includeBundleID: (String) -> Bool
+    ) -> ActionImportBreakdown {
+        var seenBundleIDs: Set<String> = []
+        var willAdd = 0
+        var skippedExisting = 0
+        for profile in profiles {
+            guard let map = profile.customActions else { continue }
+            for bundleID in map.keys.sorted() {
+                guard let list = map[bundleID], !list.isEmpty,
+                      seenBundleIDs.insert(bundleID).inserted,
+                      includeBundleID(bundleID)
+                else { continue }
+                if existingActionBundleIDs.contains(bundleID) {
+                    skippedExisting += list.count
+                } else {
+                    willAdd += list.count
+                }
+            }
+        }
+        return ActionImportBreakdown(
+            willAddCount: willAdd,
+            skippedExistingCount: skippedExisting
+        )
+    }
+
     /// Actions an import would add: only apps with no local actions in
     /// `existing` (local setups are never overwritten), only installed apps
     /// when `isAppInstalled` is given, and the first profile wins when
@@ -659,11 +844,13 @@ public enum ProfileTransfer {
     public static func preview(
         _ document: ProfileTransferDocument,
         existingProfileNames: [String] = [],
+        existingActionBundleIDs: Set<String> = [],
         isAppInstalled: (String) -> Bool
     ) -> ProfileImportPreview {
         ProfileImportPreview(
             document: document,
             existingProfileNames: existingProfileNames,
+            existingActionBundleIDs: existingActionBundleIDs,
             isAppInstalled: isAppInstalled
         )
     }

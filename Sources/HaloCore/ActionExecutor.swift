@@ -29,6 +29,15 @@ public enum ActionOutcome: Equatable, Sendable {
     case failed
 }
 
+public enum ActionValidationResult: Equatable, Sendable {
+    case valid
+    case emptyPayload
+    case invalidURL
+    case invalidShortcut
+
+    public var isValid: Bool { self == .valid }
+}
+
 public struct ActionExecutor: Sendable {
     private let runtime: ActionRuntime
 
@@ -105,6 +114,27 @@ public struct ActionExecutor: Sendable {
             let ok = runtime.openURL(url)
             HaloLog.switcher.info("action openURL \(url.scheme ?? "") → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
+        }
+    }
+
+    /// Pure pre-flight validation of an action's payload before saving or
+    /// testing. Does not touch the filesystem, network, or Accessibility APIs
+    /// (callers gate Accessibility separately via `action.kind.requiresAX`).
+    public static func validate(_ action: HaloAction) -> ActionValidationResult {
+        validate(kind: action.kind, payload: action.payload)
+    }
+
+    public static func validate(kind: HaloActionKind, payload: String) -> ActionValidationResult {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .emptyPayload }
+
+        switch kind {
+        case .openFolder, .runShortcut, .appleScript:
+            return .valid
+        case .openURL:
+            return Self.linkURL(from: trimmed) == nil ? .invalidURL : .valid
+        case .keyboardShortcut:
+            return KeyboardShortcut.parse(trimmed) == nil ? .invalidShortcut : .valid
         }
     }
 

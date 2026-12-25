@@ -807,3 +807,12 @@
 /* ALL Launchpad running-only filter */
 "Show running apps only (⌘L)" = "Show running apps only (⌘L)";
 "No running apps" = "No running apps";
+
+/* Action editor: Test button, inline feedback & Documents template */
+"Test" = "Test";
+"Documents" = "Documents";
+"Succeeded" = "Succeeded";
+"Needs Accessibility permission" = "Needs Accessibility permission";
+
+/* Import preview: custom actions merge breakdown */
+"%d will be added · %d skipped (already configured)" = "%d will be added · %d skipped (already configured)";

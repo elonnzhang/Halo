@@ -453,4 +453,55 @@ final class PerformanceRegressionTests: XCTestCase {
             XCTAssertEqual(entry.activations7d, 1_000 - i * 10)
         }
     }
+
+    // MARK: - 5. Multi-Mode UsageInsights (1,000 records × Spatial Memory & 36 Open Dock Apps)
+
+    func test_usageInsights_1000Records_spatialMemoryAndRunningDockApps_underBudget() {
+        let records: [UsageRecord] = (0..<1_000).map { i in
+            let bundleID = String(format: "com.scale.app.%04d", i)
+            let ageSeconds = Double((i * 577) % Int(UsageStore.windowSeconds - 600)) + 30
+            return UsageRecord(
+                app: AppRef(bundleID: bundleID, name: "Scale App \(i)"),
+                activations: 2_000 - i,
+                lastUsed: fixedNow.addingTimeInterval(-ageSeconds)
+            )
+        }
+        let runningDockIDs: [String] = (0..<48).map { String(format: "com.scale.app.%04d", $0 * 5) }
+        var pinned: [String?] = Array(repeating: nil, count: 12)
+        pinned[0] = "com.scale.app.0001"
+        pinned[4] = "com.scale.app.0011"
+        pinned[8] = "com.scale.app.0021"
+
+        let start = ProcessInfo.processInfo.systemUptime
+        let spatial = UsageInsights.analyze(
+            slotCount: 12,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pinned,
+            records: records,
+            now: fixedNow,
+            spatialMemoryMode: true
+        )
+        let openApps = UsageInsights.analyze(
+            slotCount: 12,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: pinned,
+            records: records,
+            now: fixedNow,
+            slotSource: .runningDockApps,
+            runningBundleIDs: runningDockIDs
+        )
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+
+        XCTAssertLessThan(elapsed, 0.5, "Multi-mode UsageInsights over 1,000 records exceeded 0.5s (\(elapsed)s)")
+
+        XCTAssertEqual(spatial.slotCount, 12)
+        XCTAssertEqual(spatial.slots.filter { $0.source == .pinned }.count, 3)
+        XCTAssertEqual(spatial.slots.filter { $0.source == .empty }.count, 9)
+        XCTAssertEqual(spatial.runnerUps.count, 997)
+
+        XCTAssertEqual(openApps.slotCount, WheelSlotResolver.maxDynamicSlotCount)
+        XCTAssertEqual(openApps.slots.filter { $0.source == .pinned }.count, 3)
+        XCTAssertEqual(openApps.slots.filter { $0.source == .openApp }.count, 33)
+        XCTAssertEqual(openApps.runnerUps.count, 964)
+    }
 }

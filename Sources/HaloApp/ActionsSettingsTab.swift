@@ -471,6 +471,25 @@ private struct ActionTemplate: Identifiable {
     let label: String
     let kind: HaloActionKind
     let payload: String
+    let sfSymbol: String?
+
+    init(
+        id: String,
+        label: String,
+        kind: HaloActionKind,
+        payload: String,
+        sfSymbol: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.payload = payload
+        self.sfSymbol = sfSymbol
+    }
+
+    var displaySFSymbol: String {
+        sfSymbol ?? kind.defaultSFSymbol
+    }
 
     static let all: [ActionTemplate] = [
         ActionTemplate(
@@ -478,6 +497,13 @@ private struct ActionTemplate: Identifiable {
             label: NSLocalizedString("Downloads", comment: "Action template: Downloads folder"),
             kind: .openFolder,
             payload: "~/Downloads"
+        ),
+        ActionTemplate(
+            id: "documents",
+            label: NSLocalizedString("Documents", comment: "Action template: Documents folder"),
+            kind: .openFolder,
+            payload: "~/Documents",
+            sfSymbol: "doc.text.fill"
         ),
         ActionTemplate(
             id: "desktop",
@@ -499,10 +525,44 @@ struct ActionEditorSheet: View {
     let target: ActionEditorTarget
     let onFinish: (HaloAction?) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var label: String
     @State private var kind: HaloActionKind
     @State private var payload: String
     @State private var symbol: String
+    @State private var testFeedback: TestFeedback?
+    @State private var testFeedbackResetTask: Task<Void, Never>?
+    @State private var testRunTask: Task<Void, Never>?
+
+    private enum TestFeedback: Equatable {
+        case succeeded
+        case failed
+        case needsAccessibility
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .succeeded: "Succeeded"
+            case .failed: "Failed"
+            case .needsAccessibility: "Needs Accessibility permission"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .succeeded: "checkmark.circle.fill"
+            case .failed: "exclamationmark.triangle.fill"
+            case .needsAccessibility: "lock.fill"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .succeeded: .green
+            case .failed: .red
+            case .needsAccessibility: .orange
+            }
+        }
+    }
 
     init(target: ActionEditorTarget, onFinish: @escaping (HaloAction?) -> Void) {
         self.target = target
@@ -568,6 +628,20 @@ struct ActionEditorSheet: View {
             Divider()
 
             HaloSheetFooter {
+                HStack(spacing: 8) {
+                    Button {
+                        runTest()
+                    } label: {
+                        Label("Test", systemImage: "play.fill")
+                    }
+                    .compatGlassButtonStyle()
+                    .disabled(!canTest)
+
+                    if let testFeedback {
+                        testStatusPill(testFeedback)
+                    }
+                }
+            } trailing: {
                 Button("Cancel") { onFinish(nil) }
                     .keyboardShortcut(.cancelAction)
                 Button(target.existing == nil
@@ -582,23 +656,114 @@ struct ActionEditorSheet: View {
         }
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
+        .compatOnChange(of: payload) { _ in clearTestFeedback() }
+        .compatOnChange(of: kind) { _ in clearTestFeedback() }
+        .onDisappear {
+            testRunTask?.cancel()
+            testFeedbackResetTask?.cancel()
+        }
+    }
+
+    private func testStatusPill(_ feedback: TestFeedback) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: feedback.symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(feedback.title)
+                .font(HaloFont.captionMedium)
+                .lineLimit(1)
+        }
+        .foregroundStyle(feedback.tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule(style: .continuous).fill(feedback.tint.opacity(0.12)))
+        .overlay(Capsule(style: .continuous).strokeBorder(feedback.tint.opacity(0.28), lineWidth: 0.75))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+    }
+
+    private func runTest() {
+        let draft = buildAction()
+        guard ActionExecutor.validate(draft).isValid else {
+            showTestFeedback(.failed)
+            return
+        }
+        if draft.kind.requiresAX && !AXPermissionGate.isTrusted {
+            showTestFeedback(.needsAccessibility)
+            return
+        }
+        testRunTask?.cancel()
+        testRunTask = nil
+        if draft.kind == .appleScript {
+            // `NSWorkspaceActionRuntime.runAppleScript` returns optimistically
+            // before compilation/execution completes. Compile & execute off-main
+            // here so Test reports genuine syntax/runtime failures honestly.
+            let source = draft.payload
+            testRunTask = Task { @MainActor in
+                let succeeded = await Task.detached(priority: .userInitiated) { () -> Bool in
+                    guard let script = NSAppleScript(source: source) else { return false }
+                    var errorInfo: NSDictionary?
+                    _ = script.executeAndReturnError(&errorInfo)
+                    return errorInfo == nil
+                }.value
+                guard !Task.isCancelled else { return }
+                showTestFeedback(succeeded ? .succeeded : .failed)
+            }
+            return
+        }
+        let outcome = ActionExecutor.live().execute(draft, forBundleID: target.bundleID)
+        showTestFeedback(outcome == .executed ? .succeeded : .failed)
+    }
+
+    private func showTestFeedback(_ feedback: TestFeedback) {
+        testFeedbackResetTask?.cancel()
+        if reduceMotion {
+            testFeedback = feedback
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                testFeedback = feedback
+            }
+        }
+        testFeedbackResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                testFeedback = nil
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    testFeedback = nil
+                }
+            }
+        }
+    }
+
+    private func clearTestFeedback() {
+        testRunTask?.cancel()
+        testRunTask = nil
+        testFeedbackResetTask?.cancel()
+        testFeedbackResetTask = nil
+        if testFeedback != nil {
+            testFeedback = nil
+        }
     }
 
     private var templatesRow: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Text("Templates")
                 .font(HaloFont.body)
                 .foregroundStyle(.secondary)
-            ForEach(ActionTemplate.all) { template in
-                Button {
-                    apply(template)
-                } label: {
-                    Label(template.label, systemImage: template.kind.defaultSFSymbol)
+                .padding(.top, 3)
+            FlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(ActionTemplate.all) { template in
+                    Button {
+                        apply(template)
+                    } label: {
+                        Label(template.label, systemImage: template.displaySFSymbol)
+                    }
+                    .compatGlassButtonStyle()
+                    .controlSize(.small)
                 }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -606,7 +771,8 @@ struct ActionEditorSheet: View {
         label = template.label
         kind = template.kind
         payload = template.payload
-        symbol = ""
+        symbol = template.sfSymbol ?? ""
+        clearTestFeedback()
     }
 
     /// Directory-only picker for Open Folder; stores the path with `~`
@@ -711,11 +877,12 @@ struct ActionEditorSheet: View {
         symbol.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var canTest: Bool {
+        ActionExecutor.validate(kind: kind, payload: payload).isValid
+    }
+
     private var isValid: Bool {
-        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (kind != .keyboardShortcut || KeyboardShortcut.parse(payload) != nil) &&
-        (kind != .openURL || ActionExecutor.linkURL(from: payload) != nil)
+        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canTest
     }
 
     private func buildAction() -> HaloAction {
