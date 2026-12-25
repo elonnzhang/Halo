@@ -1,4 +1,5 @@
 import Foundation
+import HaloCore
 import ServiceManagement
 
 /// Manages the Halo login item so the user can opt into auto-launch on login,
@@ -14,7 +15,8 @@ enum LoginItemManager {
                 try service.unregister()
             }
         } catch {
-            NSLog("Halo: failed to \(enabled ? "register" : "unregister") login item: \(error)")
+            let nsError = error as NSError
+            HaloLog.settings.error("Failed to \(enabled ? "register" : "unregister") login item (domain=\(nsError.domain) code=\(nsError.code))")
         }
     }
 }

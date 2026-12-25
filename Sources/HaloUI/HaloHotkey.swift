@@ -15,12 +15,16 @@ public final class HaloHotkey {
         case holdReleased
     }
 
+    private nonisolated static let signature: OSType = 0x48414C4F // 'HALO'
+
     private var hotKeyRef: EventHotKeyRef?
-    private var listener: ((Event) -> Void)?
-    private var holdEngaged = false
+    /// Internal access so HaloUITests can drive the state machine without
+    /// registering a global OS hotkey.
+    internal var listener: ((Event) -> Void)?
+    internal private(set) var holdEngaged = false
     private static var registry: [UInt32: HaloHotkey] = [:]
     private static var nextID: UInt32 = 1
-    private var assignedID: UInt32 = 0
+    private var assignedID: UInt32?
     private static var handlerInstalled = false
 
     /// When this returns true, the hotkey's `.holdEngaged` / `.holdReleased`
@@ -40,19 +44,19 @@ public final class HaloHotkey {
                          listener: @escaping (Event) -> Void) -> Bool
     {
         // If a previous registration exists, drop it before claiming a new chord.
-        if hotKeyRef != nil { unregister() }
+        if hotKeyRef != nil || assignedID != nil { unregister() }
 
         self.listener = listener
+        self.holdEngaged = false
         Self.installHandlerIfNeeded()
 
         let id = Self.nextID
-        Self.nextID += 1
+        Self.nextID = Self.nextID == .max ? 1 : Self.nextID + 1
         assignedID = id
         Self.registry[id] = self
 
         var ref: EventHotKeyRef?
-        let signature: UInt32 = 0x48414C4F // 'HALO'
-        let hotKeyID = EventHotKeyID(signature: signature, id: id)
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
 
         let status = RegisterEventHotKey(
             keyCode, carbonModifiers, hotKeyID,
@@ -60,6 +64,9 @@ public final class HaloHotkey {
         )
         if status != noErr {
             Self.registry.removeValue(forKey: id)
+            self.listener = nil
+            self.assignedID = nil
+            self.holdEngaged = false
             return false
         }
         hotKeyRef = ref
@@ -79,12 +86,17 @@ public final class HaloHotkey {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
         }
-        Self.registry.removeValue(forKey: assignedID)
+        if let id = assignedID {
+            Self.registry.removeValue(forKey: id)
+            assignedID = nil
+        }
+        holdEngaged = false
+        listener = nil
     }
 
     // MARK: - Internal callbacks
 
-    fileprivate func handlePress() {
+    internal func handlePress() {
         // Whitelist gate: drop the trigger if frontmost is in the
         // suppression set. Carbon registration stays — we never want to
         // give the chord back to other apps for the rest of the session.
@@ -95,7 +107,7 @@ public final class HaloHotkey {
         listener?(.holdEngaged)
     }
 
-    fileprivate func handleRelease() {
+    internal func handleRelease() {
         guard holdEngaged else { return }
         holdEngaged = false
         listener?(.holdReleased)
@@ -117,7 +129,7 @@ public final class HaloHotkey {
         InstallEventHandler(
             GetApplicationEventTarget(),
             { _, eventRef, _ -> OSStatus in
-                guard let eventRef = eventRef else { return noErr }
+                guard let eventRef = eventRef else { return OSStatus(eventNotHandledErr) }
                 var hotKeyID = EventHotKeyID()
                 let status = GetEventParameter(
                     eventRef,
@@ -128,17 +140,14 @@ public final class HaloHotkey {
                     nil,
                     &hotKeyID
                 )
-                guard status == noErr,
-                      let hotkey = HaloHotkey.registry[hotKeyID.id]
-                else { return noErr }
+                guard status == noErr, hotKeyID.signature == HaloHotkey.signature else {
+                    return OSStatus(eventNotHandledErr)
+                }
 
+                let capturedHotKeyID = hotKeyID
                 let kind = GetEventKind(eventRef)
                 Task { @MainActor in
-                    if kind == UInt32(kEventHotKeyPressed) {
-                        hotkey.handlePress()
-                    } else if kind == UInt32(kEventHotKeyReleased) {
-                        hotkey.handleRelease()
-                    }
+                    HaloHotkey.dispatch(hotKeyID: capturedHotKeyID, kind: kind)
                 }
                 return noErr
             },
@@ -147,5 +156,19 @@ public final class HaloHotkey {
             nil,
             nil
         )
+    }
+
+    /// Internal dispatch seam so `HaloHotkeyTests` can verify signature and
+    /// registry filtering without registering a global OS hotkey.
+    internal static func dispatch(hotKeyID: EventHotKeyID, kind: UInt32) {
+        guard hotKeyID.signature == HaloHotkey.signature,
+              let hotkey = HaloHotkey.registry[hotKeyID.id]
+        else { return }
+
+        if kind == UInt32(kEventHotKeyPressed) {
+            hotkey.handlePress()
+        } else if kind == UInt32(kEventHotKeyReleased) {
+            hotkey.handleRelease()
+        }
     }
 }

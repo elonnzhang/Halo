@@ -27,7 +27,18 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
+            if let error {
+                let nsError = error as NSError
+                HaloLog.switcher.info(
+                    "action shortcut activation failed bundleID=\(bundleID) domain=\(nsError.domain) code=\(nsError.code)"
+                )
+                return
+            }
+            guard app != nil else {
+                HaloLog.switcher.info("action shortcut activation returned nil app bundleID=\(bundleID)")
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                 Self.postKeystrokeNow(shortcut)
             }
@@ -65,7 +76,8 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             var error: NSDictionary?
             _ = NSAppleScript(source: source)?.executeAndReturnError(&error)
             if let error = error {
-                HaloLog.switcher.info("AppleScript error: \(error)")
+                let code = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+                HaloLog.switcher.info("AppleScript failed code=\(code.map(String.init) ?? "unknown")")
             }
         }
         return true
