@@ -61,6 +61,11 @@ public enum WheelSlotResolver {
     /// into the ALL honeycomb handles unlimited apps.
     public static let maxDynamicSlotCount = 36
 
+    private static func normalizedBundleID(_ bundleID: String) -> String? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Computes the maximum displayed slot count across `profiles` so the
     /// launcher panel and its `ProfileTabBar` can hold one fixed geometric
     /// envelope across single-ring and multi-ring profiles during a summon.
@@ -71,18 +76,24 @@ public enum WheelSlotResolver {
     ) -> Int {
         var maxCount = 1
         for profile in profiles {
-            let userMaxN = max(1, profile.slotCount)
+            let userMaxN = max(4, min(12, profile.slotCount))
             switch profile.slotSource {
             case .usageAndPins:
                 maxCount = max(maxCount, userMaxN)
             case .runningDockApps:
-                let pinSlots = Array(profile.pinnedBundleIDs.prefix(userMaxN))
-                let pinnedSet = Set(pinSlots.compactMap { $0 })
+                var pinnedSet: Set<String> = []
+                for index in 0..<min(userMaxN, profile.pinnedBundleIDs.count) {
+                    if let rawID = profile.pinnedBundleIDs[index],
+                       let id = normalizedBundleID(rawID) {
+                        pinnedSet.insert(id)
+                    }
+                }
                 var seenRunning: Set<String> = []
-                let extraRunningCount = runningBundleIDs.reduce(into: 0) { count, bundleID in
-                    if !blocklist.contains(bundleID),
-                       !pinnedSet.contains(bundleID),
-                       seenRunning.insert(bundleID).inserted {
+                let extraRunningCount = runningBundleIDs.reduce(into: 0) { count, rawID in
+                    if let id = normalizedBundleID(rawID),
+                       !blocklist.contains(id),
+                       !pinnedSet.contains(id),
+                       seenRunning.insert(id).inserted {
                         count += 1
                     }
                 }
@@ -120,8 +131,15 @@ public enum WheelSlotResolver {
     ) -> WheelSlotSnapshot {
         let userMaxN = max(4, min(12, slotCount))
         let filteredRecords = usageRecords.filter { !blocklist.contains($0.app.bundleID) }
-        let pinSlots = pinnedBundleIDs
-        let pinnedSet = Set(pinSlots.prefix(userMaxN).compactMap { $0 })
+        var pinnedAtSlot: [Int: String] = [:]
+        var pinnedSet: Set<String> = []
+        for index in 0..<min(userMaxN, pinnedBundleIDs.count) {
+            if let rawID = pinnedBundleIDs[index],
+               let id = normalizedBundleID(rawID),
+               pinnedSet.insert(id).inserted {
+                pinnedAtSlot[index] = id
+            }
+        }
         let hasPins = !pinnedSet.isEmpty
 
         // Compute the full top-N once; reuse it both to fill unpinned slots
@@ -140,7 +158,7 @@ public enum WheelSlotResolver {
             // changes meaning as usage shifts.
             displayN = userMaxN
             placed = (0..<userMaxN).map { i in
-                if i < pinSlots.count, let id = pinSlots[i] {
+                if let id = pinnedAtSlot[i] {
                     return (appRef(id), true)
                 }
                 return (nil, false)
@@ -154,7 +172,7 @@ public enum WheelSlotResolver {
                 displayN = userMaxN
                 var freqIter = freqApps.makeIterator()
                 placed = (0..<userMaxN).map { i in
-                    if i < pinSlots.count, let id = pinSlots[i] {
+                    if let id = pinnedAtSlot[i] {
                         return (appRef(id), true)
                     }
                     return (freqIter.next(), false)
@@ -170,12 +188,13 @@ public enum WheelSlotResolver {
 
         case .runningDockApps:
             var seenRunning: Set<String> = []
-            let filteredRunning: [AppRef] = runningBundleIDs.compactMap { bundleID in
-                guard !blocklist.contains(bundleID),
-                      !pinnedSet.contains(bundleID),
-                      seenRunning.insert(bundleID).inserted
+            let filteredRunning: [AppRef] = runningBundleIDs.compactMap { rawID in
+                guard let id = normalizedBundleID(rawID),
+                      !blocklist.contains(id),
+                      !pinnedSet.contains(id),
+                      seenRunning.insert(id).inserted
                 else { return nil }
-                return appRef(bundleID)
+                return appRef(id)
             }
 
             if hasPins {
@@ -185,7 +204,7 @@ public enum WheelSlotResolver {
                 // to `maxDynamicSlotCount` so no open app is dropped.
                 var runningIter = filteredRunning.makeIterator()
                 var dynamicPlaced: [(app: AppRef?, isPinned: Bool)] = (0..<userMaxN).map { i in
-                    if i < pinSlots.count, let id = pinSlots[i] {
+                    if let id = pinnedAtSlot[i] {
                         return (appRef(id), true)
                     }
                     return (runningIter.next(), false)

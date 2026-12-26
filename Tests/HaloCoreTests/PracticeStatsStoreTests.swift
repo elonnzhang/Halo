@@ -663,4 +663,63 @@ final class PracticeStatsStoreTests: XCTestCase {
         falling.recentMedianMs = [Int.max, Int.min]
         XCTAssertEqual(falling.recentTrendDeltaMs, Int.min)
     }
+
+    // MARK: - Wave-14 Track A regressions (non-finite dates & thread safety)
+
+    func test_submit_nonFiniteDate_fallsBackToFiniteDateAndPersists() throws {
+        for nonFiniteInterval in [Double.nan, Double.infinity, -Double.infinity] {
+            let defaults = makeIsolatedDefaults()
+            let store = PracticeStatsStore(defaults: defaults)
+            let badDate = Date(timeIntervalSinceReferenceDate: nonFiniteInterval)
+
+            let before = Date()
+            let delta = store.submit(summary(medianReactionMs: 390), at: badDate)
+            let after = Date()
+
+            let lastPlayed = try XCTUnwrap(delta.record.lastPlayedAt)
+            XCTAssertTrue(lastPlayed.timeIntervalSinceReferenceDate.isFinite)
+            XCTAssertGreaterThanOrEqual(lastPlayed, before.addingTimeInterval(-1))
+            XCTAssertLessThanOrEqual(lastPlayed, after.addingTimeInterval(1))
+
+            // Persisted JSON must encode cleanly and round-trip across instances.
+            let reloaded = PracticeStatsStore(defaults: defaults)
+            let persisted = try XCTUnwrap(reloaded.record(for: .speedDrill))
+            XCTAssertEqual(persisted.completedRuns, 1)
+            XCTAssertEqual(persisted.bestMedianReactionMs, 390)
+            let persistedDate = try XCTUnwrap(persisted.lastPlayedAt)
+            XCTAssertTrue(persistedDate.timeIntervalSinceReferenceDate.isFinite)
+        }
+    }
+
+    func test_concurrentSubmitsAndReads_areThreadSafeAndLoseNoRuns() throws {
+        let defaults = makeIsolatedDefaults()
+        let store = PracticeStatsStore(defaults: defaults)
+        let iterations = 24
+        let sample = summary(mode: .speedDrill, medianReactionMs: 400, bestReactionMs: 280, longestStreak: 5)
+        let timestamp = day1
+
+        let group = DispatchGroup()
+        let workerQueue = DispatchQueue(label: "test.practice-stats.concurrent", attributes: .concurrent)
+
+        for _ in 0..<iterations {
+            group.enter()
+            workerQueue.async {
+                _ = store.submit(sample, at: timestamp)
+                group.leave()
+            }
+            group.enter()
+            workerQueue.async {
+                _ = store.record(for: .speedDrill)
+                group.leave()
+            }
+        }
+        group.wait()
+
+        let finalRecord = try XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(finalRecord.completedRuns, iterations)
+        XCTAssertEqual(finalRecord.bestMedianReactionMs, 400)
+
+        let reloaded = try XCTUnwrap(PracticeStatsStore(defaults: defaults).record(for: .speedDrill))
+        XCTAssertEqual(reloaded.completedRuns, iterations)
+    }
 }

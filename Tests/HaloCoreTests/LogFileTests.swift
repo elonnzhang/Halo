@@ -531,4 +531,53 @@ final class LogFileTests: XCTestCase {
         XCTAssertFalse(decodedSingle.isEmpty)
         XCTAssertTrue(decodedSingle.allSatisfy { $0 == "测" })
     }
+
+    // MARK: - Wave-14 Track A regressions (0600 permissions)
+
+    func test_append_tightensPreexistingLogFilePermissionsTo0600() throws {
+        let url = dir.appendingPathComponent("preexisting.log")
+        try "2026-06-15T08:00:00.000Z [INFO ] [test] existing line\n".write(
+            to: url, atomically: true, encoding: .utf8
+        )
+        XCTAssertEqual(Darwin.chmod(url.path, mode_t(0o644)), 0)
+
+        var beforeStat = stat()
+        XCTAssertEqual(Darwin.lstat(url.path, &beforeStat), 0)
+        XCTAssertEqual(beforeStat.st_mode & 0o777, 0o644)
+
+        let file = LogFile(url: url, maxBytes: 1_000_000)
+        file.append(level: "INFO", category: "test", message: "after tightening")
+        file.flush()
+
+        var afterStat = stat()
+        XCTAssertEqual(Darwin.lstat(url.path, &afterStat), 0)
+        XCTAssertEqual(afterStat.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(afterStat.st_mode & 0o777, 0o600)
+
+        let written = try lines(url)
+        XCTAssertEqual(written.count, 2)
+        XCTAssertTrue(written[1].hasSuffix("[INFO ] [test] after tightening"))
+    }
+
+    func test_export_sets0600PermissionsOnExportedDiagnosticFile() throws {
+        let currentURL = dir.appendingPathComponent("halo.log")
+        let missingRotated = dir.appendingPathComponent("halo.log.1")
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try "2026-06-15T08:01:00.000Z [INFO ] [test] private diagnostic entry\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+
+        let dest = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {}
+        )
+
+        var st = stat()
+        XCTAssertEqual(Darwin.lstat(dest.path, &st), 0)
+        XCTAssertEqual(st.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(st.st_mode & 0o777, 0o600)
+    }
 }

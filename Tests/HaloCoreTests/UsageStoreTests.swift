@@ -433,4 +433,36 @@ final class UsageStoreTests: XCTestCase {
             XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), firstPayload)
         }
     }
+
+    // MARK: - Wave-14 Track A regressions (non-finite clock dates)
+
+    func test_nonFiniteClockDates_areSanitizedAcrossRecordAllRecordsAndCompact() throws {
+        for nonFiniteInterval in [Double.nan, Double.infinity, -Double.infinity] {
+            let defaults = makeIsolatedDefaults()
+            let badDate = Date(timeIntervalSinceReferenceDate: nonFiniteInterval)
+            let before = Date()
+            let store = UsageStore(defaults: defaults, clock: { badDate })
+
+            store.recordActivation(of: safari)
+            store.recordActivation(of: safari)
+            store.compact()
+            store.flush()
+            let after = Date()
+
+            let records = store.allRecords()
+            XCTAssertEqual(records.count, 1)
+            let rec = try XCTUnwrap(records.first)
+            XCTAssertEqual(rec.app, safari)
+            XCTAssertEqual(rec.activations, 2)
+            XCTAssertTrue(rec.lastUsed.timeIntervalSinceReferenceDate.isFinite)
+            XCTAssertGreaterThanOrEqual(rec.lastUsed, before.addingTimeInterval(-1))
+            XCTAssertLessThanOrEqual(rec.lastUsed, after.addingTimeInterval(1))
+
+            // Persisted JSON must be valid and reloadable cleanly.
+            XCTAssertNotNil(defaults.data(forKey: UsageStore.storageKey))
+            let reloaded = UsageStore(defaults: defaults, clock: { Date() }).allRecords()
+            XCTAssertEqual(reloaded.count, 1)
+            XCTAssertEqual(reloaded.first?.activations, 2)
+        }
+    }
 }

@@ -129,4 +129,33 @@ final class SuppressionTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.count(forBundleID: "com.figma.Desktop"), 0)
         XCTAssertEqual(tracker.mostRecent?.bundleID, "com.apple.dt.Xcode")
     }
+
+    func test_countAndClear_trimWhitespaceAndNewlines() {
+        var tracker = SuppressionTracker()
+        tracker.record(bundleID: "  com.apple.dt.Xcode\n", trigger: .hotkey, at: t0)
+        tracker.record(bundleID: "\tcom.microsoft.VSCode ", trigger: .doubleTap, at: t0.addingTimeInterval(1))
+
+        XCTAssertEqual(tracker.count(forBundleID: "com.apple.dt.Xcode"), 1)
+        XCTAssertEqual(tracker.count(forBundleID: " \tcom.apple.dt.Xcode\n "), 1)
+        XCTAssertEqual(tracker.count(forBundleID: "   \n"), 0)
+
+        tracker.clear(bundleID: " \ncom.apple.dt.Xcode\t ")
+        XCTAssertEqual(tracker.count(forBundleID: "com.apple.dt.Xcode"), 0)
+        XCTAssertEqual(tracker.totalCount, 1)
+        XCTAssertEqual(tracker.mostRecent?.bundleID, "com.microsoft.VSCode")
+
+        // Blank clear is a no-op.
+        let before = tracker
+        tracker.clear(bundleID: "  \n\t ")
+        XCTAssertEqual(tracker, before)
+    }
+
+    @MainActor
+    func test_monitorClear_trimsWhitespaceAndNewlines() {
+        let monitor = SuppressionMonitor()
+        monitor.record(bundleID: "com.microsoft.VSCode", trigger: .doubleTap, at: t0)
+        monitor.clear(bundleID: "  com.microsoft.VSCode\n ")
+        XCTAssertEqual(monitor.tracker.totalCount, 0)
+        XCTAssertNil(monitor.tracker.mostRecent)
+    }
 }

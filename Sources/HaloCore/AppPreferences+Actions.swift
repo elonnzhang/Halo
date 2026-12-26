@@ -13,7 +13,12 @@ extension AppPreferences {
         set {
             objectWillChange.send()
             var seen: Set<String> = []
-            let deduped = newValue.filter { seen.insert($0).inserted }
+            let deduped = newValue.compactMap { raw -> String? in
+                guard let trimmed = normalizedBundleID(raw), seen.insert(trimmed).inserted else {
+                    return nil
+                }
+                return trimmed
+            }
             if let data = try? JSONEncoder().encode(deduped) {
                 defaults.set(data, forKey: Keys.whitelist)
             }
@@ -26,22 +31,33 @@ extension AppPreferences {
     /// as "not whitelisted" so we don't drop the trigger when the user
     /// is trying to recover focus.
     public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool {
-        guard let bundleID = bundleID else { return false }
-        return loadWhitelistCache().set.contains(bundleID)
+        guard let bundleID, let trimmed = normalizedBundleID(bundleID) else { return false }
+        return loadWhitelistCache().set.contains(trimmed)
+    }
+
+    private func normalizedBundleID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func loadWhitelistCache() -> (ordered: [String], set: Set<String>) {
         if let cached = _whitelistCache {
             return cached
         }
+        var seen: Set<String> = []
         let ordered: [String]
         if let data = defaults.data(forKey: Keys.whitelist),
            let arr = try? JSONDecoder().decode([String].self, from: data) {
-            ordered = arr
+            ordered = arr.compactMap { raw -> String? in
+                guard let trimmed = normalizedBundleID(raw), seen.insert(trimmed).inserted else {
+                    return nil
+                }
+                return trimmed
+            }
         } else {
             ordered = []
         }
-        let cache = (ordered: ordered, set: Set(ordered))
+        let cache = (ordered: ordered, set: seen)
         _whitelistCache = cache
         return cache
     }
@@ -54,7 +70,8 @@ extension AppPreferences {
     /// bundle. Cap-free at storage; the Action Arc shows the first
     /// `HaloAction.maxCustomChipsPerApp` entries.
     public func actions(forBundleID bundleID: String) -> [HaloAction] {
-        loadActionMap()[bundleID] ?? []
+        guard let key = normalizedBundleID(bundleID) else { return [] }
+        return loadActionMap()[key] ?? []
     }
 
     /// All bundleIDs that currently have at least one bound action.
@@ -70,30 +87,32 @@ extension AppPreferences {
     }
 
     public func setActions(_ actions: [HaloAction], forBundleID bundleID: String) {
-        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let key = normalizedBundleID(bundleID) else { return }
         objectWillChange.send()
         var map = loadActionMap()
         if actions.isEmpty {
-            map.removeValue(forKey: bundleID)
+            map.removeValue(forKey: key)
         } else {
-            map[bundleID] = deduplicatedActionIDs(in: actions).actions
+            map[key] = deduplicatedActionIDs(in: actions).actions
         }
         saveActionMap(map)
     }
 
     /// Convenience: replace the action at `index`. No-op when out of bounds.
     public func updateAction(_ action: HaloAction, at index: Int, forBundleID bundleID: String) {
-        var current = actions(forBundleID: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return }
+        var current = actions(forBundleID: key)
         guard current.indices.contains(index) else { return }
         current[index] = action
-        setActions(current, forBundleID: bundleID)
+        setActions(current, forBundleID: key)
     }
 
     public func removeAction(at index: Int, forBundleID bundleID: String) {
-        var current = actions(forBundleID: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return }
+        var current = actions(forBundleID: key)
         guard current.indices.contains(index) else { return }
         current.remove(at: index)
-        setActions(current, forBundleID: bundleID)
+        setActions(current, forBundleID: key)
     }
 
     /// Moves the action at `sourceIndex` so it ends up at `destinationIndex`
@@ -101,14 +120,15 @@ extension AppPreferences {
     /// The first three entries map to Action Arc keys `4`/`5`/`6`. No-op
     /// when either index is out of bounds or both are equal.
     public func moveAction(from sourceIndex: Int, to destinationIndex: Int, forBundleID bundleID: String) {
-        var current = actions(forBundleID: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return }
+        var current = actions(forBundleID: key)
         guard sourceIndex != destinationIndex,
               current.indices.contains(sourceIndex),
               current.indices.contains(destinationIndex)
         else { return }
         let moved = current.remove(at: sourceIndex)
         current.insert(moved, at: destinationIndex)
-        setActions(current, forBundleID: bundleID)
+        setActions(current, forBundleID: key)
     }
 
     /// Appends `action` to the bundle's list. Returns false without writing
@@ -116,11 +136,11 @@ extension AppPreferences {
     /// actions, so Settings cannot add chips the arc would never show.
     @discardableResult
     public func appendAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
-        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        var current = actions(forBundleID: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return false }
+        var current = actions(forBundleID: key)
         guard current.count < HaloAction.maxCustomChipsPerApp else { return false }
         current.append(action)
-        setActions(current, forBundleID: bundleID)
+        setActions(current, forBundleID: key)
         return true
     }
 
@@ -135,7 +155,8 @@ extension AppPreferences {
         maxCount: Int = HaloAction.maxCustomChipsPerApp,
         copyLabel: (String) -> String = { "\($0) Copy" }
     ) -> HaloAction? {
-        var current = actions(forBundleID: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        var current = actions(forBundleID: key)
         guard current.indices.contains(index), current.count < maxCount else { return nil }
         let original = current[index]
         let clone = HaloAction(
@@ -146,7 +167,7 @@ extension AppPreferences {
             sfSymbol: original.sfSymbol
         )
         current.insert(clone, at: index + 1)
-        setActions(current, forBundleID: bundleID)
+        setActions(current, forBundleID: key)
         return clone
     }
 
@@ -183,9 +204,21 @@ extension AppPreferences {
         var normalized: [String: [HaloAction]] = [:]
         normalized.reserveCapacity(decoded.count)
         var didRepair = false
-        for (bundleID, list) in decoded {
-            let deduped = deduplicatedActionIDs(in: list)
-            normalized[bundleID] = deduped.actions
+        for (bundleID, list) in decoded.sorted(by: { $0.key < $1.key }) {
+            guard let key = normalizedBundleID(bundleID) else {
+                didRepair = true
+                continue
+            }
+            if key != bundleID {
+                didRepair = true
+            }
+            if list.isEmpty {
+                didRepair = true
+                continue
+            }
+            let merged = (normalized[key] ?? []) + list
+            let deduped = deduplicatedActionIDs(in: merged)
+            normalized[key] = deduped.actions
             if deduped.didDeduplicate {
                 didRepair = true
             }
@@ -204,7 +237,9 @@ extension AppPreferences {
             _actionMapCache = [:]
             return
         }
-        if let data = try? JSONEncoder().encode(map) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(map) {
             defaults.set(data, forKey: Keys.actionBindings)
             _actionMapCache = map
         }

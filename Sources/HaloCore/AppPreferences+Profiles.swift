@@ -192,7 +192,23 @@ extension AppPreferences {
 
             for profile in decoded {
                 let sanitizedTint = profile.tint?.sanitized()
-                let sanitizedOverrides = profile.identityOverrides.mapValues { $0.sanitized() }
+                let sanitizedPins: [String?] = profile.pinnedBundleIDs.map { raw in
+                    guard let raw else { return nil }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+                var seenOverflow: Set<String> = []
+                let sanitizedOverflow: [String] = profile.overflowPinnedBundleIDs.compactMap { raw in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seenOverflow.insert(trimmed).inserted else { return nil }
+                    return trimmed
+                }
+                var sanitizedOverrides: [String: IdentityColor] = [:]
+                for key in profile.identityOverrides.keys.sorted() {
+                    let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, let color = profile.identityOverrides[key] else { continue }
+                    sanitizedOverrides[trimmed] = color.sanitized()
+                }
                 let resolvedID: UUID
                 if seenProfileIDs.insert(profile.id).inserted {
                     resolvedID = profile.id
@@ -207,12 +223,14 @@ extension AppPreferences {
 
                 if resolvedID != profile.id
                     || sanitizedTint != profile.tint
+                    || sanitizedPins != profile.pinnedBundleIDs
+                    || sanitizedOverflow != profile.overflowPinnedBundleIDs
                     || sanitizedOverrides != profile.identityOverrides {
                     normalized.append(BindingProfile(
                         id: resolvedID,
                         name: profile.name,
-                        pinnedBundleIDs: profile.pinnedBundleIDs,
-                        overflowPinnedBundleIDs: profile.overflowPinnedBundleIDs,
+                        pinnedBundleIDs: sanitizedPins,
+                        overflowPinnedBundleIDs: sanitizedOverflow,
                         identityOverrides: sanitizedOverrides,
                         slotCount: profile.slotCount,
                         tint: sanitizedTint,
@@ -258,7 +276,9 @@ extension AppPreferences {
         _profiles = profiles
         _activeProfileID = activeID
         _profilesLoaded = true
-        if let data = try? JSONEncoder().encode(profiles) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(profiles) {
             defaults.set(data, forKey: Keys.profilesV1)
         }
         defaults.set(activeID.uuidString, forKey: Keys.activeProfile)
@@ -408,8 +428,7 @@ extension AppPreferences {
             switchToProfile(_profiles[0].id)
             return
         }
-        let n = _profiles.count
-        let next = ((idx + delta) % n + n) % n
+        guard let next = SlotCycle.adjacentSlot(from: idx, delta: delta, slotCount: _profiles.count) else { return }
         switchToProfile(_profiles[next].id)
     }
 
@@ -599,15 +618,17 @@ extension AppPreferences {
 
     /// Remove `bundleID` from `profileID`'s auto-switch trigger list.
     public func removeTriggerApp(_ bundleID: String, from profileID: UUID) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         loadProfilesIfNeeded()
         guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
         let beforeCount = _profiles[targetIdx].triggerBundleIDs.count
-        _profiles[targetIdx].triggerBundleIDs.removeAll { $0 == bundleID }
+        _profiles[targetIdx].triggerBundleIDs.removeAll { $0 == trimmed }
         guard _profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return }
 
         objectWillChange.send()
         writeProfiles(_profiles, activeID: _activeProfileID)
-        HaloLog.settings.info("Removed trigger app \(bundleID) from profile '\(_profiles[targetIdx].name)'")
+        HaloLog.settings.info("Removed trigger app \(trimmed) from profile '\(_profiles[targetIdx].name)'")
     }
 
     /// Replace `profileID`'s auto-switch trigger list with `bundleIDs`
@@ -668,6 +689,10 @@ extension AppPreferences {
     public func setPinnedBundleID(_ id: String?, at slot: Int) {
         let n = slotCount
         guard (0..<n).contains(slot) else { return }
+        let normalized: String? = id.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         objectWillChange.send()
         updateActiveProfile { profile in
             // Realign before the mutation in case the array drifted
@@ -675,7 +700,7 @@ extension AppPreferences {
             if profile.pinnedBundleIDs.count != n {
                 profile = profile.resizing(slotCount: n)
             }
-            profile.pinnedBundleIDs[slot] = id
+            profile.pinnedBundleIDs[slot] = normalized
         }
     }
 
@@ -740,7 +765,9 @@ extension AppPreferences {
     /// True when `bundleID` is pinned in the active profile, either in a
     /// visible slot or in the overflow list.
     public func isPinnedInActiveProfile(_ bundleID: String) -> Bool {
-        pinnedBundleIDs.contains(bundleID) || overflowPinnedBundleIDs.contains(bundleID)
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return pinnedBundleIDs.contains(trimmed) || overflowPinnedBundleIDs.contains(trimmed)
     }
 
     /// Pin `bundleID` into the active profile, or unpin it if it is
@@ -751,6 +778,8 @@ extension AppPreferences {
     @discardableResult
     public func togglePinInActiveProfile(bundleID: String) -> PinToggleOutcome {
         guard activeProfile.slotSource != .runningDockApps else { return .unsupportedSlotSource }
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .unpinned }
         let n = slotCount
         objectWillChange.send()
         var outcome = PinToggleOutcome.unpinned
@@ -758,38 +787,42 @@ extension AppPreferences {
             if profile.pinnedBundleIDs.count != n {
                 profile = profile.resizing(slotCount: n)
             }
-            let wasPinned = profile.pinnedBundleIDs.contains(bundleID)
-                || profile.overflowPinnedBundleIDs.contains(bundleID)
+            let wasPinned = profile.pinnedBundleIDs.contains(trimmed)
+                || profile.overflowPinnedBundleIDs.contains(trimmed)
             if wasPinned {
-                profile.pinnedBundleIDs = profile.pinnedBundleIDs.map { $0 == bundleID ? nil : $0 }
-                profile.overflowPinnedBundleIDs.removeAll { $0 == bundleID }
+                profile.pinnedBundleIDs = profile.pinnedBundleIDs.map { $0 == trimmed ? nil : $0 }
+                profile.overflowPinnedBundleIDs.removeAll { $0 == trimmed }
                 outcome = .unpinned
             } else if let slot = profile.pinnedBundleIDs.firstIndex(where: { $0 == nil }) {
-                profile.pinnedBundleIDs[slot] = bundleID
+                profile.pinnedBundleIDs[slot] = trimmed
                 outcome = .pinned(slotIndex: slot)
             } else {
-                profile.overflowPinnedBundleIDs.append(bundleID)
+                profile.overflowPinnedBundleIDs.append(trimmed)
                 outcome = .pinnedToOverflow
             }
         }
-        HaloLog.settings.info("Live curation \(String(describing: outcome)) \(bundleID) in profile '\(activeProfile.name)'")
+        HaloLog.settings.info("Live curation \(String(describing: outcome)) \(trimmed) in profile '\(activeProfile.name)'")
         return outcome
     }
 
     // MARK: - Identity color override (projected from active profile)
 
     public func identityOverride(for bundleID: String) -> IdentityColor? {
-        activeProfile.identityOverrides[bundleID]
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return activeProfile.identityOverrides[trimmed]
     }
 
     public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         let sanitized = color?.sanitized()
         objectWillChange.send()
         updateActiveProfile { profile in
             if let sanitized = sanitized {
-                profile.identityOverrides[bundleID] = sanitized
+                profile.identityOverrides[trimmed] = sanitized
             } else {
-                profile.identityOverrides.removeValue(forKey: bundleID)
+                profile.identityOverrides.removeValue(forKey: trimmed)
             }
         }
     }

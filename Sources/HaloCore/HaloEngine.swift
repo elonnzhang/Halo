@@ -46,16 +46,23 @@ public struct HaloEngine: Sendable {
         let mfuSorted = canonicalRecords
             .sorted { lhs, rhs in
                 if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-                return lhs.app.bundleID < rhs.app.bundleID
+                switch Self.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame: return lhs.app.bundleID < rhs.app.bundleID
+                }
             }
             .map(\.app)
 
         let mruSorted = canonicalRecords
             .sorted { lhs, rhs in
-                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-                if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-                return lhs.app.bundleID < rhs.app.bundleID
+                switch Self.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame:
+                    if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+                    return lhs.app.bundleID < rhs.app.bundleID
+                }
             }
             .map(\.app)
 
@@ -85,30 +92,69 @@ public struct HaloEngine: Sendable {
         return result
     }
 
+    /// Orders dates most-recent-first, placing finite timestamps ahead of
+    /// non-finite values (`NaN`, `±infinity`) and treating all non-finite values
+    /// as equivalent so `.sorted` always receives a strict weak ordering.
+    internal static func compareDatesDescending(_ lhs: Date, _ rhs: Date) -> ComparisonResult {
+        let lhsInterval = lhs.timeIntervalSinceReferenceDate
+        let rhsInterval = rhs.timeIntervalSinceReferenceDate
+        let lhsFinite = lhsInterval.isFinite
+        let rhsFinite = rhsInterval.isFinite
+        if lhsFinite != rhsFinite {
+            return lhsFinite ? .orderedAscending : .orderedDescending
+        }
+        if !lhsFinite {
+            return .orderedSame
+        }
+        if lhsInterval > rhsInterval { return .orderedAscending }
+        if lhsInterval < rhsInterval { return .orderedDescending }
+        return .orderedSame
+    }
+
     /// Collapse `UsageRecord`s that share a bundleID into one. Activations
-    /// sum across the duplicates; `lastUsed` keeps the most recent; the
+    /// are clamped to non-negative counts and summed with saturation at
+    /// `Int.max`; `lastUsed` keeps the most recent finite timestamp; the
     /// canonical `AppRef` is chosen deterministically (matching
-    /// `UsageStore.allRecords()`): strictly newer `lastUsed` wins, and
-    /// equal-timestamp ties break by lexicographically greater `app.name`.
-    /// Returned records are sorted by `bundleID`.
+    /// `UsageStore.allRecords()`): strictly newer finite `lastUsed` wins, and
+    /// equal-timestamp (or both non-finite) ties break by lexicographically
+    /// greater `app.name`. Returned records are sorted by `bundleID`.
     public static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
         var byID: [String: UsageRecord] = [:]
         for record in records {
             let id = record.app.bundleID
+            let activations = max(0, record.activations)
             if let existing = byID[id] {
+                let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
+                let mergedActivations = overflow ? Int.max : sum
                 let preferredApp: AppRef
-                if record.lastUsed != existing.lastUsed {
-                    preferredApp = record.lastUsed > existing.lastUsed ? record.app : existing.app
-                } else {
-                    preferredApp = record.app.name > existing.app.name ? record.app : existing.app
+                let mergedLastUsed: Date
+                switch compareDatesDescending(record.lastUsed, existing.lastUsed) {
+                case .orderedAscending:
+                    preferredApp = record.app
+                    mergedLastUsed = record.lastUsed
+                case .orderedDescending:
+                    preferredApp = existing.app
+                    mergedLastUsed = existing.lastUsed
+                case .orderedSame:
+                    if record.app.name > existing.app.name {
+                        preferredApp = record.app
+                        mergedLastUsed = record.lastUsed
+                    } else {
+                        preferredApp = existing.app
+                        mergedLastUsed = existing.lastUsed
+                    }
                 }
                 byID[id] = UsageRecord(
                     app: preferredApp,
-                    activations: existing.activations + record.activations,
-                    lastUsed: max(existing.lastUsed, record.lastUsed)
+                    activations: mergedActivations,
+                    lastUsed: mergedLastUsed
                 )
             } else {
-                byID[id] = record
+                byID[id] = UsageRecord(
+                    app: record.app,
+                    activations: activations,
+                    lastUsed: record.lastUsed
+                )
             }
         }
         return byID.keys.sorted().compactMap { byID[$0] }

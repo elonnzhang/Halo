@@ -40,7 +40,9 @@ public struct SuppressionTracker: Equatable, Sendable {
     public var mostRecent: SuppressionEvent? { events.last }
 
     public func count(forBundleID bundleID: String) -> Int {
-        countsByBundleID[bundleID] ?? 0
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        return countsByBundleID[trimmed] ?? 0
     }
 
     public mutating func record(
@@ -60,8 +62,10 @@ public struct SuppressionTracker: Equatable, Sendable {
 
     /// Drop every trace of one app, e.g. after the user resumes Halo in it.
     public mutating func clear(bundleID: String) {
-        events.removeAll { $0.bundleID == bundleID }
-        if let removed = countsByBundleID.removeValue(forKey: bundleID) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        events.removeAll { $0.bundleID == trimmed }
+        if let removed = countsByBundleID.removeValue(forKey: trimmed) {
             totalCount -= removed
         }
     }

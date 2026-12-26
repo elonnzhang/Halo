@@ -27,10 +27,15 @@ public final class UsageStore: @unchecked Sendable {
         self.clock = clock
     }
 
+    private func currentDate() -> Date {
+        let rawNow = clock()
+        return rawNow.timeIntervalSinceReferenceDate.isFinite ? rawNow : Date()
+    }
+
     public func recordActivation(of app: AppRef) {
         queue.sync {
             var blob = loadBlob()
-            let now = clock()
+            let now = currentDate()
             // Prune stale timestamps before appending. Without this the
             // JSON blob grew unbounded — `allRecords()` filtered at read
             // time but never wrote the filtered view back, so the on-disk
@@ -45,7 +50,7 @@ public final class UsageStore: @unchecked Sendable {
     public func allRecords() -> [UsageRecord] {
         queue.sync {
             let blob = loadBlob()
-            let now = clock()
+            let now = currentDate()
             let cutoff = now.addingTimeInterval(-Self.windowSeconds)
 
             // Merge by bundleID so an app that was renamed over the 7-day
@@ -94,7 +99,7 @@ public final class UsageStore: @unchecked Sendable {
     /// a long idle period without waiting for the next activation.
     public func compact() {
         queue.sync {
-            let now = clock()
+            let now = currentDate()
             let blob = pruned(loadBlob(), now: now)
             saveBlob(blob)
         }
@@ -165,7 +170,14 @@ public final class UsageStore: @unchecked Sendable {
                     }
                     return lhs.key.name < rhs.key.name
                 }
-                .map { Entry(app: $0.key, stamps: $0.value.sorted()) }
+                .map {
+                    Entry(
+                        app: $0.key,
+                        stamps: $0.value
+                            .filter { $0.timeIntervalSinceReferenceDate.isFinite }
+                            .sorted()
+                    )
+                }
             try c.encode(entries, forKey: .entries)
             try c.encode(names, forKey: .names)
         }

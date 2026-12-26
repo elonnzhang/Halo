@@ -415,4 +415,90 @@ final class HaloActionStoreTests: XCTestCase {
         XCTAssertTrue(prefs.actionBoundBundleIDs.isEmpty)
         XCTAssertTrue(prefs.allActionBindings.isEmpty)
     }
+
+    // MARK: - Wave-14 Track A regressions
+
+    func test_saveActionMap_persistsDeterministicSortedKeysJSON() throws {
+        let a = HaloAction(id: UUID(), label: "Alpha", kind: .openURL, payload: "https://a.example")
+        let m = HaloAction(id: UUID(), label: "Mu", kind: .openURL, payload: "https://m.example")
+        let z = HaloAction(id: UUID(), label: "Zeta", kind: .openURL, payload: "https://z.example")
+
+        func encodeOrder(_ pairs: [(String, HaloAction)]) throws -> Data {
+            let defaults = freshDefaults()
+            let prefs = AppPreferences(defaults: defaults)
+            for (bundleID, action) in pairs {
+                prefs.setActions([action], forBundleID: bundleID)
+            }
+            return try XCTUnwrap(defaults.data(forKey: "halo.prefs.actionBindings.v1"))
+        }
+
+        let first = try encodeOrder([("com.example.z", z), ("com.example.a", a), ("com.example.m", m)])
+        let second = try encodeOrder([("com.example.m", m), ("com.example.z", z), ("com.example.a", a)])
+        XCTAssertEqual(first, second)
+
+        let json = try XCTUnwrap(String(data: first, encoding: .utf8))
+        let aIdx = try XCTUnwrap(json.range(of: "\"com.example.a\"")).lowerBound
+        let mIdx = try XCTUnwrap(json.range(of: "\"com.example.m\"")).lowerBound
+        let zIdx = try XCTUnwrap(json.range(of: "\"com.example.z\"")).lowerBound
+        XCTAssertLessThan(aIdx, mIdx)
+        XCTAssertLessThan(mIdx, zIdx)
+    }
+
+    func test_actionsAPI_trimsWhitespaceBundleIDsAcrossLookupsAndMutations() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let first = HaloAction(label: "First", kind: .openURL, payload: "https://first.example")
+        let second = HaloAction(label: "Second", kind: .openFolder, payload: "~/Downloads")
+
+        prefs.setActions([first], forBundleID: "  com.apple.Finder \n")
+        XCTAssertEqual(prefs.actionBoundBundleIDs, ["com.apple.Finder"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [first])
+        XCTAssertEqual(prefs.actions(forBundleID: "\tcom.apple.Finder  "), [first])
+        XCTAssertTrue(prefs.actions(forBundleID: "   ").isEmpty)
+
+        XCTAssertTrue(prefs.appendAction(second, forBundleID: " com.apple.Finder\t"))
+        XCTAssertEqual(prefs.actionBoundBundleIDs, ["com.apple.Finder"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [first, second])
+
+        var edited = second
+        edited.label = "Second Edited"
+        prefs.updateAction(edited, at: 1, forBundleID: "\n com.apple.Finder ")
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["First", "Second Edited"])
+
+        prefs.moveAction(from: 1, to: 0, forBundleID: "  com.apple.Finder ")
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Second Edited", "First"])
+
+        let clone = try XCTUnwrap(prefs.duplicateAction(at: 0, forBundleID: " com.apple.Finder "))
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").count, 3)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder")[1].id, clone.id)
+
+        prefs.removeAction(at: 1, forBundleID: " com.apple.Finder\n")
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Second Edited", "First"])
+
+        // Reload from defaults verifies only trimmed key was persisted.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actionBoundBundleIDs, ["com.apple.Finder"])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder").map(\.label), ["Second Edited", "First"])
+    }
+
+    func test_whitelistedBundleIDs_trimsWhitespaceDropsEmptyAndDedupes() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.whitelistedBundleIDs = [
+            "  com.apple.dt.Xcode \n",
+            "",
+            "   \t\n ",
+            "com.apple.dt.Xcode",
+            "\tcom.microsoft.VSCode  ",
+        ]
+
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.apple.dt.Xcode", "com.microsoft.VSCode"])
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: " com.apple.dt.Xcode\n"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "   "))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: ""))
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.whitelistedBundleIDs, ["com.apple.dt.Xcode", "com.microsoft.VSCode"])
+    }
 }

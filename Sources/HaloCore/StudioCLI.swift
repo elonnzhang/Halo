@@ -1003,7 +1003,7 @@ public enum StudioCLI {
             throw invalidFileError
         }
 
-        let safeLimit = max(0, maxBytes)
+        let safeLimit = min(max(0, maxBytes), Int.max - 1)
         if st.st_size > Int64(safeLimit) {
             throw StudioCLIError.outputLimitExceeded
         }

@@ -164,6 +164,10 @@ final class LogFile: @unchecked Sendable {
               (st.st_mode & S_IFMT) == S_IFREG
         else { return }
 
+        if (st.st_mode & 0o777) != 0o600 {
+            _ = Darwin.fchmod(fd, mode_t(0o600))
+        }
+
         data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
             var offset = 0

@@ -234,7 +234,7 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertEqual(profile.rotatingPins(by: 11), profile.rotatingPins(by: 3))
     }
 
-    func test_rotatingPins_noOpWhenAllNilOrSingleSlot() {
+    func test_rotatingPins_noOpWhenAllNil() {
         let empty = BindingProfile(
             name: "Empty",
             pinnedBundleIDs: Array(repeating: nil, count: 6),
@@ -242,10 +242,56 @@ final class BindingProfileTests: XCTestCase {
         )
         XCTAssertEqual(empty.rotatingPins(by: 1), empty)
         XCTAssertEqual(empty.rotatingPins(by: -1), empty)
+    }
 
-        var single = BindingProfile(name: "Single", pinnedBundleIDs: ["a"], slotCount: 4)
-        single.slotCount = 1
-        XCTAssertEqual(single.rotatingPins(by: 1), single)
+    func test_rotatingPins_andSwappingSlots_clampOutOfRangeSlotCountAndHandleExtremeDeltas() {
+        var tiny = BindingProfile(name: "Tiny", pinnedBundleIDs: ["a"], slotCount: 4)
+        tiny.slotCount = 1
+        let rotatedTiny = tiny.rotatingPins(by: 1)
+        XCTAssertEqual(rotatedTiny.slotCount, 4)
+        XCTAssertEqual(rotatedTiny.pinnedBundleIDs, [nil, "a", nil, nil])
+
+        var negative = BindingProfile(name: "Neg", pinnedBundleIDs: ["a", nil, "c"], slotCount: 4)
+        negative.slotCount = -5
+        let swappedNeg = negative.swappingSlots(0, 3)
+        XCTAssertEqual(swappedNeg.slotCount, 4)
+        XCTAssertEqual(swappedNeg.pinnedBundleIDs, [nil, nil, "c", "a"])
+
+        var huge = BindingProfile(name: "Huge", pinnedBundleIDs: ["a", "b"], slotCount: 12)
+        huge.slotCount = Int.max
+        let rotatedHuge = huge.rotatingPins(by: 1)
+        XCTAssertEqual(rotatedHuge.slotCount, 12)
+        XCTAssertEqual(rotatedHuge.pinnedBundleIDs.count, 12)
+        XCTAssertEqual(rotatedHuge.pinnedBundleIDs[1], "a")
+        XCTAssertEqual(rotatedHuge.pinnedBundleIDs[2], "b")
+
+        let swappedHuge = huge.swappingSlots(0, 11)
+        XCTAssertEqual(swappedHuge.slotCount, 12)
+        XCTAssertEqual(swappedHuge.pinnedBundleIDs.count, 12)
+        XCTAssertEqual(swappedHuge.pinnedBundleIDs[0], nil)
+        XCTAssertEqual(swappedHuge.pinnedBundleIDs[11], "a")
+        // Index >= clamped max (12) is rejected even though raw slotCount was Int.max.
+        XCTAssertEqual(huge.swappingSlots(0, 12), huge)
+
+        // Extreme deltas (Int.max and Int.min) never overflow.
+        let six = BindingProfile(
+            name: "Six",
+            pinnedBundleIDs: ["a", nil, "c", nil, nil, "f"],
+            slotCount: 6
+        )
+        // Int.max % 6 == 1 -> shift +1
+        XCTAssertEqual(six.rotatingPins(by: Int.max), six.rotatingPins(by: 1))
+        // Int.min % 6 == -2 -> shift +4 (same as -2)
+        XCTAssertEqual(six.rotatingPins(by: Int.min), six.rotatingPins(by: -2))
+
+        let four = BindingProfile(
+            name: "Four",
+            pinnedBundleIDs: ["a", nil, "c", nil],
+            slotCount: 4
+        )
+        // Int.max % 4 == 3 -> shift -1; Int.min % 4 == 0 -> no-op
+        XCTAssertEqual(four.rotatingPins(by: Int.max), four.rotatingPins(by: -1))
+        XCTAssertEqual(four.rotatingPins(by: Int.min), four)
     }
 
     func test_rotatingPins_normalizesPinLengthWithoutMutatingOverflow() {

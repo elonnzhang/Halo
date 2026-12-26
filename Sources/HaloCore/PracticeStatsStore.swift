@@ -41,7 +41,7 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
         self.bestSingleReactionMs = bestSingleReactionMs.flatMap { $0 > 0 ? $0 : nil }
         self.bestAccuracy = bestAccuracy.isFinite ? min(1, max(0, bestAccuracy)) : 0
         self.bestStreak = max(0, bestStreak)
-        self.lastPlayedAt = lastPlayedAt
+        self.lastPlayedAt = lastPlayedAt.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil }
         self.recentMedianMs = Array(recentMedianMs.filter { $0 > 0 }.suffix(Self.maxRecentRuns))
     }
 
@@ -55,7 +55,8 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
         let rawBestAccuracy = try container.decode(Double.self, forKey: .bestAccuracy)
         bestAccuracy = rawBestAccuracy.isFinite ? min(1, max(0, rawBestAccuracy)) : 0
         bestStreak = max(0, try container.decode(Int.self, forKey: .bestStreak))
-        lastPlayedAt = try container.decodeIfPresent(Date.self, forKey: .lastPlayedAt)
+        let rawLastPlayed = try container.decodeIfPresent(Date.self, forKey: .lastPlayedAt)
+        lastPlayedAt = rawLastPlayed.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil }
         let rawRecent = try container.decodeIfPresent([Int].self, forKey: .recentMedianMs) ?? []
         recentMedianMs = Array(rawRecent.filter { $0 > 0 }.suffix(Self.maxRecentRuns))
     }
@@ -109,10 +110,11 @@ public struct PracticeRecordDelta: Equatable, Sendable {
 /// Persists per-mode practice personal bests in `UserDefaults` as a single
 /// JSON blob keyed by `PracticeMode.rawValue`. Undecodable data is treated as
 /// "no records yet" and is replaced by the next `submit`.
-public final class PracticeStatsStore {
+public final class PracticeStatsStore: @unchecked Sendable {
     public static let storageKey = "halo.practice.stats.v1"
 
     private let defaults: UserDefaults
+    private let queue = DispatchQueue(label: "halo.practice-stats-store")
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -120,86 +122,93 @@ public final class PracticeStatsStore {
 
     /// Stored best for `mode`, or `nil` when that mode has never been played.
     public func record(for mode: PracticeMode) -> PracticeModeRecord? {
-        loadRecords()[mode.rawValue]
+        queue.sync {
+            loadRecords()[mode.rawValue]
+        }
     }
 
     /// Fold one completed run into the mode's record. Every call counts as a
     /// completed run; callers must invoke it once per finished session.
     @discardableResult
     public func submit(_ summary: PracticeSummary, at date: Date = Date()) -> PracticeRecordDelta {
-        var records = loadRecords()
-        let previous = records[summary.mode.rawValue]
-        var record = previous ?? PracticeModeRecord()
-        let previousBestMedianMs = previous?.bestMedianReactionMs
+        let sanitizedDate = date.timeIntervalSinceReferenceDate.isFinite ? date : Date()
+        return queue.sync {
+            var records = loadRecords()
+            let previous = records[summary.mode.rawValue]
+            var record = previous ?? PracticeModeRecord()
+            let previousBestMedianMs = previous?.bestMedianReactionMs
 
-        let isNewBestSpeed: Bool
-        if summary.medianReactionMs > 0 {
-            record.recentMedianMs.append(summary.medianReactionMs)
-            if record.recentMedianMs.count > PracticeModeRecord.maxRecentRuns {
-                record.recentMedianMs.removeFirst(
-                    record.recentMedianMs.count - PracticeModeRecord.maxRecentRuns
-                )
-            }
-            if let existing = record.bestMedianReactionMs {
-                isNewBestSpeed = summary.medianReactionMs < existing
-                if isNewBestSpeed {
+            let isNewBestSpeed: Bool
+            if summary.medianReactionMs > 0 {
+                record.recentMedianMs.append(summary.medianReactionMs)
+                if record.recentMedianMs.count > PracticeModeRecord.maxRecentRuns {
+                    record.recentMedianMs.removeFirst(
+                        record.recentMedianMs.count - PracticeModeRecord.maxRecentRuns
+                    )
+                }
+                if let existing = record.bestMedianReactionMs {
+                    isNewBestSpeed = summary.medianReactionMs < existing
+                    if isNewBestSpeed {
+                        record.bestMedianReactionMs = summary.medianReactionMs
+                    }
+                } else {
+                    isNewBestSpeed = true
                     record.bestMedianReactionMs = summary.medianReactionMs
                 }
             } else {
-                isNewBestSpeed = true
-                record.bestMedianReactionMs = summary.medianReactionMs
+                isNewBestSpeed = false
             }
-        } else {
-            isNewBestSpeed = false
-        }
 
-        if summary.bestReactionMs > 0 {
-            record.bestSingleReactionMs = min(
-                record.bestSingleReactionMs ?? summary.bestReactionMs,
-                summary.bestReactionMs
+            if summary.bestReactionMs > 0 {
+                record.bestSingleReactionMs = min(
+                    record.bestSingleReactionMs ?? summary.bestReactionMs,
+                    summary.bestReactionMs
+                )
+            }
+
+            let clampedAccuracy = summary.accuracy.isFinite ? min(1, max(0, summary.accuracy)) : 0
+            let isNewBestAccuracy = clampedAccuracy > record.bestAccuracy
+            if isNewBestAccuracy {
+                record.bestAccuracy = clampedAccuracy
+            }
+
+            let streak = max(0, summary.longestStreak)
+            let isNewBestStreak = streak > record.bestStreak
+            if isNewBestStreak {
+                record.bestStreak = streak
+            }
+
+            if record.completedRuns < Int.max {
+                record.completedRuns += 1
+            }
+            record.lastPlayedAt = sanitizedDate
+            records[summary.mode.rawValue] = record
+            save(records)
+
+            return PracticeRecordDelta(
+                isNewBestSpeed: isNewBestSpeed,
+                isNewBestAccuracy: isNewBestAccuracy,
+                isNewBestStreak: isNewBestStreak,
+                previousBestMedianMs: previousBestMedianMs,
+                record: record
             )
         }
-
-        let clampedAccuracy = summary.accuracy.isFinite ? min(1, max(0, summary.accuracy)) : 0
-        let isNewBestAccuracy = clampedAccuracy > record.bestAccuracy
-        if isNewBestAccuracy {
-            record.bestAccuracy = clampedAccuracy
-        }
-
-        let streak = max(0, summary.longestStreak)
-        let isNewBestStreak = streak > record.bestStreak
-        if isNewBestStreak {
-            record.bestStreak = streak
-        }
-
-        if record.completedRuns < Int.max {
-            record.completedRuns += 1
-        }
-        record.lastPlayedAt = date
-        records[summary.mode.rawValue] = record
-        save(records)
-
-        return PracticeRecordDelta(
-            isNewBestSpeed: isNewBestSpeed,
-            isNewBestAccuracy: isNewBestAccuracy,
-            isNewBestStreak: isNewBestStreak,
-            previousBestMedianMs: previousBestMedianMs,
-            record: record
-        )
     }
 
     /// Clears every mode when `mode` is `nil`, otherwise only that mode.
     public func reset(mode: PracticeMode? = nil) {
-        guard let mode else {
-            defaults.removeObject(forKey: Self.storageKey)
-            return
-        }
-        var records = loadRecords()
-        guard records.removeValue(forKey: mode.rawValue) != nil else { return }
-        if records.isEmpty {
-            defaults.removeObject(forKey: Self.storageKey)
-        } else {
-            save(records)
+        queue.sync {
+            guard let mode else {
+                defaults.removeObject(forKey: Self.storageKey)
+                return
+            }
+            var records = loadRecords()
+            guard records.removeValue(forKey: mode.rawValue) != nil else { return }
+            if records.isEmpty {
+                defaults.removeObject(forKey: Self.storageKey)
+            } else {
+                save(records)
+            }
         }
     }
 

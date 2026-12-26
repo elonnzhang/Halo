@@ -392,4 +392,125 @@ final class WheelSlotSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(snapshot.slots.map { $0.app?.bundleID }, ["com.apple.Safari", "com.apple.Terminal"])
     }
+
+    // MARK: - Wave-14 clamping, blank bundle IDs, and duplicate pins
+
+    func test_maxEnvelopeSlotCount_clampsSlotCountAndIgnoresBlankBundleIDs() {
+        var tinyUsage = BindingProfile(name: "Tiny", pinnedBundleIDs: [], slotCount: 4, slotSource: .usageAndPins)
+        tinyUsage.slotCount = 1
+        XCTAssertEqual(
+            WheelSlotResolver.maxEnvelopeSlotCount(across: [tinyUsage], runningBundleIDs: []),
+            4
+        )
+
+        var hugeUsage = BindingProfile(name: "Huge", pinnedBundleIDs: [], slotCount: 12, slotSource: .usageAndPins)
+        hugeUsage.slotCount = 99
+        XCTAssertEqual(
+            WheelSlotResolver.maxEnvelopeSlotCount(across: [hugeUsage], runningBundleIDs: []),
+            12
+        )
+
+        // Blank pins and blank running bundle IDs must be ignored so envelope matches resolve().
+        var blankDock = BindingProfile(
+            name: "BlankDock",
+            pinnedBundleIDs: ["", "   ", "\n\t", nil],
+            slotCount: 6,
+            slotSource: .runningDockApps
+        )
+        blankDock.slotCount = 2
+        let blankRunning = ["", "   ", "\t\n", "com.apple.Safari"]
+        XCTAssertEqual(
+            WheelSlotResolver.maxEnvelopeSlotCount(across: [blankDock], runningBundleIDs: blankRunning),
+            1
+        )
+
+        // One real pin with mutated slotCount=2 clamps userMaxN to 4, matching resolve().
+        var pinnedDock = BindingProfile(
+            name: "PinnedDock",
+            pinnedBundleIDs: ["com.apple.Safari", "com.apple.Safari", "  ", nil],
+            slotCount: 4,
+            slotSource: .runningDockApps
+        )
+        pinnedDock.slotCount = 2
+        XCTAssertEqual(
+            WheelSlotResolver.maxEnvelopeSlotCount(across: [pinnedDock], runningBundleIDs: ["", "com.apple.Notes"]),
+            4
+        )
+    }
+
+    func test_resolve_ignoresBlankBundleIDsAndDeduplicatesDuplicatePins() {
+        let records = [
+            record("com.example.mail", name: "Mail", activations: 30, minutesAgo: 1),
+            record("com.example.notes", name: "Notes", activations: 20, minutesAgo: 2),
+        ]
+
+        // .usageAndPins: blank pins and duplicate pin slots become unpinned and receive usage apps.
+        let usageSnapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["", "com.example.figma", "   ", "com.example.figma"],
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil }
+        )
+        XCTAssertEqual(usageSnapshot.displaySlotCount, 4)
+        XCTAssertEqual(usageSnapshot.slots[0].app?.bundleID, "com.example.mail")
+        XCTAssertFalse(usageSnapshot.slots[0].isPinned)
+        XCTAssertEqual(usageSnapshot.slots[1].app?.bundleID, "com.example.figma")
+        XCTAssertTrue(usageSnapshot.slots[1].isPinned)
+        XCTAssertEqual(usageSnapshot.slots[2].app?.bundleID, "com.example.notes")
+        XCTAssertFalse(usageSnapshot.slots[2].isPinned)
+        XCTAssertNil(usageSnapshot.slots[3].app)
+        XCTAssertEqual(
+            usageSnapshot.slots.filter { $0.app?.bundleID == "com.example.figma" }.count,
+            1
+        )
+
+        // All-blank pins act as no-pins (dynamic apps + 1).
+        let onlyBlankPins = WheelSlotResolver.resolve(
+            slotCount: 6,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["", "   ", "\n", nil, nil, nil],
+            usageRecords: [records[0]],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil }
+        )
+        XCTAssertEqual(onlyBlankPins.displaySlotCount, 2)
+        XCTAssertEqual(onlyBlankPins.slots[0].app?.bundleID, "com.example.mail")
+        XCTAssertNil(onlyBlankPins.slots[1].app)
+
+        // Spatial Memory Mode: blank and duplicate pins stay empty.
+        let spatialSnapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["  ", "com.example.figma", "com.example.figma", ""],
+            usageRecords: records,
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil },
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(spatialSnapshot.slots.map { $0.app?.bundleID }, [nil, "com.example.figma", nil, nil])
+        XCTAssertEqual(spatialSnapshot.slots.map(\.isPinned), [false, true, false, false])
+
+        // .runningDockApps: blank pins, duplicate pins, and blank running IDs are filtered/deduped.
+        let dockSnapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.figma", "com.example.figma", "  ", nil],
+            usageRecords: [],
+            identityOverride: { _ in nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { _ in nil },
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["", "  ", "com.apple.Safari", "com.example.figma", "com.apple.Notes", "com.apple.Mail", "com.apple.Terminal"]
+        )
+        XCTAssertEqual(
+            dockSnapshot.slots.map { $0.app?.bundleID },
+            ["com.example.figma", "com.apple.Safari", "com.apple.Notes", "com.apple.Mail", "com.apple.Terminal"]
+        )
+        XCTAssertEqual(dockSnapshot.slots.map(\.isPinned), [true, false, false, false, false])
+    }
 }

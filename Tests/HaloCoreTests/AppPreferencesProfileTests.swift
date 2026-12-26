@@ -677,4 +677,119 @@ final class AppPreferencesProfileTests: XCTestCase {
         prefs.renameProfile(id, to: "Studio")
         XCTAssertEqual(changes, 1)
     }
+
+    // MARK: - Wave-14 Track A regressions
+
+    func test_cycleActiveProfile_extremeIntMaxAndIntMin_neverOverflows() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let defaultID = prefs.activeProfileID
+        let a = prefs.addProfile(name: "A", cloning: nil)
+        let b = prefs.addProfile(name: "B", cloning: nil)
+        let ordered = [defaultID, a.id, b.id]
+
+        // Start at idx = 1 (> 0) so naive `idx + Int.max` would trap.
+        prefs.switchToProfile(a.id)
+        let expectedAfterMax = ordered[(1 + (Int.max % 3)) % 3]
+        prefs.cycleActiveProfile(by: Int.max)
+        XCTAssertEqual(prefs.activeProfileID, expectedAfterMax)
+
+        // Cycle by Int.min from idx = 2 and idx = 1 without overflow.
+        prefs.switchToProfile(b.id)
+        let rawFrom2 = 2 + (Int.min % 3)
+        let expectedFrom2 = ordered[rawFrom2 < 0 ? rawFrom2 + 3 : rawFrom2]
+        prefs.cycleActiveProfile(by: Int.min)
+        XCTAssertEqual(prefs.activeProfileID, expectedFrom2)
+
+        prefs.switchToProfile(a.id)
+        let rawFrom1 = 1 + (Int.min % 3)
+        let expectedFrom1 = ordered[rawFrom1 < 0 ? rawFrom1 + 3 : rawFrom1]
+        prefs.cycleActiveProfile(by: Int.min)
+        XCTAssertEqual(prefs.activeProfileID, expectedFrom1)
+    }
+
+    func test_writeProfiles_persistsDeterministicSortedKeysJSON() throws {
+        let profileID = UUID()
+        let color = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+
+        func persistData(overrideOrder: [String]) throws -> Data {
+            let defaults = freshDefaults()
+            let prefs = AppPreferences(defaults: defaults)
+            prefs.slotSource = .usageAndPins
+            // Overwrite with a known profile ID so JSON payloads can be compared byte-for-byte.
+            let base = BindingProfile(
+                id: profileID,
+                name: "Determinism",
+                pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+                slotCount: 4,
+                slotSource: .usageAndPins
+            )
+            defaults.set(try JSONEncoder().encode([base]), forKey: "halo.prefs.profiles.v1")
+            defaults.set(profileID.uuidString, forKey: "halo.prefs.activeProfileID")
+            defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+            defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+            let reloaded = AppPreferences(defaults: defaults)
+            for bundleID in overrideOrder {
+                reloaded.setIdentityOverride(color, for: bundleID)
+            }
+            return try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        }
+
+        let first = try persistData(overrideOrder: ["com.example.z", "com.example.a", "com.example.m"])
+        let second = try persistData(overrideOrder: ["com.example.m", "com.example.z", "com.example.a"])
+        XCTAssertEqual(first, second)
+
+        let json = try XCTUnwrap(String(data: first, encoding: .utf8))
+        let aIdx = try XCTUnwrap(json.range(of: "\"com.example.a\"")).lowerBound
+        let mIdx = try XCTUnwrap(json.range(of: "\"com.example.m\"")).lowerBound
+        let zIdx = try XCTUnwrap(json.range(of: "\"com.example.z\"")).lowerBound
+        XCTAssertLessThan(aIdx, mIdx)
+        XCTAssertLessThan(mIdx, zIdx)
+    }
+
+    func test_setPinnedBundleID_trimsWhitespaceAndCoercesBlankToNil() {
+        let prefs = pinnablePrefs()
+
+        prefs.setPinnedBundleID("  com.apple.Safari \n\t", at: 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs[1], "com.apple.Safari")
+        XCTAssertEqual(prefs.activeProfile.pinnedBundleIDs[1], "com.apple.Safari")
+
+        // Blank / whitespace-only strings coerce to nil and clear the slot.
+        prefs.setPinnedBundleID("   \t\n ", at: 1)
+        XCTAssertNil(prefs.pinnedBundleIDs[1])
+        XCTAssertNil(prefs.activeProfile.pinnedBundleIDs[1])
+
+        prefs.setPinnedBundleID("com.apple.Notes", at: 2)
+        prefs.setPinnedBundleID("", at: 2)
+        XCTAssertNil(prefs.pinnedBundleIDs[2])
+    }
+
+    func test_togglePinInActiveProfile_trimsWhitespaceAndRejectsBlankWithoutMutating() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Notes", at: 0)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let beforePins = prefs.pinnedBundleIDs
+        let beforeOverflow = prefs.overflowPinnedBundleIDs
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: ""), .unpinned)
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "   \n\t  "), .unpinned)
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.pinnedBundleIDs, beforePins)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, beforeOverflow)
+
+        // Whitespace-padded bundle ID is trimmed when pinning, checking, and unpinning.
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "  com.apple.Safari \n"), .pinned(slotIndex: 1))
+        XCTAssertEqual(prefs.pinnedBundleIDs[1], "com.apple.Safari")
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("  com.apple.Safari\t"))
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("   "))
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "\tcom.apple.Safari  "), .unpinned)
+        XCTAssertNil(prefs.pinnedBundleIDs[1])
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+    }
 }

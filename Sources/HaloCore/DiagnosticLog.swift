@@ -172,14 +172,62 @@ public enum DiagnosticLog {
             body.append(currentChunk)
         }
 
-        do {
-            try body.write(to: dest, options: .atomic)
-        } catch {
-            throw ExportError.writeFailed(error.localizedDescription)
-        }
+        try writePrivateFileAtomically(body, to: dest)
 
         HaloLog.settings.info("Exported diagnostic log to \(dest.lastPathComponent)")
         return dest
+    }
+
+    /// Creates a `0600` temporary sibling file with `O_CREAT | O_EXCL | O_NOFOLLOW`,
+    /// writes all bytes, and atomically renames it into place so the exported
+    /// log is never momentarily world-readable and never follows a destination symlink.
+    private static func writePrivateFileAtomically(_ data: Data, to dest: URL) throws {
+        let dir = dest.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".\(dest.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = Darwin.open(
+            tempURL.path,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            mode_t(0o600)
+        )
+        guard fd >= 0 else {
+            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        }
+        var renamed = false
+        defer {
+            if !renamed {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+
+        var writeErr: Int32 = 0
+        _ = Darwin.fchmod(fd, mode_t(0o600))
+        data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            let total = rawBuffer.count
+            while offset < total {
+                let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0, errno == EINTR {
+                    continue
+                } else {
+                    writeErr = errno
+                    return
+                }
+            }
+        }
+        let closeResult = Darwin.close(fd)
+        if writeErr != 0 {
+            throw ExportError.writeFailed(String(cString: strerror(writeErr)))
+        }
+        if closeResult != 0 {
+            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        }
+        guard Darwin.rename(tempURL.path, dest.path) == 0 else {
+            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        }
+        renamed = true
     }
 
     static func makeHeader(

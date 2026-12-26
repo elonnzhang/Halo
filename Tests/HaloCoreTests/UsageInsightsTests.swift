@@ -610,4 +610,48 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(report.slots[0].source, .pinned)
         XCTAssertEqual(report.slots[1].source, .mfu)
     }
+
+    func test_analyze_saturatesTotalActivationsOverflow_andOrdersNonFiniteDatesAfterFinite() {
+        let finiteRecent = now.addingTimeInterval(-60)
+        let finiteOlder = now.addingTimeInterval(-3600)
+        let posInf = Date(timeIntervalSinceReferenceDate: .infinity)
+        let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
+
+        let overflowRecords: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.example.a", name: "A"), activations: Int.max - 5, lastUsed: finiteRecent),
+            UsageRecord(app: AppRef(bundleID: "com.example.b", name: "B"), activations: 100, lastUsed: finiteOlder),
+            UsageRecord(app: AppRef(bundleID: "com.example.c", name: "C"), activations: 50, lastUsed: posInf),
+            UsageRecord(app: AppRef(bundleID: "com.example.d", name: "D"), activations: 50, lastUsed: finiteOlder),
+            UsageRecord(app: AppRef(bundleID: "com.example.nan", name: "NaN"), activations: 50, lastUsed: nanDate),
+        ]
+
+        let report = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [],
+            records: overflowRecords,
+            now: now
+        )
+        XCTAssertEqual(report.totalActivations7d, Int.max)
+        XCTAssertEqual(report.trackedAppCount, 4) // NaN record fails >= cutoff
+        // Equal-activation tie (50 vs 50): finite "D" must precede non-finite "+inf" "C".
+        XCTAssertEqual(
+            report.slots.compactMap(\.bundleID),
+            ["com.example.a", "com.example.b", "com.example.d", "com.example.c"]
+        )
+        XCTAssertTrue(report.slots.allSatisfy { $0.normalizedScore.isFinite && $0.activationShare.isFinite })
+
+        // MRU ordering must also place finite dates ahead of +infinity.
+        let mruReport = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            pinnedBundleIDs: [],
+            records: overflowRecords,
+            now: now
+        )
+        XCTAssertEqual(
+            mruReport.slots.compactMap(\.bundleID),
+            ["com.example.a", "com.example.b", "com.example.d", "com.example.c"]
+        )
+    }
 }

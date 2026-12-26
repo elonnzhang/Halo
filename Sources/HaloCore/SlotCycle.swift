@@ -26,7 +26,7 @@ public enum SlotCycle {
         } else {
             anchor = 0
         }
-        return ((anchor + delta) % slotCount + slotCount) % slotCount
+        return addingMod(anchor, delta, modulus: slotCount)
     }
 
     /// True when `nextIndex` consumed the scroll anchor — i.e. there was
@@ -50,7 +50,22 @@ public enum SlotCycle {
               (0..<slotCount).contains(index),
               delta != 0
         else { return nil }
-        let target = ((index + (delta % slotCount)) % slotCount + slotCount) % slotCount
+        let target = addingMod(index, delta, modulus: slotCount)
         return target == index ? nil : target
+    }
+
+    /// Computes `(anchor + delta) mod n` in `0..<n` without intermediate `Int`
+    /// overflow for any `anchor`, `delta`, and `n > 0` (including `Int.max` / `Int.min`).
+    private static func addingMod(_ anchor: Int, _ delta: Int, modulus n: Int) -> Int {
+        let a = normalizedMod(anchor, modulus: n)
+        let b = normalizedMod(delta, modulus: n)
+        let gap = n - b
+        return a >= gap ? (a - gap) : (a + b)
+    }
+
+    /// Normalizes `value % n` into `0..<n` without overflow for any `n > 0`.
+    private static func normalizedMod(_ value: Int, modulus n: Int) -> Int {
+        let rem = value % n
+        return rem >= 0 ? rem : rem + n
     }
 }

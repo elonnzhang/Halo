@@ -216,4 +216,80 @@ final class HaloEngineTests: XCTestCase {
             XCTAssertEqual(outForward[2].activations, 7)
         }
     }
+
+    func test_canonicalise_clampsNegativeActivationsAndSaturatesOverflow() {
+        let now = Date(timeIntervalSince1970: 50_000)
+        let negativeOnly = HaloEngine.canonicalise([
+            UsageRecord(app: safari, activations: -10, lastUsed: now),
+        ])
+        XCTAssertEqual(negativeOnly.count, 1)
+        XCTAssertEqual(negativeOnly[0].activations, 0)
+
+        let mixedNegativeAndPositive = HaloEngine.canonicalise([
+            UsageRecord(app: safari, activations: -5, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: safari, activations: 7, lastUsed: now),
+        ])
+        XCTAssertEqual(mixedNegativeAndPositive.count, 1)
+        XCTAssertEqual(mixedNegativeAndPositive[0].activations, 7)
+
+        let overflowed = HaloEngine.canonicalise([
+            UsageRecord(app: slack, activations: Int.max - 3, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: slack, activations: 10, lastUsed: now),
+            UsageRecord(app: slack, activations: Int.max, lastUsed: now),
+        ])
+        XCTAssertEqual(overflowed.count, 1)
+        XCTAssertEqual(overflowed[0].activations, Int.max)
+    }
+
+    func test_canonicalise_andTop_handleNonFiniteDatesDeterministically() {
+        let finiteRecent = Date(timeIntervalSince1970: 20_000)
+        let finiteOlder = Date(timeIntervalSince1970: 10_000)
+        let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
+        let posInfDate = Date(timeIntervalSinceReferenceDate: .infinity)
+        let negInfDate = Date(timeIntervalSinceReferenceDate: -.infinity)
+
+        // Canonicalising finite vs non-finite dates for the same bundleID always picks finite.
+        let recFinite = UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "Safari Finite"), activations: 2, lastUsed: finiteOlder)
+        let recNaN = UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "ZZZ NaN"), activations: 3, lastUsed: nanDate)
+        let recInf = UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "ZZZ Inf"), activations: 4, lastUsed: posInfDate)
+
+        for perm in [
+            [recFinite, recNaN, recInf],
+            [recNaN, recInf, recFinite],
+            [recInf, recFinite, recNaN],
+        ] {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app.name, "Safari Finite")
+            XCTAssertEqual(canonical[0].lastUsed, finiteOlder)
+            XCTAssertEqual(canonical[0].activations, 9)
+        }
+
+        // Sorting with NaN and ±infinity dates never violates strict weak ordering
+        // and always ranks finite timestamps ahead of non-finite ones.
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.example.nan1", name: "NaN1"), activations: 10, lastUsed: nanDate),
+            UsageRecord(app: AppRef(bundleID: "com.example.inf", name: "Inf"), activations: 10, lastUsed: posInfDate),
+            UsageRecord(app: AppRef(bundleID: "com.example.older", name: "Older"), activations: 10, lastUsed: finiteOlder),
+            UsageRecord(app: AppRef(bundleID: "com.example.neginf", name: "NegInf"), activations: 10, lastUsed: negInfDate),
+            UsageRecord(app: AppRef(bundleID: "com.example.recent", name: "Recent"), activations: 10, lastUsed: finiteRecent),
+            UsageRecord(app: AppRef(bundleID: "com.example.nan0", name: "NaN0"), activations: 10, lastUsed: nanDate),
+        ]
+
+        let expectedIDs = [
+            "com.example.recent",
+            "com.example.older",
+            "com.example.inf",
+            "com.example.nan0",
+            "com.example.nan1",
+            "com.example.neginf",
+        ]
+        for profile in FrequencyProfile.allCases {
+            let engine = HaloEngine(profile: profile)
+            let forward = engine.top(n: 6, from: records).map(\.bundleID)
+            let reversed = engine.top(n: 6, from: Array(records.reversed())).map(\.bundleID)
+            XCTAssertEqual(forward, expectedIDs, "profile=\(profile)")
+            XCTAssertEqual(reversed, expectedIDs, "profile=\(profile)")
+        }
+    }
 }

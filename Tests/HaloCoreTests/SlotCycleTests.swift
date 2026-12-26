@@ -133,4 +133,56 @@ final class SlotCycleTests: XCTestCase {
         XCTAssertEqual(SlotCycle.adjacentSlot(from: 0, delta: 25, slotCount: 8), 1)
         XCTAssertEqual(SlotCycle.adjacentSlot(from: 1, delta: -19, slotCount: 8), 6)
     }
+
+    func test_nextIndex_andAdjacentSlot_extremeIntBoundsNeverOverflow() {
+        // Standard slotCount with Int.max / Int.min deltas and anchors.
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.max, slotCount: 8, currentHover: 2, scrollAnchor: nil),
+            1
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.min, slotCount: 8, currentHover: 3, scrollAnchor: nil),
+            3
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.min, slotCount: 6, currentHover: 1, scrollAnchor: nil),
+            5
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.min, slotCount: 1, currentHover: Int.min, scrollAnchor: nil),
+            0
+        )
+
+        // Large slotCount (n > Int.max / 2, including Int.max) with extreme anchors & deltas.
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.max, slotCount: Int.max, currentHover: Int.max - 1, scrollAnchor: nil),
+            Int.max - 1
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.max - 1, slotCount: Int.max, currentHover: Int.max - 1, scrollAnchor: nil),
+            Int.max - 2
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.min, slotCount: Int.max, currentHover: 0, scrollAnchor: nil),
+            Int.max - 1
+        )
+        XCTAssertEqual(
+            SlotCycle.nextIndex(delta: Int.min, slotCount: Int.max, currentHover: Int.min, scrollAnchor: nil),
+            Int.max - 2
+        )
+
+        // adjacentSlot with extreme deltas and slotCount == Int.max.
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 2, delta: Int.max, slotCount: 8), 1)
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 2, delta: Int.min, slotCount: 8))
+        XCTAssertEqual(SlotCycle.adjacentSlot(from: 2, delta: Int.min, slotCount: 6), 0)
+        XCTAssertEqual(
+            SlotCycle.adjacentSlot(from: Int.max - 1, delta: Int.max - 1, slotCount: Int.max),
+            Int.max - 2
+        )
+        XCTAssertEqual(
+            SlotCycle.adjacentSlot(from: 0, delta: Int.min, slotCount: Int.max),
+            Int.max - 1
+        )
+        XCTAssertNil(SlotCycle.adjacentSlot(from: 5, delta: Int.max, slotCount: Int.max))
+    }
 }

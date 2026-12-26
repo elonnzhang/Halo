@@ -151,7 +151,10 @@ public enum UsageInsights {
         let canonicalRecords = HaloEngine.canonicalise(windowRecords)
         let recordByID = Dictionary(uniqueKeysWithValues: canonicalRecords.map { ($0.app.bundleID, $0) })
 
-        let totalActivations7d = canonicalRecords.reduce(0) { $0 + $1.activations }
+        let totalActivations7d = canonicalRecords.reduce(0) { acc, record in
+            let (sum, overflow) = acc.addingReportingOverflow(record.activations)
+            return overflow ? Int.max : sum
+        }
         let trackedAppCount = canonicalRecords.count
         let maxActivations = canonicalRecords.map(\.activations).max() ?? 0
 
@@ -167,25 +170,33 @@ public enum UsageInsights {
 
         let mfuSorted = canonicalRecords.sorted { lhs, rhs in
             if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            return lhs.app.bundleID < rhs.app.bundleID
+            switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame: return lhs.app.bundleID < rhs.app.bundleID
+            }
         }
 
         let mruSorted = canonicalRecords.sorted { lhs, rhs in
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            return lhs.app.bundleID < rhs.app.bundleID
+            switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame:
+                if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+                return lhs.app.bundleID < rhs.app.bundleID
+            }
         }
 
-        // 1. Place explicit pins at their configured slot positions, deduped by bundleID.
+        // 1. Place explicit pins at their configured slot positions, deduped by trimmed bundleID.
         var pinnedAtSlot: [Int: String] = [:]
         var pinnedSet: Set<String> = []
         for index in 0..<clampedCount {
             if index < pinnedBundleIDs.count,
-               let rawID = pinnedBundleIDs[index],
-               !rawID.isEmpty,
-               pinnedSet.insert(rawID).inserted {
-                pinnedAtSlot[index] = rawID
+               let rawID = pinnedBundleIDs[index] {
+                let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, pinnedSet.insert(trimmed).inserted {
+                    pinnedAtSlot[index] = trimmed
+                }
             }
         }
         let hasPins = !pinnedSet.isEmpty
@@ -196,7 +207,9 @@ public enum UsageInsights {
         if slotSource == .runningDockApps {
             var seenRunning: Set<String> = []
             var filteredRunning: [String] = []
-            for id in runningBundleIDs where !id.isEmpty && !systemBundleBlocklist.contains(id) && !pinnedSet.contains(id) {
+            for rawID in runningBundleIDs {
+                let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, !systemBundleBlocklist.contains(id), !pinnedSet.contains(id) else { continue }
                 if seenRunning.insert(id).inserted {
                     filteredRunning.append(id)
                 }

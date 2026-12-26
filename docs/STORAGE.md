@@ -50,7 +50,7 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 | `halo.prefs.identityOverride.v1` | Data (JSON) | **Legacy (migration only):** `{ entries: { bundleID → OKLCH } }` — v1.0 identity colour overrides, read exclusively by `migrateLegacyKeysIntoDefaultProfile()` |
 | `halo.prefs.whitelist.v1` | Data (JSON) | `[String]` — bundle IDs where Halo's triggers are suppressed |
 | `halo.prefs.actionBindings.v1` | Data (JSON) | `{ bundleID → [HaloAction] }` — per-app Action Arc custom actions |
-| `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log, pruned on every write (`UsageStore`) |
+| `halo.usage.v1` | Data (JSON) | Rolling 7-day activation log encoded deterministically with sorted keys/entries, pruned on every write (`UsageStore`) |
 | `halo.practice.stats.v1` | Data (JSON) | Per-mode on-device Practice Arena personal bests (`bestMedianReactionMs`, `bestSingleReactionMs`, `bestAccuracy`, `bestStreak`, `completedRuns`, `lastPlayedAt`) and a 12-run FIFO ring buffer of positive median reaction times (`recentMedianMs`) for the summary sparkline (`PracticeStatsStore`) |
 | `halo.welcome.shown` | Bool | First-launch welcome overlay seen (`WelcomeWindowController`) |
 | `halo.onboarding.shown` | Bool | First-summon Halo tip seen (`OnboardingOverlay`) |
@@ -74,14 +74,14 @@ The `halo.studio.` defaults keys hold the chosen tool, executable paths and loca
 | `halo.log` | Plain-text activity log. ISO-8601 timestamp + category + message — hotkey registrations, summon / commit / cancel, switcher results, identity-colour extraction, settings mutations. Includes bundle identifiers of the apps you switch to. No app contents, keystrokes, window titles, or screenshots. |
 | `halo.log.1` | Rotated previous file (rolls over at 5 MB). |
 
-`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log. Both log export (`DiagnosticLog.export`, capped at 6 MiB per log file and run off the main actor) and in-app tail reading (`DiagnosticLogParser.readTail`) open files atomically with `O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` so symlinks and non-regular files fail closed.
+`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log. Live log appends (`HaloLog`/`LogFile`) open `halo.log` atomically with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (`0600`, tightening pre-existing regular log files via `fchmod`), rotate atomically via POSIX `rename` (`S_IFREG`-verified), and collapse ASCII/Unicode line breaks (`\r`/`\n`/VT/FF/NEL/LS/PS) to spaces so every entry stays single-line. Both log export (`DiagnosticLog.export`, capped at 6 MiB per log file, written `0600`, and run off the main actor) and in-app tail reading (`DiagnosticLogParser.readTail`) open files atomically with `O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` so symlinks and non-regular files fail closed.
 
 ### Anonymous debug snapshot (`DebugSessionSnapshot`)
 
 From the diagnostic viewer (**Export Debug Snapshot…**), Halo can export a local JSON file (`halo-debug-snapshot.json`, `schemaVersion = 1`) via `NSSavePanel` to help reproduce layout, ranking, or profile-switching issues without sharing private data:
 
 - **Anonymized by default (`anonymized: true`)**: every real bundle ID is stably mapped in first-seen order to an opaque token (`app-01`, `app-02`, …) shared consistently across profiles and the 7-day usage summary; profile names are replaced by generic labels (`Profile 1`, …).
-- **Safe structural metadata only**: records Halo/macOS version, profile topology (`slotCount`, `slotSource`, `frequencyProfile`, `displayTrigger`, tokenized `pinnedSlots`, and counts of overflow pins / trigger apps / custom actions), top-30 7-day usage entries with coarse recency buckets (`<1h`, `<24h`, `<7d`, `>=7d`), and non-sensitive settings.
+- **Safe structural metadata only**: records Halo/macOS version, profile topology (`slotCount`, `slotSource`, `frequencyProfile`, `displayTrigger`, tokenized `pinnedSlots`, and counts of overflow pins / trigger apps / custom actions), top-30 7-day usage entries with coarse recency buckets (`<1h`, `<24h`, `<7d`, `>=7d`), and sanitized non-sensitive settings encoded deterministically with sorted keys.
 - **Zero sensitive leakage**: never includes real bundle IDs, app or profile names, folder paths, URLs, AppleScript/shortcut payloads, window titles, or exact activation timestamps. Written strictly to the user-selected local path and never transmitted over the network.
 
 ## Login Item (`SMAppService`)

@@ -207,15 +207,14 @@ extension BindingProfile {
     }
 
     /// Return a new profile with `pinnedBundleIDs` (normalized to `slotCount`
-    /// length, preserving `nil` gaps) rotated by `delta` positions:
-    /// `+1` moves slot `i` clockwise to `(i + 1) % slotCount`;
-    /// `-1` moves slot `i` counter-clockwise to `(i - 1 + slotCount) % slotCount`.
-    /// No-op when `slotCount <= 1`, `delta % slotCount == 0`, or all slots are `nil`.
+    /// clamped to `4...12`, preserving `nil` gaps) rotated by `delta` positions:
+    /// `+1` moves slot `i` clockwise to `(i + 1) % n`;
+    /// `-1` moves slot `i` counter-clockwise to `(i - 1 + n) % n`.
+    /// No-op when `delta % n == 0` or all slots are `nil`.
     /// All other fields (`overflowPinnedBundleIDs`, `identityOverrides`,
     /// `spatialMemoryMode`, `displayTrigger`, `tint`, …) are preserved unchanged.
     public func rotatingPins(by delta: Int) -> BindingProfile {
-        let n = slotCount
-        guard n > 1 else { return self }
+        let n = max(4, min(12, slotCount))
         let rem = delta % n
         let shift = rem >= 0 ? rem : rem + n
         guard shift != 0 else { return self }
@@ -230,17 +229,17 @@ extension BindingProfile {
         }
 
         var copy = base
+        copy.slotCount = n
         copy.pinnedBundleIDs = rotated
         return copy
     }
 
     /// Return a new profile with `pinnedBundleIDs[first]` and
     /// `pinnedBundleIDs[second]` swapped when both indices are within
-    /// `0..<slotCount` and `first != second`. No-op otherwise.
+    /// `0..<max(4, min(12, slotCount))` and `first != second`. No-op otherwise.
     public func swappingSlots(_ first: Int, _ second: Int) -> BindingProfile {
-        let n = slotCount
-        guard n > 0,
-              (0..<n).contains(first),
+        let n = max(4, min(12, slotCount))
+        guard (0..<n).contains(first),
               (0..<n).contains(second),
               first != second
         else { return self }
@@ -251,6 +250,7 @@ extension BindingProfile {
         pins.swapAt(first, second)
 
         var copy = base
+        copy.slotCount = n
         copy.pinnedBundleIDs = pins
         return copy
     }
