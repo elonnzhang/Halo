@@ -115,17 +115,17 @@ final class ConfigDoctorTests: XCTestCase {
         prefs.slotCount = 5
         prefs.setIdentityOverride(overrideColor, for: "com.apple.Safari")
 
-        // Second profile with stale overflow + missing pin.
-        let importedDoc = ProfileTransferDocument(profiles: [
-            ExportedProfile(
-                name: "Secondary",
-                slotCount: 4,
-                pinnedBundleIDs: ["com.apple.Safari", "com.missing.Second", nil, nil],
-                overflowPins: ["com.missing.Overflow", "com.apple.Safari", "com.apple.Notes"]
-            ),
-        ])
-        let imported = prefs.importProfiles(from: importedDoc)
-        let secondaryID = imported[0].id
+        // Second profile with stale overflow (missing + already-pinned) + missing pin,
+        // seeded directly as legacy stored state since `.haloprofile` import now strips
+        // already-pinned overflow entries upfront.
+        let secondary = BindingProfile(
+            name: "Secondary",
+            pinnedBundleIDs: ["com.apple.Safari", "com.missing.Second", nil, nil],
+            overflowPinnedBundleIDs: ["com.missing.Overflow", "com.apple.Safari", "com.apple.Notes"],
+            slotCount: 4
+        )
+        prefs.appendProfiles([secondary], switchingToFirst: false)
+        let secondaryID = secondary.id
 
         // Orphaned + valid actions.
         let validAction = HaloAction(label: "Run", kind: .runShortcut, payload: "Good")

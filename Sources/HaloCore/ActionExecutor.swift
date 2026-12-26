@@ -54,11 +54,11 @@ public struct ActionExecutor: Sendable {
         switch action.kind {
         case .keyboardShortcut:
             guard let combo = KeyboardShortcut.parse(action.payload) else {
-                HaloLog.switcher.info("action keystroke \(action.payload) → FAILED (parse)")
+                HaloLog.switcher.info("action keystroke → \(bundleID) → FAILED (parse)")
                 return .failed
             }
             let ok = runtime.postKeystroke(combo, toBundleID: bundleID)
-            HaloLog.switcher.info("action keystroke \(combo.displaySymbols) → \(bundleID) → \(ok ? "ok" : "FAILED")")
+            HaloLog.switcher.info("action keystroke → \(bundleID) → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .runShortcut:
@@ -70,7 +70,7 @@ public struct ActionExecutor: Sendable {
             // reserved characters that bare `.urlQueryAllowed` lets through.
             let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                HaloLog.switcher.info("action runShortcut \(action.payload) → FAILED (empty)")
+                HaloLog.switcher.info("action runShortcut → FAILED (empty)")
                 return .failed
             }
             var components = URLComponents()
@@ -78,11 +78,11 @@ public struct ActionExecutor: Sendable {
             components.host = "run-shortcut"
             components.queryItems = [URLQueryItem(name: "name", value: trimmed)]
             guard let url = components.url else {
-                HaloLog.switcher.info("action runShortcut \(action.payload) → FAILED (encode)")
+                HaloLog.switcher.info("action runShortcut → FAILED (encode)")
                 return .failed
             }
             let ok = runtime.openURL(url)
-            HaloLog.switcher.info("action runShortcut \(action.payload) → \(ok ? "ok" : "FAILED")")
+            HaloLog.switcher.info("action runShortcut → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .appleScript:

@@ -130,6 +130,9 @@ public final class AppPreferences: ObservableObject {
     /// during frequent SwiftUI body recomputations; decoding the same
     /// UserDefaults blob for every row adds avoidable main-actor work.
     internal var _actionMapCache: [String: [HaloAction]]?
+    /// In-memory whitelist cache so `isHaloSuppressed(forFrontmost:)` stays O(1)
+    /// on the hotkey / double-tap hot path without decoding UserDefaults JSON.
+    internal var _whitelistCache: (ordered: [String], set: Set<String>)?
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

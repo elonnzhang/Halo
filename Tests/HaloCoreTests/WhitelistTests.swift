@@ -102,4 +102,43 @@ final class WhitelistTests: XCTestCase {
             existing
         )
     }
+
+    // MARK: - Cached O(1) whitelist hot path (Wave-12 P3 #9)
+
+    func test_cachedWhitelist_staysSyncedAcrossMutationsAndReloads() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: nil))
+
+        prefs.whitelistedBundleIDs = ["com.apple.dt.Xcode", "com.microsoft.VSCode", "com.apple.dt.Xcode"]
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.apple.dt.Xcode", "com.microsoft.VSCode"])
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.microsoft.VSCode"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.Safari"))
+
+        // Prove reads are served from the in-memory cache rather than re-decoding UserDefaults.
+        defaults.set(try JSONEncoder().encode(["com.apple.Safari"]), forKey: "halo.prefs.whitelist.v1")
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.Safari"))
+
+        // Mutating through AppPreferences invalidates/updates both cache and UserDefaults.
+        prefs.whitelistedBundleIDs = ["com.figma.Desktop"]
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.figma.Desktop"))
+
+        // Fresh instance loads persisted list into its own fresh cache.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.whitelistedBundleIDs, ["com.figma.Desktop"])
+        XCTAssertTrue(reloaded.isHaloSuppressed(forFrontmost: "com.figma.Desktop"))
+        XCTAssertFalse(reloaded.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+
+        // Clearing whitelist clears both cache and persistence.
+        reloaded.whitelistedBundleIDs = []
+        XCTAssertFalse(reloaded.isHaloSuppressed(forFrontmost: "com.figma.Desktop"))
+        let afterClear = AppPreferences(defaults: defaults)
+        XCTAssertTrue(afterClear.whitelistedBundleIDs.isEmpty)
+        XCTAssertFalse(afterClear.isHaloSuppressed(forFrontmost: "com.figma.Desktop"))
+    }
 }

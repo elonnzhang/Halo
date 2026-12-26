@@ -8,10 +8,7 @@ extension AppPreferences {
     /// so the UI's row order matches storage order.
     public var whitelistedBundleIDs: [String] {
         get {
-            guard let data = defaults.data(forKey: Keys.whitelist),
-                  let arr = try? JSONDecoder().decode([String].self, from: data)
-            else { return [] }
-            return arr
+            loadWhitelistCache().ordered
         }
         set {
             objectWillChange.send()
@@ -20,6 +17,7 @@ extension AppPreferences {
             if let data = try? JSONEncoder().encode(deduped) {
                 defaults.set(data, forKey: Keys.whitelist)
             }
+            _whitelistCache = (ordered: deduped, set: seen)
         }
     }
 
@@ -29,7 +27,23 @@ extension AppPreferences {
     /// is trying to recover focus.
     public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool {
         guard let bundleID = bundleID else { return false }
-        return whitelistedBundleIDs.contains(bundleID)
+        return loadWhitelistCache().set.contains(bundleID)
+    }
+
+    private func loadWhitelistCache() -> (ordered: [String], set: Set<String>) {
+        if let cached = _whitelistCache {
+            return cached
+        }
+        let ordered: [String]
+        if let data = defaults.data(forKey: Keys.whitelist),
+           let arr = try? JSONDecoder().decode([String].self, from: data) {
+            ordered = arr
+        } else {
+            ordered = []
+        }
+        let cache = (ordered: ordered, set: Set(ordered))
+        _whitelistCache = cache
+        return cache
     }
 
     // MARK: - Action bindings (Action Ring layer 2)
@@ -56,12 +70,13 @@ extension AppPreferences {
     }
 
     public func setActions(_ actions: [HaloAction], forBundleID bundleID: String) {
+        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         objectWillChange.send()
         var map = loadActionMap()
         if actions.isEmpty {
             map.removeValue(forKey: bundleID)
         } else {
-            map[bundleID] = actions
+            map[bundleID] = deduplicatedActionIDs(in: actions).actions
         }
         saveActionMap(map)
     }
@@ -101,6 +116,7 @@ extension AppPreferences {
     /// actions, so Settings cannot add chips the arc would never show.
     @discardableResult
     public func appendAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
+        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         var current = actions(forBundleID: bundleID)
         guard current.count < HaloAction.maxCustomChipsPerApp else { return false }
         current.append(action)
@@ -134,6 +150,26 @@ extension AppPreferences {
         return clone
     }
 
+    private func deduplicatedActionIDs(in actions: [HaloAction]) -> (actions: [HaloAction], didDeduplicate: Bool) {
+        var seen: Set<UUID> = []
+        seen.reserveCapacity(actions.count)
+        var didDeduplicate = false
+        let result = actions.map { action -> HaloAction in
+            if seen.insert(action.id).inserted {
+                return action
+            }
+            didDeduplicate = true
+            var copy = action
+            var freshID = UUID()
+            while !seen.insert(freshID).inserted {
+                freshID = UUID()
+            }
+            copy.id = freshID
+            return copy
+        }
+        return (result, didDeduplicate)
+    }
+
     private func loadActionMap() -> [String: [HaloAction]] {
         if let cached = _actionMapCache {
             return cached
@@ -144,8 +180,22 @@ extension AppPreferences {
             _actionMapCache = [:]
             return [:]
         }
-        _actionMapCache = decoded
-        return decoded
+        var normalized: [String: [HaloAction]] = [:]
+        normalized.reserveCapacity(decoded.count)
+        var didRepair = false
+        for (bundleID, list) in decoded {
+            let deduped = deduplicatedActionIDs(in: list)
+            normalized[bundleID] = deduped.actions
+            if deduped.didDeduplicate {
+                didRepair = true
+            }
+        }
+        if didRepair {
+            saveActionMap(normalized)
+        } else {
+            _actionMapCache = normalized
+        }
+        return normalized
     }
 
     private func saveActionMap(_ map: [String: [HaloAction]]) {

@@ -507,4 +507,31 @@ final class PracticeSessionTests: XCTestCase {
             "Halo Practice · Speed Drill · 96% accuracy · 412 ms median · 280 ms fastest · 8 streak"
         )
     }
+
+    func test_shareableSummaryText_handlesNonFiniteAndOutOfRangeAccuracyWithoutTrapping() {
+        let cases: [(Double, String)] = [
+            (.nan, "0% accuracy"),
+            (.infinity, "0% accuracy"),
+            (-.infinity, "0% accuracy"),
+            (-0.5, "0% accuracy"),
+            (1.5, "100% accuracy"),
+        ]
+        for (accuracy, expectedToken) in cases {
+            let summary = PracticeSummary(
+                mode: .speedDrill,
+                totalRounds: 8,
+                correctCount: 4,
+                accuracy: accuracy,
+                medianReactionMs: 400,
+                bestReactionMs: 300,
+                longestStreak: 2
+            )
+            let text = summary.shareableSummaryText(modeLabel: "Speed Drill")
+            XCTAssertEqual(
+                text,
+                "Halo Practice · Speed Drill · \(expectedToken) · 400 ms median · 300 ms fastest · 2 streak",
+                "accuracy=\(accuracy)"
+            )
+        }
+    }
 }

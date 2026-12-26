@@ -484,4 +484,78 @@ final class PracticeStatsStoreTests: XCTestCase {
         XCTAssertEqual(decoded.recentMedianMs.count, PracticeModeRecord.maxRecentRuns)
         XCTAssertEqual(decoded.recentMedianMs, [480, 470, 460, 450, 440, 430, 420, 410, 400, 390, 380, 370])
     }
+
+    func test_decode_sanitizesCorruptNumericFields() throws {
+        let corruptJSON = """
+        {
+          "speedDrill": {
+            "bestAccuracy": 2.5,
+            "bestMedianReactionMs": 0,
+            "bestSingleReactionMs": -10,
+            "bestStreak": -2,
+            "completedRuns": -4
+          },
+          "guided": {
+            "bestAccuracy": -0.75,
+            "bestMedianReactionMs": -50,
+            "bestSingleReactionMs": 0,
+            "bestStreak": -9,
+            "completedRuns": -1
+          }
+        }
+        """
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(corruptJSON.utf8), forKey: PracticeStatsStore.storageKey)
+
+        let store = PracticeStatsStore(defaults: defaults)
+        let speed = try XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(speed.completedRuns, 0)
+        XCTAssertNil(speed.bestMedianReactionMs)
+        XCTAssertNil(speed.bestSingleReactionMs)
+        XCTAssertEqual(speed.bestAccuracy, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(speed.bestStreak, 0)
+
+        let guided = try XCTUnwrap(store.record(for: .guided))
+        XCTAssertEqual(guided.completedRuns, 0)
+        XCTAssertNil(guided.bestMedianReactionMs)
+        XCTAssertNil(guided.bestSingleReactionMs)
+        XCTAssertEqual(guided.bestAccuracy, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(guided.bestStreak, 0)
+
+        // First real run after corrupt decode cleanly establishes speed best.
+        let delta = store.submit(summary(mode: .guided, accuracy: 0.5, medianReactionMs: 360, bestReactionMs: 240, longestStreak: 3), at: day1)
+        XCTAssertTrue(delta.isNewBestSpeed)
+        XCTAssertNil(delta.previousBestMedianMs)
+        XCTAssertEqual(delta.record.completedRuns, 1)
+        XCTAssertEqual(delta.record.bestMedianReactionMs, 360)
+        XCTAssertEqual(delta.record.bestSingleReactionMs, 240)
+        XCTAssertEqual(delta.record.bestAccuracy, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(delta.record.bestStreak, 3)
+    }
+
+    func test_submit_nonFiniteAccuracy_treatedAsZeroAndNeverBecomesPersonalBest() throws {
+        let defaults = makeIsolatedDefaults()
+        let store = PracticeStatsStore(defaults: defaults)
+
+        for nonFinite in [Double.nan, Double.infinity, -Double.infinity] {
+            let delta = store.submit(summary(accuracy: nonFinite, medianReactionMs: 400), at: day1)
+            XCTAssertFalse(delta.isNewBestAccuracy, "non-finite accuracy \(nonFinite) must never set a personal best")
+            XCTAssertEqual(delta.record.bestAccuracy, 0.0, accuracy: 1e-9)
+        }
+
+        // Persisted JSON remains valid and reloadable.
+        let reloaded = PracticeStatsStore(defaults: defaults)
+        XCTAssertEqual(try XCTUnwrap(reloaded.record(for: .speedDrill)).bestAccuracy, 0.0, accuracy: 1e-9)
+
+        // Existing valid accuracy is never overwritten by non-finite submissions.
+        let baseline = reloaded.submit(summary(accuracy: 0.6, medianReactionMs: 400), at: day1)
+        XCTAssertTrue(baseline.isNewBestAccuracy)
+        XCTAssertEqual(baseline.record.bestAccuracy, 0.6, accuracy: 1e-9)
+
+        for nonFinite in [Double.nan, Double.infinity, -Double.infinity] {
+            let delta = reloaded.submit(summary(accuracy: nonFinite, medianReactionMs: 400), at: day2)
+            XCTAssertFalse(delta.isNewBestAccuracy)
+            XCTAssertEqual(delta.record.bestAccuracy, 0.6, accuracy: 1e-9)
+        }
+    }
 }

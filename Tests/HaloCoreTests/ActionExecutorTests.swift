@@ -290,4 +290,70 @@ final class ActionExecutorTests: XCTestCase {
             XCTAssertFalse(result.isValid)
         }
     }
+
+    // MARK: - Log redaction
+
+    func test_execute_redactsPayloadsAndKeystrokeSymbolsFromLogs() throws {
+        HaloLog.flush()
+        let logURL = HaloLog.logFileURL
+        let beforeOffset = (try? Data(contentsOf: logURL).count) ?? 0
+
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let targetBundleID = "com.example.RedactionTarget"
+
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Key", kind: .keyboardShortcut, payload: "cmd+shift+k"), forBundleID: targetBundleID),
+            .executed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Bad Key", kind: .keyboardShortcut, payload: "cmd+secretinvalidtoken"), forBundleID: targetBundleID),
+            .failed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Shortcut", kind: .runShortcut, payload: "Secret Shortcut Name 99"), forBundleID: targetBundleID),
+            .executed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Empty Shortcut", kind: .runShortcut, payload: "   "), forBundleID: targetBundleID),
+            .failed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "URL", kind: .openURL, payload: "https://secret.example.com/private/token"), forBundleID: targetBundleID),
+            .executed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Folder", kind: .openFolder, payload: "/Users/secretuser/PrivateFolder"), forBundleID: targetBundleID),
+            .executed
+        )
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Script", kind: .appleScript, payload: "tell application \"SecretApp\" to activate"), forBundleID: targetBundleID),
+            .executed
+        )
+
+        HaloLog.flush()
+        let allData = try Data(contentsOf: logURL)
+        let slice = allData.count >= beforeOffset ? allData.subdata(in: beforeOffset..<allData.count) : allData
+        let logged = try XCTUnwrap(String(data: slice, encoding: .utf8))
+
+        let forbiddenTokens = [
+            "⇧⌘K",
+            "cmd+shift+k",
+            "secretinvalidtoken",
+            "Secret Shortcut Name 99",
+            "secret.example.com",
+            "/private/token",
+            "PrivateFolder",
+            "SecretApp",
+        ]
+        for token in forbiddenTokens {
+            XCTAssertFalse(logged.contains(token), "Sensitive payload token '\(token)' leaked into log: \(logged)")
+        }
+
+        XCTAssertTrue(logged.contains("action keystroke → \(targetBundleID) → ok"))
+        XCTAssertTrue(logged.contains("action keystroke → \(targetBundleID) → FAILED (parse)"))
+        XCTAssertTrue(logged.contains("action runShortcut → ok"))
+        XCTAssertTrue(logged.contains("action runShortcut → FAILED (empty)"))
+        XCTAssertTrue(logged.contains("action openURL https → ok"))
+    }
 }

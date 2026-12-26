@@ -9,15 +9,40 @@ public struct IdentityColor: Hashable, Sendable, Codable {
     /// 0...360 (degrees)
     public var hue: Double
 
+    private enum CodingKeys: String, CodingKey {
+        case lightness
+        case chroma
+        case hue
+    }
+
     public init(lightness: Double, chroma: Double, hue: Double) {
         self.lightness = lightness
         self.chroma = chroma
         self.hue = Self.wrapHue(hue)
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let lightness = try container.decode(Double.self, forKey: .lightness)
+        let chroma = try container.decode(Double.self, forKey: .chroma)
+        let hue = try container.decode(Double.self, forKey: .hue)
+        self = IdentityColor(lightness: lightness, chroma: chroma, hue: hue).sanitized()
+    }
+
+    /// Returns a finite, clamped OKLCH colour safe for sRGB conversion and
+    /// JSON persistence.
+    public func sanitized() -> IdentityColor {
+        let safeLightness = lightness.isFinite ? min(1.0, max(0.0, lightness)) : 0.5
+        let safeChroma = chroma.isFinite ? min(0.5, max(0.0, chroma)) : 0.0
+        let safeHue = Self.wrapHue(hue)
+        return IdentityColor(lightness: safeLightness, chroma: safeChroma, hue: safeHue)
+    }
+
     public static func wrapHue(_ h: Double) -> Double {
+        guard h.isFinite else { return 0 }
         let r = h.truncatingRemainder(dividingBy: 360)
-        return r < 0 ? r + 360 : r
+        let wrapped = r < 0 ? r + 360 : r
+        return wrapped >= 360 || wrapped == 0 ? 0 : wrapped
     }
 
     /// Smallest angular distance between two hues, 0...180.
@@ -77,6 +102,7 @@ private func sRGBToLinear(_ c: Double) -> Double {
 }
 
 private func linearToSRGB(_ c: Double) -> Double {
+    guard c.isFinite else { return 0 }
     let clamped = max(0.0, min(1.0, c))
     return clamped <= 0.0031308
         ? 12.92 * clamped

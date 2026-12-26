@@ -77,7 +77,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
 
         let clampedSlotCount = max(Self.minSlotCount, min(Self.maxSlotCount, slotCount))
         self.slotCount = clampedSlotCount
-        self.ambientTint = ambientTint
+        self.ambientTint = ambientTint?.sanitized()
         self.frequencyProfile = frequencyProfile
 
         // Sanitize empty/whitespace bundle IDs and align the pin array length
@@ -100,9 +100,14 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         } else {
             alignedPins = sanitizedPins
         }
-        self.pinnedBundleIDs = alignedPins
 
-        var seenOverflow: Set<String> = []
+        var seenVisiblePins: Set<String> = []
+        self.pinnedBundleIDs = alignedPins.map { bundleID in
+            guard let bundleID, seenVisiblePins.insert(bundleID).inserted else { return nil }
+            return bundleID
+        }
+
+        var seenOverflow: Set<String> = seenVisiblePins
         let combinedOverflow = overflowPins + spilledPins
         self.overflowPins = combinedOverflow.compactMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -111,10 +116,11 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         }
 
         var cleanedOverrides: [String: IdentityColor] = [:]
-        for (bundleID, color) in identityOverrides {
+        for bundleID in identityOverrides.keys.sorted() {
+            guard let color = identityOverrides[bundleID] else { continue }
             let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            cleanedOverrides[trimmed] = color
+            cleanedOverrides[trimmed] = color.sanitized()
         }
         self.identityOverrides = cleanedOverrides
 
@@ -221,6 +227,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let finalOverflow: [String]
         let rawTriggers = triggerBundleIDs ?? []
         let finalTriggers: [String]
+        let finalOverrides: [String: IdentityColor]
 
         if let isAppInstalled {
             finalPins = pinnedBundleIDs.map { id in
@@ -229,10 +236,12 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             }
             finalOverflow = overflowPins.filter { isAppInstalled($0) }
             finalTriggers = rawTriggers.filter { isAppInstalled($0) }
+            finalOverrides = identityOverrides.filter { isAppInstalled($0.key) }
         } else {
             finalPins = pinnedBundleIDs
             finalOverflow = overflowPins
             finalTriggers = rawTriggers
+            finalOverrides = identityOverrides
         }
 
         return BindingProfile(
@@ -240,7 +249,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             name: resolvedName,
             pinnedBundleIDs: finalPins,
             overflowPinnedBundleIDs: finalOverflow,
-            identityOverrides: identityOverrides,
+            identityOverrides: finalOverrides,
             slotCount: slotCount,
             tint: ambientTint,
             frequencyProfile: frequencyProfile,
@@ -358,7 +367,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
             self.originalName = originalName
             self.resolvedName = resolvedName
             self.slotCount = slotCount
-            self.ambientTint = ambientTint
+            self.ambientTint = ambientTint?.sanitized()
             self.frequencyProfile = frequencyProfile
             self.spatialMemoryMode = spatialMemoryMode
             self.displayTrigger = displayTrigger
@@ -679,7 +688,8 @@ public enum ProfileTransfer {
     /// `HaloAction.maxCustomChipsPerApp`. Returns `nil` when empty.
     public static func importSafeActions(_ actions: [String: [HaloAction]]) -> [String: [HaloAction]]? {
         var out: [String: [HaloAction]] = [:]
-        for (rawID, list) in actions {
+        for rawID in actions.keys.sorted() {
+            guard let list = actions[rawID] else { continue }
             let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty, out[bundleID] == nil else { continue }
             var seenIDs: Set<UUID> = []
@@ -693,6 +703,10 @@ public enum ProfileTransfer {
                 var cleaned = item
                 cleaned.label = label
                 cleaned.payload = payload
+                if let rawSymbol = item.sfSymbol {
+                    let trimmedSymbol = rawSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
+                    cleaned.sfSymbol = trimmedSymbol.isEmpty ? nil : trimmedSymbol
+                }
                 if !seenIDs.insert(cleaned.id).inserted {
                     cleaned.id = UUID()
                     seenIDs.insert(cleaned.id)
@@ -833,9 +847,14 @@ public enum ProfileTransfer {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let string = try container.decode(String.self)
-            if let date = ISO8601DateFormatter.haloFractional.date(from: string)
-                ?? ISO8601DateFormatter.haloStandard.date(from: string)
-            {
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: string) {
+                return date
+            }
+            let standard = ISO8601DateFormatter()
+            standard.formatOptions = [.withInternetDateTime]
+            if let date = standard.date(from: string) {
                 return date
             }
             throw DecodingError.dataCorruptedError(
@@ -900,20 +919,6 @@ public enum ProfileTransfer {
             suffix += 1
         }
     }
-}
-
-private extension ISO8601DateFormatter {
-    nonisolated(unsafe) static let haloStandard: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    nonisolated(unsafe) static let haloFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
 }
 
 // MARK: - AppPreferences import helper

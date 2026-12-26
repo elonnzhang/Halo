@@ -229,7 +229,7 @@
    - **无障碍与交互**：点击背景蒙层不关闭，支持 `Esc` / 跳过按钮退出；Reduce Motion 开启时动画收窄至 `0.05s`，演示停在结束态，粒子不渲染。
 
 2. **首次真实召唤浮动提示芯片**（`OnboardingOverlay` / `OnboardingChip`）
-   - 非全屏遮罩，而是定位在 Halo 轮盘下方（近底边自动翻至上方）的 `368×86pt` 圆角胶囊芯片（`cornerRadius: 12pt`，双层柔和投影，鼠标穿透 `ignoresMouseEvents = true`）。
+   - 非全屏遮罩，而是定位在 Halo 轮盘下方（近底边自动翻至上方）的 `368×86pt` 圆角胶囊芯片（`cornerRadius: 12pt`，双层柔和投影，鼠标穿透 `ignoresMouseEvents = true`）；四边均按可见屏留 `8pt` 边距钳位（超紧凑屏幕下回退至居中），避免左右或顶部裁切。
    - **内容**：首行以图标展示当前触发键的四步手势流（如「双击左 Option → 按住 → 选择 → 松开」），次行展示 `Center / ESC` 胶囊标签与「取消 · 数字键直选 · 第二次需按住」。
    - **材质与退场**：macOS 26 使用 `.glassEffect(.regular)`，macOS 13–25 使用 `hudWindow` + 主题 tint；高对比模式下增强底板不透明度与描边；8s 后自动淡出（`0.11s` ease-in），或在 Halo 提交/取消时立即淡出；Reduce Motion 下缩短入/退场时长并移除位移。
 
@@ -396,6 +396,7 @@ t = 180ms (落地)
 - 动画：transform: scale + opacity 双关键帧
 - pointer-events: none，不阻挡任何 app 输入
 - z-index 高于 Halo，低于系统 menu bar
+- **Reduce Motion**：`HaloWindow` 在开启系统「减弱动态效果」时跳过提交 ripple；`RippleView` 本身在 Reduce Motion 下亦退化为无缩放的 `1.0` 比例柔和着色淡入淡出（`0.05s` / `0.04s`）。
 
 ripple 不在 hover/preview 阶段出现；它专门标记"我刚刚做出了选择"这一瞬间。
 

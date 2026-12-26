@@ -376,4 +376,42 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertEqual(swapped.pinnedBundleIDs, ["d", "b", "c", "a"])
         XCTAssertEqual(swapped.overflowPinnedBundleIDs, ["old", "e", "f"])
     }
+
+    // MARK: - resizing shrink/grow deduplication (Wave-12 P2 #7)
+
+    func test_resizingSmaller_skipsSpilledPinsAlreadyVisibleOrInOverflow() {
+        let profile = BindingProfile(
+            name: "DedupShrink",
+            pinnedBundleIDs: ["a", "b", "c", "d", "a", "e", "e", "f"],
+            overflowPinnedBundleIDs: ["f"],
+            slotCount: 8
+        )
+        let shrunk = profile.resizing(slotCount: 4)
+        XCTAssertEqual(shrunk.pinnedBundleIDs, ["a", "b", "c", "d"])
+        XCTAssertEqual(shrunk.overflowPinnedBundleIDs, ["f", "e"])
+    }
+
+    func test_resizingLarger_dropsStaleOverflowEntriesAlreadyInVisiblePinsAndDedupes() {
+        let profile = BindingProfile(
+            name: "DedupGrow",
+            pinnedBundleIDs: ["a", nil, "c", nil],
+            overflowPinnedBundleIDs: ["a", "e", "e", "c", "f", "g", "g"],
+            slotCount: 4
+        )
+        let grown = profile.resizing(slotCount: 5)
+        // Slots: ["a", "e", "c", "f", "g"] — no duplicate visible pins, stale "a"/"c" dropped.
+        XCTAssertEqual(grown.pinnedBundleIDs, ["a", "e", "c", "f", "g"])
+        XCTAssertTrue(grown.overflowPinnedBundleIDs.isEmpty)
+
+        // When overflow exceeds available empty slots, remaining overflow is also deduped and excludes visible pins.
+        let full = BindingProfile(
+            name: "DedupGrowRemaining",
+            pinnedBundleIDs: ["a", "b", "c", "d"],
+            overflowPinnedBundleIDs: ["a", "e", "b", "f", "f", "g", "e"],
+            slotCount: 4
+        )
+        let grownOne = full.resizing(slotCount: 5)
+        XCTAssertEqual(grownOne.pinnedBundleIDs, ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(grownOne.overflowPinnedBundleIDs, ["f", "g"])
+    }
 }

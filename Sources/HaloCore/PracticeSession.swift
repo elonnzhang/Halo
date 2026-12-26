@@ -140,10 +140,12 @@ public struct PracticeSummary: Equatable, Sendable {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         let resolvedMode = sanitizedMode.isEmpty ? mode.defaultShareLabel : sanitizedMode
-        let accuracyPercent = Int((accuracy * 100).rounded())
+        let clampedAccuracy = accuracy.isFinite ? min(1, max(0, accuracy)) : 0
+        let accuracyPercent = Int((clampedAccuracy * 100).rounded())
         let medianText = correctCount > 0 ? "\(medianReactionMs) ms median" : "— median"
         let fastestText = correctCount > 0 ? "\(bestReactionMs) ms fastest" : "— fastest"
-        return "Halo Practice · \(resolvedMode) · \(accuracyPercent)% accuracy · \(medianText) · \(fastestText) · \(longestStreak) streak"
+        let safeStreak = max(0, longestStreak)
+        return "Halo Practice · \(resolvedMode) · \(accuracyPercent)% accuracy · \(medianText) · \(fastestText) · \(safeStreak) streak"
     }
 }
 

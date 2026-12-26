@@ -167,12 +167,14 @@ extension AppPreferences {
             HaloLog.settings.info("activeProfileID \(_activeProfileID) missing; falling back to \(first.id)")
             _activeProfileID = first.id
             persistActiveID()
+            mirrorLegacyActiveProfileKeys(first)
             return first
         }
         // Last-resort: empty array (only happens if the plist was hand-edited).
         let fresh = BindingProfile.freshDefault()
         _profiles = [fresh]
         _activeProfileID = fresh.id
+        mirrorLegacyActiveProfileKeys(fresh)
         writeProfiles(_profiles, activeID: _activeProfileID)
         return fresh
     }
@@ -183,19 +185,73 @@ extension AppPreferences {
         if let data = defaults.data(forKey: Keys.profilesV1),
            let decoded = try? JSONDecoder().decode([BindingProfile].self, from: data),
            !decoded.isEmpty {
-            _profiles = decoded
+            var seenProfileIDs: Set<UUID> = []
+            var didRepair = false
+            var normalized: [BindingProfile] = []
+            normalized.reserveCapacity(decoded.count)
+
+            for profile in decoded {
+                let sanitizedTint = profile.tint?.sanitized()
+                let sanitizedOverrides = profile.identityOverrides.mapValues { $0.sanitized() }
+                let resolvedID: UUID
+                if seenProfileIDs.insert(profile.id).inserted {
+                    resolvedID = profile.id
+                } else {
+                    var freshID = UUID()
+                    while !seenProfileIDs.insert(freshID).inserted {
+                        freshID = UUID()
+                    }
+                    resolvedID = freshID
+                    didRepair = true
+                }
+
+                if resolvedID != profile.id
+                    || sanitizedTint != profile.tint
+                    || sanitizedOverrides != profile.identityOverrides {
+                    normalized.append(BindingProfile(
+                        id: resolvedID,
+                        name: profile.name,
+                        pinnedBundleIDs: profile.pinnedBundleIDs,
+                        overflowPinnedBundleIDs: profile.overflowPinnedBundleIDs,
+                        identityOverrides: sanitizedOverrides,
+                        slotCount: profile.slotCount,
+                        tint: sanitizedTint,
+                        frequencyProfile: profile.frequencyProfile,
+                        triggerBundleIDs: profile.triggerBundleIDs,
+                        slotSource: profile.slotSource,
+                        displayTrigger: profile.displayTrigger,
+                        spatialMemoryMode: profile.spatialMemoryMode
+                    ))
+                    didRepair = true
+                } else {
+                    normalized.append(profile)
+                }
+            }
+
+            _profiles = normalized
             if let raw = defaults.string(forKey: Keys.activeProfile),
                let uuid = UUID(uuidString: raw) {
                 _activeProfileID = uuid
             } else {
-                _activeProfileID = decoded[0].id
+                _activeProfileID = normalized[0].id
+                persistActiveID()
+                mirrorLegacyActiveProfileKeys(normalized[0])
+            }
+            if didRepair {
+                writeProfiles(_profiles, activeID: _activeProfileID)
             }
         } else {
             let fresh = BindingProfile.freshDefault()
             _profiles = [fresh]
             _activeProfileID = fresh.id
             writeProfiles(_profiles, activeID: _activeProfileID)
+            mirrorLegacyActiveProfileKeys(fresh)
         }
+    }
+
+    private func mirrorLegacyActiveProfileKeys(_ profile: BindingProfile) {
+        defaults.set(max(4, min(12, profile.slotCount)), forKey: Keys.slotCount)
+        defaults.set(profile.frequencyProfile.rawValue, forKey: Keys.profile)
     }
 
     private func writeProfiles(_ profiles: [BindingProfile], activeID: UUID) {
@@ -284,10 +340,13 @@ extension AppPreferences {
     }
 
     public func renameProfile(_ id: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         loadProfilesIfNeeded()
         guard let idx = _profiles.firstIndex(where: { $0.id == id }) else { return }
+        guard _profiles[idx].name != trimmed else { return }
         objectWillChange.send()
-        _profiles[idx].name = newName
+        _profiles[idx].name = trimmed
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
 
@@ -302,6 +361,7 @@ extension AppPreferences {
         _profiles.remove(at: idx)
         if _activeProfileID == id {
             _activeProfileID = _profiles[0].id
+            mirrorLegacyActiveProfileKeys(_profiles[0])
         }
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
@@ -316,10 +376,9 @@ extension AppPreferences {
         objectWillChange.send()
         _activeProfileID = id
         persistActiveID()
-        // Mirror the new active profile's slotCount into the legacy key
-        // so a v1.2 rollback (or a `defaults read` snapshot) lands on the
-        // currently-visible wheel size.
-        defaults.set(max(4, min(12, target.slotCount)), forKey: Keys.slotCount)
+        // Mirror the new active profile's slotCount and frequencyProfile into
+        // the legacy keys so rollbacks and `defaults read` snapshots stay in sync.
+        mirrorLegacyActiveProfileKeys(target)
         HaloLog.settings.info("Switched to profile '\(target.name)' (slots: \(target.slotCount))")
     }
 
@@ -364,8 +423,7 @@ extension AppPreferences {
         _profiles.append(contentsOf: newProfiles)
         if switchingToFirst, let first = newProfiles.first {
             _activeProfileID = first.id
-            defaults.set(max(4, min(12, first.slotCount)), forKey: Keys.slotCount)
-            defaults.set(first.frequencyProfile.rawValue, forKey: Keys.profile)
+            mirrorLegacyActiveProfileKeys(first)
         }
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
@@ -383,20 +441,14 @@ extension AppPreferences {
 
     // MARK: - Per-profile properties
 
-    /// Slot count now belongs to the *active* profile — switching profile
-    /// changes the wheel width, per the v1.3 handoff. The legacy
-    /// `Keys.slotCount` defaults are still mirrored on every write so a
-    /// v1.2 rollback (or an old `defaults read` snapshot) gets the most
-    /// recently-active profile's slotCount. Reads fall back to the legacy
-    /// key only if the profile array isn't loaded yet (cold path during
-    /// migration); once profiles are in memory the active profile is the
-    /// source of truth.
+    /// Slot count belongs to the *active* profile — switching profile
+    /// changes the wheel width, per the v1.3 handoff. Reads always consult
+    /// `activeProfile` (loading profiles if needed) so cold launches never
+    /// return a stale legacy global key. Writes still mirror `Keys.slotCount`
+    /// for v1.2 rollbacks and `defaults read` snapshots.
     public var slotCount: Int {
         get {
-            if _profilesLoaded {
-                return max(4, min(12, activeProfile.slotCount))
-            }
-            return max(4, min(12, defaults.integer(forKey: Keys.slotCount)))
+            max(4, min(12, activeProfile.slotCount))
         }
         set {
             let clamped = max(4, min(12, newValue))
@@ -426,31 +478,28 @@ extension AppPreferences {
     }
 
     /// Update the tint of an arbitrary profile. Passing `nil` clears it
-    /// (no ambient glow on the wheel).
+    /// (no ambient glow on the wheel). Non-finite or out-of-range components
+    /// are sanitized before persisting so `writeProfiles` cannot fail JSON
+    /// encoding.
     public func setTint(_ tint: IdentityColor?, for profileID: UUID) {
+        let sanitized = tint?.sanitized()
         loadProfilesIfNeeded()
         guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
-        guard _profiles[idx].tint != tint else { return }
+        guard _profiles[idx].tint != sanitized else { return }
         objectWillChange.send()
-        _profiles[idx].tint = tint
+        _profiles[idx].tint = sanitized
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
 
     /// Ranking strategy for the *active* profile. v1.3.0 reverses the
     /// v1.2 contract (which kept this global) — see
     /// `docs/superpowers/specs/2026-05-14-multi-profile-design.md` §3.
-    /// The setter mirrors the new value back to the legacy
-    /// `Keys.profile` global so a v1.2 rollback (or an outside
-    /// `defaults read`) lands on the most-recently-active profile's
-    /// ranking. Reads fall back to the legacy key only on the cold
-    /// path before `_profilesLoaded`.
+    /// Reads always consult `activeProfile` (loading profiles if needed) so
+    /// cold launches never return a stale legacy global key. Writes still
+    /// mirror `Keys.profile` for rollbacks and `defaults read` snapshots.
     public var frequencyProfile: FrequencyProfile {
         get {
-            if _profilesLoaded {
-                return activeProfile.frequencyProfile
-            }
-            let raw = defaults.string(forKey: Keys.profile) ?? FrequencyProfile.balanced.rawValue
-            return FrequencyProfile(rawValue: raw) ?? .balanced
+            activeProfile.frequencyProfile
         }
         set {
             guard newValue != frequencyProfile else { return }
@@ -734,10 +783,11 @@ extension AppPreferences {
     }
 
     public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String) {
+        let sanitized = color?.sanitized()
         objectWillChange.send()
         updateActiveProfile { profile in
-            if let color = color {
-                profile.identityOverrides[bundleID] = color
+            if let sanitized = sanitized {
+                profile.identityOverrides[bundleID] = sanitized
             } else {
                 profile.identityOverrides.removeValue(forKey: bundleID)
             }

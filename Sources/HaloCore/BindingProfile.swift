@@ -174,16 +174,27 @@ extension BindingProfile {
         var overflow = overflowPinnedBundleIDs
 
         if clamped < pins.count {
-            let spilled = pins[clamped...].compactMap { $0 }
-            overflow.append(contentsOf: spilled)
-            pins = Array(pins.prefix(clamped))
+            let remainingPins = Array(pins.prefix(clamped))
+            let visibleSet = Set(remainingPins.compactMap { $0 })
+            var cleanedOverflow: [String] = []
+            var overflowSet: Set<String> = []
+            for id in overflow + pins[clamped...].compactMap({ $0 }) {
+                guard !visibleSet.contains(id), overflowSet.insert(id).inserted else { continue }
+                cleanedOverflow.append(id)
+            }
+            overflow = cleanedOverflow
+            pins = remainingPins
         } else {
             pins.append(contentsOf: Array(repeating: nil, count: clamped - pins.count))
+            var visibleSet = Set(pins.compactMap { $0 })
             var remaining: [String] = []
+            var remainingSet: Set<String> = []
             for id in overflow {
+                guard !visibleSet.contains(id) else { continue }
                 if let firstEmpty = pins.firstIndex(where: { $0 == nil }) {
                     pins[firstEmpty] = id
-                } else {
+                    visibleSet.insert(id)
+                } else if remainingSet.insert(id).inserted {
                     remaining.append(id)
                 }
             }
@@ -251,9 +262,16 @@ extension BindingProfile {
         if pinnedBundleIDs.count == n { return self }
         var copy = self
         if pinnedBundleIDs.count > n {
-            let spilled = pinnedBundleIDs[n...].compactMap { $0 }
-            copy.overflowPinnedBundleIDs.append(contentsOf: spilled)
-            copy.pinnedBundleIDs = Array(pinnedBundleIDs.prefix(n))
+            let remainingPins = Array(pinnedBundleIDs.prefix(n))
+            let visibleSet = Set(remainingPins.compactMap { $0 })
+            var cleanedOverflow: [String] = []
+            var overflowSet: Set<String> = []
+            for id in copy.overflowPinnedBundleIDs + pinnedBundleIDs[n...].compactMap({ $0 }) {
+                guard !visibleSet.contains(id), overflowSet.insert(id).inserted else { continue }
+                cleanedOverflow.append(id)
+            }
+            copy.overflowPinnedBundleIDs = cleanedOverflow
+            copy.pinnedBundleIDs = remainingPins
         } else {
             copy.pinnedBundleIDs = pinnedBundleIDs + Array(repeating: nil, count: n - pinnedBundleIDs.count)
         }

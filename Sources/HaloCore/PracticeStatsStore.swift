@@ -47,11 +47,14 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        completedRuns = try container.decode(Int.self, forKey: .completedRuns)
-        bestMedianReactionMs = try container.decodeIfPresent(Int.self, forKey: .bestMedianReactionMs)
-        bestSingleReactionMs = try container.decodeIfPresent(Int.self, forKey: .bestSingleReactionMs)
-        bestAccuracy = try container.decode(Double.self, forKey: .bestAccuracy)
-        bestStreak = try container.decode(Int.self, forKey: .bestStreak)
+        completedRuns = max(0, try container.decode(Int.self, forKey: .completedRuns))
+        let rawBestMedian = try container.decodeIfPresent(Int.self, forKey: .bestMedianReactionMs)
+        bestMedianReactionMs = rawBestMedian.flatMap { $0 > 0 ? $0 : nil }
+        let rawBestSingle = try container.decodeIfPresent(Int.self, forKey: .bestSingleReactionMs)
+        bestSingleReactionMs = rawBestSingle.flatMap { $0 > 0 ? $0 : nil }
+        let rawBestAccuracy = try container.decode(Double.self, forKey: .bestAccuracy)
+        bestAccuracy = rawBestAccuracy.isFinite ? min(1, max(0, rawBestAccuracy)) : 0
+        bestStreak = max(0, try container.decode(Int.self, forKey: .bestStreak))
         lastPlayedAt = try container.decodeIfPresent(Date.self, forKey: .lastPlayedAt)
         let rawRecent = try container.decodeIfPresent([Int].self, forKey: .recentMedianMs) ?? []
         recentMedianMs = Array(rawRecent.filter { $0 > 0 }.suffix(Self.maxRecentRuns))
@@ -153,7 +156,7 @@ public final class PracticeStatsStore {
             )
         }
 
-        let clampedAccuracy = min(1, max(0, summary.accuracy))
+        let clampedAccuracy = summary.accuracy.isFinite ? min(1, max(0, summary.accuracy)) : 0
         let isNewBestAccuracy = clampedAccuracy > record.bestAccuracy
         if isNewBestAccuracy {
             record.bestAccuracy = clampedAccuracy

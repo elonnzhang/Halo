@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -539,5 +540,141 @@ final class AppPreferencesProfileTests: XCTestCase {
         prefs.setPinnedBundleID("com.apple.Notes", at: 3)
         XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Notes"))
         XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Mail"))
+    }
+
+    // MARK: - Cold-launch slotCount / frequencyProfile & legacy key mirroring (Wave-12 P1 #1)
+
+    func test_coldLaunch_slotCountAndFrequencyProfile_readActiveProfileAfterSwitch() {
+        let defaults = freshDefaults()
+        let workID: UUID
+        do {
+            let prefs = AppPreferences(defaults: defaults)
+            prefs.slotCount = 10
+            prefs.frequencyProfile = .mfuOnly
+            let work = prefs.addProfile(name: "Work", cloning: nil)
+            workID = work.id
+            prefs.setSlotCount(6, for: workID)
+            prefs.setFrequencyProfile(.mruOnly, for: workID)
+            prefs.switchToProfile(workID)
+
+            // Legacy keys should be mirrored on switch.
+            XCTAssertEqual(defaults.integer(forKey: "halo.prefs.slotCount"), 6)
+            XCTAssertEqual(defaults.string(forKey: "halo.prefs.frequencyProfile"), FrequencyProfile.mruOnly.rawValue)
+        }
+
+        // Cold launch reading slotCount & frequencyProfile FIRST (before activeProfile/profiles).
+        let cold1 = AppPreferences(defaults: defaults)
+        XCTAssertEqual(cold1.slotCount, 6)
+        XCTAssertEqual(cold1.frequencyProfile, .mruOnly)
+        XCTAssertEqual(cold1.activeProfileID, workID)
+
+        // Even if legacy global keys are stale, cold launch must still use activeProfile.
+        defaults.set(12, forKey: "halo.prefs.slotCount")
+        defaults.set(FrequencyProfile.balanced.rawValue, forKey: "halo.prefs.frequencyProfile")
+        let cold2 = AppPreferences(defaults: defaults)
+        XCTAssertEqual(cold2.slotCount, 6)
+        XCTAssertEqual(cold2.frequencyProfile, .mruOnly)
+    }
+
+    func test_coldLaunch_slotCountAndFrequencyProfile_syncAfterDeletingActiveProfile() {
+        let defaults = freshDefaults()
+        let defaultID: UUID
+        do {
+            let prefs = AppPreferences(defaults: defaults)
+            defaultID = prefs.activeProfileID
+            prefs.slotCount = 11
+            prefs.frequencyProfile = .mfuOnly
+
+            let work = prefs.addProfile(name: "Work", cloning: nil)
+            prefs.switchToProfile(work.id)
+            prefs.slotCount = 5
+            prefs.frequencyProfile = .mruOnly
+
+            // Deleting active Work falls back to Default (11 slots, .mfuOnly).
+            prefs.deleteProfile(work.id)
+            XCTAssertEqual(prefs.activeProfileID, defaultID)
+            XCTAssertEqual(defaults.integer(forKey: "halo.prefs.slotCount"), 11)
+            XCTAssertEqual(defaults.string(forKey: "halo.prefs.frequencyProfile"), FrequencyProfile.mfuOnly.rawValue)
+        }
+
+        let cold = AppPreferences(defaults: defaults)
+        XCTAssertEqual(cold.slotCount, 11)
+        XCTAssertEqual(cold.frequencyProfile, .mfuOnly)
+        XCTAssertEqual(cold.activeProfileID, defaultID)
+    }
+
+    // MARK: - Duplicate BindingProfile.id deduplication on decode (Wave-12 P2 #6)
+
+    func test_loadProfiles_deduplicatesCollidingProfileIDsPreservingFirstAndActiveID() throws {
+        let defaults = freshDefaults()
+        let sharedID = UUID()
+        let first = BindingProfile(
+            id: sharedID,
+            name: "First",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+        let second = BindingProfile(
+            id: sharedID,
+            name: "Second",
+            pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+
+        let data = try JSONEncoder().encode([first, second])
+        defaults.set(data, forKey: "halo.prefs.profiles.v1")
+        defaults.set(sharedID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles.count, 2)
+        XCTAssertEqual(prefs.profiles[0].id, sharedID)
+        XCTAssertEqual(prefs.profiles[0].name, "First")
+        XCTAssertNotEqual(prefs.profiles[1].id, sharedID)
+        XCTAssertEqual(prefs.profiles[1].name, "Second")
+        XCTAssertEqual(prefs.activeProfileID, sharedID)
+        XCTAssertEqual(prefs.activeProfile.name, "First")
+
+        // Repaired unique IDs persist cleanly across reload.
+        let repairedSecondID = prefs.profiles[1].id
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles.map(\.id), [sharedID, repairedSecondID])
+    }
+
+    // MARK: - renameProfile whitespace & no-op guard (Wave-12 P3 #8)
+
+    func test_renameProfile_trimsWhitespace_andIgnoresEmptyOrIdenticalNameWithoutNotifying() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let id = prefs.activeProfileID
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        // Empty / whitespace-only names are no-ops.
+        prefs.renameProfile(id, to: "")
+        prefs.renameProfile(id, to: "   \t\n  ")
+        // Same name (with or without surrounding whitespace) is a no-op.
+        prefs.renameProfile(id, to: "Default")
+        prefs.renameProfile(id, to: "  Default \n")
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.activeProfile.name, "Default")
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+
+        // Valid name with surrounding whitespace trims and notifies once.
+        prefs.renameProfile(id, to: "  Studio \n")
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.activeProfile.name, "Studio")
+
+        // Renaming again to the same trimmed name is a no-op.
+        prefs.renameProfile(id, to: "Studio")
+        XCTAssertEqual(changes, 1)
     }
 }

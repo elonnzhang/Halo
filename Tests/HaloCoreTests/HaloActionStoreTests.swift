@@ -347,4 +347,72 @@ final class HaloActionStoreTests: XCTestCase {
         XCTAssertEqual(changes, 0)
         XCTAssertEqual(prefs.actions(forBundleID: "legacy"), legacyFour)
     }
+
+    // MARK: - Duplicate action ID deduplication & empty bundleID guard (Wave-12 P2 #6)
+
+    func test_setActions_deduplicatesCollidingActionIDsPreservingFirst() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let dupID = UUID()
+        let first = HaloAction(id: dupID, label: "Valid", kind: .openURL, payload: "https://example.com")
+        let second = HaloAction(id: dupID, label: "Second", kind: .openURL, payload: "https://apple.com")
+        let third = HaloAction(id: dupID, label: "Third", kind: .openFolder, payload: "~/Desktop")
+
+        prefs.setActions([first, second, third], forBundleID: "com.apple.Finder")
+
+        let stored = prefs.actions(forBundleID: "com.apple.Finder")
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored[0].id, dupID)
+        XCTAssertEqual(Set(stored.map(\.id)).count, 3)
+        XCTAssertEqual(stored.map(\.label), ["Valid", "Second", "Third"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), stored)
+    }
+
+    func test_loadActionMap_deduplicatesCollidingIDsOnDecode_andProtectsConfigDoctorCleanup() throws {
+        let defaults = freshDefaults()
+        let sharedID = UUID()
+        let valid = HaloAction(id: sharedID, label: "Good", kind: .openURL, payload: "https://example.com")
+        let broken = HaloAction(id: sharedID, label: "Broken", kind: .openURL, payload: "not a valid url")
+        let rawMap: [String: [HaloAction]] = ["com.apple.Finder": [valid, broken]]
+        defaults.set(try JSONEncoder().encode(rawMap), forKey: "halo.prefs.actionBindings.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        let loaded = prefs.actions(forBundleID: "com.apple.Finder")
+        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded[0].id, sharedID)
+        XCTAssertNotEqual(loaded[1].id, sharedID)
+
+        // ConfigDoctor cleanup must remove ONLY the broken action, never the valid one.
+        let report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { $0 == "com.apple.Finder" }
+        )
+        let cleanup = ConfigDoctor.applyCleanup(report: report, to: prefs)
+        XCTAssertEqual(cleanup.removedBrokenActions, 1)
+
+        let remaining = prefs.actions(forBundleID: "com.apple.Finder")
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining[0].label, "Good")
+        XCTAssertEqual(remaining[0].id, sharedID)
+    }
+
+    func test_setActionsAndAppendAction_rejectEmptyOrWhitespaceBundleID() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        let action = HaloAction(label: "A", kind: .openURL, payload: "https://example.com")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        prefs.setActions([action], forBundleID: "")
+        prefs.setActions([action], forBundleID: "   \n\t  ")
+        XCTAssertFalse(prefs.appendAction(action, forBundleID: ""))
+        XCTAssertFalse(prefs.appendAction(action, forBundleID: "   "))
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertTrue(prefs.actionBoundBundleIDs.isEmpty)
+        XCTAssertTrue(prefs.allActionBindings.isEmpty)
+    }
 }

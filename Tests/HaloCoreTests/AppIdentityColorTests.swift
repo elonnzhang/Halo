@@ -130,4 +130,105 @@ final class AppIdentityColorTests: XCTestCase {
         XCTAssertEqual(resolved[2].chroma, 0, accuracy: 0.001)
         XCTAssertEqual(resolved[3].chroma, 0, accuracy: 0.001)
     }
+
+    // MARK: - Sanitization, non-finite guards & persistence safety (Wave-12 P1 #2)
+
+    func test_wrapHue_guardsNonFiniteAndHalfOpenRange() {
+        XCTAssertEqual(IdentityColor.wrapHue(.nan), 0)
+        XCTAssertEqual(IdentityColor.wrapHue(.infinity), 0)
+        XCTAssertEqual(IdentityColor.wrapHue(-.infinity), 0)
+        XCTAssertEqual(IdentityColor.wrapHue(-0.0), 0)
+        XCTAssertEqual(IdentityColor.wrapHue(360), 0)
+        XCTAssertEqual(IdentityColor.wrapHue(-30), 330, accuracy: 1e-12)
+        let tinyNeg = IdentityColor.wrapHue(-1e-20)
+        XCTAssertGreaterThanOrEqual(tinyNeg, 0)
+        XCTAssertLessThan(tinyNeg, 360)
+    }
+
+    func test_sanitized_clampsAndReplacesNonFiniteValues() {
+        let nanColor = IdentityColor(lightness: .nan, chroma: .nan, hue: .nan).sanitized()
+        XCTAssertEqual(nanColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
+
+        let infColor = IdentityColor(lightness: .infinity, chroma: -.infinity, hue: .infinity).sanitized()
+        XCTAssertEqual(infColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
+
+        let extreme = IdentityColor(lightness: 1e200, chroma: 99.0, hue: -45.0).sanitized()
+        XCTAssertEqual(extreme.lightness, 1.0)
+        XCTAssertEqual(extreme.chroma, 0.5)
+        XCTAssertEqual(extreme.hue, 315.0, accuracy: 1e-12)
+
+        let negative = IdentityColor(lightness: -2.0, chroma: -0.3, hue: 750.0).sanitized()
+        XCTAssertEqual(negative.lightness, 0.0)
+        XCTAssertEqual(negative.chroma, 0.0)
+        XCTAssertEqual(negative.hue, 30.0, accuracy: 1e-12)
+
+        // Chroma 0.5 must be preserved (used by existing profile override tests).
+        let boundary = IdentityColor(lightness: 0.6, chroma: 0.5, hue: 30).sanitized()
+        XCTAssertEqual(boundary, IdentityColor(lightness: 0.6, chroma: 0.5, hue: 30))
+    }
+
+    func test_toSRGB_handlesNonFiniteAndExtremeValuesSafely() {
+        let pathological = [
+            IdentityColor(lightness: 1e200, chroma: 1e200, hue: 45),
+            IdentityColor(lightness: .nan, chroma: .nan, hue: .nan),
+            IdentityColor(lightness: .infinity, chroma: .infinity, hue: .infinity),
+            IdentityColor(lightness: -.infinity, chroma: -.infinity, hue: -.infinity),
+        ]
+        for color in pathological {
+            let rgb = color.toSRGB()
+            XCTAssertTrue(rgb.r.isFinite && (0.0...1.0).contains(rgb.r))
+            XCTAssertTrue(rgb.g.isFinite && (0.0...1.0).contains(rgb.g))
+            XCTAssertTrue(rgb.b.isFinite && (0.0...1.0).contains(rgb.b))
+        }
+    }
+
+    func test_codableDecode_sanitizesExtremeJSONValuesAndProducesFiniteSRGB() throws {
+        let json = """
+        {"lightness": 1e200, "chroma": 1e200, "hue": 750.0}
+        """
+        let decoded = try JSONDecoder().decode(IdentityColor.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.lightness, 1.0)
+        XCTAssertEqual(decoded.chroma, 0.5)
+        XCTAssertEqual(decoded.hue, 30.0, accuracy: 1e-12)
+
+        let rgb = decoded.toSRGB()
+        XCTAssertTrue(rgb.r.isFinite && (0.0...1.0).contains(rgb.r))
+        XCTAssertTrue(rgb.g.isFinite && (0.0...1.0).contains(rgb.g))
+        XCTAssertTrue(rgb.b.isFinite && (0.0...1.0).contains(rgb.b))
+
+        // Re-encoding must succeed cleanly.
+        let reencoded = try JSONEncoder().encode(decoded)
+        let roundTripped = try JSONDecoder().decode(IdentityColor.self, from: reencoded)
+        XCTAssertEqual(roundTripped, decoded)
+
+        let negativeJSON = """
+        {"lightness": -5.0, "chroma": -10.0, "hue": -90.0}
+        """
+        let decodedNeg = try JSONDecoder().decode(IdentityColor.self, from: Data(negativeJSON.utf8))
+        XCTAssertEqual(decodedNeg, IdentityColor(lightness: 0.0, chroma: 0.0, hue: 270.0))
+    }
+
+    @MainActor
+    func test_setTintAndIdentityOverride_withNonFiniteValues_neverBreaksProfilePersistence() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let profileID = prefs.activeProfileID
+
+        let badTint = IdentityColor(lightness: .nan, chroma: .infinity, hue: -.infinity)
+        let badOverride = IdentityColor(lightness: -.infinity, chroma: .nan, hue: .nan)
+
+        prefs.setTint(badTint, for: profileID)
+        prefs.setIdentityOverride(badOverride, for: "com.apple.Safari")
+        prefs.renameProfile(profileID, to: "Survives")
+
+        let expected = IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0)
+        XCTAssertEqual(prefs.activeProfile.tint, expected)
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari"), expected)
+
+        // Fresh AppPreferences must see persisted profile name + sanitized colors.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfile.name, "Survives")
+        XCTAssertEqual(reloaded.activeProfile.tint, expected)
+        XCTAssertEqual(reloaded.identityOverride(for: "com.apple.Safari"), expected)
+    }
 }

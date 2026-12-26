@@ -650,22 +650,230 @@ final class ProfileTransferTests: XCTestCase {
 
     func test_sanitizedActionsForExport_blocksCaseAndEncodedUserPathBypasses() {
         let bundle = "com.apple.Finder"
-        let actions: [String: [HaloAction]] = [
-            bundle: [
-                HaloAction(label: "Lowercase users", kind: .openFolder, payload: "/users/bob/Secret"),
-                HaloAction(label: "Private users", kind: .openFolder, payload: "/private/Users/bob/Docs"),
-                HaloAction(label: "Double slash", kind: .openFolder, payload: "//Users/bob/Docs"),
-                HaloAction(label: "Tilde other user", kind: .openFolder, payload: "~bob/Desktop"),
-                HaloAction(label: "Encoded deep link", kind: .openURL, payload: "obsidian://open?path=%2FUsers%2Fbob%2FVault"),
-                HaloAction(label: "File URL", kind: .openURL, payload: "file:///users/bob/notes.md"),
+        let bypassActions: [HaloAction] = [
+            HaloAction(label: "Lowercase users", kind: .openFolder, payload: "/users/bob/Secret"),
+            HaloAction(label: "Private users", kind: .openFolder, payload: "/private/Users/bob/Docs"),
+            HaloAction(label: "Double slash", kind: .openFolder, payload: "//Users/bob/Docs"),
+            HaloAction(label: "Tilde other user", kind: .openFolder, payload: "~bob/Desktop"),
+            HaloAction(label: "Encoded deep link", kind: .openURL, payload: "obsidian://open?path=%2FUsers%2Fbob%2FVault"),
+            HaloAction(label: "File URL", kind: .openURL, payload: "file:///users/bob/notes.md"),
+        ]
+        // Evaluate each vector individually so none are silently skipped by `.prefix(HaloAction.maxCustomChipsPerApp)`.
+        for action in bypassActions {
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: "/Users/alice"
+            )
+            XCTAssertNil(
+                sanitized,
+                "user-identifying bypass vector '\(action.label)' (\(action.payload)) must be stripped"
+            )
+        }
+    }
+
+    func test_trimmedKeyCollisions_areDeterministicAcrossRuns() {
+        let colorTrimmed = IdentityColor(lightness: 0.7, chroma: 0.16, hue: 120)
+        let colorPadded = IdentityColor(lightness: 0.6, chroma: 0.14, hue: 280)
+        let actionTrimmed = HaloAction(label: "Trimmed", kind: .openURL, payload: "https://example.com/trimmed")
+        let actionPadded = HaloAction(label: "Padded", kind: .openURL, payload: "https://example.com/padded")
+
+        for _ in 0..<20 {
+            let profile = ExportedProfile(
+                name: "Deterministic",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                identityOverrides: [
+                    "com.a": colorTrimmed,
+                    " com.a ": colorPadded,
+                ]
+            )
+            // `" com.a "` sorts before `"com.a"`, so `"com.a"` deterministically wins on overwrite.
+            XCTAssertEqual(profile.identityOverrides, ["com.a": colorTrimmed])
+
+            let safeActions = ProfileTransfer.importSafeActions([
+                "com.a": [actionTrimmed],
+                " com.a ": [actionPadded],
+            ])
+            // `" com.a "` sorts before `"com.a"`, so first-seen wins deterministically.
+            XCTAssertEqual(safeActions?["com.a"]?.map(\.label), ["Padded"])
+        }
+    }
+
+    func test_decode_deduplicatesVisibleAndOverflowPins() throws {
+        let craftedJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Crafted",
+              "slotCount": 4,
+              "pinnedBundleIDs": [
+                "com.apple.Safari",
+                "com.apple.Notes",
+                "com.apple.Safari",
+                "com.apple.Terminal"
+              ],
+              "overflowPins": [
+                "com.apple.Safari",
+                "com.apple.Finder",
+                "com.apple.Finder",
+                "com.apple.Notes"
+              ]
+            },
+            {
+              "name": "SpillDuplicate",
+              "slotCount": 12,
+              "pinnedBundleIDs": [
+                "com.example.App0",
+                "com.example.App1",
+                "com.example.App2",
+                "com.example.App3",
+                "com.example.App4",
+                "com.example.App5",
+                "com.example.App6",
+                "com.example.App7",
+                "com.example.App8",
+                "com.example.App9",
+                "com.example.App10",
+                "com.example.App11",
+                "com.example.App0",
+                "com.example.App12"
+              ],
+              "overflowPins": ["com.example.App3"]
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(craftedJSON.utf8))
+        let crafted = doc.profiles[0]
+        XCTAssertEqual(
+            crafted.pinnedBundleIDs,
+            ["com.apple.Safari", "com.apple.Notes", nil, "com.apple.Terminal"]
+        )
+        XCTAssertEqual(crafted.overflowPins, ["com.apple.Finder"])
+
+        let spill = doc.profiles[1]
+        XCTAssertEqual(spill.overflowPins, ["com.example.App12"])
+
+        let materialized = crafted.makeBindingProfile(name: crafted.name)
+        let report = ConfigDoctor.diagnose(
+            profiles: [materialized],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertTrue(report.findings.isEmpty, "sanitized import must never produce duplicatePin or staleOverflowPin findings")
+    }
+
+    func test_importSafeActions_trimsAndNormalizesSFSymbol() throws {
+        let raw: [String: [HaloAction]] = [
+            "com.apple.Safari": [
+                HaloAction(label: "Star", kind: .openURL, payload: "https://example.com/1", sfSymbol: "  star.fill \n"),
+                HaloAction(label: "Blank", kind: .openURL, payload: "https://example.com/2", sfSymbol: "   \t\n "),
+                HaloAction(label: "Empty", kind: .openURL, payload: "https://example.com/3", sfSymbol: ""),
             ]
         ]
-        let sanitized = ProfileTransfer.sanitizedActionsForExport(
-            actions,
-            relevantBundleIDs: [bundle],
-            homeDirectoryPath: "/Users/alice"
+        let safe = try XCTUnwrap(ProfileTransfer.importSafeActions(raw)?["com.apple.Safari"])
+        XCTAssertEqual(safe.count, 3)
+        XCTAssertEqual(safe[0].sfSymbol, "star.fill")
+        XCTAssertNil(safe[1].sfSymbol)
+        XCTAssertNil(safe[2].sfSymbol)
+
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Symbols",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null],
+              "customActions": {
+                "com.apple.Safari": [
+                  {"id":"11111111-2222-3333-4444-555555555555","label":"Docs","kind":"openURL","payload":"https://example.com","sfSymbol":"  book.fill  "},
+                  {"id":"22222222-2222-3333-4444-555555555555","label":"Blank","kind":"openURL","payload":"https://example.com/b","sfSymbol":"   "}
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let decoded = try ProfileTransfer.decode(Data(json.utf8))
+        let decodedActions = try XCTUnwrap(decoded.profiles.first?.customActions?["com.apple.Safari"])
+        XCTAssertEqual(decodedActions[0].sfSymbol, "book.fill")
+        XCTAssertNil(decodedActions[1].sfSymbol)
+    }
+
+    @MainActor
+    func test_makeBindingProfile_skipMissingApps_dropsUninstalledIdentityOverrides() {
+        let installedColor = IdentityColor(lightness: 0.72, chroma: 0.18, hue: 140)
+        let missingColor = IdentityColor(lightness: 0.65, chroma: 0.16, hue: 300)
+        let exported = ExportedProfile(
+            name: "Overrides",
+            slotCount: 4,
+            pinnedBundleIDs: ["com.apple.Safari", "com.missing.Ghost", nil, nil],
+            identityOverrides: [
+                "com.apple.Safari": installedColor,
+                "com.missing.Ghost": missingColor,
+            ]
         )
-        XCTAssertNil(sanitized, "every user-identifying folder/URL variant must be stripped")
+
+        let installed: Set<String> = ["com.apple.Safari"]
+        let filtered = exported.makeBindingProfile(
+            name: "Filtered",
+            skipMissingApps: { installed.contains($0) }
+        )
+        XCTAssertEqual(filtered.identityOverrides, ["com.apple.Safari": installedColor])
+
+        let kept = exported.makeBindingProfile(name: "Kept", skipMissingApps: nil)
+        XCTAssertEqual(
+            kept.identityOverrides,
+            ["com.apple.Safari": installedColor, "com.missing.Ghost": missingColor]
+        )
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let created = prefs.importProfiles(
+            from: ProfileTransferDocument(profiles: [exported]),
+            skipMissingApps: { installed.contains($0) }
+        )
+        XCTAssertEqual(created.first?.identityOverrides, ["com.apple.Safari": installedColor])
+    }
+
+    func test_decode_concurrentISO8601Dates_isThreadSafe() async throws {
+        let standardJSON = Data("""
+        {
+          "schemaVersion": 1,
+          "exportedAt": "2025-06-15T12:34:56Z",
+          "profiles": [
+            { "name": "Standard", "slotCount": 4, "pinnedBundleIDs": ["com.apple.Safari", null, null, null] }
+          ]
+        }
+        """.utf8)
+        let fractionalJSON = Data("""
+        {
+          "schemaVersion": 1,
+          "exportedAt": "2025-06-15T12:34:56.789Z",
+          "profiles": [
+            { "name": "Fractional", "slotCount": 4, "pinnedBundleIDs": ["com.apple.Safari", null, null, null] }
+          ]
+        }
+        """.utf8)
+
+        let decodedDates = try await withThrowingTaskGroup(of: Date?.self) { group in
+            for idx in 0..<32 {
+                let data = idx.isMultiple(of: 2) ? standardJSON : fractionalJSON
+                group.addTask {
+                    try ProfileTransfer.decode(data).exportedAt
+                }
+            }
+            var results: [Date?] = []
+            for try await date in group {
+                results.append(date)
+            }
+            return results
+        }
+        XCTAssertEqual(decodedDates.count, 32)
+        XCTAssertTrue(decodedDates.allSatisfy { $0 != nil })
     }
 
     func test_importSafeActions_rejectsBlankLabelsAndDeduplicatesUUIDs() {
