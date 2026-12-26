@@ -227,8 +227,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 ) == "r"
                 if isRestartKey,
                    let model = self.model,
-                   !model.showsSummary,
-                   !model.session.isUnavailable {
+                   PracticeSession.allowsRestartShortcut(showsSummary: model.showsSummary) {
                     if !event.isARepeat {
                         self.scrollAccumulator.reset()
                         model.playAgain()
@@ -523,6 +522,14 @@ final class PracticeArenaModel: ObservableObject {
     /// Start a run in `mode`, taking a fresh snapshot of the active profile's
     /// real wheel. Within the run the snapshot stays stable.
     func start(mode: PracticeMode, announce shouldAnnounce: Bool = true) {
+        start(mode: mode, announce: shouldAnnounce, precomputedSnapshot: nil)
+    }
+
+    private func start(
+        mode: PracticeMode,
+        announce shouldAnnounce: Bool,
+        precomputedSnapshot: (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot)?
+    ) {
         onRunStarted?()
         cancelFeedback()
         iconWarmupTask?.cancel()
@@ -530,7 +537,7 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupGeneration &+= 1
         let warmupGeneration = iconWarmupGeneration
         self.mode = mode
-        let (name, tint, wheel) = resolveCurrentWheelSnapshot()
+        let (name, tint, wheel) = precomputedSnapshot ?? resolveCurrentWheelSnapshot()
         let appliedProfile = practicedProfile
         lastAppliedProfile = appliedProfile
         profileName = name
@@ -820,6 +827,25 @@ final class PracticeArenaModel: ObservableObject {
     func refreshIfNotMidRound(announce shouldAnnounce: Bool = true) {
         guard !isMidRound else { return }
         start(mode: mode, announce: shouldAnnounce)
+    }
+
+    /// Auto-refresh a `.runningDockApps` practice wheel when open Dock apps
+    /// change, without interrupting an active run, feedback animation, or
+    /// summary, and skipping the restart if the wheel slots did not change.
+    func refreshForRunningDockChange() {
+        guard PracticeSession.shouldAutoRefreshRunningDock(
+            slotSource: practicedProfile.slotSource,
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: feedback != nil
+        ) else { return }
+
+        let resolved = resolveCurrentWheelSnapshot()
+        let currentBundleIDs = session.slots.map(\.bundleID)
+        let freshBundleIDs = resolved.snapshot.slots.map { $0.app?.bundleID }
+        guard freshBundleIDs != currentBundleIDs else { return }
+
+        start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
     }
 
     func openAppsSettings() {
@@ -1219,6 +1245,9 @@ private struct PracticeArenaView: View {
         .compatOnChange(of: prefs.profiles.first(where: { $0.id == model.practicedProfileID })) { updated in
             model.syncPracticedProfileUpdate(updated)
         }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            model.refreshForRunningDockChange()
+        }
     }
 
     private var modePicker: some View {
@@ -1483,6 +1512,7 @@ private struct PracticeUnavailableBanner: View {
         }
         .compatGlassButtonStyle()
         .controlSize(.small)
+        .help(Text(verbatim: "\(NSLocalizedString("Refresh", comment: "")) (⌘R)"))
     }
 
     private var title: LocalizedStringKey {

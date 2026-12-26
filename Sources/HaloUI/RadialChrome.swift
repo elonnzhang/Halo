@@ -365,6 +365,82 @@ extension RadialView {
         return "?"
     }
 
+    /// Resolves the highest-priority bundle ID that the center hub would like
+    /// to display as an icon, used to warm cold icons asynchronously off-main.
+    internal static func centerHubTargetBundleID(
+        activeArc: ActiveArc?,
+        hoveredSlot: HaloSlot?,
+        isHoveredIdentityHidden: Bool,
+        summonOriginBundleID: String?
+    ) -> String? {
+        if let arc = activeArc {
+            return arc.bundleID
+        }
+        if let hovered = hoveredSlot,
+           !isHoveredIdentityHidden,
+           let previewed = hovered.app {
+            return previewed.bundleID
+        }
+        return summonOriginBundleID
+    }
+
+    private var centerHubIcon: some View {
+        let hovered = hoveredSlot
+        let isHoveredHidden = hovered.map { isIdentityHidden(for: $0.id) } ?? false
+        return CenterHubIconView(
+            activeArc: state.activeArc,
+            slots: state.slots,
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: isHoveredHidden,
+            summonOriginBundleID: state.summonOriginBundleID,
+            iconSide: HaloUI.Geometry.deadzoneDiameter * 0.62,
+            chrome: chrome,
+            reduceMotion: reduceMotion
+        )
+    }
+}
+
+private struct CenterHubIconView: View {
+    let activeArc: ActiveArc?
+    let slots: [HaloSlot]
+    let hoveredSlot: HaloSlot?
+    let isHoveredIdentityHidden: Bool
+    let summonOriginBundleID: String?
+    let iconSide: CGFloat
+    let chrome: WheelChrome
+    let reduceMotion: Bool
+
+    @State private var loadedIcon: (bundleID: String, image: NSImage)?
+
+    private func cachedOrLoadedIcon(for bundleID: String) -> NSImage? {
+        if let cached = AppIconResolver.cachedIcon(for: bundleID) {
+            return cached
+        }
+        if let loaded = loadedIcon, loaded.bundleID == bundleID {
+            return loaded.image
+        }
+        return nil
+    }
+
+    private func resolveCenterHub() -> (presentation: RadialView.CenterHubPresentation, icon: NSImage?) {
+        var resolvedIcon: NSImage?
+        let presentation = RadialView.centerHubPresentation(
+            activeArc: activeArc,
+            slots: slots,
+            hoveredSlot: hoveredSlot,
+            isHoveredIdentityHidden: isHoveredIdentityHidden,
+            summonOriginBundleID: summonOriginBundleID,
+            hasIcon: { bundleID in
+                if let image = cachedOrLoadedIcon(for: bundleID) {
+                    resolvedIcon = image
+                    return true
+                }
+                return false
+            }
+        )
+        return (presentation, resolvedIcon)
+    }
+
     private func centerHubMonogram(letter: String, color: IdentityColor, size: CGFloat) -> some View {
         let ink: Color = RadialView.monogramUsesLightInk(for: color)
             ? .white
@@ -387,83 +463,90 @@ extension RadialView {
             .accessibilityHidden(true)
     }
 
-    private func resolveCenterHub(
-        hovered: HaloSlot?,
-        isHoveredHidden: Bool
-    ) -> (presentation: CenterHubPresentation, icon: NSImage?) {
-        var resolvedIcon: NSImage?
-        let presentation = Self.centerHubPresentation(
-            activeArc: state.activeArc,
-            slots: state.slots,
-            hoveredSlot: hovered,
-            isHoveredIdentityHidden: isHoveredHidden,
-            summonOriginBundleID: state.summonOriginBundleID,
-            hasIcon: { bundleID in
-                if let image = AppIconResolver.icon(for: bundleID) {
-                    resolvedIcon = image
-                    return true
-                }
-                return false
-            }
+    var body: some View {
+        let resolved = resolveCenterHub()
+        let isHoverPreview = activeArc == nil && hoveredSlot?.app != nil && !isHoveredIdentityHidden
+        let targetBundleID = RadialView.centerHubTargetBundleID(
+            activeArc: activeArc,
+            hoveredSlot: hoveredSlot,
+            isHoveredIdentityHidden: isHoveredIdentityHidden,
+            summonOriginBundleID: summonOriginBundleID
         )
-        return (presentation, resolvedIcon)
-    }
+        let coldBundleID: String? = {
+            guard let targetBundleID else { return nil }
+            return cachedOrLoadedIcon(for: targetBundleID) == nil ? targetBundleID : nil
+        }()
 
-    @ViewBuilder
-    private var centerHubIcon: some View {
-        let iconSide = HaloUI.Geometry.deadzoneDiameter * 0.62
-        let hovered = hoveredSlot
-        let isHoveredHidden = hovered.map { isIdentityHidden(for: $0.id) } ?? false
-        let resolved = resolveCenterHub(hovered: hovered, isHoveredHidden: isHoveredHidden)
-        let isHoverPreview = state.activeArc == nil && hovered?.app != nil && !isHoveredHidden
-        switch resolved.presentation {
-        case .icon(let bundleID):
-            if let icon = resolved.icon {
-                if let arc = state.activeArc {
-                    // Arc up: hub keeps the target app's icon visible so the user
-                    // stays oriented while picking a chip. No "ACTIONS" subtitle —
-                    // the arc itself signals "you're on layer 2".
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: iconSide, height: iconSide)
-                        .id("arc-hub-\(arc.bundleID)")
-                } else if isHoverPreview {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: iconSide, height: iconSide)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                        .id(bundleID)
-                } else {
-                    // Pre-summon frontmost app — "where you came from". We can't call
-                    // `NSWorkspace.shared.frontmostApplication` here because Halo has
-                    // already activated itself by the time Halo is rendering.
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: iconSide, height: iconSide)
-                        .id(bundleID)
+        Group {
+            switch resolved.presentation {
+            case .icon(let bundleID):
+                if let icon = resolved.icon {
+                    if let arc = activeArc {
+                        // Arc up: hub keeps the target app's icon visible so the user
+                        // stays oriented while picking a chip. No "ACTIONS" subtitle —
+                        // the arc itself signals "you're on layer 2".
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: iconSide, height: iconSide)
+                            .id("arc-hub-\(arc.bundleID)")
+                    } else if isHoverPreview {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: iconSide, height: iconSide)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                            .id(bundleID)
+                    } else {
+                        // Pre-summon frontmost app — "where you came from". We can't call
+                        // `NSWorkspace.shared.frontmostApplication` here because Halo has
+                        // already activated itself by the time Halo is rendering.
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: iconSide, height: iconSide)
+                            .id(bundleID)
+                    }
                 }
+            case .monogram(let letter, let color):
+                if let arc = activeArc {
+                    centerHubMonogram(letter: letter, color: color, size: iconSide)
+                        .id("arc-hub-monogram-\(arc.bundleID)")
+                } else if let previewed = hoveredSlot?.app, !isHoveredIdentityHidden {
+                    centerHubMonogram(letter: letter, color: color, size: iconSide)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                        .id("hover-monogram-\(previewed.bundleID)")
+                } else {
+                    centerHubMonogram(letter: letter, color: color, size: iconSide)
+                }
+            case .empty:
+                Image(systemName: "circle.dotted")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(chrome.hubFallback)
             }
-        case .monogram(let letter, let color):
-            if let arc = state.activeArc {
-                centerHubMonogram(letter: letter, color: color, size: iconSide)
-                    .id("arc-hub-monogram-\(arc.bundleID)")
-            } else if let previewed = hovered?.app, !isHoveredHidden {
-                centerHubMonogram(letter: letter, color: color, size: iconSide)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                    .id("hover-monogram-\(previewed.bundleID)")
-            } else {
-                centerHubMonogram(letter: letter, color: color, size: iconSide)
+        }
+        .task(id: coldBundleID) {
+            guard let targetID = coldBundleID else { return }
+            if let warm = AppIconResolver.cachedIcon(for: targetID) {
+                loadedIcon = (targetID, warm)
+                return
             }
-        case .empty:
-            Image(systemName: "circle.dotted")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(chrome.hubFallback)
+            let fetchTask = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return }
+                AppIconResolver.prefetchIcon(bundleID: targetID)
+            }
+            await withTaskCancellationHandler {
+                await fetchTask.value
+            } onCancel: {
+                fetchTask.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            if let resolved = AppIconResolver.cachedIcon(for: targetID) {
+                loadedIcon = (targetID, resolved)
+            }
         }
     }
 }

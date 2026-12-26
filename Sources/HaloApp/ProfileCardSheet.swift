@@ -18,6 +18,7 @@ struct ProfileCardSheet: View {
         let profileID: UUID
         let slotSource: ProfileSlotSource
         let slotBundleIDs: [Int: String]
+        let runningDockRevision: Int
     }
 
     private struct ExportSnapshot {
@@ -34,6 +35,8 @@ struct ProfileCardSheet: View {
     @State private var slotIcons: [Int: NSImage] = [:]
     @State private var extractedColors: [String: IdentityColor?] = [:]
     @State private var cachedRunningDockIDs: [String]? = nil
+    @State private var runningDockRevision = 0
+    @State private var scannedRunningDockRevision: Int? = nil
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
     @State private var isCopying = false
@@ -76,8 +79,14 @@ struct ProfileCardSheet: View {
         CardWarmupKey(
             profileID: currentProfile.id,
             slotSource: currentProfile.slotSource,
-            slotBundleIDs: slotBundleIDs
+            slotBundleIDs: slotBundleIDs,
+            runningDockRevision: runningDockRevision
         )
+    }
+
+    private var needsRunningDockScan: Bool {
+        currentProfile.slotSource == .runningDockApps
+            && (cachedRunningDockIDs == nil || scannedRunningDockRevision != runningDockRevision)
     }
 
     var body: some View {
@@ -164,7 +173,20 @@ struct ProfileCardSheet: View {
         .task(id: cardWarmupKey) {
             await warmupMissingSlotIcons(for: cardWarmupKey.slotBundleIDs)
         }
-        .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
+        .compatOnChange(of: currentProfile) { updated in
+            if updated.slotSource != .runningDockApps {
+                cachedRunningDockIDs = nil
+                scannedRunningDockRevision = nil
+            }
+            rebuildCardSnapshot()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            guard ProfileCardModel.shouldRefreshRunningDockSnapshot(
+                slotSource: currentProfile.slotSource,
+                isVisible: isSheetVisible
+            ) else { return }
+            runningDockRevision &+= 1
+        }
         .onDisappear {
             isSheetVisible = false
             copiedResetTask?.cancel()
@@ -350,10 +372,15 @@ struct ProfileCardSheet: View {
     }
 
     private func warmupMissingSlotIcons(for bundleIDsBySlot: [Int: String]) async {
-        if currentProfile.slotSource == .runningDockApps, cachedRunningDockIDs == nil {
+        if needsRunningDockScan {
+            let targetRevision = runningDockRevision
             let scanned = await Self.scanRunningDockBundleIDsOffMain()
             guard !Task.isCancelled else { return }
+            guard runningDockRevision == targetRevision,
+                  currentProfile.slotSource == .runningDockApps
+            else { return }
             cachedRunningDockIDs = scanned
+            scannedRunningDockRevision = targetRevision
             rebuildCardSnapshot()
             if slotBundleIDs != bundleIDsBySlot {
                 return
@@ -446,9 +473,14 @@ struct ProfileCardSheet: View {
 
     private func resolveExportSnapshotOffMain(_ snapshot: ExportSnapshot) async -> ExportSnapshot {
         var workingSnapshot = snapshot
-        if workingSnapshot.profile.slotSource == .runningDockApps, cachedRunningDockIDs == nil {
+        var resolvedRunningDockIDs: [String]? = (workingSnapshot.profile.slotSource == .runningDockApps)
+            ? cachedRunningDockIDs
+            : nil
+        if workingSnapshot.profile.slotSource == .runningDockApps,
+           (resolvedRunningDockIDs == nil || scannedRunningDockRevision != runningDockRevision) {
+            let targetRevision = runningDockRevision
             let scanned = await Self.scanRunningDockBundleIDsOffMain()
-            cachedRunningDockIDs = scanned
+            resolvedRunningDockIDs = scanned
             let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
             workingSnapshot = ExportSnapshot(
                 profile: workingSnapshot.profile,
@@ -457,10 +489,16 @@ struct ProfileCardSheet: View {
                 cachedIcons: rebuilt.iconsBySlot,
                 theme: workingSnapshot.theme
             )
-            if isSheetVisible, currentProfile == workingSnapshot.profile {
-                slotBundleIDs = rebuilt.bundleIDsBySlot
-                slotIcons = rebuilt.iconsBySlot
-                cardModel = rebuilt.model
+            if runningDockRevision == targetRevision,
+               currentProfile.id == workingSnapshot.profile.id,
+               currentProfile.slotSource == .runningDockApps {
+                cachedRunningDockIDs = scanned
+                scannedRunningDockRevision = targetRevision
+                if isSheetVisible, currentProfile == workingSnapshot.profile {
+                    slotBundleIDs = rebuilt.bundleIDsBySlot
+                    slotIcons = rebuilt.iconsBySlot
+                    cardModel = rebuilt.model
+                }
             }
         }
 
@@ -481,7 +519,7 @@ struct ProfileCardSheet: View {
             applyExtractedColors(newlyExtracted)
             let rebuilt = buildCardData(
                 for: workingSnapshot.profile,
-                runningDockIDs: cachedRunningDockIDs
+                runningDockIDs: resolvedRunningDockIDs
             )
             workingSnapshot = ExportSnapshot(
                 profile: workingSnapshot.profile,
@@ -490,7 +528,9 @@ struct ProfileCardSheet: View {
                 cachedIcons: rebuilt.iconsBySlot,
                 theme: workingSnapshot.theme
             )
-            if isSheetVisible, currentProfile == workingSnapshot.profile {
+            if isSheetVisible,
+               currentProfile == workingSnapshot.profile,
+               !needsRunningDockScan {
                 slotBundleIDs = rebuilt.bundleIDsBySlot
                 slotIcons = rebuilt.iconsBySlot
                 cardModel = rebuilt.model
@@ -546,7 +586,7 @@ struct ProfileCardSheet: View {
     private func copyCardToClipboard() {
         guard !isCopying else { return }
         let snapshot = makeExportSnapshot()
-        let needsRunningScan = snapshot.profile.slotSource == .runningDockApps && cachedRunningDockIDs == nil
+        let needsRunningScan = needsRunningDockScan
         let cold = coldBundleIDs(for: snapshot)
         let missingColors = missingColorBundleIDs(
             for: snapshot.bundleIDsBySlot,

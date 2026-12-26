@@ -27,6 +27,38 @@ public struct ArcExecutor: Sendable {
         self.runtime = runtime
     }
 
+    /// Determines whether dismissing the wheel after committing `chip` on
+    /// `targetBundleID` should restore `previousFrontApp` (whose bundle ID was
+    /// captured at summon time as `originBundleID`).
+    ///
+    /// - `.builtin(.fullscreenToggle)`: AX toggles `AXFullScreen` without
+    ///   activating any app, so restoring the pre-summon frontmost app avoids
+    ///   leaving windowless Halo frontmost.
+    /// - `.builtin(.quit)` / `.builtin(.hide)`: restores focus when targeting a
+    ///   background app (`targetBundleID` differs from `originBundleID`
+    ///   case-insensitively), while avoiding reactivating an origin app that the
+    ///   user just quit or hid (or when `originBundleID` is missing/blank).
+    /// - `.custom` / `.emptyCustom`: returns `false` because custom actions
+    ///   activate their target/handler or open Settings.
+    public static func shouldRestorePreviousFront(
+        for chip: ArcChip,
+        targetBundleID: String,
+        originBundleID: String?
+    ) -> Bool {
+        switch chip {
+        case .builtin(.fullscreenToggle):
+            return true
+        case .builtin(.quit), .builtin(.hide):
+            let trimmedOrigin = originBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmedOrigin.isEmpty else { return false }
+            let trimmedTarget = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTarget.isEmpty else { return false }
+            return trimmedTarget.caseInsensitiveCompare(trimmedOrigin) != .orderedSame
+        case .custom, .emptyCustom:
+            return false
+        }
+    }
+
     @discardableResult
     public func execute(chip: ArcChip, forBundleID bundleID: String) -> ActionOutcome {
         let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)

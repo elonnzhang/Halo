@@ -235,10 +235,17 @@ final class ActionArcController {
         SoundEffectPlayer.shared.play(.commit)
         state.phase = .committing(arc.slotIndex)
 
+        let originBundleID = state.summonOriginBundleID
+        let restorePreviousFront = ArcExecutor.shouldRestorePreviousFront(
+            for: chip,
+            targetBundleID: arc.bundleID,
+            originBundleID: originBundleID
+        )
+
         // Match layer-1's running-app commit order: fire fade first so the
         // ripple plays, then dispatch the action (synchronous / fire-and-forget).
         wheel.fireRipple(color: rippleColor(forChip: chip, arc: arc))
-        wheel.dismiss()
+        wheel.dismiss(animated: true, restorePreviousFront: restorePreviousFront)
 
         let outcome = arcExecutor.execute(chip: chip, forBundleID: arc.bundleID)
         if outcome == .failed {

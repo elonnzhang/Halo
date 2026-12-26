@@ -23,7 +23,7 @@ public final class HaloGridWindow {
     /// summon time — same trick `HaloWindow` uses on macOS 12 / 13 so
     /// `NSApp.activate(ignoringOtherApps:)` doesn't haul Settings up
     /// with the overlay.
-    private var hiddenForSummon: [NSWindow] = []
+    internal private(set) var hiddenForSummon: [NSWindow] = []
     /// Bumped on every summon and dismiss. A fade-out that finishes after the
     /// grid was summoned again or dismissed immediately must not order out
     /// the new presentation.
@@ -208,10 +208,7 @@ public final class HaloGridWindow {
             let toHide = NSApp.windows.filter {
                 !($0 is NSPanel) && $0.isVisible
             }
-            hiddenForSummon = Self.mergeHiddenWindows(
-                existing: hiddenForSummon,
-                newlyVisible: toHide
-            )
+            mergeHiddenForSummon(toHide)
             for win in toHide { win.orderOut(nil) }
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -331,12 +328,12 @@ public final class HaloGridWindow {
             }
         }
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
-        // Only restore on cancel — on commit or external actions the user is
-        // switching away and we don't want Settings popping back into view.
-        if restoreHiddenWindows {
-            for win in hiddenForSummon { win.orderFront(nil) }
-        }
-        hiddenForSummon.removeAll()
+        // On cancel, bring them back with `orderFront(nil)`; on commit or
+        // external actions, return them with `orderBack(nil)` so they stay
+        // reachable in Mission Control / `⌘\`` without stealing focus or
+        // popping over the Wheel.
+        let hidden = takeHiddenForSummon()
+        HaloWindow.restoreHiddenWindows(hidden, restoreToFront: restoreHiddenWindows)
     }
 
     private func finishDismiss(presentation: UInt) {
@@ -359,6 +356,22 @@ public final class HaloGridWindow {
     private func cancelDismissDeadline() {
         dismissDeadlineTask?.cancel()
         dismissDeadlineTask = nil
+    }
+
+    /// Internal `HaloUI` atomic drain helper for the macOS 13 `hiddenForSummon`
+    /// list, returning the tracked windows and clearing storage so each window
+    /// is restored at most once.
+    internal func takeHiddenForSummon() -> [NSWindow] {
+        let taken = hiddenForSummon
+        hiddenForSummon.removeAll()
+        return taken
+    }
+
+    internal func mergeHiddenForSummon(_ windows: [NSWindow]) {
+        hiddenForSummon = Self.mergeHiddenWindows(
+            existing: hiddenForSummon,
+            newlyVisible: windows
+        )
     }
 
     /// Merge newly visible windows into an existing `hiddenForSummon` list

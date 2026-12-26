@@ -1051,6 +1051,43 @@ public enum ProfileTransfer {
             suffix += 1
         }
     }
+
+    /// Generate the next collision-free numbered default profile name (for
+    /// example `"Profile 2"` or `"配置方案 2"`) against `existingNames`
+    /// (trimmed, case-insensitive). Starts at `max(1, existingNames.count + 1)`
+    /// to preserve standard numbering when there are no collisions, and
+    /// increments until a free name is found. Bounded against constant or blank
+    /// `format` closures by falling back to `uniqueProfileName`.
+    public static func nextDefaultProfileName(
+        existingNames: [String],
+        format: (Int) -> String
+    ) -> String {
+        let taken = Set(
+            existingNames.map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        )
+        let startIndex = max(1, existingNames.count + 1)
+        var seenCandidates = Set<String>()
+        var lastCandidate = ""
+
+        for offset in 0...taken.count {
+            let candidate = format(startIndex + offset)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            lastCandidate = candidate
+            guard !candidate.isEmpty else { break }
+            let normalized = candidate.lowercased()
+            if !taken.contains(normalized) {
+                return candidate
+            }
+            if !seenCandidates.insert(normalized).inserted {
+                break
+            }
+        }
+
+        let fallbackBase = lastCandidate.isEmpty ? "Profile" : lastCandidate
+        return uniqueProfileName(base: fallbackBase, existingNames: existingNames)
+    }
 }
 
 // MARK: - AppPreferences import helper

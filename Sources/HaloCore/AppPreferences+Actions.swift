@@ -23,6 +23,9 @@ extension AppPreferences {
                 withInternalDefaultsWrite {
                     defaults.set(data, forKey: Keys.whitelist)
                 }
+                _whitelistDefaultsSnapshot = data
+            } else {
+                _whitelistDefaultsSnapshot = defaults.data(forKey: Keys.whitelist)
             }
             _whitelistCache = (ordered: deduped, set: seen)
         }
@@ -47,8 +50,9 @@ extension AppPreferences {
             return cached
         }
         var seen: Set<String> = []
+        let rawData = defaults.data(forKey: Keys.whitelist)
         let ordered: [String]
-        if let data = defaults.data(forKey: Keys.whitelist),
+        if let data = rawData,
            let arr = try? JSONDecoder().decode([String].self, from: data) {
             ordered = arr.compactMap { raw -> String? in
                 guard let trimmed = normalizedBundleID(raw), seen.insert(trimmed).inserted else {
@@ -61,6 +65,7 @@ extension AppPreferences {
         }
         let cache = (ordered: ordered, set: seen)
         _whitelistCache = cache
+        _whitelistDefaultsSnapshot = rawData
         return cache
     }
 
@@ -197,10 +202,12 @@ extension AppPreferences {
         if let cached = _actionMapCache {
             return cached
         }
-        guard let data = defaults.data(forKey: Keys.actionBindings),
+        let rawData = defaults.data(forKey: Keys.actionBindings)
+        guard let data = rawData,
               let decoded = try? JSONDecoder().decode([String: [HaloAction]].self, from: data)
         else {
             _actionMapCache = [:]
+            _actionMapDefaultsSnapshot = rawData
             return [:]
         }
         var normalized: [String: [HaloAction]] = [:]
@@ -229,6 +236,7 @@ extension AppPreferences {
             saveActionMap(normalized)
         } else {
             _actionMapCache = normalized
+            _actionMapDefaultsSnapshot = rawData
         }
         return normalized
     }
@@ -239,6 +247,7 @@ extension AppPreferences {
                 defaults.removeObject(forKey: Keys.actionBindings)
             }
             _actionMapCache = [:]
+            _actionMapDefaultsSnapshot = nil
             return
         }
         let encoder = JSONEncoder()
@@ -248,6 +257,7 @@ extension AppPreferences {
                 defaults.set(data, forKey: Keys.actionBindings)
             }
             _actionMapCache = map
+            _actionMapDefaultsSnapshot = data
         }
     }
 }

@@ -550,4 +550,25 @@ public struct PracticeSession: Equatable, Sendable {
         }
         return slot >= 0 ? "\(UInt64(slot) + 1)" : "\(slot + 1)"
     }
+
+    // MARK: - Window interaction policies
+
+    /// Whether the Practice window's local `⌘R` shortcut should trigger
+    /// `playAgain()` directly. When the summary screen is visible, its
+    /// "Play Again" button binds `⌘R` through the responder chain.
+    public static func allowsRestartShortcut(showsSummary: Bool) -> Bool {
+        !showsSummary
+    }
+
+    /// Whether Practice Arena should auto-refresh its wheel snapshot when open
+    /// Dock apps change. Applies only to `.runningDockApps` profiles and never
+    /// disrupts an in-progress run, feedback animation, or completed summary.
+    public static func shouldAutoRefreshRunningDock(
+        slotSource: ProfileSlotSource,
+        isMidRound: Bool,
+        showsSummary: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        slotSource == .runningDockApps && !isMidRound && !showsSummary && !hasFeedback
+    }
 }

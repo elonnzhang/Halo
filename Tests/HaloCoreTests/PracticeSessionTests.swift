@@ -685,4 +685,72 @@ final class PracticeSessionTests: XCTestCase {
             "Halo Practice · Speed Drill · 50% accuracy · 0 ms median · 0 ms fastest · 0 streak"
         )
     }
+
+    // MARK: Window interaction policies
+
+    func test_allowsRestartShortcut_allowsActiveAndUnavailable_defersSummaryToResponderChain() {
+        XCTAssertTrue(PracticeSession.allowsRestartShortcut(showsSummary: false))
+        XCTAssertFalse(PracticeSession.allowsRestartShortcut(showsSummary: true))
+    }
+
+    func test_shouldAutoRefreshRunningDock_coversAllModesAndProtectionStates() {
+        // Fresh idle or unavailable Open Apps profile -> auto-refresh allowed.
+        XCTAssertTrue(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Mid-round run -> never disrupted.
+        XCTAssertFalse(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: true,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Completed summary -> never disrupted.
+        XCTAssertFalse(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: false,
+                showsSummary: true,
+                hasFeedback: false
+            )
+        )
+
+        // Active feedback animation -> never disrupted.
+        XCTAssertFalse(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: true
+            )
+        )
+
+        // Non-.runningDockApps profiles never auto-refresh on Dock changes.
+        for slotSource in ProfileSlotSource.allCases where slotSource != .runningDockApps {
+            for isMidRound in [false, true] {
+                for showsSummary in [false, true] {
+                    for hasFeedback in [false, true] {
+                        XCTAssertFalse(
+                            PracticeSession.shouldAutoRefreshRunningDock(
+                                slotSource: slotSource,
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback
+                            ),
+                            "slotSource=\(slotSource) isMidRound=\(isMidRound) showsSummary=\(showsSummary) hasFeedback=\(hasFeedback)"
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

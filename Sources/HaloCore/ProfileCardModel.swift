@@ -57,6 +57,15 @@ public struct ProfileCardModel: Equatable, Sendable {
     /// True when the card mirrors a concentric multi-ring wheel (13–36 slots).
     public var isMultiRing: Bool { slotCount > 12 }
 
+    /// Whether the Share Profile Card sheet should invalidate its cached Dock
+    /// app snapshot and re-scan when open Dock apps change.
+    public static func shouldRefreshRunningDockSnapshot(
+        slotSource: ProfileSlotSource,
+        isVisible: Bool
+    ) -> Bool {
+        isVisible && slotSource == .runningDockApps
+    }
+
     public init(
         profileName: String,
         slotCount: Int,

@@ -767,5 +767,166 @@ final class AppIconResolverCacheTests: XCTestCase {
             _ = renderer.cgImage
         }
     }
+
+    // MARK: - Non-blocking RadialView icon lookup & background prefetch
+
+    func test_coldCachedIcon_skipsResolver_andBackgroundPrefetchPopulatesMainActorCache() async throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (calls: 0, url: finderURL))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.url
+                }
+            }
+        )
+
+        let probe = "com.halo.tests.radial.asyncWarm.\(UUID().uuidString)"
+
+        // Cold non-blocking lookup on @MainActor returns nil without invoking urlResolver.
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 0)
+
+        // Off-main prefetch warms the shared NSImage cache safely.
+        await Task.detached(priority: .userInitiated) {
+            AppIconResolver.prefetchIcon(bundleID: probe)
+        }.value
+
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        let warmed = AppIconResolver.cachedIcon(for: probe)
+        XCTAssertNotNil(warmed)
+        // Subsequent @MainActor cache hits do not re-invoke urlResolver.
+        XCTAssertTrue(warmed === AppIconResolver.cachedIcon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+    }
+
+    func test_radialCenterHubPresentation_andTargetBundleID_handleColdToWarmCacheTransition() async throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (calls: 0, url: finderURL))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.url
+                }
+            }
+        )
+
+        let hoveredColor = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210)
+        let hoveredID = "com.halo.tests.centerHub.hover.\(UUID().uuidString)"
+        let originID = "com.halo.tests.centerHub.origin.\(UUID().uuidString)"
+        let hoveredSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: hoveredID, name: "Safari"),
+            identityColor: hoveredColor,
+            runState: .running
+        )
+        let arc = ActiveArc(
+            slotIndex: 0,
+            bundleID: hoveredID,
+            appName: "Safari",
+            chips: [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide), .emptyCustom],
+            appIsFullscreen: false,
+            axGranted: false
+        )
+
+        // Priority of target bundle ID resolution for background warming.
+        XCTAssertEqual(
+            RadialView.centerHubTargetBundleID(
+                activeArc: arc,
+                hoveredSlot: nil,
+                isHoveredIdentityHidden: false,
+                summonOriginBundleID: originID
+            ),
+            hoveredID
+        )
+        XCTAssertEqual(
+            RadialView.centerHubTargetBundleID(
+                activeArc: nil,
+                hoveredSlot: hoveredSlot,
+                isHoveredIdentityHidden: false,
+                summonOriginBundleID: originID
+            ),
+            hoveredID
+        )
+        XCTAssertEqual(
+            RadialView.centerHubTargetBundleID(
+                activeArc: nil,
+                hoveredSlot: hoveredSlot,
+                isHoveredIdentityHidden: true,
+                summonOriginBundleID: originID
+            ),
+            originID
+        )
+        XCTAssertNil(
+            RadialView.centerHubTargetBundleID(
+                activeArc: nil,
+                hoveredSlot: nil,
+                isHoveredIdentityHidden: false,
+                summonOriginBundleID: nil
+            )
+        )
+
+        // Cold cache: centerHubPresentation backed by cachedIcon falls back cleanly with 0 resolver calls.
+        let coldHover = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hoveredSlot],
+            hoveredSlot: hoveredSlot,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { AppIconResolver.cachedIcon(for: $0) != nil }
+        )
+        XCTAssertEqual(coldHover, .monogram(letter: "S", color: hoveredColor))
+
+        let coldOrigin = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hoveredSlot],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { AppIconResolver.cachedIcon(for: $0) != nil }
+        )
+        XCTAssertEqual(coldOrigin, .empty)
+        XCTAssertEqual(state.withLock { $0.calls }, 0)
+
+        // After off-main prefetch, cachedIcon returns warm icons immediately for both hovered and origin.
+        await Task.detached(priority: .userInitiated) {
+            AppIconResolver.prefetchIcon(bundleID: hoveredID)
+            AppIconResolver.prefetchIcon(bundleID: originID)
+        }.value
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+
+        let warmHover = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hoveredSlot],
+            hoveredSlot: hoveredSlot,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { AppIconResolver.cachedIcon(for: $0) != nil }
+        )
+        XCTAssertEqual(warmHover, .icon(bundleID: hoveredID))
+
+        let warmOrigin = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hoveredSlot],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { AppIconResolver.cachedIcon(for: $0) != nil }
+        )
+        XCTAssertEqual(warmOrigin, .icon(bundleID: originID))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+    }
 }
 

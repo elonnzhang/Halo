@@ -32,8 +32,9 @@ public final class HaloWindow {
     /// Halo windows other than the Halo panel that were visible at summon
     /// time and have been ordered-out to keep them from riding up with the
     /// overlay on macOS 12 / 13. macOS 14+ uses the targeted `NSApp.activate()`
-    /// instead and leaves this empty. Restored on cancel; cleared on commit.
-    private var hiddenForSummon: [NSWindow] = []
+    /// instead and leaves this empty. Ordered front on cancel; ordered back on
+    /// commit so open Halo windows are never left orphaned (`isVisible == false`).
+    internal private(set) var hiddenForSummon: [NSWindow] = []
     /// Bumped on every summon. A dismiss fade that finishes after Halo was
     /// summoned again must neither hide the new wheel nor collapse its
     /// summon animation back to the hub.
@@ -74,6 +75,54 @@ public final class HaloWindow {
 
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    internal enum HiddenWindowRestoreAction: Equatable, Sendable {
+        case orderFront
+        case orderBack
+    }
+
+    internal static func hiddenWindowRestoreAction(restoreToFront: Bool) -> HiddenWindowRestoreAction {
+        restoreToFront ? .orderFront : .orderBack
+    }
+
+    /// Restore Halo windows that were ordered-out on macOS 13 summon so they
+    /// remain reachable in Mission Control and `⌘\`` instead of staying orphaned
+    /// (`isVisible == false`) after commit.
+    internal static func restoreHiddenWindows(
+        _ windows: [NSWindow],
+        restoreToFront: Bool,
+        perform: ((NSWindow, HiddenWindowRestoreAction) -> Void)? = nil
+    ) {
+        let action = hiddenWindowRestoreAction(restoreToFront: restoreToFront)
+        for win in windows {
+            if let perform {
+                perform(win, action)
+            } else {
+                switch action {
+                case .orderFront:
+                    win.orderFront(nil)
+                case .orderBack:
+                    win.orderBack(nil)
+                }
+            }
+        }
+    }
+
+    /// Internal `HaloUI` atomic drain helper for the macOS 13 `hiddenForSummon`
+    /// list, returning the tracked windows and clearing storage so each window
+    /// is restored at most once.
+    internal func takeHiddenForSummon() -> [NSWindow] {
+        let taken = hiddenForSummon
+        hiddenForSummon.removeAll()
+        return taken
+    }
+
+    internal func mergeHiddenForSummon(_ windows: [NSWindow]) {
+        hiddenForSummon = HaloGridWindow.mergeHiddenWindows(
+            existing: hiddenForSummon,
+            newlyVisible: windows
+        )
     }
 
     internal static func summonFadeDuration(reduceMotion: Bool) -> TimeInterval {
@@ -361,10 +410,8 @@ public final class HaloWindow {
             let newlyHidden = NSApp.windows.filter {
                 !($0 is NSPanel) && $0.isVisible
             }
+            mergeHiddenForSummon(newlyHidden)
             for win in newlyHidden {
-                if !hiddenForSummon.contains(where: { $0 === win }) {
-                    hiddenForSummon.append(win)
-                }
                 win.orderOut(nil)
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -411,12 +458,12 @@ public final class HaloWindow {
         previousFrontApp = nil
 
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
-        // Only restore on cancel — on commit the user is switching to a
-        // target app and we don't want Settings popping back into view.
-        if restorePreviousFront {
-            for win in hiddenForSummon { win.orderFront(nil) }
-        }
-        hiddenForSummon.removeAll()
+        // On cancel, bring them back with `orderFront(nil)`; on commit, return
+        // them to the window list behind other windows with `orderBack(nil)` so
+        // Settings / Studio / Practice never vanish from Mission Control / `⌘\``
+        // while keeping focus on the newly activated target app.
+        let hidden = takeHiddenForSummon()
+        Self.restoreHiddenWindows(hidden, restoreToFront: restorePreviousFront)
 
         if animated {
             panel.ignoresMouseEvents = true

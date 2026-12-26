@@ -16,6 +16,20 @@ extension AppPreferences {
 
     // MARK: - Layout (user-tunable wheel sizing)
 
+    internal static func canonicalDoubleBitPattern(_ value: Double) -> UInt64 {
+        if value.isNaN { return Double.nan.bitPattern }
+        if value == 0 { return 0.0.bitPattern }
+        return value.bitPattern
+    }
+
+    internal func readLayoutRaw(forKey key: String) -> (snapshot: LayoutRawValueSnapshot, value: Double) {
+        guard defaults.object(forKey: key) != nil else {
+            return (.absent, 0)
+        }
+        let value = defaults.double(forKey: key)
+        return (.number(Self.canonicalDoubleBitPattern(value)), value)
+    }
+
     private func writeLayoutDefault(_ value: Double, forKey key: String) {
         withInternalDefaultsWrite {
             defaults.set(value, forKey: key)
@@ -30,10 +44,12 @@ extension AppPreferences {
             if let cached = _haloDiameterCache {
                 return cached
             }
-            let raw = CGFloat(defaults.double(forKey: Keys.haloDiameter))
+            let rawRead = readLayoutRaw(forKey: Keys.haloDiameter)
+            let raw = CGFloat(rawRead.value)
             let value = raw == 0 ? Self.defaultHaloDiameter : raw
             let clamped = Self.sanitized(value, default: Self.defaultHaloDiameter, range: 280...440)
             _haloDiameterCache = clamped
+            _haloDiameterSnapshot = rawRead.snapshot
             return clamped
         }
         set {
@@ -41,6 +57,7 @@ extension AppPreferences {
             let clamped = Self.sanitized(newValue, default: Self.defaultHaloDiameter, range: 280...440)
             _haloDiameterCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.haloDiameter)
+            _haloDiameterSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
         }
     }
 
@@ -50,10 +67,12 @@ extension AppPreferences {
             if let cached = _iconSizeCache {
                 return cached
             }
-            let raw = CGFloat(defaults.double(forKey: Keys.iconSize))
+            let rawRead = readLayoutRaw(forKey: Keys.iconSize)
+            let raw = CGFloat(rawRead.value)
             let value = raw == 0 ? Self.defaultIconSize : raw
             let clamped = Self.sanitized(value, default: Self.defaultIconSize, range: 36...64)
             _iconSizeCache = clamped
+            _iconSizeSnapshot = rawRead.snapshot
             return clamped
         }
         set {
@@ -61,6 +80,7 @@ extension AppPreferences {
             let clamped = Self.sanitized(newValue, default: Self.defaultIconSize, range: 36...64)
             _iconSizeCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.iconSize)
+            _iconSizeSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
         }
     }
 
@@ -76,8 +96,10 @@ extension AppPreferences {
             if let cached = _iconRadiusRawCache {
                 raw = cached
             } else {
-                let loaded = CGFloat(defaults.double(forKey: Keys.iconRadius))
+                let rawRead = readLayoutRaw(forKey: Keys.iconRadius)
+                let loaded = CGFloat(rawRead.value)
                 _iconRadiusRawCache = loaded
+                _iconRadiusSnapshot = rawRead.snapshot
                 raw = loaded
             }
             let fallback = defaultIconRadius
@@ -91,6 +113,7 @@ extension AppPreferences {
             let clamped = Self.sanitized(newValue, default: defaultIconRadius, range: bounds.min...bounds.max)
             _iconRadiusRawCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.iconRadius)
+            _iconRadiusSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
         }
     }
 
@@ -126,10 +149,12 @@ extension AppPreferences {
             if let cached = _panelScaleCache {
                 return cached
             }
-            let raw = CGFloat(defaults.double(forKey: Keys.panelScale))
+            let rawRead = readLayoutRaw(forKey: Keys.panelScale)
+            let raw = CGFloat(rawRead.value)
             let value = raw == 0 ? 1.0 : raw
             let clamped = Self.sanitized(value, default: 1.0, range: 0.80...1.50)
             _panelScaleCache = clamped
+            _panelScaleSnapshot = rawRead.snapshot
             return clamped
         }
         set {
@@ -137,6 +162,7 @@ extension AppPreferences {
             let clamped = Self.sanitized(newValue, default: 1.0, range: 0.80...1.50)
             _panelScaleCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.panelScale)
+            _panelScaleSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
         }
     }
 

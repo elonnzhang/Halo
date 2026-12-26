@@ -115,4 +115,117 @@ final class ArcExecutorTests: XCTestCase {
         XCTAssertEqual(exec.execute(chip: .custom(custom), forBundleID: "  com.d  "), .executed)
         XCTAssertEqual(fake.customBundleID, "com.d")
     }
+
+    func test_shouldRestorePreviousFront_matrixAcrossAllChipTypesAndOrigins() {
+        let target = "com.apple.Safari"
+        let sameOrigin = "com.apple.Safari"
+        let caseVariantOrigin = "COM.APPLE.SAFARI"
+        let paddedCaseVariantOrigin = "  com.apple.SAFARI \n"
+        let differentOrigin = "com.apple.Terminal"
+        let origins: [String?] = [
+            sameOrigin,
+            caseVariantOrigin,
+            paddedCaseVariantOrigin,
+            differentOrigin,
+            nil,
+            "",
+            "   \t\n ",
+        ]
+
+        // Fullscreen toggle always restores previousFrontApp because AX updates
+        // AXFullScreen without activating any app.
+        for origin in origins {
+            XCTAssertTrue(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: .builtin(.fullscreenToggle),
+                    targetBundleID: target,
+                    originBundleID: origin
+                ),
+                "fullscreenToggle should always restore previousFrontApp (origin=\(String(describing: origin)))"
+            )
+        }
+
+        // Quit and Hide restore previousFrontApp only when targeting a different
+        // background app than the non-empty summon origin (case-insensitive).
+        for chip in [ArcChip.builtin(.quit), ArcChip.builtin(.hide)] {
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: sameOrigin
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: caseVariantOrigin
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: "  \(target) ",
+                    originBundleID: paddedCaseVariantOrigin
+                )
+            )
+            XCTAssertTrue(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: differentOrigin
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: nil
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: ""
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: target,
+                    originBundleID: "   \t "
+                )
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldRestorePreviousFront(
+                    for: chip,
+                    targetBundleID: "   ",
+                    originBundleID: differentOrigin
+                )
+            )
+        }
+
+        // Custom actions (all kinds) and emptyCustom never restore previousFrontApp.
+        let customChips: [ArcChip] = [
+            .custom(HaloAction(label: "New", kind: .keyboardShortcut, payload: "cmd+n")),
+            .custom(HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")),
+            .custom(HaloAction(label: "Folder", kind: .openFolder, payload: "/tmp")),
+            .custom(HaloAction(label: "Shortcut", kind: .runShortcut, payload: "Demo")),
+            .custom(HaloAction(label: "Script", kind: .appleScript, payload: "beep")),
+            .emptyCustom,
+        ]
+        for chip in customChips {
+            for origin in origins {
+                XCTAssertFalse(
+                    ArcExecutor.shouldRestorePreviousFront(
+                        for: chip,
+                        targetBundleID: target,
+                        originBundleID: origin
+                    ),
+                    "\(chip) should never restore previousFrontApp (origin=\(String(describing: origin)))"
+                )
+            }
+        }
+    }
 }

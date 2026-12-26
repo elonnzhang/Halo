@@ -1624,4 +1624,104 @@ final class ProfileTransferTests: XCTestCase {
         ])
         XCTAssertEqual(ProfileTransfer.referencedBundleIDs(in: blankProfileDoc), [])
     }
+
+    // MARK: - Duplicate and default profile naming
+
+    func test_uniqueProfileName_deduplicatesRepeatedCopyChainsAndCaseWhitespaceCollisions() {
+        var names = ["Default", "Work"]
+        let firstCopy = ProfileTransfer.uniqueProfileName(base: "Work copy", existingNames: names)
+        XCTAssertEqual(firstCopy, "Work copy")
+        names.append(firstCopy)
+
+        let secondCopy = ProfileTransfer.uniqueProfileName(base: "Work copy", existingNames: names)
+        XCTAssertEqual(secondCopy, "Work copy (2)")
+        names.append(secondCopy)
+
+        let thirdCopy = ProfileTransfer.uniqueProfileName(base: "Work copy", existingNames: names)
+        XCTAssertEqual(thirdCopy, "Work copy (3)")
+
+        // Case-insensitive and leading/trailing whitespace collisions still increment cleanly.
+        XCTAssertEqual(
+            ProfileTransfer.uniqueProfileName(
+                base: "  Work copy  ",
+                existingNames: ["  work copy ", "WORK COPY (2)"]
+            ),
+            "Work copy (3)"
+        )
+    }
+
+    func test_nextDefaultProfileName_handlesProgressionGapsCaseCollisionsAndLocalization() {
+        let englishFormat: (Int) -> String = { "Profile \($0)" }
+
+        // Empty list starts at 1.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: [], format: englishFormat),
+            "Profile 1"
+        )
+
+        // Normal progression from single Default profile -> Profile 2.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default"], format: englishFormat),
+            "Profile 2"
+        )
+
+        // Gap collision: Default + Profile 3 (after deleting Profile 2) -> count + 1 == 3 is taken -> Profile 4.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default", "Profile 3"], format: englishFormat),
+            "Profile 4"
+        )
+
+        // Multiple consecutive collisions skip past all occupied slots.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(
+                existingNames: ["Default", "Profile 3", "Profile 4"],
+                format: englishFormat
+            ),
+            "Profile 5"
+        )
+
+        // Case-insensitive and whitespace-trimmed collision.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["  profile 2  "], format: englishFormat),
+            "Profile 3"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default", "profile 3"], format: englishFormat),
+            "Profile 4"
+        )
+
+        // Localized zh-Hans format.
+        let zhFormat: (Int) -> String = { "配置方案 \($0)" }
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["默认"], format: zhFormat),
+            "配置方案 2"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["默认", "配置方案 3"], format: zhFormat),
+            "配置方案 4"
+        )
+
+        // Constant format closure terminates cleanly via uniqueProfileName fallback.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default", "Custom"], format: { _ in "Custom" }),
+            "Custom (2)"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(
+                existingNames: ["Default", "Custom", "Custom (2)"],
+                format: { _ in "  Custom  " }
+            ),
+            "Custom (3)"
+        )
+
+        // Blank / whitespace-only format closure falls back to non-empty "Profile" series.
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default"], format: { _ in "   \n " }),
+            "Profile"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.nextDefaultProfileName(existingNames: ["Default", "Profile"], format: { _ in "" }),
+            "Profile (2)"
+        )
+    }
 }

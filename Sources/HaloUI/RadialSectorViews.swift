@@ -774,6 +774,7 @@ private struct SlotContent: View {
     var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loadedIcon: (bundleID: String, image: NSImage)?
 
     private var drawnIconSize: CGFloat {
         max(14, iconSize - 6)
@@ -812,8 +813,11 @@ private struct SlotContent: View {
     @ViewBuilder
     private var iconCanvas: some View {
         if let app = slot.app {
+            let displayedIcon = AppIconResolver.cachedIcon(for: app.bundleID)
+                ?? (loadedIcon?.bundleID == app.bundleID ? loadedIcon?.image : nil)
+            let coldBundleID: String? = displayedIcon == nil ? app.bundleID : nil
             Group {
-                if let icon = AppIconResolver.icon(for: app.bundleID) {
+                if let icon = displayedIcon {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
@@ -843,6 +847,26 @@ private struct SlotContent: View {
                         .progressViewStyle(.circular)
                         .controlSize(.small)
                         .scaleEffect(0.85)
+                }
+            }
+            .task(id: coldBundleID) {
+                guard let targetID = coldBundleID else { return }
+                if let warm = AppIconResolver.cachedIcon(for: targetID) {
+                    loadedIcon = (targetID, warm)
+                    return
+                }
+                let fetchTask = Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else { return }
+                    AppIconResolver.prefetchIcon(bundleID: targetID)
+                }
+                await withTaskCancellationHandler {
+                    await fetchTask.value
+                } onCancel: {
+                    fetchTask.cancel()
+                }
+                guard !Task.isCancelled else { return }
+                if let resolved = AppIconResolver.cachedIcon(for: targetID) {
+                    loadedIcon = (targetID, resolved)
                 }
             }
         } else {

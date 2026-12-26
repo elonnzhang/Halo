@@ -326,7 +326,11 @@ final class GridModeController {
         let running = Self.quittableRunningApps(forBundleID: bundleID)
         guard !running.isEmpty else { return false }
         let accepted = running.map { $0.terminate() }.contains(true)
-        if accepted {
+        let remainingUnterminated = running.filter { !$0.isTerminated }.count
+        if GridState.shouldClearRunningStateImmediately(
+            terminateAccepted: accepted,
+            remainingUnterminatedCount: remainingUnterminated
+        ) {
             state.gridState.runningBundleIDs.remove(bundleID)
         }
         return accepted

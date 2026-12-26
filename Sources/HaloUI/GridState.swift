@@ -699,6 +699,22 @@ public final class GridState: ObservableObject {
         return CGSize(width: dx, height: dy)
     }
 
+    /// Whether a caller that just dispatched `NSRunningApplication.terminate()`
+    /// may clear `runningBundleIDs` immediately instead of waiting for
+    /// `NSWorkspace.didTerminateApplicationNotification`.
+    ///
+    /// `terminate()` returns `true` as soon as the Quit Apple Event is queued;
+    /// apps with unsaved documents may stay running if the user cancels the
+    /// prompt, or another `.regular` instance may remain alive. Only clear
+    /// immediately when termination was accepted and zero unterminated
+    /// instances remain.
+    nonisolated public static func shouldClearRunningStateImmediately(
+        terminateAccepted: Bool,
+        remainingUnterminatedCount: Int
+    ) -> Bool {
+        terminateAccepted && remainingUnterminatedCount == 0
+    }
+
     public init() {}
 
     deinit {

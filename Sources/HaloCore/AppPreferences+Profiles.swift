@@ -187,10 +187,18 @@ extension AppPreferences {
         return fresh
     }
 
+    internal func currentProfilesDefaultsSnapshot() -> ProfilesDefaultsSnapshot {
+        ProfilesDefaultsSnapshot(
+            profilesData: defaults.data(forKey: Keys.profilesV1),
+            activeProfileID: defaults.string(forKey: Keys.activeProfile)
+        )
+    }
+
     private func loadProfilesIfNeeded() {
         guard !_profilesLoaded else { return }
         _profilesLoaded = true
-        if let data = defaults.data(forKey: Keys.profilesV1),
+        let rawProfilesData = defaults.data(forKey: Keys.profilesV1)
+        if let data = rawProfilesData,
            let decoded = try? JSONDecoder().decode([BindingProfile].self, from: data),
            !decoded.isEmpty {
             var seenProfileIDs: Set<UUID> = []
@@ -262,17 +270,26 @@ extension AppPreferences {
             }
 
             _profiles = normalized
-            if let raw = defaults.string(forKey: Keys.activeProfile),
+            let rawActiveID = defaults.string(forKey: Keys.activeProfile)
+            let resolvedActiveIDString: String
+            if let raw = rawActiveID,
                let uuid = UUID(uuidString: raw),
                normalized.contains(where: { $0.id == uuid }) {
                 _activeProfileID = uuid
+                resolvedActiveIDString = raw
             } else {
                 _activeProfileID = normalized[0].id
+                resolvedActiveIDString = _activeProfileID.uuidString
                 persistActiveID()
                 mirrorLegacyActiveProfileKeys(normalized[0])
             }
             if didRepair {
                 writeProfiles(_profiles, activeID: _activeProfileID)
+            } else {
+                _profilesDefaultsSnapshot = ProfilesDefaultsSnapshot(
+                    profilesData: rawProfilesData,
+                    activeProfileID: resolvedActiveIDString
+                )
             }
         } else {
             let fresh = BindingProfile.freshDefault()
@@ -296,17 +313,30 @@ extension AppPreferences {
         _profilesLoaded = true
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        let encoded = try? encoder.encode(profiles)
+        let activeIDString = activeID.uuidString
         withInternalDefaultsWrite {
-            if let data = try? encoder.encode(profiles) {
+            if let data = encoded {
                 defaults.set(data, forKey: Keys.profilesV1)
             }
-            defaults.set(activeID.uuidString, forKey: Keys.activeProfile)
+            defaults.set(activeIDString, forKey: Keys.activeProfile)
         }
+        _profilesDefaultsSnapshot = ProfilesDefaultsSnapshot(
+            profilesData: encoded ?? defaults.data(forKey: Keys.profilesV1),
+            activeProfileID: activeIDString
+        )
     }
 
     private func persistActiveID() {
+        let activeIDString = _activeProfileID.uuidString
         withInternalDefaultsWrite {
-            defaults.set(_activeProfileID.uuidString, forKey: Keys.activeProfile)
+            defaults.set(activeIDString, forKey: Keys.activeProfile)
+        }
+        if var snapshot = _profilesDefaultsSnapshot {
+            snapshot.activeProfileID = activeIDString
+            _profilesDefaultsSnapshot = snapshot
+        } else if _profilesLoaded {
+            _profilesDefaultsSnapshot = currentProfilesDefaultsSnapshot()
         }
     }
 

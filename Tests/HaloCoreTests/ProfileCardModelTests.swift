@@ -624,4 +624,68 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(snapModel.ambientTint, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
         XCTAssertEqual(snapModel.slots[0].identityColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 40.0))
     }
+
+    // MARK: - Live Running Dock Refresh Policy
+
+    func test_shouldRefreshRunningDockSnapshot_allSlotSourcesAndVisibilityStates() {
+        for slotSource in ProfileSlotSource.allCases {
+            for isVisible in [false, true] {
+                let expected = isVisible && slotSource == .runningDockApps
+                XCTAssertEqual(
+                    ProfileCardModel.shouldRefreshRunningDockSnapshot(
+                        slotSource: slotSource,
+                        isVisible: isVisible
+                    ),
+                    expected,
+                    "slotSource=\(slotSource) isVisible=\(isVisible)"
+                )
+            }
+        }
+    }
+
+    func test_buildFromSnapshot_updatesSlotsAndCountsWhenRunningDockAppsChange() {
+        let profile = BindingProfile(
+            name: "Open Apps",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            slotSource: .runningDockApps
+        )
+        let names = [
+            "com.apple.Safari": "Safari",
+            "com.apple.Notes": "Notes",
+            "com.apple.Terminal": "Terminal",
+        ]
+
+        let initialSnapshot = liveSnapshot(
+            for: profile,
+            running: ["com.apple.Safari", "com.apple.Notes"],
+            names: names
+        )
+        let initialModel = ProfileCardModel.build(profile: profile, snapshot: initialSnapshot)
+        XCTAssertEqual(initialModel.slotCount, 2)
+        XCTAssertEqual(initialModel.populatedCount, 2)
+        XCTAssertEqual(initialModel.slots.compactMap(\.displayName), ["Safari", "Notes"])
+
+        // Launching Terminal and quitting Safari updates the rebuilt card model accurately.
+        let updatedSnapshot = liveSnapshot(
+            for: profile,
+            running: ["com.apple.Notes", "com.apple.Terminal"],
+            names: names
+        )
+        let updatedModel = ProfileCardModel.build(profile: profile, snapshot: updatedSnapshot)
+        XCTAssertEqual(updatedModel.slotCount, 2)
+        XCTAssertEqual(updatedModel.populatedCount, 2)
+        XCTAssertEqual(updatedModel.slots.compactMap(\.displayName), ["Notes", "Terminal"])
+
+        // Launching a third app expands the dynamic slot count cleanly.
+        let expandedSnapshot = liveSnapshot(
+            for: profile,
+            running: ["com.apple.Safari", "com.apple.Notes", "com.apple.Terminal"],
+            names: names
+        )
+        let expandedModel = ProfileCardModel.build(profile: profile, snapshot: expandedSnapshot)
+        XCTAssertEqual(expandedModel.slotCount, 3)
+        XCTAssertEqual(expandedModel.populatedCount, 3)
+        XCTAssertEqual(expandedModel.slots.compactMap(\.displayName), ["Safari", "Notes", "Terminal"])
+    }
 }

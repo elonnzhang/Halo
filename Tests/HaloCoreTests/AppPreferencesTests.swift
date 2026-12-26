@@ -418,4 +418,179 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.activeProfile.id, prefs.profiles[0].id)
         XCTAssertTrue(prefs._profilesLoaded)
     }
+
+    // MARK: - Selective per-group external cache invalidation
+
+    func test_externalUnrelatedUserDefaultsWrite_preservesAllLoadedCaches() async {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Warm all 4 cache families (all 4 layout keys, whitelist, actions, profiles).
+        prefs.haloDiameter = 356
+        prefs.iconSize = 52
+        prefs.iconRadius = 114
+        prefs.panelScale = 1.15
+        prefs.whitelistedBundleIDs = ["com.valvesoftware.steam"]
+        let action = HaloAction(
+            id: UUID(),
+            label: "Docs",
+            kind: .openURL,
+            payload: "https://example.com",
+            sfSymbol: "book"
+        )
+        prefs.setActions([action], forBundleID: "com.apple.Safari")
+        _ = prefs.activeProfile
+
+        XCTAssertEqual(prefs._haloDiameterCache, 356)
+        XCTAssertEqual(prefs._iconSizeCache, 52)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 114)
+        XCTAssertEqual(prefs._panelScaleCache, 1.15)
+        XCTAssertEqual(prefs._whitelistCache?.ordered, ["com.valvesoftware.steam"])
+        XCTAssertEqual(prefs._actionMapCache?["com.apple.Safari"]?.map(\.label), ["Docs"])
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Unrelated main-thread writes (UsageStore, PracticeStatsStore, AppKit window frames).
+        defaults.set(Data("{\"usage\":1}".utf8), forKey: UsageStore.storageKey)
+        defaults.set(42, forKey: "halo.practice.stats.v1")
+        defaults.set("100 200 600 400 0 0 1440 900 ", forKey: "NSWindow Frame Settings")
+        defaults.removeObject(forKey: "halo.practice.stats.v1")
+
+        XCTAssertEqual(prefs._haloDiameterCache, 356)
+        XCTAssertEqual(prefs._iconSizeCache, 52)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 114)
+        XCTAssertEqual(prefs._panelScaleCache, 1.15)
+        XCTAssertEqual(prefs._whitelistCache?.ordered, ["com.valvesoftware.steam"])
+        XCTAssertEqual(prefs._actionMapCache?["com.apple.Safari"]?.map(\.label), ["Docs"])
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Unrelated background-thread write (matching UsageStore.saveQueue) must also keep caches hot.
+        nonisolated(unsafe) let suiteDefaults = defaults
+        await Task.detached(priority: .utility) {
+            suiteDefaults.set(Data("{\"usage\":2}".utf8), forKey: UsageStore.storageKey)
+        }.value
+        // Allow any Task { @MainActor in ... } dispatched by the notification observer to drain.
+        await Task.yield()
+
+        XCTAssertEqual(prefs._haloDiameterCache, 356)
+        XCTAssertEqual(prefs._iconSizeCache, 52)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 114)
+        XCTAssertEqual(prefs._panelScaleCache, 1.15)
+        XCTAssertEqual(prefs._whitelistCache?.ordered, ["com.valvesoftware.steam"])
+        XCTAssertEqual(prefs._actionMapCache?["com.apple.Safari"]?.map(\.label), ["Docs"])
+        XCTAssertTrue(prefs._profilesLoaded)
+    }
+
+    func test_selectiveExternalInvalidation_invalidatesOnlyChangedGroupAndHandlesRemovals() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        let second = prefs.addProfile(name: "Work", cloning: nil)
+        let firstID = prefs.activeProfileID
+
+        prefs.haloDiameter = 364
+        prefs.iconSize = 50
+        prefs.iconRadius = 112
+        prefs.panelScale = 1.20
+        prefs.whitelistedBundleIDs = ["com.initial.wl"]
+        let initialAction = HaloAction(
+            id: UUID(),
+            label: "Initial",
+            kind: .openURL,
+            payload: "https://example.com",
+            sfSymbol: "star"
+        )
+        prefs.setActions([initialAction], forBundleID: "com.apple.Safari")
+        _ = prefs.activeProfile
+
+        // 1. Mutate only haloDiameter → invalidates only _haloDiameterCache.
+        defaults.set(324.0, forKey: AppPreferences.Keys.haloDiameter)
+        XCTAssertNil(prefs._haloDiameterCache)
+        XCTAssertEqual(prefs._iconSizeCache, 50)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 112)
+        XCTAssertEqual(prefs._panelScaleCache, 1.20)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.haloDiameter, 324, accuracy: 0.001)
+        XCTAssertEqual(prefs._haloDiameterCache, 324)
+
+        // Remove panelScale externally → invalidates only _panelScaleCache and reverts to 1.0.
+        defaults.removeObject(forKey: AppPreferences.Keys.panelScale)
+        XCTAssertNil(prefs._panelScaleCache)
+        XCTAssertEqual(prefs._haloDiameterCache, 324)
+        XCTAssertEqual(prefs._iconSizeCache, 50)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 112)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.panelScale, 1.0, accuracy: 0.001)
+
+        // 2. Mutate and remove whitelist externally → invalidates only _whitelistCache.
+        let newWL = try JSONEncoder().encode(["com.external.wl"])
+        defaults.set(newWL, forKey: AppPreferences.Keys.whitelist)
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._haloDiameterCache)
+        XCTAssertNotNil(prefs._panelScaleCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.external.wl"])
+
+        defaults.removeObject(forKey: AppPreferences.Keys.whitelist)
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertTrue(prefs.whitelistedBundleIDs.isEmpty)
+        XCTAssertNotNil(prefs._whitelistCache)
+
+        // 3. Mutate and remove actionBindings externally → invalidates only _actionMapCache.
+        let replacementAction = HaloAction(
+            id: UUID(),
+            label: "Replaced",
+            kind: .openURL,
+            payload: "https://halo.test",
+            sfSymbol: "bolt"
+        )
+        let newActions = try JSONEncoder().encode(["com.apple.Notes": [replacementAction]])
+        defaults.set(newActions, forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertNotNil(prefs._haloDiameterCache)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes").map(\.label), ["Replaced"])
+
+        defaults.removeObject(forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertTrue(prefs.allActionBindings.isEmpty)
+        XCTAssertNotNil(prefs._actionMapCache)
+
+        // 4. Mutate only activeProfileID (including lowercase UUID string) → invalidates only profiles.
+        defaults.set(second.id.uuidString.lowercased(), forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertFalse(prefs._profilesLoaded)
+        XCTAssertNotNil(prefs._haloDiameterCache)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertEqual(prefs.activeProfileID, second.id)
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Subsequent unrelated write must NOT invalidate profiles even when activeProfileID was lowercase.
+        defaults.set(Data("{\"usage\":3}".utf8), forKey: UsageStore.storageKey)
+        XCTAssertTrue(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.activeProfileID, second.id)
+
+        // 5. External removal of profilesV1 invalidates only profiles and self-heals snapshot cleanly.
+        defaults.removeObject(forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertFalse(prefs._profilesLoaded)
+        XCTAssertNotNil(prefs._haloDiameterCache)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertEqual(prefs.profiles.count, 1)
+        XCTAssertNotEqual(prefs.activeProfileID, firstID)
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Unrelated write after self-heal preserves the newly self-healed profiles cache.
+        defaults.set(Data("{\"usage\":4}".utf8), forKey: UsageStore.storageKey)
+        XCTAssertTrue(prefs._profilesLoaded)
+    }
 }

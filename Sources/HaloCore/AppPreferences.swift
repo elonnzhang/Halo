@@ -122,24 +122,41 @@ public final class AppPreferences: ObservableObject {
 
     internal let defaults: UserDefaults
 
+    internal struct ProfilesDefaultsSnapshot: Equatable {
+        var profilesData: Data?
+        var activeProfileID: String?
+    }
+
+    internal enum LayoutRawValueSnapshot: Equatable {
+        case absent
+        case number(UInt64)
+    }
+
     // MARK: - Multi-profile backing storage
 
     internal var _profiles: [BindingProfile] = []
     internal var _activeProfileID: UUID = UUID()
     internal var _profilesLoaded = false
+    internal var _profilesDefaultsSnapshot: ProfilesDefaultsSnapshot?
     /// In-memory action bindings cache. Action settings views query bindings
     /// during frequent SwiftUI body recomputations; decoding the same
     /// UserDefaults blob for every row adds avoidable main-actor work.
     internal var _actionMapCache: [String: [HaloAction]]?
+    internal var _actionMapDefaultsSnapshot: Data?
     /// In-memory whitelist cache so `isHaloSuppressed(forFrontmost:)` stays O(1)
     /// on the hotkey / double-tap hot path without decoding UserDefaults JSON.
     internal var _whitelistCache: (ordered: [String], set: Set<String>)?
+    internal var _whitelistDefaultsSnapshot: Data?
     /// In-memory write-through caches for layout UserDefaults keys read heavily
     /// during 60 Hz pointer polling and RadialView hover recomputations.
     internal var _haloDiameterCache: CGFloat?
     internal var _iconSizeCache: CGFloat?
     internal var _iconRadiusRawCache: CGFloat?
     internal var _panelScaleCache: CGFloat?
+    internal var _haloDiameterSnapshot: LayoutRawValueSnapshot?
+    internal var _iconSizeSnapshot: LayoutRawValueSnapshot?
+    internal var _iconRadiusSnapshot: LayoutRawValueSnapshot?
+    internal var _panelScaleSnapshot: LayoutRawValueSnapshot?
     internal var _internalWriteDepth = 0
     nonisolated(unsafe) private var _defaultsObserver: NSObjectProtocol?
 
@@ -185,14 +202,53 @@ public final class AppPreferences: ObservableObject {
         _iconSizeCache = nil
         _iconRadiusRawCache = nil
         _panelScaleCache = nil
+        _haloDiameterSnapshot = nil
+        _iconSizeSnapshot = nil
+        _iconRadiusSnapshot = nil
+        _panelScaleSnapshot = nil
     }
 
     private func invalidateCachesIfExternal() {
         guard _internalWriteDepth == 0 else { return }
-        invalidateLayoutCaches()
-        _whitelistCache = nil
-        _actionMapCache = nil
-        _profilesLoaded = false
+
+        if _haloDiameterCache != nil,
+           readLayoutRaw(forKey: Keys.haloDiameter).snapshot != _haloDiameterSnapshot {
+            _haloDiameterCache = nil
+            _haloDiameterSnapshot = nil
+        }
+        if _iconSizeCache != nil,
+           readLayoutRaw(forKey: Keys.iconSize).snapshot != _iconSizeSnapshot {
+            _iconSizeCache = nil
+            _iconSizeSnapshot = nil
+        }
+        if _iconRadiusRawCache != nil,
+           readLayoutRaw(forKey: Keys.iconRadius).snapshot != _iconRadiusSnapshot {
+            _iconRadiusRawCache = nil
+            _iconRadiusSnapshot = nil
+        }
+        if _panelScaleCache != nil,
+           readLayoutRaw(forKey: Keys.panelScale).snapshot != _panelScaleSnapshot {
+            _panelScaleCache = nil
+            _panelScaleSnapshot = nil
+        }
+
+        if _whitelistCache != nil,
+           defaults.data(forKey: Keys.whitelist) != _whitelistDefaultsSnapshot {
+            _whitelistCache = nil
+            _whitelistDefaultsSnapshot = nil
+        }
+
+        if _actionMapCache != nil,
+           defaults.data(forKey: Keys.actionBindings) != _actionMapDefaultsSnapshot {
+            _actionMapCache = nil
+            _actionMapDefaultsSnapshot = nil
+        }
+
+        if _profilesLoaded,
+           currentProfilesDefaultsSnapshot() != _profilesDefaultsSnapshot {
+            _profilesLoaded = false
+            _profilesDefaultsSnapshot = nil
+        }
     }
 
     private func registerDefaults() {

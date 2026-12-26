@@ -1538,4 +1538,46 @@ final class GridStateTests: XCTestCase {
             ["com.test.scan.depthtwo", "com.test.scan.subtool", "com.test.scan.upper"]
         )
     }
+
+    // MARK: - Termination running-state policy
+
+    func test_shouldClearRunningStateImmediately_onlyWhenAcceptedAndZeroUnterminatedRemain() {
+        XCTAssertTrue(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: true,
+                remainingUnterminatedCount: 0
+            )
+        )
+        XCTAssertFalse(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: true,
+                remainingUnterminatedCount: 1
+            ),
+            "app may cancel an unsaved-document Quit prompt while still unterminated"
+        )
+        XCTAssertFalse(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: true,
+                remainingUnterminatedCount: 3
+            )
+        )
+        XCTAssertFalse(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: true,
+                remainingUnterminatedCount: -1
+            )
+        )
+        XCTAssertFalse(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: false,
+                remainingUnterminatedCount: 0
+            )
+        )
+        XCTAssertFalse(
+            GridState.shouldClearRunningStateImmediately(
+                terminateAccepted: false,
+                remainingUnterminatedCount: 2
+            )
+        )
+    }
 }
