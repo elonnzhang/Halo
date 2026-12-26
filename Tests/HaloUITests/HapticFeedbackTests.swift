@@ -58,6 +58,37 @@ final class HapticFeedbackTests: XCTestCase {
         XCTAssertFalse(gate.shouldFire(on: .alignment, at: 0.51))
     }
 
+    func test_gate_sanitizesNonFiniteAndNegativeMinInterval() {
+        XCTAssertEqual(HapticTimingGate(minInterval: .nan).minInterval, HapticTimingGate.defaultMinInterval)
+        XCTAssertEqual(HapticTimingGate(minInterval: .infinity).minInterval, HapticTimingGate.defaultMinInterval)
+        XCTAssertEqual(HapticTimingGate(minInterval: -.infinity).minInterval, HapticTimingGate.defaultMinInterval)
+
+        var clamped = HapticTimingGate(minInterval: -0.5)
+        XCTAssertEqual(clamped.minInterval, 0)
+        XCTAssertTrue(clamped.shouldFire(on: .alignment, at: 1.0))
+        XCTAssertTrue(clamped.shouldFire(on: .alignment, at: 1.0))
+    }
+
+    func test_gate_rejectsNonFiniteTimestampsWithoutCorruptingBaseline() {
+        var gate = HapticTimingGate()
+
+        // Non-finite timestamps on a cold channel must fail and leave no baseline.
+        for bad in [TimeInterval.nan, .infinity, -.infinity] {
+            XCTAssertFalse(gate.shouldFire(on: .alignment, at: bad))
+        }
+        XCTAssertTrue(gate.shouldFire(on: .alignment, at: 10.000))
+
+        // Non-finite timestamps on a warm channel must fail without overwriting
+        // the recorded 10.000s baseline.
+        for bad in [TimeInterval.nan, .infinity, -.infinity] {
+            XCTAssertFalse(gate.shouldFire(on: .alignment, at: bad))
+        }
+        XCTAssertFalse(gate.shouldFire(on: .alignment, at: 10.010),
+                       "baseline from 10.000s must still debounce 10.010s")
+        XCTAssertTrue(gate.shouldFire(on: .alignment, at: 10.025),
+                      "baseline from 10.000s must still allow 10.025s")
+    }
+
     // MARK: - HapticFeedback (injected clock / enable flag / performer)
 
     func test_feedback_selectionTick_mapsToAlignment_andDebounces() {
@@ -184,5 +215,32 @@ final class HapticFeedbackTests: XCTestCase {
         now = 0.005
         feedback.selectionTick()
         XCTAssertEqual(fired, [.alignment], "the first enabled tick must fire immediately")
+    }
+
+    func test_feedback_ignoresNonFiniteClockWithoutPoisoningDebounce() {
+        var now: TimeInterval = 20.000
+        var fired: [HapticFeedback.Pattern] = []
+        let feedback = HapticFeedback(
+            clock: { now },
+            isEnabled: { true },
+            perform: { fired.append($0) }
+        )
+
+        feedback.selectionTick()
+        XCTAssertEqual(fired, [.alignment])
+
+        for bad in [TimeInterval.nan, .infinity, -.infinity] {
+            now = bad
+            feedback.selectionTick()
+        }
+        XCTAssertEqual(fired, [.alignment])
+
+        now = 20.010
+        feedback.selectionTick()
+        XCTAssertEqual(fired, [.alignment], "non-finite clock readings must not clear debounce baseline")
+
+        now = 20.030
+        feedback.selectionTick()
+        XCTAssertEqual(fired, [.alignment, .alignment])
     }
 }

@@ -558,4 +558,109 @@ final class PracticeStatsStoreTests: XCTestCase {
             XCTAssertEqual(delta.record.bestAccuracy, 0.6, accuracy: 1e-9)
         }
     }
+
+    func test_submit_saturatesCompletedRunsAtIntMax_withoutOverflow() throws {
+        let maxRunsJSON = """
+        {
+          "speedDrill": {
+            "bestAccuracy": 0.75,
+            "bestMedianReactionMs": 420,
+            "bestSingleReactionMs": 300,
+            "bestStreak": 4,
+            "completedRuns": \(Int.max),
+            "recentMedianMs": [420]
+          }
+        }
+        """
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(maxRunsJSON.utf8), forKey: PracticeStatsStore.storageKey)
+        let store = PracticeStatsStore(defaults: defaults)
+
+        let delta = store.submit(
+            summary(mode: .speedDrill, accuracy: 1.0, medianReactionMs: 350, bestReactionMs: 240, longestStreak: 8),
+            at: day2
+        )
+        XCTAssertEqual(delta.record.completedRuns, Int.max)
+        XCTAssertTrue(delta.isNewBestSpeed)
+        XCTAssertTrue(delta.isNewBestAccuracy)
+        XCTAssertTrue(delta.isNewBestStreak)
+        XCTAssertEqual(delta.record.bestMedianReactionMs, 350)
+        XCTAssertEqual(delta.record.bestSingleReactionMs, 240)
+        XCTAssertEqual(delta.record.lastPlayedAt, day2)
+        XCTAssertEqual(store.record(for: .speedDrill)?.completedRuns, Int.max)
+    }
+
+    func test_submit_negativeReactionTimesAndStreak_neverPolluteRecords() {
+        let store = makeStore()
+
+        // First submission with all-negative reaction times and streak leaves speed/streak clean.
+        let first = store.submit(
+            summary(
+                mode: .colorMemory,
+                accuracy: 0.5,
+                medianReactionMs: Int.min,
+                bestReactionMs: -25,
+                longestStreak: Int.min
+            ),
+            at: day1
+        )
+        XCTAssertFalse(first.isNewBestSpeed)
+        XCTAssertTrue(first.isNewBestAccuracy)
+        XCTAssertFalse(first.isNewBestStreak)
+        XCTAssertNil(first.record.bestMedianReactionMs)
+        XCTAssertNil(first.record.bestSingleReactionMs)
+        XCTAssertEqual(first.record.bestStreak, 0)
+        XCTAssertEqual(first.record.recentMedianMs, [])
+
+        // Establish valid bests.
+        _ = store.submit(
+            summary(mode: .colorMemory, accuracy: 0.75, medianReactionMs: 410, bestReactionMs: 290, longestStreak: 5),
+            at: day1
+        )
+
+        // Subsequent negative bestReactionMs / medianReactionMs must not overwrite existing bests.
+        let after = store.submit(
+            summary(
+                mode: .colorMemory,
+                accuracy: 0.5,
+                medianReactionMs: -1,
+                bestReactionMs: Int.min,
+                longestStreak: -10
+            ),
+            at: day2
+        )
+        XCTAssertFalse(after.isNewBestSpeed)
+        XCTAssertFalse(after.isNewBestStreak)
+        XCTAssertEqual(after.record.bestMedianReactionMs, 410)
+        XCTAssertEqual(after.record.bestSingleReactionMs, 290)
+        XCTAssertEqual(after.record.bestStreak, 5)
+        XCTAssertEqual(after.record.recentMedianMs, [410])
+    }
+
+    func test_practiceModeRecord_initSanitizesBounds_andTrendDeltaNeverOverflows() {
+        let sanitized = PracticeModeRecord(
+            completedRuns: -5,
+            bestMedianReactionMs: -10,
+            bestSingleReactionMs: 0,
+            bestAccuracy: .nan,
+            bestStreak: -3,
+            recentMedianMs: [-5, 0, 500, 400]
+        )
+        XCTAssertEqual(sanitized.completedRuns, 0)
+        XCTAssertNil(sanitized.bestMedianReactionMs)
+        XCTAssertNil(sanitized.bestSingleReactionMs)
+        XCTAssertEqual(sanitized.bestAccuracy, 0, accuracy: 1e-9)
+        XCTAssertEqual(sanitized.bestStreak, 0)
+        XCTAssertEqual(sanitized.recentMedianMs, [500, 400])
+        XCTAssertEqual(sanitized.recentTrendDeltaMs, -100)
+
+        // Extreme mutated values saturate instead of trapping.
+        var rising = PracticeModeRecord()
+        rising.recentMedianMs = [Int.min, Int.max]
+        XCTAssertEqual(rising.recentTrendDeltaMs, Int.max)
+
+        var falling = PracticeModeRecord()
+        falling.recentMedianMs = [Int.max, Int.min]
+        XCTAssertEqual(falling.recentTrendDeltaMs, Int.min)
+    }
 }

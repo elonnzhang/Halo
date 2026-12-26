@@ -227,6 +227,20 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertEqual(PracticeSession.median([100, 200]), 150)
     }
 
+    func test_median_extremeValues_neverOverflows() {
+        XCTAssertEqual(PracticeSession.median([Int.max - 1, Int.max]), Int.max - 1)
+        XCTAssertEqual(PracticeSession.median([Int.max, Int.max]), Int.max)
+        XCTAssertEqual(PracticeSession.median([Int.min, Int.min]), Int.min)
+        XCTAssertEqual(PracticeSession.median([Int.min, Int.min + 1]), Int.min)
+        // floor((Int.min + Int.max) / 2) = floor(-0.5) = -1
+        XCTAssertEqual(PracticeSession.median([Int.min, Int.max]), -1)
+        XCTAssertEqual(PracticeSession.median([Int.max, Int.min]), -1)
+        XCTAssertEqual(PracticeSession.median([0, Int.max]), Int.max / 2)
+        XCTAssertEqual(PracticeSession.median([-3, 2]), -1)
+        XCTAssertEqual(PracticeSession.median([-4, 3]), -1)
+        XCTAssertEqual(PracticeSession.median([-3, -2]), -3)
+    }
+
     func test_submitAfterCompletion_isIgnored() {
         var s = PracticeSession(mode: .guided, slots: makeSlots(4), seed: 0)
         play(&s, pattern: [true, true, true, true], times: [300, 300, 300, 300])
@@ -304,6 +318,17 @@ final class PracticeSessionTests: XCTestCase {
         // Multi-ring wheels (>12 slots) always fall back to 1-based slot numbers.
         XCTAssertEqual(PracticeSession.directionLabel(slot: 0, slotCount: 16), "1")
         XCTAssertEqual(PracticeSession.directionLabel(slot: 4, slotCount: 16), "5")
+    }
+
+    func test_slotGeometryHelpers_handleIntMaxWithoutOverflow() {
+        let guided = PracticeSession.guidedSlotIndices(slotCount: Int.max)
+        XCTAssertEqual(guided.count, 4)
+        XCTAssertEqual(guided[0], 0)
+        XCTAssertTrue(guided.allSatisfy { $0 >= 0 && $0 < Int.max })
+        XCTAssertEqual(PracticeSession.compassLabel(slot: 0, slotCount: Int.max), "N")
+        XCTAssertNil(PracticeSession.compassLabel(slot: Int.max - 1, slotCount: Int.max))
+        XCTAssertEqual(PracticeSession.compassLabel(slot: (Int.max - 1) / 2, slotCount: Int.max - 1), "S")
+        XCTAssertEqual(PracticeSession.directionLabel(slot: Int.max, slotCount: Int.max), "\(UInt64(Int.max) + 1)")
     }
 
     // MARK: Weakest-direction coach
@@ -450,6 +475,80 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertEqual(lowerIndexWin?.directionLabel, "E")
     }
 
+    func test_weakestDirection_extremeReactionTimesAndMedian_neverOverflows() {
+        let slots = makeSlots(8)
+
+        // Multiple Int.max reaction times on one slot must average to Int.max without sum overflow.
+        let hugeReactionAttempts = [
+            PracticeAttempt(targetSlot: 1, chosenSlot: 1, isCorrect: true, reactionTimeMs: Int.max),
+            PracticeAttempt(targetSlot: 1, chosenSlot: 1, isCorrect: true, reactionTimeMs: Int.max),
+            PracticeAttempt(targetSlot: 1, chosenSlot: 1, isCorrect: true, reactionTimeMs: Int.max),
+            PracticeAttempt(targetSlot: 2, chosenSlot: 2, isCorrect: true, reactionTimeMs: 300),
+        ]
+        let hugeWin = PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: hugeReactionAttempts,
+            medianReactionMs: 300
+        )
+        XCTAssertEqual(hugeWin?.slotIndex, 1)
+        XCTAssertEqual(hugeWin?.averageReactionMs, Int.max)
+
+        // medianReactionMs == Int.max must not overflow `medianReactionMs + 40`.
+        XCTAssertNil(PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: hugeReactionAttempts,
+            medianReactionMs: Int.max
+        ))
+
+        // Boundary: Int.max - (Int.max - 40) == 40 (not > 40) -> nil; Int.max - 41 -> triggers.
+        XCTAssertNil(PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: hugeReactionAttempts,
+            medianReactionMs: Int.max - 40
+        ))
+        let boundaryTrigger = PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: hugeReactionAttempts,
+            medianReactionMs: Int.max - 41
+        )
+        XCTAssertEqual(boundaryTrigger?.slotIndex, 1)
+
+        // Misses still report weakest even when medianReactionMs == Int.max.
+        let missAtMaxMedian = [
+            PracticeAttempt(targetSlot: 4, chosenSlot: 0, isCorrect: false, reactionTimeMs: Int.max),
+            PracticeAttempt(targetSlot: 4, chosenSlot: 0, isCorrect: false, reactionTimeMs: Int.max),
+            PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: Int.max),
+        ]
+        let missResult = PracticeSession.computeWeakestDirection(
+            mode: .colorMemory,
+            slots: slots,
+            attempts: missAtMaxMedian,
+            medianReactionMs: Int.max
+        )
+        XCTAssertEqual(missResult?.slotIndex, 4)
+        XCTAssertEqual(missResult?.averageReactionMs, Int.max)
+        XCTAssertEqual(missResult?.missCount, 2)
+
+        // Negative reaction times and negative median clamp to 0 without overflow.
+        let negativeAttempts = [
+            PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: Int.min),
+            PracticeAttempt(targetSlot: 0, chosenSlot: 0, isCorrect: true, reactionTimeMs: -50),
+            PracticeAttempt(targetSlot: 3, chosenSlot: 3, isCorrect: true, reactionTimeMs: 41),
+        ]
+        let clampedResult = PracticeSession.computeWeakestDirection(
+            mode: .speedDrill,
+            slots: slots,
+            attempts: negativeAttempts,
+            medianReactionMs: Int.min
+        )
+        XCTAssertEqual(clampedResult?.slotIndex, 3)
+        XCTAssertEqual(clampedResult?.averageReactionMs, 41)
+    }
+
     // MARK: Shareable summary text
 
     func test_shareableSummaryText_exactFormatAndPrivacySafe() {
@@ -533,5 +632,21 @@ final class PracticeSessionTests: XCTestCase {
                 "accuracy=\(accuracy)"
             )
         }
+    }
+
+    func test_shareableSummaryText_clampsNegativeReactionTimesAndStreakToZero() {
+        let negativeSummary = PracticeSummary(
+            mode: .speedDrill,
+            totalRounds: 8,
+            correctCount: 4,
+            accuracy: 0.5,
+            medianReactionMs: -5,
+            bestReactionMs: Int.min,
+            longestStreak: -3
+        )
+        XCTAssertEqual(
+            negativeSummary.shareableSummaryText(modeLabel: "Speed Drill"),
+            "Halo Practice · Speed Drill · 50% accuracy · 0 ms median · 0 ms fastest · 0 streak"
+        )
     }
 }

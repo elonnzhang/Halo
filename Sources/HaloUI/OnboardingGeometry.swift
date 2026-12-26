@@ -12,9 +12,10 @@ public enum OnboardingGeometry {
     /// increasing clockwise, the same convention as the live wheel.
     public static func ringOffsets(count: Int, radius: CGFloat) -> [CGPoint] {
         guard count > 0 else { return [] }
+        guard radius.isFinite else { return Array(repeating: .zero, count: count) }
         return (0..<count).map { i in
             let angle = -Double.pi / 2 + 2 * Double.pi * Double(i) / Double(count)
-            return CGPoint(x: radius * cos(angle), y: radius * sin(angle))
+            return finitePoint(x: Double(radius) * cos(angle), y: Double(radius) * sin(angle))
         }
     }
 
@@ -23,14 +24,16 @@ public enum OnboardingGeometry {
     /// a swirl that settles rather than a straight zoom. Deterministic.
     public static func scatterOffsets(count: Int, radius: CGFloat, spread: CGFloat = 2.6) -> [CGPoint] {
         guard count > 0 else { return [] }
+        guard radius.isFinite, spread.isFinite else { return Array(repeating: .zero, count: count) }
         return (0..<count).map { i in
             let base = -Double.pi / 2 + 2 * Double.pi * Double(i) / Double(count)
             // Alternate the swirl direction and distance so neighbours
             // don't travel in lockstep.
             let twist = (i.isMultiple(of: 2) ? 1.0 : -1.0) * Double.pi * 0.38
-            let distance = Double(radius * spread) * (i.isMultiple(of: 3) ? 1.18 : 1.0)
+            let distance = Double(radius) * Double(spread) * (i.isMultiple(of: 3) ? 1.18 : 1.0)
+            guard distance.isFinite else { return .zero }
             let angle = base + twist
-            return CGPoint(x: distance * cos(angle), y: distance * sin(angle))
+            return finitePoint(x: distance * cos(angle), y: distance * sin(angle))
         }
     }
 
@@ -39,6 +42,7 @@ public enum OnboardingGeometry {
     /// exactly `count` offsets ordered ring by ring.
     public static func honeycombOffsets(count: Int, spacing: CGFloat) -> [CGPoint] {
         guard count > 0 else { return [] }
+        guard spacing.isFinite else { return Array(repeating: .zero, count: count) }
         var result: [CGPoint] = [.zero]
         // Axial neighbour directions, walked in order around a ring.
         let directions: [(Int, Int)] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)]
@@ -65,13 +69,22 @@ public enum OnboardingGeometry {
     /// Used to stagger the bloom centre-out.
     public static func honeycombRing(of index: Int) -> Int {
         guard index > 0 else { return 0 }
-        var ring = 0
-        var total = 1
-        while total <= index {
+        let target = UInt64(index)
+        // Total cells across rings 0...r is T(r) = 1 + 3*r*(r + 1).
+        // Estimate r from the quadratic root, then refine with exact
+        // overflow-safe UInt64 arithmetic so Int.max never overflows or stalls.
+        let estimate = ((1.0 + 4.0 * Double(target) / 3.0).squareRoot() - 1.0) / 2.0
+        var ring: UInt64 = estimate.isFinite && estimate >= 1 ? UInt64(estimate) : 1
+
+        while let total = centeredHexTotal(ring: ring), total <= target {
             ring += 1
-            total += 6 * ring
         }
-        return ring
+        while ring > 1,
+              let prevTotal = centeredHexTotal(ring: ring - 1),
+              prevTotal > target {
+            ring -= 1
+        }
+        return Int(ring)
     }
 
     /// Particle end points for the finish burst: `count` directions around
@@ -80,14 +93,21 @@ public enum OnboardingGeometry {
     /// same every time (and stays testable).
     public static func burstOffsets(count: Int, minRadius: CGFloat, maxRadius: CGFloat) -> [CGPoint] {
         guard count > 0 else { return [] }
-        let lo = min(minRadius, maxRadius)
-        let hi = max(minRadius, maxRadius)
+        guard minRadius.isFinite, maxRadius.isFinite else { return Array(repeating: .zero, count: count) }
+        let lo = Double(min(minRadius, maxRadius))
+        let hi = Double(max(minRadius, maxRadius))
+        let span = hi - lo
         return (0..<count).map { i in
             // Golden-angle spin decorrelates neighbouring particles.
             let angle = Double(i) * 2.399963229728653
             let t = fract(Double(i) * 0.618033988749895)
-            let distance = Double(lo) + Double(hi - lo) * t
-            return CGPoint(x: distance * cos(angle), y: distance * sin(angle))
+            // Fall back to convex combination when hi - lo overflows so
+            // t == 0 never evaluates 0 * infinity = NaN.
+            let distance = span.isFinite
+                ? lo + span * t
+                : lo * (1.0 - t) + hi * t
+            guard distance.isFinite else { return .zero }
+            return finitePoint(x: distance * cos(angle), y: distance * sin(angle))
         }
     }
 
@@ -96,6 +116,13 @@ public enum OnboardingGeometry {
     /// so it must fit the container's shorter side (minus `inset` on each
     /// edge) or it spills over the header and status rows around it.
     public static func fittedWheelDiameter(containerSize: CGSize, inset: CGFloat = 4) -> CGFloat {
+        guard containerSize.width.isFinite,
+              containerSize.height.isFinite,
+              containerSize.width > 0,
+              containerSize.height > 0,
+              inset.isFinite else {
+            return 0
+        }
         let side = min(containerSize.width, containerSize.height) - 2 * max(0, inset)
         guard side.isFinite else { return 0 }
         return max(0, side)
@@ -111,7 +138,26 @@ public enum OnboardingGeometry {
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)
-        return CGPoint(x: x, y: y)
+        return finitePoint(x: x, y: y)
+    }
+
+    private static func finitePoint(x: Double, y: Double) -> CGPoint {
+        let cgX = CGFloat(x)
+        let cgY = CGFloat(y)
+        guard cgX.isFinite, cgY.isFinite else { return .zero }
+        return CGPoint(x: cgX, y: cgY)
+    }
+
+    private static func centeredHexTotal(ring: UInt64) -> UInt64? {
+        let (rPlusOne, o1) = ring.addingReportingOverflow(1)
+        guard !o1 else { return nil }
+        let (prod, o2) = ring.multipliedReportingOverflow(by: rPlusOne)
+        guard !o2 else { return nil }
+        let (tripled, o3) = prod.multipliedReportingOverflow(by: 3)
+        guard !o3 else { return nil }
+        let (total, o4) = tripled.addingReportingOverflow(1)
+        guard !o4 else { return nil }
+        return total
     }
 
     private static func fract(_ value: Double) -> Double {

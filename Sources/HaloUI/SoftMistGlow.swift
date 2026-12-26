@@ -233,10 +233,19 @@ public struct SoftMistBreathingSample: Equatable, Sendable {
         let safeDrift: CGFloat = driftAmplitude.isFinite ? max(0, driftAmplitude) : 0
         // Fold huge timestamps (e.g. `timeIntervalSinceReferenceDate`) into a
         // clean multi-cycle window so trig precision never degrades over uptime.
-        let wrapped = time.truncatingRemainder(dividingBy: period * 400.0)
+        let window = period * 400.0
+        let wrapped = window.isFinite
+            ? time.truncatingRemainder(dividingBy: window)
+            : time.truncatingRemainder(dividingBy: period)
         let omega = (2.0 * .pi) / period
+        guard wrapped.isFinite, omega.isFinite, omega > 0 else {
+            return .rest
+        }
         let a = wrapped * omega
-        let b = wrapped * omega * 0.75 + 1.1
+        let b = a * 0.75 + 1.1
+        guard a.isFinite, b.isFinite else {
+            return .rest
+        }
 
         // Smooth ease-in-out breath in [0, 1] with zero velocity at peaks/troughs.
         let breath = 0.5 - 0.5 * cos(a)
@@ -260,13 +269,24 @@ public struct SoftMistBreathingSample: Equatable, Sendable {
             y: -safeDrift * 0.90 * CGFloat(cos(b + 0.5))
         )
 
-        return SoftMistBreathingSample(
+        let sample = SoftMistBreathingSample(
             scale: scale,
             opacityFactor: opacityFactor,
             primaryOffset: primary,
             secondaryOffset: secondary,
             tertiaryOffset: tertiary
         )
+        guard sample.scale.isFinite,
+              sample.opacityFactor.isFinite,
+              sample.primaryOffset.x.isFinite,
+              sample.primaryOffset.y.isFinite,
+              sample.secondaryOffset.x.isFinite,
+              sample.secondaryOffset.y.isFinite,
+              sample.tertiaryOffset.x.isFinite,
+              sample.tertiaryOffset.y.isFinite else {
+            return .rest
+        }
+        return sample
     }
 }
 
@@ -288,23 +308,29 @@ public struct SoftMistHaloMetrics: Equatable, Sendable {
         haloDiameter: CGFloat,
         totalDiameter: CGFloat
     ) -> SoftMistHaloMetrics {
-        let safeHalo = max(1, haloDiameter)
-        let safeTotal = max(safeHalo, totalDiameter)
-        let availableMargin = max(0, (safeTotal - safeHalo) / 2)
+        let safeHalo: CGFloat = haloDiameter.isFinite ? max(1, haloDiameter) : 380
+        let safeTotal: CGFloat = totalDiameter.isFinite ? max(safeHalo, totalDiameter) : safeHalo
+        let rawMargin = (safeTotal - safeHalo) / 2
+        let availableMargin: CGFloat = rawMargin.isFinite ? max(0, rawMargin) : 0
 
         // Cap extensions proportionally if a compact preview container passes
         // a tighter `totalDiameter`, while keeping generous headroom at the
         // live panel's 140pt margin.
-        let scaleCap = min(1.0, availableMargin / 100.0)
+        let rawScaleCap = availableMargin / 100.0
+        let scaleCap: CGFloat = rawScaleCap.isFinite ? min(1.0, max(0, rawScaleCap)) : 0
         let primaryExtra = 44.0 * scaleCap
         let secondaryExtra = 34.0 * scaleCap
         let tertiaryExtra = 28.0 * scaleCap
         let offsetScale = scaleCap
 
+        let primaryDiameter = (safeHalo + primaryExtra).isFinite ? safeHalo + primaryExtra : safeHalo
+        let secondaryDiameter = (safeHalo + secondaryExtra).isFinite ? safeHalo + secondaryExtra : safeHalo
+        let tertiaryDiameter = (safeHalo + tertiaryExtra).isFinite ? safeHalo + tertiaryExtra : safeHalo
+
         return SoftMistHaloMetrics(
-            primaryDiameter: safeHalo + primaryExtra,
-            secondaryDiameter: safeHalo + secondaryExtra,
-            tertiaryDiameter: safeHalo + tertiaryExtra,
+            primaryDiameter: primaryDiameter,
+            secondaryDiameter: secondaryDiameter,
+            tertiaryDiameter: tertiaryDiameter,
             primaryBaseOffset: SoftMistLobeOffset(x: -16 * offsetScale, y: -20 * offsetScale),
             secondaryBaseOffset: SoftMistLobeOffset(x: 20 * offsetScale, y: 14 * offsetScale),
             tertiaryBaseOffset: SoftMistLobeOffset(x: -18 * offsetScale, y: 16 * offsetScale),

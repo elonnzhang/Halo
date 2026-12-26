@@ -36,13 +36,13 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
         lastPlayedAt: Date? = nil,
         recentMedianMs: [Int] = []
     ) {
-        self.completedRuns = completedRuns
-        self.bestMedianReactionMs = bestMedianReactionMs
-        self.bestSingleReactionMs = bestSingleReactionMs
-        self.bestAccuracy = bestAccuracy
-        self.bestStreak = bestStreak
+        self.completedRuns = max(0, completedRuns)
+        self.bestMedianReactionMs = bestMedianReactionMs.flatMap { $0 > 0 ? $0 : nil }
+        self.bestSingleReactionMs = bestSingleReactionMs.flatMap { $0 > 0 ? $0 : nil }
+        self.bestAccuracy = bestAccuracy.isFinite ? min(1, max(0, bestAccuracy)) : 0
+        self.bestStreak = max(0, bestStreak)
         self.lastPlayedAt = lastPlayedAt
-        self.recentMedianMs = recentMedianMs
+        self.recentMedianMs = Array(recentMedianMs.filter { $0 > 0 }.suffix(Self.maxRecentRuns))
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,7 +69,11 @@ public struct PracticeModeRecord: Codable, Equatable, Sendable {
               let last = recentMedianMs.last else {
             return nil
         }
-        return last - first
+        let (diff, overflow) = last.subtractingReportingOverflow(first)
+        if overflow {
+            return last >= first ? Int.max : Int.min
+        }
+        return diff
     }
 }
 
@@ -168,7 +172,9 @@ public final class PracticeStatsStore {
             record.bestStreak = streak
         }
 
-        record.completedRuns += 1
+        if record.completedRuns < Int.max {
+            record.completedRuns += 1
+        }
         record.lastPlayedAt = date
         records[summary.mode.rawValue] = record
         save(records)

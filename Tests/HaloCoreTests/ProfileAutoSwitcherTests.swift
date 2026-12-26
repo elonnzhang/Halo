@@ -649,4 +649,75 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         XCTAssertEqual(prefs.displayTrigger(for: legacyB.id), .any)
         XCTAssertEqual(prefs.displayTrigger(for: fresh.id), .externalDisplay)
     }
+
+    // MARK: - Boundary inputs
+
+    func test_displayTopology_clampsNegativeScreenCountToZero() {
+        let negative = DisplayTopology(screenCount: -3, hasExternalDisplay: false)
+        XCTAssertEqual(negative.screenCount, 0)
+        XCTAssertFalse(negative.hasExternalDisplay)
+        XCTAssertTrue(negative.matches(.builtInOnly))
+        XCTAssertFalse(negative.matches(.externalDisplay))
+        XCTAssertFalse(negative.matches(.any))
+
+        let minInt = DisplayTopology(screenCount: Int.min, hasExternalDisplay: true)
+        XCTAssertEqual(minInt.screenCount, 0)
+        XCTAssertTrue(minInt.matches(.externalDisplay))
+        XCTAssertFalse(minInt.matches(.builtInOnly))
+
+        // Negative screenCount normalizes to the same DisplayTopology as 0 for deduplication.
+        XCTAssertEqual(negative, DisplayTopology(screenCount: 0, hasExternalDisplay: false))
+    }
+
+    func test_profileAutoSwitcher_normalizesWhitespaceAndEmptyBundleIDs() {
+        let defaultProfile = BindingProfile(name: "Default")
+        let codingProfile = BindingProfile(
+            name: "Coding",
+            triggerBundleIDs: ["com.apple.dt.Xcode"]
+        )
+        let profiles = [defaultProfile, codingProfile]
+
+        // Whitespace-only initial override normalizes to nil.
+        var switcher = ProfileAutoSwitcher(manualOverrideAppBundleID: "   \n\t ")
+        XCTAssertNil(switcher.manualOverrideAppBundleID)
+
+        // Padded bundle ID matches and triggers auto-switch.
+        let paddedTarget = switcher.targetProfile(
+            forFrontmostBundleID: "  com.apple.dt.Xcode \n",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(paddedTarget, codingProfile.id)
+
+        // Setting manual override with padded bundle ID trims cleanly.
+        switcher.noteManualSwitch(whileFrontmost: " com.apple.dt.Xcode\t")
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Empty or whitespace-only frontmost notifications do not clear an active manual override.
+        switcher.noteFrontmostApp("")
+        switcher.noteFrontmostApp("   \n\t ")
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        XCTAssertNil(switcher.targetProfile(
+            forFrontmostBundleID: "   ",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        ))
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Active override still suppresses padded or canonical Xcode activation.
+        XCTAssertNil(switcher.targetProfile(
+            forFrontmostBundleID: " com.apple.dt.Xcode ",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        ))
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // noteManualSwitch with empty/whitespace-only clears the override.
+        switcher.noteManualSwitch(whileFrontmost: "  \n ")
+        XCTAssertNil(switcher.manualOverrideAppBundleID)
+    }
 }

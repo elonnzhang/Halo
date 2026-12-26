@@ -111,4 +111,96 @@ final class OnboardingGeometryTests: XCTestCase {
         XCTAssertEqual(OnboardingGeometry.safeSlotCount(99), WheelSlotResolver.maxDynamicSlotCount)
         XCTAssertEqual(OnboardingGeometry.safeSlotCount(5, maxSlots: 0), 1)
     }
+
+    func testNonFiniteAndOverflowOffsetInputsStayFinite() {
+        let nonFinite: [CGFloat] = [.nan, .infinity, -.infinity]
+
+        for bad in nonFinite {
+            let ring = OnboardingGeometry.ringOffsets(count: 6, radius: bad)
+            XCTAssertEqual(ring, Array(repeating: .zero, count: 6))
+
+            let scatterBadRadius = OnboardingGeometry.scatterOffsets(count: 6, radius: bad, spread: 2.6)
+            XCTAssertEqual(scatterBadRadius, Array(repeating: .zero, count: 6))
+
+            let scatterBadSpread = OnboardingGeometry.scatterOffsets(count: 6, radius: 100, spread: bad)
+            XCTAssertEqual(scatterBadSpread, Array(repeating: .zero, count: 6))
+
+            let honeycomb = OnboardingGeometry.honeycombOffsets(count: 10, spacing: bad)
+            XCTAssertEqual(honeycomb, Array(repeating: .zero, count: 10))
+
+            let burstBadMin = OnboardingGeometry.burstOffsets(count: 8, minRadius: bad, maxRadius: 100)
+            XCTAssertEqual(burstBadMin, Array(repeating: .zero, count: 8))
+
+            let burstBadMax = OnboardingGeometry.burstOffsets(count: 8, minRadius: 20, maxRadius: bad)
+            XCTAssertEqual(burstBadMax, Array(repeating: .zero, count: 8))
+        }
+
+        // Huge finite inputs that overflow intermediate products/differences must
+        // never emit NaN (e.g. 0 * infinity) or ±infinity.
+        let hugeRing = OnboardingGeometry.ringOffsets(count: 8, radius: .greatestFiniteMagnitude)
+        XCTAssertEqual(hugeRing.count, 8)
+        XCTAssertTrue(hugeRing.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+
+        let hugeScatter = OnboardingGeometry.scatterOffsets(count: 8, radius: .greatestFiniteMagnitude, spread: 2.6)
+        XCTAssertEqual(hugeScatter.count, 8)
+        XCTAssertTrue(hugeScatter.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+
+        let hugeHoneycomb = OnboardingGeometry.honeycombOffsets(count: 19, spacing: .greatestFiniteMagnitude)
+        XCTAssertEqual(hugeHoneycomb.count, 19)
+        XCTAssertTrue(hugeHoneycomb.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+
+        let hugeBurst = OnboardingGeometry.burstOffsets(
+            count: 24,
+            minRadius: -.greatestFiniteMagnitude,
+            maxRadius: .greatestFiniteMagnitude
+        )
+        XCTAssertEqual(hugeBurst.count, 24)
+        XCTAssertTrue(hugeBurst.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+    }
+
+    func testFittedWheelDiameterGuardsNonFiniteAndNonPositiveInputs() {
+        let badSizes: [CGSize] = [
+            CGSize(width: CGFloat.infinity, height: 200),
+            CGSize(width: 200, height: CGFloat.infinity),
+            CGSize(width: -CGFloat.infinity, height: 200),
+            CGSize(width: CGFloat.nan, height: 200),
+            CGSize(width: 200, height: CGFloat.nan),
+            CGSize(width: -10, height: 200),
+            CGSize(width: 200, height: -10),
+        ]
+        for size in badSizes {
+            XCTAssertEqual(OnboardingGeometry.fittedWheelDiameter(containerSize: size), 0, "size=\(size)")
+        }
+
+        let validSize = CGSize(width: 200, height: 200)
+        for badInset in [CGFloat.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
+            XCTAssertEqual(
+                OnboardingGeometry.fittedWheelDiameter(containerSize: validSize, inset: badInset),
+                0,
+                "inset=\(badInset)"
+            )
+        }
+        XCTAssertEqual(
+            OnboardingGeometry.fittedWheelDiameter(containerSize: validSize, inset: -10),
+            200,
+            accuracy: accuracy
+        )
+    }
+
+    func testHoneycombRingHandlesNegativeAndExtremeIndicesWithoutOverflow() {
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: -1), 0)
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: Int.min), 0)
+
+        // Exact boundary checks for large rings: T(r) = 1 + 3*r*(r + 1).
+        let ring1000Start = 1 + 3 * 999 * 1000
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: ring1000Start - 1), 999)
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: ring1000Start), 1000)
+
+        // T(1_753_413_055) = 9_223_372_029_593_538_241 <= Int.max < T(1_753_413_056).
+        let lastInPrevRing = 9_223_372_029_593_538_240
+        let firstInMaxRing = 9_223_372_029_593_538_241
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: lastInPrevRing), 1_753_413_055)
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: firstInMaxRing), 1_753_413_056)
+        XCTAssertEqual(OnboardingGeometry.honeycombRing(of: Int.max), 1_753_413_056)
+    }
 }

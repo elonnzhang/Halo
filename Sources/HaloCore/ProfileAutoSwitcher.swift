@@ -7,7 +7,7 @@ public struct DisplayTopology: Equatable, Sendable {
     public let hasExternalDisplay: Bool
 
     public init(screenCount: Int, hasExternalDisplay: Bool) {
-        self.screenCount = screenCount
+        self.screenCount = max(0, screenCount)
         self.hasExternalDisplay = hasExternalDisplay
     }
 
@@ -46,27 +46,29 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         manualOverrideAppBundleID: String? = nil,
         lastTopology: DisplayTopology? = nil
     ) {
-        self.manualOverrideAppBundleID = manualOverrideAppBundleID
+        self.manualOverrideAppBundleID = Self.normalizedBundleID(manualOverrideAppBundleID)
         self.lastTopology = lastTopology
+    }
+
+    private static func normalizedBundleID(_ bundleID: String?) -> String? {
+        guard let bundleID else { return nil }
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Record that the user explicitly switched profiles while `bundleID`
     /// was frontmost. Subsequent auto-switch checks for the same `bundleID`
     /// are suppressed until another app becomes frontmost.
     public mutating func noteManualSwitch(whileFrontmost bundleID: String?) {
-        guard let bundleID, !bundleID.isEmpty else {
-            manualOverrideAppBundleID = nil
-            return
-        }
-        manualOverrideAppBundleID = bundleID
+        manualOverrideAppBundleID = Self.normalizedBundleID(bundleID)
     }
 
     /// Record that `bundleID` became frontmost even while auto-switching is
     /// temporarily deferred (for example, while the wheel or grid is visible).
     /// Clears any stale manual override from a previous app.
     public mutating func noteFrontmostApp(_ bundleID: String) {
-        guard !bundleID.isEmpty else { return }
-        if let override = manualOverrideAppBundleID, override != bundleID {
+        guard let normalized = Self.normalizedBundleID(bundleID) else { return }
+        if let override = manualOverrideAppBundleID, override != normalized {
             manualOverrideAppBundleID = nil
         }
     }
@@ -84,13 +86,13 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         activeProfileID: UUID,
         isEnabled: Bool
     ) -> UUID? {
-        guard !bundleID.isEmpty else { return nil }
+        guard let normalized = Self.normalizedBundleID(bundleID) else { return nil }
 
         // Switching to a different app clears any previous manual override
         // even if auto-switch is currently disabled, so stale overrides do
         // not linger when the user turns auto-switch back on later.
         if let override = manualOverrideAppBundleID {
-            if override == bundleID {
+            if override == normalized {
                 return nil
             }
             manualOverrideAppBundleID = nil
@@ -98,7 +100,7 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
 
         guard isEnabled else { return nil }
 
-        guard let match = profiles.first(where: { $0.triggerBundleIDs.contains(bundleID) }),
+        guard let match = profiles.first(where: { $0.triggerBundleIDs.contains(normalized) }),
               match.id != activeProfileID
         else {
             return nil

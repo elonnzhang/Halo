@@ -24,13 +24,15 @@ struct HapticTimingGate: Equatable, Sendable {
     private var lastFire: [Channel: TimeInterval] = [:]
 
     init(minInterval: TimeInterval = HapticTimingGate.defaultMinInterval) {
-        self.minInterval = minInterval
+        self.minInterval = minInterval.isFinite ? max(0, minInterval) : Self.defaultMinInterval
     }
 
     /// Returns `true` when a tick on `channel` is allowed at `timestamp`, and
     /// records the fire time. A timestamp earlier than the previous one
-    /// (clock reset) is always allowed.
+    /// (clock reset) is always allowed. Non-finite timestamps are rejected
+    /// without altering the channel's baseline.
     mutating func shouldFire(on channel: Channel, at timestamp: TimeInterval) -> Bool {
+        guard timestamp.isFinite else { return false }
         if let last = lastFire[channel], timestamp >= last, timestamp - last < minInterval {
             return false
         }

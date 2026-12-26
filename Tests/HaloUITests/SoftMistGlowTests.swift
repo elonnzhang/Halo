@@ -214,6 +214,92 @@ final class SoftMistGlowTests: XCTestCase {
         }
     }
 
+    func test_haloMetrics_resolve_sanitizesNonFiniteAndHugeInputs() {
+        let edgeValues: [CGFloat] = [.nan, .infinity, -.infinity, -50, 0, 380, .greatestFiniteMagnitude]
+
+        for halo in edgeValues {
+            for total in edgeValues {
+                let m = SoftMistHaloMetrics.resolve(haloDiameter: halo, totalDiameter: total)
+                XCTAssertTrue(m.primaryDiameter.isFinite && m.primaryDiameter >= 1)
+                XCTAssertTrue(m.secondaryDiameter.isFinite && m.secondaryDiameter >= 1)
+                XCTAssertTrue(m.tertiaryDiameter.isFinite && m.tertiaryDiameter >= 1)
+                XCTAssertTrue(m.primaryBaseOffset.x.isFinite && m.primaryBaseOffset.y.isFinite)
+                XCTAssertTrue(m.secondaryBaseOffset.x.isFinite && m.secondaryBaseOffset.y.isFinite)
+                XCTAssertTrue(m.tertiaryBaseOffset.x.isFinite && m.tertiaryBaseOffset.y.isFinite)
+                XCTAssertTrue(m.blurRadius.isFinite && m.blurRadius > 0)
+                XCTAssertTrue(m.driftAmplitude.isFinite && m.driftAmplitude >= 0)
+            }
+        }
+
+        // Non-finite haloDiameter falls back to 380; non-finite totalDiameter falls back to safeHalo.
+        XCTAssertEqual(
+            SoftMistHaloMetrics.resolve(haloDiameter: .nan, totalDiameter: 660),
+            SoftMistHaloMetrics.resolve(haloDiameter: 380, totalDiameter: 660)
+        )
+        XCTAssertEqual(
+            SoftMistHaloMetrics.resolve(haloDiameter: 380, totalDiameter: .nan),
+            SoftMistHaloMetrics.resolve(haloDiameter: 380, totalDiameter: 380)
+        )
+        XCTAssertEqual(
+            SoftMistHaloMetrics.resolve(haloDiameter: .infinity, totalDiameter: .infinity),
+            SoftMistHaloMetrics.resolve(haloDiameter: 380, totalDiameter: 380)
+        )
+    }
+
+    func test_breathingSample_handlesExtremePeriodsTimesAndDriftAmplitudes() {
+        // Huge periods where `period * 400.0` overflows to `.infinity`.
+        let hugePeriods: [TimeInterval] = [1e306, 1e307, .greatestFiniteMagnitude]
+        let times: [TimeInterval] = [0, 1.0, 1e100, .greatestFiniteMagnitude, -.greatestFiniteMagnitude]
+        let drift: CGFloat = 10.0
+
+        for period in hugePeriods {
+            for t in times {
+                let s = SoftMistBreathingSample.evaluate(
+                    at: t,
+                    period: period,
+                    driftAmplitude: drift,
+                    animated: true
+                )
+                XCTAssertTrue(s.scale.isFinite && SoftMistBreathingSample.scaleRange.contains(s.scale))
+                XCTAssertTrue(s.opacityFactor.isFinite && SoftMistBreathingSample.opacityRange.contains(s.opacityFactor))
+                XCTAssertTrue(s.primaryOffset.x.isFinite && s.primaryOffset.y.isFinite)
+                XCTAssertTrue(s.secondaryOffset.x.isFinite && s.secondaryOffset.y.isFinite)
+                XCTAssertTrue(s.tertiaryOffset.x.isFinite && s.tertiaryOffset.y.isFinite)
+            }
+        }
+
+        // Subnormal / tiny periods where `omega = (2 * .pi) / period` overflows to `.infinity`
+        // and non-finite periods fall back cleanly to `.rest`.
+        for badPeriod in [TimeInterval.leastNonzeroMagnitude, 1e-310, 1e-308, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                SoftMistBreathingSample.evaluate(at: 1.5, period: badPeriod, driftAmplitude: drift, animated: true),
+                .rest
+            )
+        }
+
+        // Non-finite or negative drift amplitudes clamp offsets to zero while keeping breath finite.
+        for badDrift in [CGFloat.nan, .infinity, -.infinity, -12.0] {
+            let s = SoftMistBreathingSample.evaluate(at: 1.5, period: 6.0, driftAmplitude: badDrift, animated: true)
+            XCTAssertTrue(s.scale.isFinite && SoftMistBreathingSample.scaleRange.contains(s.scale))
+            XCTAssertTrue(s.opacityFactor.isFinite && SoftMistBreathingSample.opacityRange.contains(s.opacityFactor))
+            XCTAssertEqual(s.primaryOffset, .zero)
+            XCTAssertEqual(s.secondaryOffset, .zero)
+            XCTAssertEqual(s.tertiaryOffset, .zero)
+        }
+
+        let hugeDriftSample = SoftMistBreathingSample.evaluate(
+            at: 1.5,
+            period: 6.0,
+            driftAmplitude: .greatestFiniteMagnitude,
+            animated: true
+        )
+        XCTAssertTrue(hugeDriftSample.scale.isFinite)
+        XCTAssertTrue(hugeDriftSample.opacityFactor.isFinite)
+        XCTAssertTrue(hugeDriftSample.primaryOffset.x.isFinite && hugeDriftSample.primaryOffset.y.isFinite)
+        XCTAssertTrue(hugeDriftSample.secondaryOffset.x.isFinite && hugeDriftSample.secondaryOffset.y.isFinite)
+        XCTAssertTrue(hugeDriftSample.tertiaryOffset.x.isFinite && hugeDriftSample.tertiaryOffset.y.isFinite)
+    }
+
     // MARK: - Hosting views cleanly under normal & Reduce Motion
 
     func test_softMistHaloView_hostsCleanlyUnderNormalAndReduceMotion() throws {

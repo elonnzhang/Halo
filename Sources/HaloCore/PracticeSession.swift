@@ -142,8 +142,10 @@ public struct PracticeSummary: Equatable, Sendable {
         let resolvedMode = sanitizedMode.isEmpty ? mode.defaultShareLabel : sanitizedMode
         let clampedAccuracy = accuracy.isFinite ? min(1, max(0, accuracy)) : 0
         let accuracyPercent = Int((clampedAccuracy * 100).rounded())
-        let medianText = correctCount > 0 ? "\(medianReactionMs) ms median" : "— median"
-        let fastestText = correctCount > 0 ? "\(bestReactionMs) ms fastest" : "— fastest"
+        let safeMedian = max(0, medianReactionMs)
+        let safeBest = max(0, bestReactionMs)
+        let medianText = correctCount > 0 ? "\(safeMedian) ms median" : "— median"
+        let fastestText = correctCount > 0 ? "\(safeBest) ms fastest" : "— fastest"
         let safeStreak = max(0, longestStreak)
         return "Halo Practice · \(resolvedMode) · \(accuracyPercent)% accuracy · \(medianText) · \(fastestText) · \(safeStreak) streak"
     }
@@ -312,7 +314,10 @@ public struct PracticeSession: Equatable, Sendable {
         let sorted = values.sorted()
         let mid = sorted.count / 2
         if sorted.count.isMultiple(of: 2) {
-            return (sorted[mid - 1] + sorted[mid]) / 2
+            let lo = sorted[mid - 1]
+            let hi = sorted[mid]
+            // Overflow-free exact floor((lo + hi) / 2) for all signed Int pairs.
+            return (lo & hi) + ((lo ^ hi) >> 1)
         }
         return sorted[mid]
     }
@@ -392,7 +397,7 @@ public struct PracticeSession: Equatable, Sendable {
     public static func guidedSlotIndices(slotCount n: Int) -> [Int] {
         guard n > 0 else { return [] }
         return (0..<PracticeMode.guided.roundCount).map { k in
-            n >= 4 ? k * n / 4 : k % n
+            n >= 4 ? k * (n / 4) + (k * (n % 4)) / 4 : k % n
         }
     }
 
@@ -451,18 +456,31 @@ public struct PracticeSession: Equatable, Sendable {
         guard bySlot.count >= 2 else { return nil }
 
         let insights: [PracticeDirectionInsight] = bySlot.compactMap { slotIndex, slotAttempts in
-            guard !slotAttempts.isEmpty else { return nil }
-            let totalReactionMs = slotAttempts.reduce(0) { $0 + $1.reactionTimeMs }
-            let avgMs = totalReactionMs / slotAttempts.count
-            let misses = slotAttempts.reduce(0) { $0 + ($1.isCorrect ? 0 : 1) }
+            let count = slotAttempts.count
+            guard count > 0 else { return nil }
+            var quotient = 0
+            var remainder = 0
+            var misses = 0
+            for attempt in slotAttempts {
+                let reaction = max(0, attempt.reactionTimeMs)
+                quotient += reaction / count
+                remainder += reaction % count
+                if remainder >= count {
+                    quotient += 1
+                    remainder -= count
+                }
+                if !attempt.isCorrect {
+                    misses += 1
+                }
+            }
             let slot = slots[slotIndex]
             return PracticeDirectionInsight(
                 slotIndex: slotIndex,
                 appName: slot.appName,
                 directionLabel: Self.directionLabel(slot: slotIndex, slotCount: slots.count),
-                averageReactionMs: avgMs,
+                averageReactionMs: quotient,
                 missCount: misses,
-                attempts: slotAttempts.count
+                attempts: count
             )
         }
 
@@ -474,7 +492,8 @@ public struct PracticeSession: Equatable, Sendable {
             return nil
         }
 
-        guard weakest.missCount > 0 || weakest.averageReactionMs > medianReactionMs + 40 else {
+        let safeMedian = max(0, medianReactionMs)
+        guard weakest.missCount > 0 || weakest.averageReactionMs - safeMedian > 40 else {
             return nil
         }
         return weakest
@@ -499,11 +518,16 @@ public struct PracticeSession: Equatable, Sendable {
     /// to the slot number.
     public static func compassLabel(slot: Int, slotCount n: Int) -> String? {
         guard n > 0, (0..<n).contains(slot) else { return nil }
-        // Slot angle in eighths of a turn: slot * 8 / n must be integral.
-        let scaled = slot * 8
-        guard scaled % n == 0 else { return nil }
+        // Reduce 8 / n by common powers of 2 so slot * 8 never overflows.
+        var step = n
+        var multiplier = 8
+        while multiplier > 1 && step.isMultiple(of: 2) {
+            step /= 2
+            multiplier /= 2
+        }
+        guard slot.isMultiple(of: step) else { return nil }
         let labels = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-        return labels[(scaled / n) % 8]
+        return labels[((slot / step) * multiplier) % 8]
     }
 
     /// Display direction label for a slot: compass point on single-ring wheels
@@ -513,6 +537,6 @@ public struct PracticeSession: Equatable, Sendable {
         if n <= 12, let compass = compassLabel(slot: slot, slotCount: n) {
             return compass
         }
-        return "\(slot + 1)"
+        return slot >= 0 ? "\(UInt64(slot) + 1)" : "\(slot + 1)"
     }
 }
