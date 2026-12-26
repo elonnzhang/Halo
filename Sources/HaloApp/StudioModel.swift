@@ -431,6 +431,7 @@ final class StudioModel: ObservableObject {
             self.draft = loadedDraft
             self.drafts[id] = loadedDraft
             self.loadedProfiles.insert(id)
+            self.syncHandlesVisibility(for: loadedDraft.theme.shape)
             self.artwork = loaded.artwork
             self.wheel.artwork = loaded.artwork
             self.loading = false
@@ -536,12 +537,18 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    private func syncHandlesVisibility(for shape: StudioTheme.Shape) {
+        if shape != .leaf && shape != .petal {
+            showHandles = false
+        }
+    }
+
     func set(_ next: StudioTheme, gesture: String? = nil) {
         guard next != theme, !loading, !saving else { return }
         cancelInFlightOperations(clearMessage: true)
         draft.edit(next, coalescing: gesture)
         drafts[profileID] = draft
-        if next.shape != .leaf && next.shape != .petal { showHandles = false }
+        syncHandlesVisibility(for: next.shape)
         hydrateArtwork(for: profileID, theme: next)
         syncActivityForCurrentDraft()
     }
@@ -570,7 +577,7 @@ final class StudioModel: ObservableObject {
         cancelInFlightOperations(clearMessage: true)
         if redo { draft.redo() } else { draft.undo() }
         drafts[profileID] = draft
-        if theme.shape != .leaf && theme.shape != .petal { showHandles = false }
+        syncHandlesVisibility(for: theme.shape)
         hydrateArtwork(for: profileID, theme: theme)
         syncActivityForCurrentDraft()
     }
@@ -586,6 +593,7 @@ final class StudioModel: ObservableObject {
         draft = fresh
         drafts[id] = fresh
         loadedProfiles.insert(id)
+        syncHandlesVisibility(for: fresh.theme.shape)
         artwork = StudioArtwork()
         wheel.artwork = artwork
         loading = false
@@ -810,6 +818,7 @@ final class StudioModel: ObservableObject {
                 self.draft.edit(next)
                 self.drafts[targetProfile] = self.draft
                 committedToDraft = true
+                self.syncHandlesVisibility(for: next.shape)
                 self.artwork = importedArtwork
                 self.wheel.artwork = importedArtwork
                 self.syncActivityForCurrentDraft()
@@ -932,6 +941,7 @@ final class StudioModel: ObservableObject {
                     self.draft.edit(value)
                     self.drafts[targetProfile] = self.draft
                     committedToDraft = true
+                    self.syncHandlesVisibility(for: value.shape)
                     if let generatedArtwork {
                         self.artwork = generatedArtwork
                         self.wheel.artwork = generatedArtwork

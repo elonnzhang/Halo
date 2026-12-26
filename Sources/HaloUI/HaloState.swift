@@ -233,6 +233,7 @@ public final class HaloState: ObservableObject {
     /// Anchor priority lives in `SlotCycle.nextIndex` (pure, tested).
     public func advanceSelection(by delta: Int) {
         guard slotCount > 0, phase != .hidden else { return }
+        if case .committing = phase { return }
         let next = SlotCycle.nextIndex(
             delta: delta,
             slotCount: slotCount,
@@ -263,6 +264,7 @@ public final class HaloState: ObservableObject {
     /// pick the right toggle icon.
     public func showArc(_ arc: ActiveArc) {
         guard phase != .hidden, !arc.chips.isEmpty else { return }
+        if case .committing = phase { return }
         var arc = arc
         arc.onSelectWindow = { [weak self] windowID, bundleID in
             self?.onSelectArcWindow?(windowID, bundleID)

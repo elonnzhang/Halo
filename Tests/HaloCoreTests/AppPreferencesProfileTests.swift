@@ -890,4 +890,80 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertNil(prefs.pinnedBundleIDs[1])
         XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Preview"])
     }
+
+    // MARK: - Wave-30: in-place Wheel ⌘P pinning via preferredSlot
+
+    func test_togglePin_preferredSlotEmpty_pinsInPlace() {
+        let prefs = pinnablePrefs()
+
+        // Slot 0 is empty, but preferredSlot = 2 pins directly at slot 2.
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari", preferredSlot: 2),
+            .pinned(slotIndex: 2)
+        )
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, "com.apple.Safari", nil])
+        XCTAssertEqual(prefs.activeProfile.pinnedBundleIDs, [nil, nil, "com.apple.Safari", nil])
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+    }
+
+    func test_togglePin_preferredSlotOccupied_fallsBackToFirstEmptySlotOrOverflow() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Notes", at: 2)
+
+        // Slot 2 is occupied; falls back to first empty slot (0).
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari", preferredSlot: 2),
+            .pinned(slotIndex: 0)
+        )
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, "com.apple.Notes", nil])
+
+        // Fill remaining visible slots, then verify preferredSlot still falls back to overflow.
+        prefs.setPinnedBundleID("com.apple.Mail", at: 1)
+        prefs.setPinnedBundleID("com.apple.Finder", at: 3)
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Preview", preferredSlot: 2),
+            .pinnedToOverflow
+        )
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Preview"])
+    }
+
+    func test_togglePin_preferredSlotOutOfBounds_fallsBackToFirstEmptySlot() {
+        let prefs = pinnablePrefs()
+
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari", preferredSlot: -1),
+            .pinned(slotIndex: 0)
+        )
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Notes", preferredSlot: prefs.slotCount),
+            .pinned(slotIndex: 1)
+        )
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", "com.apple.Notes", nil, nil])
+    }
+
+    func test_togglePin_unpinningIgnoresPreferredSlot() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Safari", at: 1)
+
+        // Passing a different empty preferredSlot still unpins the existing pin cleanly.
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari", preferredSlot: 3),
+            .unpinned
+        )
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, nil, nil])
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+
+        // An overflow pin also unpins cleanly when an empty preferredSlot is passed.
+        let ids = ["a.one", "a.two", "a.three", "a.four"]
+        for (idx, id) in ids.enumerated() { prefs.setPinnedBundleID(id, at: idx) }
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "a.five"), .pinnedToOverflow)
+        prefs.setPinnedBundleID(nil, at: 2)
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "a.five", preferredSlot: 2),
+            .unpinned
+        )
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, [])
+        XCTAssertNil(prefs.pinnedBundleIDs[2])
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("a.five"))
+    }
 }

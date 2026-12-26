@@ -901,4 +901,121 @@ final class LauncherUIPolishTests: XCTestCase {
         )
         XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: bogusAction), HaloActionKind.openFolder.defaultSFSymbol)
     }
+
+    // MARK: - Practice Arena compact-label isolation from global active profile
+
+    func test_radialView_shouldShowCompactSlotLabels_liveWheelRespectsSpatialMemoryAndPresenterMode() {
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: false,
+                presenterMode: false,
+                activeProfileSpatialMemory: false,
+                practiceOverlay: nil
+            )
+        )
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: false,
+                presenterMode: false,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nil
+            )
+        )
+        XCTAssertTrue(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: false,
+                activeProfileSpatialMemory: false,
+                practiceOverlay: nil
+            )
+        )
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: false,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nil
+            ),
+            "Live wheel should suppress resting compact labels when Spatial Memory Mode is active"
+        )
+        XCTAssertTrue(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: false,
+                presenterMode: true,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nil
+            ),
+            "Presenter Mode should override Spatial Memory Mode on the live wheel"
+        )
+        XCTAssertTrue(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: true,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nil
+            )
+        )
+    }
+
+    func test_radialView_shouldShowCompactSlotLabels_practiceArenaIsolatesFromGlobalActiveProfile() {
+        // Default overlay keeps suppressCompactLabels = false (source-compatible for Onboarding/Studio).
+        let defaultOverlay = RadialPracticeOverlay(fitDiameter: 300)
+        XCTAssertFalse(defaultOverlay.suppressCompactLabels)
+
+        // Practicing a non-spatial profile while global active profile uses Spatial Memory Mode:
+        // compact labels must still appear when alwaysShow is on.
+        let nonSpatialPractice = RadialPracticeOverlay(fitDiameter: 300, suppressCompactLabels: false)
+        XCTAssertTrue(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: false,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nonSpatialPractice
+            ),
+            "Practice Arena must ignore global active profile Spatial Memory Mode when practicing a non-spatial profile"
+        )
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: false,
+                presenterMode: false,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: nonSpatialPractice
+            )
+        )
+
+        // Practicing a Spatial Memory profile while global active profile is non-spatial:
+        // compact labels must be suppressed outside Presenter Mode.
+        let spatialPractice = RadialPracticeOverlay(fitDiameter: 300, suppressCompactLabels: true)
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: false,
+                activeProfileSpatialMemory: false,
+                practiceOverlay: spatialPractice
+            ),
+            "Practice Arena must suppress compact labels when the practiced profile has Spatial Memory Mode active"
+        )
+        XCTAssertFalse(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: true,
+                presenterMode: true,
+                activeProfileSpatialMemory: false,
+                practiceOverlay: spatialPractice
+            ),
+            "Explicit suppressCompactLabels=true on the overlay must suppress compact labels"
+        )
+
+        // Presenter Mode override on a Spatial Memory practiced profile:
+        // PracticeArenaModel computes suppressCompactLabels = practicedProfile.isSpatialMemoryActive && !presenterMode == false.
+        let spatialPracticeInPresenterMode = RadialPracticeOverlay(fitDiameter: 300, suppressCompactLabels: false)
+        XCTAssertTrue(
+            RadialView.shouldShowCompactSlotLabels(
+                alwaysShow: false,
+                presenterMode: true,
+                activeProfileSpatialMemory: true,
+                practiceOverlay: spatialPracticeInPresenterMode
+            ),
+            "Presenter Mode should show compact labels even when practicing a Spatial Memory profile with alwaysShow off"
+        )
+    }
 }

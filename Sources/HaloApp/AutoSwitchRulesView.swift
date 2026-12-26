@@ -14,6 +14,10 @@ struct AutoSwitchRulesSection: View {
         prefs.triggerBundleIDs(for: prefs.activeProfileID)
     }
 
+    private var hasAnyAutoSwitchRule: Bool {
+        !triggerBundleIDs.isEmpty || prefs.displayTrigger(for: prefs.activeProfileID) != .any
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -27,10 +31,13 @@ struct AutoSwitchRulesSection: View {
                                 .font(HaloFont.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if !prefs.autoSwitchProfileEnabled {
+                        }
+                        if !prefs.autoSwitchProfileEnabled && hasAnyAutoSwitchRule {
                             Text("Auto-switch is currently turned off for all profiles.")
                                 .font(HaloFont.caption)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, triggerBundleIDs.isEmpty ? 4 : 0)
                         }
                     }
                     Spacer(minLength: 10)

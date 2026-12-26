@@ -999,3 +999,8 @@
 "Approval needed in System Settings → General → Login Items." = "Approval needed in System Settings → General → Login Items.";
 "Open Login Items…" = "Open Login Items…";
 "Grant…" = "Grant…";
+
+/* Profile import & export toast feedback */
+"Imported “%@”." = "Imported “%@”.";
+"Imported %d profiles." = "Imported %d profiles.";
+"Exported “%@”." = "Exported “%@”.";

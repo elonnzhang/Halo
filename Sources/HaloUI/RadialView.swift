@@ -26,6 +26,11 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
     public var feedbackTargetSlot: Int?
     /// Feedback highlight for a wrongly chosen slot after a miss.
     public var feedbackWrongSlot: Int?
+    /// True when compact resting rim labels should be suppressed for the
+    /// embedded wheel (for example, a practiced profile using Spatial Memory
+    /// Mode outside Presenter Mode), isolating Practice Arena from the global
+    /// active profile.
+    public var suppressCompactLabels: Bool
 
     public init(
         fitDiameter: CGFloat,
@@ -35,7 +40,8 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         directionLabels: [Int: String] = [:],
         pulsingTargetSlot: Int? = nil,
         feedbackTargetSlot: Int? = nil,
-        feedbackWrongSlot: Int? = nil
+        feedbackWrongSlot: Int? = nil,
+        suppressCompactLabels: Bool = false
     ) {
         self.fitDiameter = fitDiameter
         self.interactive = interactive
@@ -45,6 +51,7 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         self.pulsingTargetSlot = pulsingTargetSlot
         self.feedbackTargetSlot = feedbackTargetSlot
         self.feedbackWrongSlot = feedbackWrongSlot
+        self.suppressCompactLabels = suppressCompactLabels
     }
 }
 
@@ -109,6 +116,24 @@ public struct RadialView: View {
     }
 
     var isPracticeMode: Bool { practice != nil }
+
+    /// Resolves whether resting compact slot labels should be shown on
+    /// single-ring wheels. Live wheel (`practiceOverlay == nil`) respects the
+    /// global active profile's Spatial Memory Mode (overridden by Presenter
+    /// Mode). Practice mode (`practiceOverlay != nil`) respects the overlay's
+    /// own `suppressCompactLabels` flag instead of the global active profile.
+    static func shouldShowCompactSlotLabels(
+        alwaysShow: Bool,
+        presenterMode: Bool,
+        activeProfileSpatialMemory: Bool,
+        practiceOverlay: RadialPracticeOverlay?
+    ) -> Bool {
+        if let practice = practiceOverlay {
+            guard !practice.suppressCompactLabels else { return false }
+            return alwaysShow || presenterMode
+        }
+        return (alwaysShow && !activeProfileSpatialMemory) || presenterMode
+    }
 
     func isIdentityHidden(for slotID: Int) -> Bool {
         guard let practice, practice.interactive, practice.hideIdentities else { return false }
@@ -376,6 +401,9 @@ public struct RadialView: View {
                     Self.clearStaleArcSelectionForSlotCommit(on: state)
                 }
                 if let i = sectorIndex(at: value.location) {
+                    if case .committing(let committingSlot) = state.phase, committingSlot == i {
+                        return
+                    }
                     state.phase = .previewing(i)
                     state.onCommit?()
                 }

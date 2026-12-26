@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var summonRunningIDs: Set<String>?
     private var summonGeneration = 0
     private var launchCommitGeneration: UInt = 0
+    private var launchCommitSlot: Int?
     private var launchCommitTask: Task<Void, Never>?
     private var slotIconWarmupTask: Task<Void, Never>?
     private var inFlightIconWarmups: Set<String> = []
@@ -609,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// wheel. Zero-AX: NSMenu + NSWorkspace launches only. While the menu
     /// tracks, `isProfileMenuOpen` silences Halo's event monitors.
     private func presentProfileContextMenu(for profileID: UUID, at screenPoint: CGPoint) {
+        if case .committing = state.phase { return }
         guard state.phase != .hidden, !state.isGridMode, state.activeArc == nil, !state.isProfileMenuOpen,
               let profile = prefs.profiles.first(where: { $0.id == profileID })
         else { return }
@@ -1509,6 +1511,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func commitSelection() {
+        // Ignore repeat commits (Return/Space, hold-release, re-click, or
+        // VoiceOver action) on a slot whose cold-launch dwell is already in
+        // flight. Switching to a different slot, Esc, or switching profiles
+        // still cancels the pending launch cleanly below.
+        if launchCommitTask != nil,
+           !state.isGridMode,
+           state.activeArc == nil,
+           let committingSlot = launchCommitSlot,
+           state.currentHoverSlot == committingSlot {
+            if state.phase != .committing(committingSlot) {
+                state.phase = .committing(committingSlot)
+            }
+            return
+        }
         cancelPendingLaunchCommit()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
@@ -1576,10 +1592,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let bundleID = app.bundleID
             let switcher = self.switcher
             let generation = launchCommitGeneration
+            launchCommitSlot = i
             launchCommitTask = Task { @MainActor [weak self] in
                 defer {
                     if let self, self.launchCommitGeneration == generation {
                         self.launchCommitTask = nil
+                        self.launchCommitSlot = nil
                     }
                 }
                 // Hold Halo for ~0.9s so the spinner is visible even
@@ -1667,6 +1685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchCommitGeneration &+= 1
         launchCommitTask?.cancel()
         launchCommitTask = nil
+        launchCommitSlot = nil
         if let deferredBundleID = pendingPostCommitActivationBundleID {
             pendingPostCommitActivationBundleID = nil
             autoSwitcher.noteFrontmostApp(deferredBundleID)

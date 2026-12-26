@@ -122,4 +122,24 @@ final class HaloStateHoverTests: XCTestCase {
         state.updateHover(slot: 99)
         XCTAssertEqual(state.phase, .committing(3))
     }
+
+    func test_committing_phase_ignoresAdvanceSelection() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.scrollAnchor = 5
+        state.phase = .committing(2)
+        let generationBefore = state.inputSelectionGeneration
+
+        state.advanceSelection(by: 1)
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.inputSelectionGeneration, generationBefore)
+        XCTAssertEqual(state.scrollAnchor, 5)
+
+        state.advanceSelection(by: -1)
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.inputSelectionGeneration, generationBefore)
+        XCTAssertEqual(state.scrollAnchor, 5)
+    }
 }

@@ -480,7 +480,8 @@ final class PracticeArenaModel: ObservableObject {
             directionLabels: directionLabels,
             pulsingTargetSlot: (mode == .guided && feedback == nil) ? displayedTarget?.slotIndex : nil,
             feedbackTargetSlot: feedback?.attempt.targetSlot,
-            feedbackWrongSlot: wrongSlot
+            feedbackWrongSlot: wrongSlot,
+            suppressCompactLabels: practicedProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
         )
     }
 
@@ -992,7 +993,7 @@ private struct PracticeArenaView: View {
                                 .padding(.vertical, 4)
                         } else if let reason = model.unavailableReason {
                             PracticeUnavailableBanner(reason: reason, model: model)
-                            PracticeWheelStage(model: model, interactive: false)
+                            PracticeWheelStage(model: model, prefs: prefs, interactive: false)
                                 .opacity(0.68)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 260)
@@ -1000,7 +1001,7 @@ private struct PracticeArenaView: View {
                         } else {
                             hud
                             PracticeTargetCard(model: model)
-                            PracticeWheelStage(model: model, interactive: true)
+                            PracticeWheelStage(model: model, prefs: prefs, interactive: true)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 260)
                             footer
@@ -1023,14 +1024,14 @@ private struct PracticeArenaView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let reason = model.unavailableReason {
                         PracticeUnavailableBanner(reason: reason, model: model)
-                        PracticeWheelStage(model: model, interactive: false)
+                        PracticeWheelStage(model: model, prefs: prefs, interactive: false)
                             .opacity(0.68)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         footer
                     } else {
                         hud
                         PracticeTargetCard(model: model)
-                        PracticeWheelStage(model: model, interactive: true)
+                        PracticeWheelStage(model: model, prefs: prefs, interactive: true)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         footer
                     }
@@ -1171,6 +1172,7 @@ private struct PracticeArenaView: View {
 /// glow, and commit ripple read identically to summoning Halo on the desktop.
 private struct PracticeWheelStage: View {
     @ObservedObject var model: PracticeArenaModel
+    @ObservedObject var prefs: AppPreferences
     let interactive: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

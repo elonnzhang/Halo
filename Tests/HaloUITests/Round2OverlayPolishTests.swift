@@ -39,7 +39,45 @@ final class Round2OverlayPolishTests: XCTestCase {
         XCTAssertGreaterThan(lightHC.dropShadowAlpha, lightNormal.dropShadowAlpha)
     }
 
-    // MARK: - OnboardingOverlay exit timing, Reduce Motion & hosting
+    // MARK: - OnboardingOverlay window level, exit timing, Reduce Motion & hosting
+
+    func test_onboardingOverlay_panelLevelSitsAboveHaloAndStudioBackdrop() {
+        let overPopUp = OnboardingOverlay.panelLevel(over: .popUpMenu)
+        XCTAssertGreaterThan(overPopUp.rawValue, NSWindow.Level.popUpMenu.rawValue)
+        XCTAssertEqual(overPopUp.rawValue, NSWindow.Level.popUpMenu.rawValue + 1)
+
+        let overNormal = OnboardingOverlay.panelLevel(over: .normal)
+        XCTAssertGreaterThanOrEqual(overNormal.rawValue, NSWindow.Level.floating.rawValue + 1)
+        XCTAssertEqual(overNormal.rawValue, NSWindow.Level.floating.rawValue + 1)
+
+        let overFloating = OnboardingOverlay.panelLevel(over: .floating)
+        XCTAssertEqual(overFloating.rawValue, NSWindow.Level.floating.rawValue + 1)
+
+        let overMax = OnboardingOverlay.panelLevel(over: NSWindow.Level(rawValue: .max))
+        XCTAssertEqual(overMax.rawValue, .max)
+    }
+
+    func test_onboardingOverlay_presentOverPopUpMenuAnchorUsesElevatedLevel() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let anchor = NSPanel(
+            contentRect: NSRect(x: 300, y: 300, width: 320, height: 320),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        anchor.level = .popUpMenu
+        addTeardownBlock { anchor.orderOut(nil) }
+
+        let overlay = OnboardingOverlay()
+        overlay.present(over: anchor, trigger: .leftOption)
+        defer { overlay.dismiss() }
+
+        let level = try XCTUnwrap(overlay.windowLevel)
+        XCTAssertGreaterThan(level.rawValue, NSWindow.Level.popUpMenu.rawValue)
+    }
 
     func test_onboardingOverlay_exitIsShorterThanEntranceAndRespectsReduceMotion() {
         let normalEnter = OnboardingOverlay.entranceDuration(reduceMotion: false)

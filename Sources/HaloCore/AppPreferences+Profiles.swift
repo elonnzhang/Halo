@@ -2,7 +2,7 @@ import Foundation
 
 /// Result of `AppPreferences.togglePinInActiveProfile(bundleID:)`.
 public enum PinToggleOutcome: Equatable, Sendable {
-    /// Pinned into the first empty visible slot.
+    /// Pinned into a visible slot (the preferred slot when empty, otherwise the first empty slot).
     case pinned(slotIndex: Int)
     /// Every slot was taken; the pin went to the overflow list.
     case pinnedToOverflow
@@ -813,12 +813,16 @@ extension AppPreferences {
     }
 
     /// Pin `bundleID` into the active profile, or unpin it if it is
-    /// already pinned. Pinning fills the first empty slot, or appends to
-    /// the overflow list when every slot is taken. Unpinning clears only
-    /// the matching entries, so other pins keep their slots. Profiles
-    /// backed by `.runningDockApps` are left untouched.
+    /// already pinned. Pinning uses `preferredSlot` when it is in range and
+    /// empty (so Wheel ⌘P pins in place), otherwise fills the first empty
+    /// slot, or appends to the overflow list when every slot is taken.
+    /// Unpinning clears only the matching entries, so other pins keep their
+    /// slots. Profiles backed by `.runningDockApps` are left untouched.
     @discardableResult
-    public func togglePinInActiveProfile(bundleID: String) -> PinToggleOutcome {
+    public func togglePinInActiveProfile(
+        bundleID: String,
+        preferredSlot: Int? = nil
+    ) -> PinToggleOutcome {
         guard activeProfile.slotSource != .runningDockApps else { return .unsupportedSlotSource }
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unpinned }
@@ -835,6 +839,11 @@ extension AppPreferences {
                 profile.pinnedBundleIDs = profile.pinnedBundleIDs.map { $0 == trimmed ? nil : $0 }
                 profile.overflowPinnedBundleIDs.removeAll { $0 == trimmed }
                 outcome = .unpinned
+            } else if let preferred = preferredSlot,
+                      preferred >= 0 && preferred < profile.pinnedBundleIDs.count,
+                      profile.pinnedBundleIDs[preferred] == nil {
+                profile.pinnedBundleIDs[preferred] = trimmed
+                outcome = .pinned(slotIndex: preferred)
             } else if let slot = profile.pinnedBundleIDs.firstIndex(where: { $0 == nil }) {
                 profile.pinnedBundleIDs[slot] = trimmed
                 outcome = .pinned(slotIndex: slot)

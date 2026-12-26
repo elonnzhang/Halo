@@ -999,3 +999,8 @@
 "Approval needed in System Settings → General → Login Items." = "需要在系统设置 → 通用 → 登录项中批准。";
 "Open Login Items…" = "打开登录项…";
 "Grant…" = "授权…";
+
+/* 场景导入与导出轻提示 */
+"Imported “%@”." = "已导入「%@」。";
+"Imported %d profiles." = "已导入 %d 个场景。";
+"Exported “%@”." = "已导出「%@」。";

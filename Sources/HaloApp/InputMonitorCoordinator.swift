@@ -273,6 +273,9 @@ final class InputMonitorCoordinator {
             if state.activeArc != nil {
                 return nil
             } else if target < state.slotCount {
+                if case .committing(let committingSlot) = state.phase, committingSlot == target {
+                    return nil
+                }
                 state.phase = .previewing(target)
                 handlers.commit()
                 return nil
@@ -299,7 +302,7 @@ final class InputMonitorCoordinator {
               state.slots.indices.contains(slot),
               let bundleID = state.slots[slot].app?.bundleID
         else { return }
-        guard prefs.togglePinInActiveProfile(bundleID: bundleID) != .unsupportedSlotSource else { return }
+        guard prefs.togglePinInActiveProfile(bundleID: bundleID, preferredSlot: slot) != .unsupportedSlotSource else { return }
         if state.activeArc != nil {
             state.hideArc()
         }
@@ -370,6 +373,7 @@ final class InputMonitorCoordinator {
             // Only intercept right-clicks aimed at the wheel panel itself so
             // open Settings / Practice / Studio windows keep normal context menus.
             guard event.window === self.wheel.panel else { return event }
+            if case .committing = self.state.phase { return nil }
             // Right-click on the profile strip opens the pill context menu
             // (ProfileTabBar's secondary-click overlay) instead of the arc.
             // The strip is hit-test-disabled while the arc is up, so this
@@ -430,6 +434,7 @@ final class InputMonitorCoordinator {
             }
 
             guard self.prefs.scrollToSwitch else { return event }
+            if case .committing = self.state.phase { return nil }
             let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
                 || event.momentumPhase == .ended || event.momentumPhase == .cancelled
             let dy: Double

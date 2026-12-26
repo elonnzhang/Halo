@@ -36,6 +36,21 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertNil(state.activeArc)
     }
 
+    func test_showArc_isNoOpWhenCommitting() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .committing(3)
+        state.showArc(makeArc(slot: 3))
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.phase, .committing(3))
+
+        state.showArc(makeArc(slot: 1))
+        XCTAssertNil(state.activeArc)
+        XCTAssertEqual(state.phase, .committing(3))
+    }
+
     func test_showArc_isNoOpWhenChipsEmpty() {
         let state = HaloState()
         state.phase = .idle

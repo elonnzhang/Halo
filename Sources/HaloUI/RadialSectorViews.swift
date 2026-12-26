@@ -297,6 +297,9 @@ extension RadialView {
         let compactDot = effectiveIconSize < 38
         let slotActivate: (() -> Void)? = (practice == nil || practice?.interactive == true)
             ? { [state] in
+                if case .committing(let committingSlot) = state.phase, committingSlot == slot.id {
+                    return
+                }
                 RadialView.clearStaleArcSelectionForSlotCommit(on: state)
                 state.phase = .previewing(slot.id)
                 state.onCommit?()
@@ -408,8 +411,12 @@ extension RadialView {
         // Spatial Memory Mode (outside Presenter Mode) also keeps labels
         // hover-only so the resting wheel reads as direction + colour + icon.
         if state.activeArc == nil {
-            let spatialFocus = prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
-            let showCompactLabels = prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !layout.isMultiRing
+            let showCompactLabels = !layout.isMultiRing && Self.shouldShowCompactSlotLabels(
+                alwaysShow: prefs.alwaysShowSlotLabels,
+                presenterMode: prefs.presenterModeEnabled,
+                activeProfileSpatialMemory: prefs.activeProfile.isSpatialMemoryActive,
+                practiceOverlay: practice
+            )
             ZStack {
                 if showCompactLabels {
                     ForEach(state.slots) { slot in

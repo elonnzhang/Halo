@@ -553,15 +553,45 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {
+        let imported: [BindingProfile]
         if skipMissing {
-            _ = prefs.importProfiles(
+            imported = prefs.importProfiles(
                 from: pending.preview.document,
                 skipMissingApps: { ProfileTransferUI.isAppInstalled($0) }
             )
         } else {
-            _ = prefs.importProfiles(from: pending.preview.document)
+            imported = prefs.importProfiles(from: pending.preview.document)
         }
         pendingImport = nil
+        if imported.count == 1 {
+            let message = String(
+                format: NSLocalizedString(
+                    "Imported “%@”.",
+                    comment: "Toast shown after importing a single profile"
+                ),
+                imported[0].name
+            )
+            SettingsToastCenter.shared.show(
+                message,
+                systemImage: "checkmark.circle.fill",
+                tone: .success,
+                duration: 3.5
+            )
+        } else if imported.count > 1 {
+            let message = String(
+                format: NSLocalizedString(
+                    "Imported %d profiles.",
+                    comment: "Toast shown after importing multiple profiles"
+                ),
+                imported.count
+            )
+            SettingsToastCenter.shared.show(
+                message,
+                systemImage: "checkmark.circle.fill",
+                tone: .success,
+                duration: 3.5
+            )
+        }
     }
 
     private func startNewProfile() {

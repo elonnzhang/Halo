@@ -25,6 +25,7 @@ public final class OnboardingOverlay {
 
     internal var hasWindow: Bool { window != nil }
     internal var isWindowVisible: Bool { window?.isVisible ?? false }
+    internal var windowLevel: NSWindow.Level? { window?.level }
     internal var isDismissingState: Bool { isDismissing }
     internal var hasActiveDismissDeadlineTask: Bool { dismissDeadlineTask != nil }
     internal var currentGeneration: UInt64 { presentationGeneration }
@@ -139,6 +140,14 @@ public final class OnboardingOverlay {
         dismissDeadlineTask = nil
     }
 
+    /// Keep the click-through first-summon tip strictly above the Halo wheel
+    /// (`.popUpMenu`, 101) and Studio backdrop (100), while never dropping
+    /// below `.floating + 1` when anchored over a lower-level window.
+    internal static func panelLevel(over haloLevel: NSWindow.Level) -> NSWindow.Level {
+        let aboveHalo = haloLevel.rawValue < .max ? haloLevel.rawValue + 1 : .max
+        return NSWindow.Level(rawValue: max(NSWindow.Level.floating.rawValue + 1, aboveHalo))
+    }
+
     func present(over halo: NSWindow, trigger: DoubleTapTrigger) {
         // Tear down any prior or mid-dismiss panel before bumping the
         // generation so an in-flight fade completion or deadline fallback
@@ -181,7 +190,7 @@ public final class OnboardingOverlay {
             backing: .buffered,
             defer: false
         )
-        w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        w.level = Self.panelLevel(over: halo.level)
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false

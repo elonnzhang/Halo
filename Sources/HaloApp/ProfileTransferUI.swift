@@ -156,6 +156,19 @@ enum ProfileTransferUI {
         do {
             try data.write(to: url, options: .atomic)
             HaloLog.settings.info("Exported \(profiles.count) profile(s)")
+            let message = String(
+                format: NSLocalizedString(
+                    "Exported “%@”.",
+                    comment: "Toast shown after exporting a .haloprofile file"
+                ),
+                url.lastPathComponent
+            )
+            SettingsToastCenter.shared.show(
+                message,
+                systemImage: "checkmark.circle.fill",
+                tone: .success,
+                duration: 3.5
+            )
         } catch {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),

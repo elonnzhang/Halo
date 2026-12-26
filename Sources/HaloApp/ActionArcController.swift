@@ -76,6 +76,7 @@ final class ActionArcController {
     ///     (user pointed at another app, they want its arc).
     ///   - Arc up, cursor on same slot / empty slot / deadzone → toggle off.
     func toggle() {
+        if case .committing = state.phase { return }
         guard let currentArc = state.activeArc else {
             tryShow()
             return
