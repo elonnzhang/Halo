@@ -691,6 +691,14 @@ struct OptionalAccessibilityActivate: ViewModifier {
     }
 }
 
+extension RadialView {
+    /// Selects crisp white ink (`true`) on dark accent colors or dark ink
+    /// (`false`) on light accent colors using WCAG 2.1 relative luminance.
+    internal static func monogramUsesLightInk(for identityColor: IdentityColor) -> Bool {
+        identityColor.prefersLightForeground
+    }
+}
+
 private struct SlotContent: View {
     let slot: HaloSlot
     let isActive: Bool
@@ -742,36 +750,38 @@ private struct SlotContent: View {
     @ViewBuilder
     private var iconCanvas: some View {
         if let app = slot.app {
-            if let icon = AppIconResolver.icon(for: app.bundleID) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(
-                        width: drawnIconSize,
-                        height: drawnIconSize
-                    )
-                    .opacity(iconOpacity)
-                    .overlay {
-                        if slot.runState == .launching {
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .controlSize(.small)
-                                .scaleEffect(0.85)
+            Group {
+                if let icon = AppIconResolver.icon(for: app.bundleID) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(accent)
+                        .overlay {
+                            Text(app.name.prefix(1).uppercased())
+                                .font(.system(size: max(13, round(drawnIconSize * 0.48)), weight: .semibold, design: .rounded))
+                                .foregroundStyle(
+                                    RadialView.monogramUsesLightInk(for: slot.identityColor)
+                                        ? Color.white.opacity(0.95)
+                                        : Color.black.opacity(0.82)
+                                )
                         }
-                    }
-            } else {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(accent)
-                    .overlay {
-                        Text(app.name.prefix(1).uppercased())
-                            .font(.system(size: max(13, round(drawnIconSize * 0.48)), weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.black.opacity(0.78))
-                    }
-                    .frame(
-                        width: drawnIconSize,
-                        height: drawnIconSize
-                    )
+                }
+            }
+            .frame(
+                width: drawnIconSize,
+                height: drawnIconSize
+            )
+            .opacity(iconOpacity)
+            .overlay {
+                if slot.runState == .launching {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                        .scaleEffect(0.85)
+                }
             }
         } else {
             // Match the on-screen size of real app icons (iconCanvas above

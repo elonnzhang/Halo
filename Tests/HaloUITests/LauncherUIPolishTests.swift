@@ -1018,4 +1018,180 @@ final class LauncherUIPolishTests: XCTestCase {
             "Presenter Mode should show compact labels even when practicing a Spatial Memory profile with alwaysShow off"
         )
     }
+
+    // MARK: - Wave-31: Re-summon context preservation, ALL search width clamping & monogram contrast
+
+    func test_haloWindow_shouldPreservePreviousFrontApp_fullTruthTable() {
+        for liveFrontIsSelf in [false, true] {
+            for isLauncherActive in [false, true] {
+                for existingIsTerminated in [false, true] {
+                    let expected = liveFrontIsSelf && isLauncherActive && !existingIsTerminated
+                    XCTAssertEqual(
+                        HaloWindow.shouldPreservePreviousFrontApp(
+                            liveFrontIsSelf: liveFrontIsSelf,
+                            isLauncherActive: isLauncherActive,
+                            existingIsTerminated: existingIsTerminated
+                        ),
+                        expected,
+                        "liveFrontIsSelf=\(liveFrontIsSelf), isLauncherActive=\(isLauncherActive), existingIsTerminated=\(existingIsTerminated)"
+                    )
+                }
+            }
+        }
+    }
+
+    func test_honeycombGridView_searchQueryMaxWidth_clampsAcrossViewportsAndInvalidInputs() {
+        // Wide displays cap cleanly at 360pt so the search pill stays compact.
+        XCTAssertEqual(HoneycombGridView.searchQueryMaxWidth(viewportWidth: 1440), 360, accuracy: 0.001)
+        XCTAssertEqual(HoneycombGridView.searchQueryMaxWidth(viewportWidth: 1280), 360, accuracy: 0.001)
+
+        // Mid-width viewports scale between 80pt and 360pt while reserving
+        // generous room for runningFilterPill, icon, match badge, clear button, and margins.
+        let mid600 = HoneycombGridView.searchQueryMaxWidth(viewportWidth: 600)
+        XCTAssertGreaterThan(mid600, 80)
+        XCTAssertLessThan(mid600, 360)
+        XCTAssertLessThanOrEqual(mid600 + 368, 600 + 0.001)
+
+        let mid500 = HoneycombGridView.searchQueryMaxWidth(viewportWidth: 500)
+        XCTAssertGreaterThan(mid500, 80)
+        XCTAssertLessThan(mid500, mid600)
+
+        // Narrow viewports clamp at the 80pt floor.
+        XCTAssertEqual(HoneycombGridView.searchQueryMaxWidth(viewportWidth: 400), 80, accuracy: 0.001)
+        XCTAssertEqual(HoneycombGridView.searchQueryMaxWidth(viewportWidth: 200), 80, accuracy: 0.001)
+
+        // Monotonically non-decreasing across finite positive widths.
+        var previous: CGFloat = 0
+        for width in stride(from: CGFloat(100), through: 2000, by: 40) {
+            let maxW = HoneycombGridView.searchQueryMaxWidth(viewportWidth: width)
+            XCTAssertTrue(maxW.isFinite)
+            XCTAssertGreaterThanOrEqual(maxW, 80)
+            XCTAssertLessThanOrEqual(maxW, 360)
+            XCTAssertGreaterThanOrEqual(maxW, previous)
+            previous = maxW
+        }
+
+        // Non-finite, zero, and negative viewport widths safely return the 80pt floor.
+        for badWidth: CGFloat in [0, -1, -500, .nan, .infinity, -.infinity] {
+            let maxW = HoneycombGridView.searchQueryMaxWidth(viewportWidth: badWidth)
+            XCTAssertTrue(maxW.isFinite)
+            XCTAssertEqual(maxW, 80, accuracy: 0.001, "Expected 80 for viewportWidth=\(badWidth)")
+        }
+    }
+
+    func test_cappedWidthLayout_keepsShortQueriesCompactAndCapsLongQueries() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        final class WidthBox: @unchecked Sendable {
+            var width: CGFloat = -1
+        }
+
+        // Proposes a concrete 1200pt viewport width (mirroring HoneycombGridView's
+        // `.frame(maxWidth: .infinity)` topChrome VStack), where SwiftUI's greedy
+        // `.frame(maxWidth: 360)` would stretch short text to 360pt.
+        struct ConcreteWidthProposal: Layout {
+            let proposedWidth: CGFloat
+            let box: WidthBox
+
+            func sizeThatFits(
+                proposal: ProposedViewSize,
+                subviews: Subviews,
+                cache: inout ()
+            ) -> CGSize {
+                guard let subview = subviews.first else { return .zero }
+                let size = subview.sizeThatFits(
+                    ProposedViewSize(width: proposedWidth, height: proposal.height)
+                )
+                box.width = size.width
+                return size
+            }
+
+            func placeSubviews(
+                in bounds: CGRect,
+                proposal: ProposedViewSize,
+                subviews: Subviews,
+                cache: inout ()
+            ) {
+                subviews.first?.place(
+                    at: bounds.origin,
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(bounds.size)
+                )
+            }
+        }
+
+        func measuredWidths(for query: String, maxWidth: CGFloat = 360) -> (fitting: CGFloat, under1200Proposal: CGFloat) {
+            let box = WidthBox()
+            let view = ConcreteWidthProposal(proposedWidth: 1200, box: box) {
+                CappedWidthLayout(maxWidth: maxWidth) {
+                    Text(query)
+                        .font(.system(size: 14, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 1200, height: 40)
+            hosting.layoutSubtreeIfNeeded()
+            return (hosting.fittingSize.width, box.width)
+        }
+
+        let short = measuredWidths(for: "calc", maxWidth: 360)
+        XCTAssertGreaterThan(short.fitting, 0)
+        XCTAssertLessThan(
+            short.fitting,
+            100,
+            "Short search query fittingSize must stay compact (got \(short.fitting))"
+        )
+        XCTAssertGreaterThan(short.under1200Proposal, 0)
+        XCTAssertLessThan(
+            short.under1200Proposal,
+            100,
+            "Short search query must not stretch to 360pt under a 1200pt proposal (got \(short.under1200Proposal))"
+        )
+
+        let longQuery = String(repeating: "w", count: 80)
+        let long = measuredWidths(for: longQuery, maxWidth: 360)
+        XCTAssertGreaterThan(long.fitting, short.fitting)
+        XCTAssertLessThanOrEqual(
+            long.fitting,
+            360.5,
+            "80-char search query fittingSize must cap at <= 360pt (got \(long.fitting))"
+        )
+        XCTAssertGreaterThan(long.under1200Proposal, short.under1200Proposal)
+        XCTAssertLessThanOrEqual(
+            long.under1200Proposal,
+            360.5,
+            "80-char search query under 1200pt proposal must cap at <= 360pt (got \(long.under1200Proposal))"
+        )
+    }
+
+    func test_radialView_monogramUsesLightInk_switchesOnRelativeLuminance() {
+        let darkColors: [IdentityColor] = [
+            IdentityColor(lightness: 0.0, chroma: 0.0, hue: 0),
+            IdentityColor(lightness: 0.32, chroma: 0.16, hue: 260),
+            IdentityColor(lightness: 0.42, chroma: 0.18, hue: 300),
+        ]
+        for dark in darkColors {
+            XCTAssertTrue(
+                RadialView.monogramUsesLightInk(for: dark),
+                "Dark accent \(dark) should use crisp white monogram ink"
+            )
+        }
+
+        let lightColors: [IdentityColor] = [
+            IdentityColor(lightness: 1.0, chroma: 0.0, hue: 0),
+            IdentityColor(lightness: 0.88, chroma: 0.16, hue: 95),
+            IdentityColor(lightness: 0.72, chroma: 0.04, hue: 210),
+            IdentityConflictResolver.neutral,
+        ]
+        for light in lightColors {
+            XCTAssertFalse(
+                RadialView.monogramUsesLightInk(for: light),
+                "Light accent \(light) should use dark monogram ink"
+            )
+        }
+    }
 }

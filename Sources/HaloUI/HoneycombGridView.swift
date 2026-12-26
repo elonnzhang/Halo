@@ -59,6 +59,23 @@ public struct HoneycombGridView: View {
         return available.isFinite ? available : 0
     }
 
+    /// Maximum width for the typed search query inside ALL's `searchPill` so
+    /// long queries truncate smoothly instead of pushing `runningFilterPill`
+    /// off-screen. Reserves horizontal room for outer viewport margins,
+    /// `runningFilterPill`, the search icon, match-count badge, and clear
+    /// button, clamping the result to `[80, 360]`.
+    internal static func searchQueryMaxWidth(viewportWidth: CGFloat) -> CGFloat {
+        guard viewportWidth.isFinite, viewportWidth > 0 else {
+            return 80
+        }
+        // Horizontal budget outside the query text: outer margins (32pt) +
+        // runningFilterPill (~160pt) + inter-pill spacing (8pt) + searchPill
+        // fixed chrome (icon, match badge, clear button, paddings ≈ 168pt).
+        let reservedChrome: CGFloat = 368
+        let available = viewportWidth - reservedChrome
+        return min(360, max(80, available))
+    }
+
     /// Resolves capsule border, foreground ink, container opacity, and backing
     /// plate strength for ALL Launchpad pills. Preserves the default refined
     /// appearance when `highContrast == false` and boosts contrast across
@@ -234,23 +251,23 @@ public struct HoneycombGridView: View {
                 .frame(maxWidth: tabBarMaxWidth > 0 ? min(viewportWidth, tabBarMaxWidth) : nil)
                 .scaleEffect(tabBarScale)
             }
-            searchBarRow
+            searchBarRow(viewportWidth: viewportWidth)
         }
         .padding(.top, max(18, gridState.menuBarInset + 10))
         .frame(maxWidth: .infinity, alignment: .top)
     }
 
     @ViewBuilder
-    private var searchBarRow: some View {
+    private func searchBarRow(viewportWidth: CGFloat) -> some View {
         HStack(spacing: 8) {
-            searchPill
+            searchPill(viewportWidth: viewportWidth)
             runningFilterPill
         }
         .compatGlassEffectContainer(spacing: 8)
     }
 
     @ViewBuilder
-    private var searchPill: some View {
+    private func searchPill(viewportWidth: CGFloat) -> some View {
         let hasQuery = !gridState.searchQuery.isEmpty
         let highContrast = isHighContrast
         let dark = isDark
@@ -271,10 +288,15 @@ public struct HoneycombGridView: View {
                 )
 
             if hasQuery {
-                Text(gridState.searchQuery)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(style.primaryInkOpacity))
-                    .lineLimit(1)
+                CappedWidthLayout(
+                    maxWidth: Self.searchQueryMaxWidth(viewportWidth: viewportWidth)
+                ) {
+                    Text(gridState.searchQuery)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(style.primaryInkOpacity))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
 
                 if let summary = gridState.searchMatchSummary {
                     searchMatchSummaryBadge(summary, style: style, highContrast: highContrast)
@@ -793,5 +815,40 @@ private struct GlassCapsuleSurface: View {
                 }
             }
         }
+    }
+}
+
+/// Shrink-to-fit single-child layout that caps width at `maxWidth` without
+/// greedily expanding short content inside `.frame(maxWidth: .infinity)`
+/// containers (unlike SwiftUI's `.frame(maxWidth:)`).
+internal struct CappedWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let safeMax = maxWidth.isFinite ? max(0, maxWidth) : 0
+        let limit = proposal.width.map { min($0, safeMax) } ?? safeMax
+        let measured = subview.sizeThatFits(
+            ProposedViewSize(width: limit, height: proposal.height)
+        )
+        return CGSize(width: min(measured.width, limit), height: measured.height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(bounds.size)
+        )
     }
 }

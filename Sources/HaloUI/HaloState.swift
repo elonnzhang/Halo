@@ -352,6 +352,7 @@ public final class HaloState: ObservableObject {
     @discardableResult
     public func stepArcWindowSelection(by delta: Int) -> Bool {
         guard phase != .hidden, let arc = activeArc else { return false }
+        if case .committing = phase { return false }
         let displayed = Self.displayedArcWindowCount(arc.windows)
         guard displayed >= 2 else { return false }
         let next: Int

@@ -79,6 +79,17 @@ public final class HaloWindow {
         reduceMotion ? 0.05 : 0.18
     }
 
+    /// Determines whether an existing `previousFrontApp` should be preserved
+    /// when `summon(at:)` fires while Halo itself is already frontmost (for
+    /// example, re-summoning the Wheel while the Wheel or ALL grid is open).
+    internal static func shouldPreservePreviousFrontApp(
+        liveFrontIsSelf: Bool,
+        isLauncherActive: Bool,
+        existingIsTerminated: Bool
+    ) -> Bool {
+        liveFrontIsSelf && isLauncherActive && !existingIsTerminated
+    }
+
     public func setArtwork(_ artwork: StudioArtwork) {
         state.artwork = artwork
         guard isWheelActivelyPresented else {
@@ -253,8 +264,9 @@ public final class HaloWindow {
 
     // MARK: - Summon / dismiss
 
-    public func summon(at origin: CGPoint? = nil) {
+    public func summon(at origin: CGPoint? = nil, preservingFrontAppContext: Bool = false) {
         cursorGeneration &+= 1
+        let wasLauncherActive = preservingFrontAppContext || state.phase != .hidden || state.isGridMode
         // Recompute scaled size each summon — `panelScale` and theme scale can
         // change at runtime without an app restart.
         let cursor = origin ?? NSEvent.mouseLocation
@@ -273,8 +285,19 @@ public final class HaloWindow {
         // out toward a slot. User directive: 鼠标始终在 Halo 圆心.
         warpCursorToPanelCentre(frame: placement.frame)
 
-        previousFrontApp = NSWorkspace.shared.frontmostApplication.flatMap { app in
-            app.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : app
+        let liveFront = NSWorkspace.shared.frontmostApplication
+        let liveFrontIsSelf = Bundle.main.bundleIdentifier.map { liveFront?.bundleIdentifier == $0 } ?? false
+        if liveFrontIsSelf {
+            let existingIsTerminated = previousFrontApp?.isTerminated ?? true
+            if !Self.shouldPreservePreviousFrontApp(
+                liveFrontIsSelf: true,
+                isLauncherActive: wasLauncherActive,
+                existingIsTerminated: existingIsTerminated
+            ) {
+                previousFrontApp = nil
+            }
+        } else {
+            previousFrontApp = liveFront
         }
         // Publish to the view layer so the centre hub can render the
         // pre-summon app's icon. Captured BEFORE NSApp.activate flips
@@ -282,12 +305,15 @@ public final class HaloWindow {
         state.summonOriginBundleID = previousFrontApp?.bundleIdentifier
 
         let reduceMotion = self.reduceMotion
-        // Reset the SwiftUI-side progress BEFORE the panel is visible.
-        // Under normal motion we start collapsed at the centre (0) so the
-        // explosion animation always starts from 0 — a stale 1.0 from a
-        // previous dismiss would otherwise race the panel fade-in and the
-        // wheel would appear pre-settled. Under Reduce Motion we skip the
-        // scale explosion (0.40 → 1.00) and rely on the panel's 50ms fade.
+        // Reset the SwiftUI-side progress and any stale arc/hover selection
+        // BEFORE the panel is visible. Under normal motion we start collapsed
+        // at the centre (0) so the explosion animation always starts from 0 —
+        // a stale 1.0 from a previous dismiss would otherwise race the panel
+        // fade-in and the wheel would appear pre-settled. Under Reduce Motion
+        // we skip the scale explosion (0.40 → 1.00) and rely on the panel's
+        // 50ms fade.
+        state.hideArc()
+        state.phase = .idle
         state.summonProgress = reduceMotion ? 1 : 0
         state.dismissProgress = 0
 
@@ -310,10 +336,15 @@ public final class HaloWindow {
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
-            hiddenForSummon = NSApp.windows.filter {
+            let newlyHidden = NSApp.windows.filter {
                 !($0 is NSPanel) && $0.isVisible
             }
-            for win in hiddenForSummon { win.orderOut(nil) }
+            for win in newlyHidden {
+                if !hiddenForSummon.contains(where: { $0 === win }) {
+                    hiddenForSummon.append(win)
+                }
+                win.orderOut(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
         }
         // Force key focus onto the overlay panel. Without this, the
@@ -329,7 +360,6 @@ public final class HaloWindow {
             panel.animator().alphaValue = 1
         }
 
-        if state.phase == .hidden { state.phase = .idle }
         installCursorTimer()
 
         // Kick the "explode from centre" animation under normal motion.

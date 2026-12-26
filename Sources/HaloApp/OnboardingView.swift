@@ -224,12 +224,20 @@ private struct StepDots: View {
     let index: Int
     let tint: Color
     let reduceMotion: Bool
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
         HStack(spacing: 6) {
             ForEach(0..<count, id: \.self) { i in
                 Capsule(style: .circular)
-                    .fill(i == index ? tint : Color.primary.opacity(i < index ? 0.35 : 0.14))
+                    .fill(i == index
+                          ? tint
+                          : Color.primary.opacity(
+                              i < index
+                                  ? (isIncreasedContrast ? 0.62 : 0.35)
+                                  : (isIncreasedContrast ? 0.42 : 0.14)
+                          ))
                     .frame(width: i == index ? 22 : 6, height: 6)
                     .shadow(color: i == index ? tint.opacity(0.7) : .clear, radius: 4)
             }
@@ -630,9 +638,26 @@ private struct TriggerCard: View {
     let reduceMotion: Bool
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let borderColor: Color = {
+            if isIncreasedContrast {
+                if selected {
+                    return isDark ? Color.white.opacity(0.82) : Color.black.opacity(0.68)
+                }
+                return isDark ? Color.white.opacity(0.56) : Color.black.opacity(0.46)
+            }
+            return selected ? tint.opacity(0.78) : SettingsLayout.groupStroke
+        }()
+        let borderWidth: CGFloat = isIncreasedContrast
+            ? (selected ? 1.5 : 1.25)
+            : (selected ? 1.5 : 0.75)
+
         Button(action: action) {
             VStack(spacing: 10) {
                 Group {
@@ -658,19 +683,41 @@ private struct TriggerCard: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
-            .background(
-                shape.fill(selected ? tint.opacity(0.14) : (hovering ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill))
-            )
+            .background {
+                if isIncreasedContrast {
+                    ZStack {
+                        shape
+                            .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.72 : 0.90))
+                            .allowsHitTesting(false)
+                        if selected {
+                            shape
+                                .fill(tint.opacity(isDark ? 0.28 : 0.18))
+                                .allowsHitTesting(false)
+                        } else if hovering {
+                            shape
+                                .fill((isDark ? Color.white : Color.black).opacity(isDark ? 0.12 : 0.07))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                } else {
+                    shape
+                        .fill(selected ? tint.opacity(0.14) : (hovering ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill))
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(
-                shape.strokeBorder(selected ? tint.opacity(0.78) : SettingsLayout.groupStroke, lineWidth: selected ? 1.5 : 0.75)
+                shape
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
+                    .allowsHitTesting(false)
             )
             .overlay(alignment: .topTrailing) {
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 15))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(isIncreasedContrast ? Color.primary : tint)
                         .padding(8)
                         .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
@@ -791,11 +838,35 @@ private struct SummonStep: View {
     }
 
     private func beat(_ label: String, active: Bool) -> some View {
-        Text(verbatim: label)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let activeForeground: Color = onboardingPrefersLightForeground(
+            for: tint,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
+        let inactiveFill: Color = isIncreasedContrast
+            ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12))
+            : Color.primary.opacity(0.10)
+        let hcBorder: Color = active
+            ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.58))
+            : (isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.48))
+        return Text(verbatim: label)
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .frame(width: 22, height: 22)
-            .background(Circle().fill(active ? tint : Color.primary.opacity(0.10)))
-            .foregroundStyle(active ? Color.white : Color.secondary)
+            .background(
+                Circle()
+                    .fill(active ? tint : inactiveFill)
+                    .allowsHitTesting(false)
+            )
+            .overlay {
+                if isIncreasedContrast {
+                    Circle()
+                        .strokeBorder(hcBorder, lineWidth: 1.25)
+                        .allowsHitTesting(false)
+                }
+            }
+            .foregroundStyle(active ? activeForeground : (isIncreasedContrast ? Color.primary : Color.secondary))
     }
 
     private var statusPill: some View {

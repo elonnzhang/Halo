@@ -31,7 +31,12 @@ extension RadialView {
         SoftMistHaloView(
             identityColor: glowColor,
             isHovering: currentHoverAccent != nil,
-            isPresented: state.phase != .hidden,
+            isPresented: Self.shouldAnimateSoftMist(
+                phase: state.phase,
+                isGridMode: state.isGridMode,
+                isPracticeMode: isPracticeMode,
+                isWindowActive: controlActiveState != .inactive
+            ),
             isDark: colorScheme == .dark,
             highContrast: isHighContrast,
             reduceMotion: reduceMotion,

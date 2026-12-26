@@ -308,6 +308,33 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertNil(state.arcSelectedWindowIndex)
         XCTAssertNil(state.selectedArcWindow)
     }
+
+    func test_stepArcWindowSelection_isNoOpWhenCommitting() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(3)
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+
+        // Works normally while hovering.
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+
+        // Once committing begins, stepping window capsules must be a no-op.
+        state.phase = .committing(3)
+        let genBefore = state.inputSelectionGeneration
+        XCTAssertFalse(state.stepArcWindowSelection(by: 1))
+        XCTAssertFalse(state.stepArcWindowSelection(by: -1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(state.inputSelectionGeneration, genBefore)
+
+        // Also a no-op when no window was focused yet during committing.
+        state.arcSelectedWindowIndex = nil
+        XCTAssertFalse(state.stepArcWindowSelection(by: 1))
+        XCTAssertFalse(state.stepArcWindowSelection(by: -1))
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.inputSelectionGeneration, genBefore)
+    }
 }
 
 @MainActor

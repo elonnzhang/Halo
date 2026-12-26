@@ -72,6 +72,7 @@ public struct RadialView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.colorSchemeContrast) var colorSchemeContrast
+    @Environment(\.controlActiveState) var controlActiveState
 
     /// Shared namespace so the wheel disc and label chip morph as one Liquid
     /// Glass system on macOS 26+. Unused on older systems but the @Namespace
@@ -116,6 +117,22 @@ public struct RadialView: View {
     }
 
     var isPracticeMode: Bool { practice != nil }
+
+    /// Determines whether `SoftMistHaloView`'s 30 fps breathing timeline should
+    /// run. Live Wheel HUD (`!isPracticeMode`) runs whenever the wheel is
+    /// visible and not hidden behind the ALL grid (never gated on
+    /// `controlActiveState` because the launcher lives in a non-activating
+    /// panel). Embedded previews (`isPracticeMode` — Studio, Practice,
+    /// Onboarding) also pause while their host window is inactive.
+    internal static func shouldAnimateSoftMist(
+        phase: HaloState.Phase,
+        isGridMode: Bool,
+        isPracticeMode: Bool,
+        isWindowActive: Bool
+    ) -> Bool {
+        guard phase != .hidden, !isGridMode else { return false }
+        return isPracticeMode ? isWindowActive : true
+    }
 
     /// Resolves whether resting compact slot labels should be shown on
     /// single-ring wheels. Live wheel (`practiceOverlay == nil`) respects the

@@ -282,6 +282,50 @@ struct ParticleBurst: View {
 
 // MARK: - Keycap
 
+/// Returns `true` when white ink achieves equal or higher WCAG 2.1 contrast
+/// than black ink over `color`, resolving dynamic system colours (such as
+/// `.accentColor`) under the view's exact `colorScheme` and `contrast`.
+/// Falls back to `true` if sRGB conversion fails.
+func onboardingPrefersLightForeground(
+    for color: Color,
+    colorScheme: ColorScheme,
+    contrast: ColorSchemeContrast
+) -> Bool {
+    let appearanceName: NSAppearance.Name
+    switch (colorScheme, contrast) {
+    case (.dark, .increased):
+        appearanceName = .accessibilityHighContrastDarkAqua
+    case (.light, .increased):
+        appearanceName = .accessibilityHighContrastAqua
+    case (.dark, _):
+        appearanceName = .darkAqua
+    default:
+        appearanceName = .aqua
+    }
+    var resolvedSRGB: NSColor?
+    let resolve = {
+        resolvedSRGB = NSColor(color).usingColorSpace(.sRGB)
+    }
+    if let appearance = NSAppearance(named: appearanceName) {
+        appearance.performAsCurrentDrawingAppearance(resolve)
+    } else {
+        resolve()
+    }
+    guard let srgb = resolvedSRGB else {
+        return true
+    }
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 0
+    srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+    return IdentityColor.prefersLightForeground(
+        srgbR: Double(r),
+        srgbG: Double(g),
+        srgbB: Double(b)
+    )
+}
+
 /// A glassy key that physically depresses when `pressed`.
 struct Keycap: View {
     let label: String
@@ -293,30 +337,68 @@ struct Keycap: View {
     var tint: Color = .accentColor
     var reduceMotion: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let pressOffset: CGFloat = (pressed && !reduceMotion) ? 2.5 : 0
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let litForeground: Color = onboardingPrefersLightForeground(
+            for: tint,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
+        let fillColors: [Color] = {
+            if lit {
+                return [tint, tint.opacity(0.92)]
+            }
+            if isIncreasedContrast {
+                return isDark
+                    ? [Color(white: 0.16), Color(white: 0.10)]
+                    : [Color.white.opacity(0.96), Color.white.opacity(0.88)]
+            }
+            return [Color.primary.opacity(0.22), Color.primary.opacity(0.10)]
+        }()
+        let borderStyle: AnyShapeStyle = {
+            if isIncreasedContrast {
+                let borderColor: Color = lit
+                    ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.62))
+                    : (isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.52))
+                return AnyShapeStyle(borderColor)
+            }
+            return AnyShapeStyle(LinearGradient(
+                colors: [Color.primary.opacity(0.35), Color.primary.opacity(0.05)],
+                startPoint: .top, endPoint: .bottom
+            ))
+        }()
+
         ZStack {
             // Key skirt (visible "depth" under the cap).
             shape
-                .fill(Color.black.opacity(0.35))
+                .fill(Color.black.opacity(isIncreasedContrast ? 0.48 : 0.35))
                 .offset(y: 3)
-            shape
-                .fill(LinearGradient(
-                    colors: lit
-                        ? [tint.opacity(0.95), tint.opacity(0.70)]
-                        : [Color.primary.opacity(0.22), Color.primary.opacity(0.10)],
+                .allowsHitTesting(false)
+            ZStack {
+                if lit {
+                    // Opaque tint plate prevents the dark skirt from bleeding
+                    // through and dropping contrast on near-threshold colours.
+                    shape.fill(tint)
+                }
+                shape.fill(LinearGradient(
+                    colors: fillColors,
                     startPoint: .top, endPoint: .bottom
                 ))
-                .overlay(
-                    shape.strokeBorder(
-                        LinearGradient(colors: [Color.primary.opacity(0.35), Color.primary.opacity(0.05)],
-                                       startPoint: .top, endPoint: .bottom),
-                        lineWidth: 0.8
-                    )
-                )
-                .offset(y: pressOffset)
-                .shadow(color: lit ? tint.opacity(0.7) : .clear, radius: 12)
+            }
+            .overlay(
+                shape
+                    .strokeBorder(borderStyle, lineWidth: isIncreasedContrast ? 1.5 : 0.8)
+                    .allowsHitTesting(false)
+            )
+            .offset(y: pressOffset)
+            .shadow(color: lit ? tint.opacity(0.7) : .clear, radius: 12)
+            .allowsHitTesting(false)
             Group {
                 if let systemImage {
                     Image(systemName: systemImage).font(.system(size: height * 0.34, weight: .semibold))
@@ -324,7 +406,7 @@ struct Keycap: View {
                     Text(verbatim: label).font(.system(size: height * 0.32, weight: .semibold, design: .rounded))
                 }
             }
-            .foregroundStyle(Color.primary.opacity(lit ? 1 : 0.88))
+            .foregroundStyle(lit ? litForeground : Color.primary.opacity(isIncreasedContrast ? 1.0 : 0.88))
             .offset(y: pressOffset)
         }
         .frame(width: width, height: height)

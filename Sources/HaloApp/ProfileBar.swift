@@ -40,6 +40,9 @@ struct ProfileBar<Page: View>: View {
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
     @State private var pendingImport: PendingProfileImport?
+    @State private var isImportingProfile = false
+    @State private var importTask: Task<Void, Never>?
+    @State private var importTaskID = UUID()
     @State private var sharingCardProfile: BindingProfile?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -73,6 +76,10 @@ struct ProfileBar<Page: View>: View {
         .onDisappear {
             if let id = renamingID { commitRename(for: id) }
             clearDragState()
+            importTask?.cancel()
+            importTask = nil
+            importTaskID = UUID()
+            isImportingProfile = false
         }
         .sheet(isPresented: $showingNewSheet) { newProfileSheet }
         .sheet(item: $pendingImport) { pending in
@@ -400,11 +407,9 @@ struct ProfileBar<Page: View>: View {
             }
         }
         Button("Import Profile…") {
-            pendingImport = ProfileTransferUI.chooseImportFile(
-                existingProfileNames: prefs.profiles.map(\.name),
-                existingDisplayTriggers: Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
-            )
+            startImportProfile()
         }
+        .disabled(isImportingProfile)
         Divider()
         Button("Delete", role: .destructive) {
             deletingID = profile.id
@@ -550,6 +555,27 @@ struct ProfileBar<Page: View>: View {
             tone: hasFailure ? .warning : .success,
             duration: 4.0
         )
+    }
+
+    private func startImportProfile() {
+        guard !isImportingProfile else { return }
+        importTask?.cancel()
+        let currentID = UUID()
+        importTaskID = currentID
+        isImportingProfile = true
+        importTask = Task { @MainActor in
+            defer {
+                if importTaskID == currentID {
+                    isImportingProfile = false
+                    importTask = nil
+                }
+            }
+            let result = await ProfileTransferUI.chooseImportFileAsync(prefs: prefs)
+            guard !Task.isCancelled, importTaskID == currentID else { return }
+            if let result {
+                pendingImport = result
+            }
+        }
     }
 
     private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {

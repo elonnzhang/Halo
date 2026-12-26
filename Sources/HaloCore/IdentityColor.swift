@@ -95,6 +95,43 @@ public struct IdentityColor: Hashable, Sendable, Codable {
 
         return (linearToSRGB(lr), linearToSRGB(lg), linearToSRGB(lb))
     }
+
+    // MARK: - WCAG 2.1 contrast math
+
+    /// WCAG 2.1 relative luminance for gamma-encoded sRGB channels in `0...1`.
+    /// Non-finite channel values map to `0` and finite values clamp to `0...1`.
+    public static func relativeLuminance(srgbR: Double, srgbG: Double, srgbB: Double) -> Double {
+        let r = sRGBToLinear(srgbR)
+        let g = sRGBToLinear(srgbG)
+        let b = sRGBToLinear(srgbB)
+        return min(1.0, max(0.0, 0.2126 * r + 0.7152 * g + 0.0722 * b))
+    }
+
+    /// WCAG 2.1 contrast ratio between two relative luminances in `0...1`,
+    /// returning a value in `1.0...21.0`. Non-finite inputs map to `0` and
+    /// finite inputs clamp to `0...1`.
+    public static func wcagContrastRatio(_ lum1: Double, _ lum2: Double) -> Double {
+        let l1 = lum1.isFinite ? min(1.0, max(0.0, lum1)) : 0.0
+        let l2 = lum2.isFinite ? min(1.0, max(0.0, lum2)) : 0.0
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /// Returns `true` when white foreground ink (`L = 1.0`) achieves equal or
+    /// higher WCAG 2.1 contrast than black foreground ink (`L = 0.0`) over the
+    /// given sRGB background colour (equivalently `lum <= sqrt(1.05 * 0.05) - 0.05`).
+    public static func prefersLightForeground(srgbR: Double, srgbG: Double, srgbB: Double) -> Bool {
+        let lum = relativeLuminance(srgbR: srgbR, srgbG: srgbG, srgbB: srgbB)
+        return wcagContrastRatio(1.0, lum) >= wcagContrastRatio(0.0, lum)
+    }
+
+    /// Convenience WCAG 2.1 foreground polarity check for this OKLCH colour
+    /// converted to sRGB.
+    public var prefersLightForeground: Bool {
+        let rgb = toSRGB()
+        return Self.prefersLightForeground(srgbR: rgb.r, srgbG: rgb.g, srgbB: rgb.b)
+    }
 }
 
 private func sRGBToLinear(_ c: Double) -> Double {

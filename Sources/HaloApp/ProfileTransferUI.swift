@@ -6,7 +6,7 @@ import HaloCore
 import HaloUI
 
 /// Pending `.haloprofile` import awaiting user confirmation in `ProfileImportPreviewSheet`.
-struct PendingProfileImport: Identifiable {
+struct PendingProfileImport: Identifiable, Sendable {
     let id = UUID()
     let sourceFilename: String
     let preview: ProfileImportPreview
@@ -177,12 +177,11 @@ enum ProfileTransferUI {
         }
     }
 
-    /// Open a native `NSOpenPanel` for `.haloprofile` / `.json`, decode and build an import preview.
-    static func chooseImportFile(
-        existingProfileNames: [String],
-        existingActionBundleIDs: Set<String>? = nil,
-        existingDisplayTriggers: Set<ProfileDisplayTrigger>? = nil
-    ) -> PendingProfileImport? {
+    /// Open a native `NSOpenPanel` for `.haloprofile` / `.json` on the main
+    /// actor, then read, decode, and build the import preview off the main
+    /// thread so file I/O and LaunchServices installation probes never stall
+    /// the Settings UI.
+    static func chooseImportFileAsync(prefs: AppPreferences) async -> PendingProfileImport? {
         let panel = NSOpenPanel()
         panel.title = NSLocalizedString("Import Profile", comment: "")
         panel.allowedContentTypes = allowedTransferTypes
@@ -191,25 +190,50 @@ enum ProfileTransferUI {
         panel.canChooseFiles = true
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard !Task.isCancelled else { return nil }
 
-        do {
-            let data = try readBoundedImportFile(at: url)
-            let document = try ProfileTransfer.decode(data)
-            let resolvedExistingActionBundleIDs = existingActionBundleIDs ?? Set(
-                AppPreferences.shared.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key }
-            )
-            let resolvedExistingDisplayTriggers = existingDisplayTriggers ?? Set(
-                AppPreferences.shared.profiles.map(\.displayTrigger).filter { $0 != .any }
-            )
-            let preview = ProfileTransfer.preview(
-                document,
-                existingProfileNames: existingProfileNames,
-                existingActionBundleIDs: resolvedExistingActionBundleIDs,
-                existingDisplayTriggers: resolvedExistingDisplayTriggers,
-                isAppInstalled: isAppInstalled
-            )
-            return PendingProfileImport(sourceFilename: url.lastPathComponent, preview: preview)
-        } catch {
+        // Snapshot fresh Sendable value types on @MainActor after the modal
+        // panel closes, before hopping off-main.
+        let profileNames = prefs.profiles.map(\.name)
+        let actionBundleIDs = Set(prefs.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key })
+        let displayTriggers = Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
+        let sourceFilename = url.lastPathComponent
+
+        let worker = Task.detached(priority: .userInitiated) { () -> Result<ProfileImportPreview, Error>? in
+            if Task.isCancelled { return nil }
+            do {
+                let data = try readBoundedImportFile(at: url)
+                if Task.isCancelled { return nil }
+                let document = try ProfileTransfer.decode(data)
+                if Task.isCancelled { return nil }
+                let preview = ProfileTransfer.preview(
+                    document,
+                    existingProfileNames: profileNames,
+                    existingActionBundleIDs: actionBundleIDs,
+                    existingDisplayTriggers: displayTriggers,
+                    isAppInstalled: { bundleID in
+                        if Task.isCancelled { return false }
+                        return isAppInstalled(bundleID)
+                    }
+                )
+                if Task.isCancelled { return nil }
+                return .success(preview)
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        let outcome = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        guard !Task.isCancelled, let outcome else { return nil }
+        switch outcome {
+        case .success(let preview):
+            return PendingProfileImport(sourceFilename: sourceFilename, preview: preview)
+        case .failure(let error):
             presentErrorAlert(
                 title: NSLocalizedString("Could not import profile", comment: ""),
                 message: localizedMessage(for: error)

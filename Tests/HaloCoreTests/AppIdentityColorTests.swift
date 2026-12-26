@@ -418,4 +418,109 @@ final class AppIdentityColorTests: XCTestCase {
         XCTAssertNotNil(extracted)
     }
     #endif
+
+    // MARK: - WCAG 2.1 contrast math
+
+    func test_wcag_relativeLuminance_pureColorsAndClamping() {
+        XCTAssertEqual(IdentityColor.relativeLuminance(srgbR: 0, srgbG: 0, srgbB: 0), 0.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.relativeLuminance(srgbR: 1, srgbG: 1, srgbB: 1), 1.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.relativeLuminance(srgbR: 1, srgbG: 0, srgbB: 0), 0.2126, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.relativeLuminance(srgbR: 0, srgbG: 1, srgbB: 0), 0.7152, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.relativeLuminance(srgbR: 0, srgbG: 0, srgbB: 1), 0.0722, accuracy: 1e-12)
+
+        // Non-finite channels map to 0; out-of-range finite channels clamp to 0...1.
+        XCTAssertEqual(
+            IdentityColor.relativeLuminance(srgbR: .nan, srgbG: .infinity, srgbB: -.infinity),
+            0.0,
+            accuracy: 1e-12
+        )
+        XCTAssertEqual(
+            IdentityColor.relativeLuminance(srgbR: -2.0, srgbG: 3.0, srgbB: 0.5),
+            IdentityColor.relativeLuminance(srgbR: 0.0, srgbG: 1.0, srgbB: 0.5),
+            accuracy: 1e-12
+        )
+    }
+
+    func test_wcag_contrastRatio_symmetryBoundsAndClamping() {
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(1.0, 0.0), 21.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(0.0, 1.0), 21.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(0.35, 0.35), 1.0, accuracy: 1e-12)
+
+        // Symmetry across arbitrary pairs.
+        for (a, b) in [(0.05, 0.72), (0.18, 0.91), (0.42, 0.12)] {
+            XCTAssertEqual(
+                IdentityColor.wcagContrastRatio(a, b),
+                IdentityColor.wcagContrastRatio(b, a),
+                accuracy: 1e-12
+            )
+        }
+
+        // Non-finite luminances map to 0; out-of-range finite luminances clamp to 0...1.
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(.nan, 1.0), 21.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(.infinity, -.infinity), 1.0, accuracy: 1e-12)
+        XCTAssertEqual(IdentityColor.wcagContrastRatio(5.0, -3.0), 21.0, accuracy: 1e-12)
+    }
+
+    func test_wcag_prefersLightForeground_choosesStrictlyHigherContrastInk() {
+        // Pure black → white ink (21:1); pure white → black ink (21:1).
+        XCTAssertTrue(IdentityColor.prefersLightForeground(srgbR: 0, srgbG: 0, srgbB: 0))
+        XCTAssertFalse(IdentityColor.prefersLightForeground(srgbR: 1, srgbG: 1, srgbB: 1))
+
+        // Deep saturated indigo & pure blue → white beats black by a wide WCAG-AA+ margin.
+        let deepIndigoLum = IdentityColor.relativeLuminance(srgbR: 0.24, srgbG: 0.28, srgbB: 0.85)
+        XCTAssertTrue(IdentityColor.prefersLightForeground(srgbR: 0.24, srgbG: 0.28, srgbB: 0.85))
+        XCTAssertGreaterThan(
+            IdentityColor.wcagContrastRatio(1.0, deepIndigoLum),
+            IdentityColor.wcagContrastRatio(0.0, deepIndigoLum)
+        )
+        XCTAssertGreaterThanOrEqual(IdentityColor.wcagContrastRatio(1.0, deepIndigoLum), 4.5)
+        XCTAssertTrue(IdentityColor.prefersLightForeground(srgbR: 0.0, srgbG: 0.0, srgbB: 1.0))
+
+        // Default onboarding indigo (0.36, 0.42, 1.00) sits just above the 0.17913
+        // WCAG crossover (L ≈ 0.2002): black ink achieves ~5.00:1 (WCAG-AA) vs
+        // white ~4.20:1, so prefersLightForeground selects dark ink for higher contrast.
+        let defaultIndigoLum = IdentityColor.relativeLuminance(srgbR: 0.36, srgbG: 0.42, srgbB: 1.00)
+        XCTAssertEqual(defaultIndigoLum, 0.20021, accuracy: 0.001)
+        let indigoWhiteCR = IdentityColor.wcagContrastRatio(1.0, defaultIndigoLum)
+        let indigoBlackCR = IdentityColor.wcagContrastRatio(0.0, defaultIndigoLum)
+        XCTAssertGreaterThan(indigoBlackCR, indigoWhiteCR)
+        XCTAssertGreaterThanOrEqual(indigoBlackCR, 4.5)
+        XCTAssertEqual(
+            IdentityColor.prefersLightForeground(srgbR: 0.36, srgbG: 0.42, srgbB: 1.00),
+            indigoWhiteCR >= indigoBlackCR
+        )
+
+        // Bright yellow & bright mint → dark foreground wins decisively (>15:1).
+        let yellowLum = IdentityColor.relativeLuminance(srgbR: 1.0, srgbG: 0.90, srgbB: 0.20)
+        XCTAssertFalse(IdentityColor.prefersLightForeground(srgbR: 1.0, srgbG: 0.90, srgbB: 0.20))
+        XCTAssertGreaterThan(IdentityColor.wcagContrastRatio(0.0, yellowLum), 15.0)
+
+        let mintLum = IdentityColor.relativeLuminance(srgbR: 0.40, srgbG: 0.95, srgbB: 0.75)
+        XCTAssertFalse(IdentityColor.prefersLightForeground(srgbR: 0.40, srgbG: 0.95, srgbB: 0.75))
+        XCTAssertGreaterThan(IdentityColor.wcagContrastRatio(0.0, mintLum), 14.0)
+
+        // Non-finite channels clamp to black (L = 0) → white foreground.
+        XCTAssertTrue(IdentityColor.prefersLightForeground(srgbR: .nan, srgbG: .infinity, srgbB: -.infinity))
+
+        // Mathematical invariant: for every background, the chosen ink achieves >= sqrt(21) ≈ 4.58:1 (> WCAG-AA 4.5:1).
+        for step in 0...20 {
+            let v = Double(step) / 20.0
+            let lum = IdentityColor.relativeLuminance(srgbR: v, srgbG: v, srgbB: v)
+            let prefersLight = IdentityColor.prefersLightForeground(srgbR: v, srgbG: v, srgbB: v)
+            let chosenCR = IdentityColor.wcagContrastRatio(prefersLight ? 1.0 : 0.0, lum)
+            XCTAssertGreaterThanOrEqual(chosenCR, 4.58)
+        }
+    }
+
+    func test_wcag_instancePrefersLightForeground_viaOKLCH() {
+        let darkViolet = IdentityColor(lightness: 0.40, chroma: 0.20, hue: 265)
+        XCTAssertTrue(darkViolet.prefersLightForeground)
+
+        let brightLemon = IdentityColor(lightness: 0.90, chroma: 0.16, hue: 100)
+        XCTAssertFalse(brightLemon.prefersLightForeground)
+
+        // Pure sRGB black/white round-tripped through OKLCH.
+        XCTAssertTrue(IdentityColor.fromSRGB(r: 0, g: 0, b: 0).prefersLightForeground)
+        XCTAssertFalse(IdentityColor.fromSRGB(r: 1, g: 1, b: 1).prefersLightForeground)
+    }
 }

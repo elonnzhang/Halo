@@ -129,6 +129,19 @@ final class GridModeController {
         wheel.resumeCursorTracking()
     }
 
+    /// Dismiss the ALL grid when the user directly re-summons the Wheel from
+    /// inside ALL. Unlike `leave()`, this skips wheel fade-in, backdrop
+    /// presentation, and cursor-tracking resumption because `HaloWindow.summon`
+    /// runs immediately afterward and owns those transitions cleanly.
+    func dismissForWheelResummon() {
+        guard state.isGridMode else { return }
+        wheelFadeGeneration &+= 1
+        state.isGridMode = false
+        state.activeProfileID = prefs.activeProfileID
+        state.gridState.endVisit()
+        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
+    }
+
     /// Launch the icon under the cursor / keyboard selection, then dismiss
     /// the grid panel. No slot, no arc — these don't apply to the
     /// honeycomb view. `onNoSelection` runs when nothing is selected

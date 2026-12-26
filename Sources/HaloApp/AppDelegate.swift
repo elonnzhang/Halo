@@ -113,6 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applicationDidFinishLaunchingBody() {
         HaloLog.lifecycle.info("Halo \(Halo.version) launching")
+        // Prune usage timestamps older than the 7-day retention window once at
+        // launch. This warms `UsageStore`'s in-memory cache (reused right below
+        // by `applyPreferences` → `refreshSlots`) and writes asynchronously on
+        // `UsageStore`'s utility save queue.
+        usageStore.compact()
         installActivationObserver()
         installDisplayObserver()
 
@@ -1392,11 +1397,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Always start a summon on layer 1 (the wheel), even if the
         // last session ended on the ALL grid. The user can Tab back
         // into ALL after summon if they want it.
-        if state.isGridMode { leaveGridMode() }
+        let wasGridMode = state.isGridMode
+        if wasGridMode {
+            grid.dismissForWheelResummon()
+            // Sync slots in case the user pinned/unpinned apps via ⌘P or the
+            // ALL context menu while `refreshSlotsBody` was skipped during grid mode.
+            refreshSlots()
+        }
         suppressNextHoldRelease = false
         state.hideArc()
         input.syncShiftState()
-        window.summon(at: origin)
+        window.summon(at: origin, preservingFrontAppContext: wasGridMode)
         applyFrontmostHighlight()
         if prefs.showAllProfile { prefetchRunningIDs() }
         input.resetScrollAccumulator()

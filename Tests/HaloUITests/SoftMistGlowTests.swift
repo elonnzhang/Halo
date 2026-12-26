@@ -462,4 +462,102 @@ final class SoftMistGlowTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - SoftMist animation gating (ALL grid & inactive embedded windows)
+
+    func test_radialView_shouldAnimateSoftMist_matrixAcrossLiveAndEmbeddedModes() {
+        let visiblePhases: [HaloState.Phase] = [.idle, .hovering(0), .previewing(1), .committing(2)]
+
+        // Hidden phase never animates regardless of mode, grid state, or window focus.
+        for isGridMode in [false, true] {
+            for isPracticeMode in [false, true] {
+                for isWindowActive in [false, true] {
+                    XCTAssertFalse(
+                        RadialView.shouldAnimateSoftMist(
+                            phase: .hidden,
+                            isGridMode: isGridMode,
+                            isPracticeMode: isPracticeMode,
+                            isWindowActive: isWindowActive
+                        ),
+                        "Hidden wheel must never animate SoftMist"
+                    )
+                }
+            }
+        }
+
+        for phase in visiblePhases {
+            // Live Wheel HUD (isPracticeMode == false): animates when visible and
+            // not in ALL grid, regardless of controlActiveState (non-activating panel).
+            XCTAssertTrue(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: false,
+                    isPracticeMode: false,
+                    isWindowActive: true
+                )
+            )
+            XCTAssertTrue(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: false,
+                    isPracticeMode: false,
+                    isWindowActive: false
+                ),
+                "Live non-activating HUD must not gate SoftMist on controlActiveState"
+            )
+            // ALL grid obscures the wheel; SoftMist must stop spinning at 30 fps.
+            XCTAssertFalse(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: true,
+                    isPracticeMode: false,
+                    isWindowActive: true
+                )
+            )
+            XCTAssertFalse(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: true,
+                    isPracticeMode: false,
+                    isWindowActive: false
+                )
+            )
+
+            // Embedded previews (Studio / Practice / Onboarding: isPracticeMode == true):
+            // animate only when visible, not in ALL grid, AND the host window is active.
+            XCTAssertTrue(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: false,
+                    isPracticeMode: true,
+                    isWindowActive: true
+                )
+            )
+            XCTAssertFalse(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: false,
+                    isPracticeMode: true,
+                    isWindowActive: false
+                ),
+                "Inactive embedded Practice/Studio window must pause SoftMist"
+            )
+            XCTAssertFalse(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: true,
+                    isPracticeMode: true,
+                    isWindowActive: true
+                )
+            )
+            XCTAssertFalse(
+                RadialView.shouldAnimateSoftMist(
+                    phase: phase,
+                    isGridMode: true,
+                    isPracticeMode: true,
+                    isWindowActive: false
+                )
+            )
+        }
+    }
 }
