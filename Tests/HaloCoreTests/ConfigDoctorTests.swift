@@ -882,4 +882,74 @@ final class ConfigDoctorTests: XCTestCase {
         let cleanedReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
         XCTAssertTrue(cleanedReport.isHealthy)
     }
+
+    @MainActor
+    func test_diagnoseAndApplyCleanup_uninstalledDuplicatePinNotDoubleCounted() {
+        let installed: Set<String> = ["com.apple.Safari"]
+        let profile = BindingProfile(
+            name: "Main",
+            pinnedBundleIDs: [
+                "com.missing.Ghost",
+                "com.apple.Safari",
+                "com.missing.Ghost",
+                "com.apple.Safari",
+            ],
+            overflowPinnedBundleIDs: ["com.missing.Ghost"],
+            slotCount: 4
+        )
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [profile],
+            actions: [:],
+            whitelist: [],
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        XCTAssertEqual(report.findings(in: .missingPinnedApps), [
+            .missingPinnedApp(profileID: profile.id, profileName: "Main", slotIndex: 0, bundleID: "com.missing.Ghost"),
+            .missingPinnedApp(profileID: profile.id, profileName: "Main", slotIndex: 2, bundleID: "com.missing.Ghost"),
+        ])
+        XCTAssertEqual(report.findings(in: .duplicatePins), [
+            .duplicatePin(profileID: profile.id, profileName: "Main", slotIndices: [1, 3], bundleID: "com.apple.Safari"),
+        ])
+        XCTAssertEqual(report.findings(in: .staleOverflowPins), [
+            .staleOverflowPin(profileID: profile.id, profileName: "Main", bundleID: "com.missing.Ghost"),
+        ])
+        XCTAssertEqual(report.issueCount, 4)
+
+        // End-to-end cleanup count matches diagnosed issueCount exactly.
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = [
+                "com.missing.Ghost",
+                "com.apple.Safari",
+                "com.missing.Ghost",
+                "com.apple.Safari",
+            ]
+            profiles[0].overflowPinnedBundleIDs = ["com.missing.Ghost"]
+            return true
+        }
+
+        let prefsReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(prefsReport.findings(in: .missingPinnedApps).count, 2)
+        XCTAssertEqual(prefsReport.findings(in: .duplicatePins).count, 1)
+        XCTAssertEqual(prefsReport.findings(in: .staleOverflowPins).count, 1)
+        XCTAssertEqual(prefsReport.issueCount, 4)
+
+        let cleanup = ConfigDoctor.applyCleanup(
+            report: prefsReport,
+            categories: Set(ConfigDoctorCategory.allCases),
+            to: prefs
+        )
+        XCTAssertEqual(cleanup.clearedMissingPins, 2)
+        XCTAssertEqual(cleanup.deduplicatedPins, 1)
+        XCTAssertEqual(cleanup.removedOverflowPins, 1)
+        XCTAssertEqual(cleanup.totalFixed, prefsReport.issueCount)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, [nil, "com.apple.Safari", nil, nil])
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, [])
+
+        let after = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(after.isHealthy)
+    }
 }

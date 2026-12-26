@@ -534,6 +534,79 @@ final class MultiRingThemeTests: XCTestCase {
     }
 
     @MainActor
+    func testPracticePulseSectorMatchesSectorViewAcrossAllShapesSingleAndMultiRing() {
+        for slotCount in [8, 18, 28] {
+            let layout = Self.makeLayout(slotCount: slotCount)
+            let slots = makeMockSlots(count: slotCount)
+            let rect = CGRect(x: 0, y: 0, width: layout.discDiameter, height: layout.discDiameter)
+            let discRadius = layout.discDiameter / 2
+            let targetSlots = layout.rings.flatMap { [$0.startIndex, $0.startIndex + $0.count / 2] }
+
+            for shape in StudioTheme.Shape.allCases {
+                var theme = StudioTheme()
+                theme.shape = shape
+                theme.curve = 0.68
+                theme.shoulder = 0.62
+
+                // Configure a custom per-app petal length on one slot per layout.
+                let customSlot = targetSlots[1]
+                let customBundleID = slots[customSlot].app!.bundleID
+                var customPetal = StudioTheme.Petal()
+                customPetal.length = 0.86
+                theme.petals[customBundleID] = customPetal
+
+                for slotIndex in targetSlots {
+                    let pulseSector = RadialView.practicePulseSector(
+                        for: slotIndex,
+                        layout: layout,
+                        theme: theme,
+                        slots: slots
+                    )
+                    let ring = layout.ring(forSlot: slotIndex)!
+                    let expectedLength = slotIndex == customSlot ? 0.86 : 1.0
+                    let expectedSector: StudioSector
+                    if layout.isMultiRing {
+                        expectedSector = StudioSector(
+                            slot: slotIndex,
+                            ring: ring,
+                            layout: layout,
+                            theme: theme,
+                            length: expectedLength
+                        )
+                    } else {
+                        expectedSector = StudioSector(
+                            index: slotIndex,
+                            count: slotCount,
+                            theme: theme,
+                            length: expectedLength,
+                            iconRadius: Double(ring.iconRadius / discRadius)
+                        )
+                    }
+
+                    XCTAssertEqual(pulseSector.index, expectedSector.index)
+                    XCTAssertEqual(pulseSector.count, expectedSector.count)
+                    XCTAssertEqual(pulseSector.shape, shape)
+                    XCTAssertEqual(pulseSector.curve, theme.curve, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.shoulder, theme.shoulder, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.length, expectedLength, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.iconRadius, expectedSector.iconRadius, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.innerRadiusFraction, expectedSector.innerRadiusFraction, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.outerRadiusFraction, expectedSector.outerRadiusFraction, accuracy: 1e-6)
+                    XCTAssertEqual(pulseSector.gapDegrees, expectedSector.gapDegrees)
+                    XCTAssertEqual(pulseSector.isAnnular, layout.isMultiRing)
+
+                    let pulseBox = pulseSector.path(in: rect).boundingRect
+                    let expectedBox = expectedSector.path(in: rect).boundingRect
+                    XCTAssertEqual(pulseBox.minX, expectedBox.minX, accuracy: 0.01)
+                    XCTAssertEqual(pulseBox.minY, expectedBox.minY, accuracy: 0.01)
+                    XCTAssertEqual(pulseBox.width, expectedBox.width, accuracy: 0.01)
+                    XCTAssertEqual(pulseBox.height, expectedBox.height, accuracy: 0.01)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testSingleRingBotanicalAndBubbleRadialViewHostsCleanly() throws {
         let app = NSApplication.shared
         if app.activationPolicy() == .regular {

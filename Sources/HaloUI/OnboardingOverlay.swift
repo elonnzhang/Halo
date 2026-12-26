@@ -26,6 +26,7 @@ public final class OnboardingOverlay {
     internal var hasWindow: Bool { window != nil }
     internal var isWindowVisible: Bool { window?.isVisible ?? false }
     internal var windowLevel: NSWindow.Level? { window?.level }
+    internal var windowCollectionBehavior: NSWindow.CollectionBehavior? { window?.collectionBehavior }
     internal var isDismissingState: Bool { isDismissing }
     internal var hasActiveDismissDeadlineTask: Bool { dismissDeadlineTask != nil }
     internal var currentGeneration: UInt64 { presentationGeneration }
@@ -197,7 +198,7 @@ public final class OnboardingOverlay {
         // Pass clicks through to Halo underneath — the tip is purely
         // informational, not interactive.
         w.ignoresMouseEvents = true
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         w.contentView = NSHostingView(rootView: OnboardingChip(gestureFlow: trigger.gestureFlowHint))
         w.alphaValue = 0
         w.orderFrontRegardless()

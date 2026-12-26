@@ -853,6 +853,7 @@ struct ActionEditorSheet: View {
     let onFinish: (HaloAction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var resolvedAppDisplayName: String?
     @State private var iconCacheVersion: UInt64 = 0
@@ -867,6 +868,7 @@ struct ActionEditorSheet: View {
     @State private var testRunID = UUID()
     @State private var isTesting = false
     @FocusState private var labelFocused: Bool
+    @FocusState private var scriptEditorFocused: Bool
 
     private struct QuickPickSymbol: Identifiable {
         let name: String
@@ -906,11 +908,33 @@ struct ActionEditorSheet: View {
             }
         }
 
-        var tint: Color {
-            switch self {
-            case .succeeded: .green
-            case .failed: .red
-            case .needsAccessibility: SettingsLayout.warningInk
+        /// WCAG-AA calibrated adaptive foreground ink across Light, Dark, and
+        /// Increased Contrast appearances (matching `PracticePalette` and
+        /// `SettingsLayout.warningInk`).
+        func tint(colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+            let isDark = colorScheme == .dark
+            let isHighContrast = contrast == .increased
+            return switch self {
+            case .succeeded:
+                switch (isDark, isHighContrast) {
+                case (false, false): Color(red: 0.05, green: 0.45, blue: 0.20)
+                case (false, true):  Color(red: 0.03, green: 0.36, blue: 0.15)
+                case (true, false):  Color(red: 0.22, green: 0.82, blue: 0.46)
+                case (true, true):   Color(red: 0.34, green: 0.90, blue: 0.55)
+                }
+            case .failed:
+                switch (isDark, isHighContrast) {
+                case (false, false): Color(red: 0.73, green: 0.13, blue: 0.13)
+                case (false, true):  Color(red: 0.60, green: 0.07, blue: 0.07)
+                case (true, false):  Color(red: 1.00, green: 0.50, blue: 0.45)
+                case (true, true):   Color(red: 1.00, green: 0.62, blue: 0.58)
+                }
+            case .needsAccessibility:
+                if !isDark && isHighContrast {
+                    Color(red: 0.45, green: 0.25, blue: 0.00)
+                } else {
+                    SettingsLayout.warningInk
+                }
             }
         }
     }
@@ -1022,7 +1046,11 @@ struct ActionEditorSheet: View {
                         onFinish(buildAction())
                     }
                     .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(
+                        scriptEditorFocused
+                            ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
+                            : .defaultAction
+                    )
                     .disabled(!isValid)
                 }
                 .compatGlassEffectContainer(spacing: 8)
@@ -1044,7 +1072,12 @@ struct ActionEditorSheet: View {
         }
         .compatOnChange(of: symbol) { _ in updateSymbolValidity() }
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
-        .compatOnChange(of: kind) { _ in clearTestFeedback() }
+        .compatOnChange(of: kind) { newKind in
+            if newKind != .appleScript {
+                scriptEditorFocused = false
+            }
+            clearTestFeedback()
+        }
         .onDisappear {
             testRunID = UUID()
             isTesting = false
@@ -1091,7 +1124,9 @@ struct ActionEditorSheet: View {
     }
 
     private func testStatusPill(_ feedback: TestFeedback) -> some View {
-        HStack(spacing: 4) {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let tint = feedback.tint(colorScheme: colorScheme, contrast: colorSchemeContrast)
+        return HStack(spacing: 4) {
             Image(systemName: feedback.symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .accessibilityHidden(true)
@@ -1099,11 +1134,21 @@ struct ActionEditorSheet: View {
                 .font(HaloFont.captionMedium)
                 .lineLimit(1)
         }
-        .foregroundStyle(feedback.tint)
+        .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(Capsule(style: .continuous).fill(feedback.tint.opacity(0.12)))
-        .overlay(Capsule(style: .continuous).strokeBorder(feedback.tint.opacity(0.28), lineWidth: 0.75))
+        .background(
+            Capsule(style: .continuous)
+                .fill(tint.opacity(isIncreasedContrast ? 0.18 : 0.12))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    tint.opacity(isIncreasedContrast ? 0.68 : 0.28),
+                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                )
+        )
+        .accessibilityElement(children: .combine)
         .help(feedback.title)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
     }
@@ -1385,6 +1430,7 @@ struct ActionEditorSheet: View {
                 TextEditor(text: $payload)
                     .font(.system(.body, design: .monospaced))
                     .frame(height: 120)
+                    .focused($scriptEditorFocused)
                     .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
                     .background(

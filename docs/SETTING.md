@@ -216,7 +216,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
 
 `BindingWheelView` 居中渲染当前槽位预览（每个槽位提供本地化的 1-based VoiceOver 编号标签与操作提示）：
 
-- 点击空槽 → 弹出 `AppPickerSheet`（与召唤轮盘空槽 `PinPickerView` 共用 `AppListPicker`，异步离主线程扫描应用目录并加载图标、绝不阻塞主线程，支持模糊与首字母缩写排序；输入搜索词时最佳匹配磁贴以强调色边框/底色高亮并附带 VoiceOver「最佳搜索匹配，按 Return 键即可选择」提示；按 `Return` 直选首个匹配项，按 `Esc` 先清空搜索词再关闭）
+- 点击空槽 → 弹出 `AppPickerSheet`（与召唤轮盘空槽 `PinPickerView` 共用 `AppListPicker`，异步离主线程扫描应用目录并加载图标、绝不阻塞主线程，支持模糊与首字母缩写排序；输入搜索词时最佳匹配磁贴以强调色边框/底色高亮并附带 VoiceOver「最佳搜索匹配，按 Return 键即可选择」提示；按 `Return` 直选首个匹配项，按 `Esc` 先清空搜索词再关闭；打开空槽选择器时锁定来源场景 ID，确认后通过 `setPinnedBundleID(_:at:for:)` 写入原场景，即使期间前台应用或外接显示器触发了自动切场景也不会误写入其它场景）
 - 点击已 pin 槽位 → 弹出 `SlotEditPopover` 操作菜单（修改 identity color / 单步逆时针或顺时针调位 / 直达该应用的 Action Arc 自定义操作编辑入口 / 取消 pin）；颜色选择器默认实时展示应用提取的真实识别色，仅在用户实际改色时才写入覆盖值，不产生误写；同时支持拖放互换与 VoiceOver 旁白单步调位操作
 - 空槽在召唤时由频次模型自动填充
 
@@ -236,7 +236,7 @@ footer 必须明确："Restart Halo for the language change to take effect."
   - **Open URL**（零 AX）：打开网页或应用深链（需显式 scheme，如 `https://`、`obsidian://`）。
   - **Keyboard Shortcut**（需可选 AX）：向目标应用发送可解析的键盘快捷键。
   - **Run Shortcut**：按快捷指令名称执行系统 Shortcuts。
-  - **AppleScript**：多行脚本输入。
+  - **AppleScript**：多行脚本输入；焦点位于脚本编辑器内时，按 `Return` 正常换行、按 `⌘Return` 提交保存，切离脚本编辑器或切换至其它动作类型后恢复 `Return` 直接保存。
 - 通过轮盘或操作弧的空操作入口进入时，列表自动定位到对应应用，保存后立即写入 `halo.prefs.actionBindings.v1`。
 
 ## 4. 排除应用（原「白名单」）

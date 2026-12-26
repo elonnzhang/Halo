@@ -275,7 +275,13 @@ final class StudioModel: ObservableObject {
     @Published private(set) var saving = false
     @Published private(set) var generating = false
     @Published private(set) var importing = false
-    @Published var tab: Tab = .wheel
+    @Published var tab: Tab = .wheel {
+        didSet {
+            if tab != .wheel && showHandles {
+                showHandles = false
+            }
+        }
+    }
     @Published private var selectedAppID: String?
     @Published var previewCount = 0
     @Published var target: Target = .theme
@@ -348,6 +354,7 @@ final class StudioModel: ObservableObject {
     func selectPetal(_ id: String) {
         guard !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
         endGesture()
+        showHandles = false
         selectedAppID = id
         selectedApps[profileID] = id
         tab = .petal
@@ -458,7 +465,7 @@ final class StudioModel: ObservableObject {
         cancelInFlightOperations(clearMessage: true)
     }
 
-    func syncProfiles(_ profiles: [BindingProfile]) {
+    func syncProfiles(_ profiles: [BindingProfile], isWindowOpen: Bool = true) {
         let liveIDs = Set(profiles.map(\.id))
 
         drafts = drafts.filter { liveIDs.contains($0.key) }
@@ -466,6 +473,21 @@ final class StudioModel: ObservableObject {
         pendingReview = pendingReview.filter { liveIDs.contains($0.key) }
         appliedByTool = appliedByTool.filter { liveIDs.contains($0.key) }
         loadedProfiles = loadedProfiles.intersection(liveIDs)
+
+        guard isWindowOpen else {
+            if !liveIDs.contains(profileID) {
+                assetTask?.cancel()
+                assetTask = nil
+                profileID = prefs.activeProfileID
+                draft = Draft(theme: .init())
+                artwork = StudioArtwork()
+                wheel.artwork = StudioArtwork()
+                selectedAppID = nil
+                showHandles = false
+                loading = true
+            }
+            return
+        }
 
         if let selected = profiles.first(where: { $0.id == profileID }) {
             refreshSlots(selected)

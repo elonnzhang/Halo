@@ -167,10 +167,6 @@ public enum ConfigDoctor {
             for (slotIndex, maybeBundleID) in profile.pinnedBundleIDs.enumerated() {
                 guard let bundleID = normalizedBundleID(maybeBundleID) else { continue }
                 activePinnedSet.insert(bundleID)
-                if slotsByBundleID[bundleID] == nil {
-                    pinOrder.append(bundleID)
-                }
-                slotsByBundleID[bundleID, default: []].append(slotIndex)
 
                 if !isAppInstalled(bundleID) {
                     findings.append(.missingPinnedApp(
@@ -179,6 +175,11 @@ public enum ConfigDoctor {
                         slotIndex: slotIndex,
                         bundleID: bundleID
                     ))
+                } else {
+                    if slotsByBundleID[bundleID] == nil {
+                        pinOrder.append(bundleID)
+                    }
+                    slotsByBundleID[bundleID, default: []].append(slotIndex)
                 }
             }
 

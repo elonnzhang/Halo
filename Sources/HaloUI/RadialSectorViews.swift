@@ -17,6 +17,40 @@ extension RadialView {
         shape == .classic || shape == .glass
     }
 
+    /// Construct the exact `StudioSector` silhouette used by `sectorView` for a
+    /// Practice Arena Guided-mode pulse overlay, matching single-ring vs
+    /// multi-ring radial fractions, Studio shape contour (`curve`/`shoulder`),
+    /// and per-app `petals[bundleID]?.length`.
+    internal static func practicePulseSector(
+        for slotIndex: Int,
+        layout: RadialRingLayout,
+        theme: StudioTheme,
+        slots: [HaloSlot]
+    ) -> StudioSector {
+        let style = slots.first(where: { $0.id == slotIndex })?.app.flatMap { theme.petals[$0.bundleID] }
+        let length = style?.length ?? 1
+        if let ring = layout.ring(forSlot: slotIndex) {
+            return StudioSector(
+                slot: slotIndex,
+                ring: ring,
+                layout: layout,
+                theme: theme,
+                length: length
+            )
+        }
+        let radius = layout.discDiameter / 2
+        let iconRadius = (radius.isFinite && radius > 0)
+            ? Double(layout.rings.first?.iconRadius ?? HaloUI.Geometry.iconRadius) / Double(radius)
+            : 0.60
+        return StudioSector(
+            index: slotIndex,
+            count: max(1, layout.slotCount),
+            theme: theme,
+            length: length,
+            iconRadius: iconRadius
+        )
+    }
+
     // MARK: - Sector
 
     func sectorView(slot: HaloSlot, layout: RadialRingLayout) -> some View {
@@ -387,30 +421,38 @@ extension RadialView {
 
     @ViewBuilder
     func practicePulsingOverlay(slotIndex: Int, layout: RadialRingLayout) -> some View {
-        PracticeGuidedPulse(
-            index: layout.localIndex(forSlot: slotIndex) ?? slotIndex,
-            sectorCount: layout.ring(forSlot: slotIndex)?.count ?? state.slotCount,
-            gapDegrees: layout.ring(forSlot: slotIndex)?.gapDegrees
-                ?? (state.slotCount > 1 ? HaloUI.Geometry.slotGapDegrees : 0),
-            ring: layout.isMultiRing ? layout.ring(forSlot: slotIndex) : nil
+        let theme = state.artwork.theme
+        let sector = Self.practicePulseSector(
+            for: slotIndex,
+            layout: layout,
+            theme: theme,
+            slots: state.slots
         )
-        .frame(width: layout.discDiameter, height: layout.discDiameter)
-        .mask(
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: .black, location: 0.0),
-                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: layout.discDiameter / 2
-                    )
-                )
-        )
-        .allowsHitTesting(false)
+        let pulse = PracticeGuidedPulse(sector: sector)
+            .id("\(slotIndex)-\(reduceMotion)")
+            .frame(width: layout.discDiameter, height: layout.discDiameter)
+        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
+            pulse
+                .mask {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                stops: [
+                                    .init(color: .black, location: 0.0),
+                                    .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                center: .center,
+                                startRadius: 0,
+                                endRadius: layout.discDiameter / 2
+                            )
+                        )
+                }
+                .allowsHitTesting(false)
+        } else {
+            pulse
+                .allowsHitTesting(false)
+        }
     }
 
     /// Map slot index → printable key glyph the user can press to commit
@@ -995,47 +1037,21 @@ internal struct EmptySlotMark: View {
 // MARK: - Practice guided pulse overlay
 
 private struct PracticeGuidedPulse: View {
-    let index: Int
-    let sectorCount: Int
-    let gapDegrees: Double
-    let ring: RadialRing?
+    let sector: StudioSector
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if let ring {
-                AnnularSectorShape(
-                    index: index,
-                    sectorCount: sectorCount,
-                    innerRadius: ring.innerRadius,
-                    outerRadius: ring.outerRadius,
-                    gapDegrees: gapDegrees
-                )
-                .stroke(Color.accentColor, lineWidth: 3)
-            } else {
-                SectorShape(index: index, sectorCount: sectorCount, gapDegrees: gapDegrees)
-                    .stroke(Color.accentColor, lineWidth: 3)
+        sector
+            .stroke(Color.accentColor, lineWidth: 3)
+            .shadow(color: Color.accentColor.opacity(0.8), radius: reduceMotion ? 10 : (pulse ? 14 : 4))
+            .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
             }
-        }
-        .shadow(color: Color.accentColor.opacity(0.8), radius: reduceMotion ? 10 : (pulse ? 14 : 4))
-        .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
-        .onAppear { syncPulse() }
-        .compatOnChange(of: reduceMotion) { _ in syncPulse() }
-        .id("\(index)-\(reduceMotion)")
-    }
-
-    private func syncPulse() {
-        if reduceMotion {
-            withAnimation(.linear(duration: 0)) {
-                pulse = false
-            }
-        } else {
-            pulse = false
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
     }
 }
 

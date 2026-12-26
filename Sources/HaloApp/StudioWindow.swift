@@ -27,7 +27,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         let host = NSHostingController(rootView: StudioEditor(
             model: model,
             prefs: prefs,
-            isWindowOpen: { [weak win] in win?.isVisible == true }
+            isWindowOpen: { [weak win] in win?.isVisible == true || win?.isMiniaturized == true }
         ) { [weak self] in
             self?.window.toggleFullScreen(nil)
         })
@@ -173,7 +173,7 @@ private struct StudioEditor: View {
             }
         }
         .compatOnChange(of: prefs.profiles) { profiles in
-            model.syncProfiles(profiles)
+            model.syncProfiles(profiles, isWindowOpen: isWindowOpen())
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             guard isWindowOpen() else { return }

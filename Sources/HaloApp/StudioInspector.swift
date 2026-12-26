@@ -13,6 +13,9 @@ struct StudioInspector: View {
     /// Tracks the last hex colour forged so switching moods back and forth
     /// reuses the exact pre-quantized `forgeHue` with zero sRGB hue drift.
     @State private var lastForgedColor: String?
+    /// Tracks the exact forged theme so mood buttons only highlight while the
+    /// live draft still matches the last Theme Forge output.
+    @State private var lastForgedTheme: StudioTheme?
     private var theme: StudioTheme { model.theme }
 
     var body: some View {
@@ -52,6 +55,7 @@ struct StudioInspector: View {
             model.endGesture()
             forgeHue = 0
             lastForgedColor = nil
+            lastForgedTheme = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if note.object is NSColorPanel { model.endGesture() }
@@ -88,7 +92,11 @@ struct StudioInspector: View {
             HStack {
                 Text("Theme presets").font(HaloFont.sectionTitle)
                 Spacer()
-                Button("Restore built-in appearance") { model.set(StudioTheme()) }
+                Button("Restore built-in appearance") {
+                    lastForgedTheme = nil
+                    model.showHandles = false
+                    model.set(StudioTheme())
+                }
                     .buttonStyle(.link)
                     .font(HaloFont.caption)
                     .disabled(theme == StudioTheme())
@@ -96,7 +104,11 @@ struct StudioInspector: View {
             HStack(spacing: 8) {
                 ForEach(StudioPreset.allCases, id: \.self) { preset in
                     let sample = preset.theme
-                    tile(preset.name, selected: theme == sample, height: 62, action: { model.set(sample) }) {
+                    tile(preset.name, selected: theme == sample, height: 62, action: {
+                        lastForgedTheme = nil
+                        model.showHandles = false
+                        model.set(sample)
+                    }) {
                         ZStack {
                             StudioBackground(artwork: StudioArtwork(theme: sample), opacityOverride: 1.0)
                             miniature(sample, tint: Color(studioHex: sample.color))
@@ -131,7 +143,7 @@ struct StudioInspector: View {
             HStack(spacing: 4) {
                 let isIncreasedContrast = colorSchemeContrast == .increased
                 ForEach(StudioForgeMood.allCases, id: \.self) { mood in
-                    let isActive = forgeMood == mood && theme.color == lastForgedColor
+                    let isActive = forgeMood == mood && model.theme == lastForgedTheme
                     Button {
                         forgeMood = mood
                         reharmonize(for: mood)
@@ -170,7 +182,11 @@ struct StudioInspector: View {
         let borderColor: Color = isIncreasedContrast
             ? (colorScheme == .dark ? Color.white.opacity(0.75) : Color.black.opacity(0.65))
             : Color.white.opacity(0.32)
-        return Button { model.set(sample) } label: {
+        return Button {
+            lastForgedTheme = nil
+            model.showHandles = false
+            model.set(sample)
+        } label: {
             badge
                 .fill(LinearGradient(
                     colors: [Color(studioHex: sample.color), Color(studioHex: sample.backgroundColor)],
@@ -210,6 +226,7 @@ struct StudioInspector: View {
         if base.shape == .classic { base.shape = .glass }
         let forged = StudioThemeForge.forge(hueDegrees: forgeHue, mood: forgeMood, preserving: base)
         lastForgedColor = forged.color
+        lastForgedTheme = forged
         model.set(forged)
     }
 
@@ -228,6 +245,7 @@ struct StudioInspector: View {
         if base.shape == .classic { base.shape = .glass }
         let forged = StudioThemeForge.forge(hueDegrees: hue, mood: mood, preserving: base)
         lastForgedColor = forged.color
+        lastForgedTheme = forged
         model.set(forged)
     }
 

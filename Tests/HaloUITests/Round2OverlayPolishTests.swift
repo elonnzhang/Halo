@@ -77,6 +77,11 @@ final class Round2OverlayPolishTests: XCTestCase {
 
         let level = try XCTUnwrap(overlay.windowLevel)
         XCTAssertGreaterThan(level.rawValue, NSWindow.Level.popUpMenu.rawValue)
+
+        let behavior = try XCTUnwrap(overlay.windowCollectionBehavior)
+        XCTAssertTrue(behavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(behavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(behavior.contains(.ignoresCycle))
     }
 
     func test_onboardingOverlay_exitIsShorterThanEntranceAndRespectsReduceMotion() {
