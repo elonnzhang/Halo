@@ -48,6 +48,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         )
         w.contentViewController = host
         w.isReleasedWhenClosed = false
+        w.isRestorable = false
         w.delegate = self
 
         // Centre on the screen the cursor is currently on — multi-display

@@ -14,12 +14,45 @@ public final class OnboardingOverlay {
     public static let defaultsKey = "halo.onboarding.shown"
     public static let displaySeconds: TimeInterval = 8
 
-    private var window: NSPanel?
+    private nonisolated(unsafe) var window: NSPanel?
     private var presentationGeneration: UInt64 = 0
     private var isDismissing: Bool = false
-    private var autoDismissWorkItem: DispatchWorkItem?
+    private nonisolated(unsafe) var autoDismissWorkItem: DispatchWorkItem?
+    private nonisolated(unsafe) var dismissDeadlineTask: Task<Void, Never>?
+    /// Test hook to exercise Reduce Motion branches deterministically without
+    /// mutating system accessibility settings.
+    internal var reduceMotionOverride: Bool?
+
+    internal var hasWindow: Bool { window != nil }
+    internal var isWindowVisible: Bool { window?.isVisible ?? false }
+    internal var isDismissingState: Bool { isDismissing }
+    internal var hasActiveDismissDeadlineTask: Bool { dismissDeadlineTask != nil }
+    internal var currentGeneration: UInt64 { presentationGeneration }
+
+    private var reduceMotion: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     public init() {}
+
+    deinit {
+        autoDismissWorkItem?.cancel()
+        dismissDeadlineTask?.cancel()
+        if let panel = window {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    panel.orderOut(nil)
+                }
+            } else {
+                let orphanedPanel = panel
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        orphanedPanel.orderOut(nil)
+                    }
+                }
+            }
+        }
+    }
 
     public static var hasBeenShown: Bool {
         UserDefaults.standard.bool(forKey: defaultsKey)
@@ -33,6 +66,13 @@ public final class OnboardingOverlay {
     /// ease-out; 0.04s under Reduce Motion) so dismissal feels crisp.
     static func dismissDuration(reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? 0.04 : 0.11
+    }
+
+    /// Fallback deadline mirrors `StudioBackdropPanel.hide` so a dropped
+    /// `NSAnimationContext` completion handler never leaves the transparent
+    /// panel stuck in window space.
+    static func dismissFallbackDelay(reduceMotion: Bool) -> TimeInterval {
+        dismissDuration(reduceMotion: reduceMotion) + 0.06
     }
 
     /// Show the tip beside the Halo panel. Auto-dismisses after
@@ -51,8 +91,9 @@ public final class OnboardingOverlay {
         autoDismissWorkItem = nil
 
         let generation = presentationGeneration
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let duration = Self.dismissDuration(reduceMotion: reduceMotion)
+        let rm = reduceMotion
+        let duration = Self.dismissDuration(reduceMotion: rm)
+        let fallbackDelay = Self.dismissFallbackDelay(reduceMotion: rm)
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
@@ -60,20 +101,49 @@ public final class OnboardingOverlay {
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self, weak panel] in
             Task { @MainActor in
-                panel?.orderOut(nil)
-                guard let self, self.presentationGeneration == generation else { return }
-                if self.window === panel {
-                    self.window = nil
-                    self.isDismissing = false
+                guard let self else {
+                    panel?.orderOut(nil)
+                    return
                 }
+                self.finishDismiss(panel: panel, generation: generation)
             }
         })
+
+        // AppKit can drop `NSAnimationContext` completion handlers if the
+        // window server never commits the fade; schedule a generation-guarded
+        // fallback matching `StudioBackdropPanel.hide`.
+        cancelDismissDeadline()
+        dismissDeadlineTask = Task { @MainActor [weak self, weak panel] in
+            try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            guard let self else {
+                panel?.orderOut(nil)
+                return
+            }
+            self.finishDismiss(panel: panel, generation: generation)
+        }
+    }
+
+    private func finishDismiss(panel: NSPanel?, generation: UInt64) {
+        guard presentationGeneration == generation else { return }
+        cancelDismissDeadline()
+        panel?.orderOut(nil)
+        if window === panel || window == nil {
+            window = nil
+            isDismissing = false
+        }
+    }
+
+    private func cancelDismissDeadline() {
+        dismissDeadlineTask?.cancel()
+        dismissDeadlineTask = nil
     }
 
     func present(over halo: NSWindow, trigger: DoubleTapTrigger) {
         // Tear down any prior or mid-dismiss panel before bumping the
-        // generation so an in-flight fade completion cannot race with the
-        // new presentation.
+        // generation so an in-flight fade completion or deadline fallback
+        // cannot race with the new presentation.
+        cancelDismissDeadline()
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
         if let prior = window {
@@ -120,9 +190,9 @@ public final class OnboardingOverlay {
         w.orderFrontRegardless()
         window = w
 
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let rm = reduceMotion
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = Self.entranceDuration(reduceMotion: reduceMotion)
+            ctx.duration = Self.entranceDuration(reduceMotion: rm)
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             w.animator().alphaValue = 1
         }

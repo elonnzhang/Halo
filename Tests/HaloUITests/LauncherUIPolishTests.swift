@@ -455,4 +455,125 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(narrowFrame.midX, narrowTallScreen.midX, accuracy: 0.001)
         XCTAssertEqual(narrowFrame.midY, halo.minY - chipSize.height / 2 - 18, accuracy: 0.001)
     }
+
+    // MARK: - B2: OnboardingOverlay dismiss fallback deadline & generation guard
+
+    func test_onboardingOverlay_dismissFallbackDelay_matchesDurationPlusSixtyMs() {
+        XCTAssertEqual(
+            OnboardingOverlay.dismissFallbackDelay(reduceMotion: false),
+            OnboardingOverlay.dismissDuration(reduceMotion: false) + 0.06,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            OnboardingOverlay.dismissFallbackDelay(reduceMotion: true),
+            OnboardingOverlay.dismissDuration(reduceMotion: true) + 0.06,
+            accuracy: 0.0001
+        )
+    }
+
+    func test_onboardingOverlay_dismissSchedulesFallbackAndPresentCancelsStaleFallback() async throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let hostPanel = NSPanel(
+            contentRect: NSRect(x: 400, y: 400, width: 320, height: 320),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hostPanel.orderFrontRegardless()
+        addTeardownBlock { hostPanel.orderOut(nil) }
+
+        let overlay = OnboardingOverlay()
+        overlay.reduceMotionOverride = true
+        addTeardownBlock { overlay.dismiss() }
+
+        overlay.present(over: hostPanel, trigger: .leftOption)
+        let firstGeneration = overlay.currentGeneration
+        XCTAssertTrue(overlay.hasWindow)
+        XCTAssertFalse(overlay.isDismissingState)
+        XCTAssertFalse(overlay.hasActiveDismissDeadlineTask)
+
+        // Start dismiss: schedules the generation-guarded fallback task.
+        overlay.dismiss()
+        XCTAssertTrue(overlay.isDismissingState)
+        XCTAssertTrue(overlay.hasActiveDismissDeadlineTask)
+
+        // Re-present immediately: cancels the stale fallback task and bumps generation.
+        overlay.present(over: hostPanel, trigger: .leftOption)
+        XCTAssertEqual(overlay.currentGeneration, firstGeneration &+ 1)
+        XCTAssertTrue(overlay.hasWindow)
+        XCTAssertFalse(overlay.isDismissingState)
+        XCTAssertFalse(overlay.hasActiveDismissDeadlineTask)
+
+        // Wait past the old fallback deadline (0.04s + 0.06s) to verify the
+        // cancelled fallback cannot tear down the newly presented panel.
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertTrue(overlay.hasWindow)
+        XCTAssertTrue(overlay.isWindowVisible)
+        XCTAssertFalse(overlay.isDismissingState)
+
+        // Dismiss cleanly and wait until either animation completion or deadline clears it.
+        overlay.dismiss()
+        let deadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < deadline,
+              overlay.hasWindow || overlay.isDismissingState || overlay.hasActiveDismissDeadlineTask {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertFalse(overlay.hasWindow)
+        XCTAssertFalse(overlay.isDismissingState)
+        XCTAssertFalse(overlay.hasActiveDismissDeadlineTask)
+    }
+
+    // MARK: - B3: High Contrast rim sits on visible outer rim outside soft-edge fade
+
+    func test_radialChrome_highContrastRimDiameter_matchesVisibleOuterRimAcrossLayouts() {
+        for slotCount in [4, 8, 12, 18, 24] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            let rimDiameter = RadialView.highContrastRimDiameter(for: layout)
+            XCTAssertEqual(rimDiameter, layout.visibleOuterRadius * 2, accuracy: 0.0001)
+            XCTAssertLessThan(
+                rimDiameter,
+                layout.discDiameter,
+                "High Contrast rim must sit inside the outer transparent edge for \(slotCount) slots"
+            )
+            if let outerRing = layout.rings.last {
+                XCTAssertGreaterThan(
+                    rimDiameter / 2,
+                    outerRing.iconRadius + outerRing.iconSize / 2,
+                    "High Contrast rim must clear outer-ring icons for \(slotCount) slots"
+                )
+            }
+        }
+    }
+
+    // MARK: - B4: Profile tab strip hidden from VoiceOver while Action Arc is open
+
+    func test_radialView_profileTabStripAccessibilityHidden_tracksActionArcState() {
+        XCTAssertFalse(RadialView.isProfileTabStripAccessibilityHidden(arcActive: false))
+        XCTAssertTrue(RadialView.isProfileTabStripAccessibilityHidden(arcActive: true))
+    }
+
+    // MARK: - B9: StudioBackground isolates AppPreferences observation when opacityOverride is set
+
+    func test_studioBackground_isolatesPreferencesObservationWhenOpacityOverridden() {
+        let overridden = StudioBackground(artwork: StudioArtwork(), opacityOverride: 1.0)
+        let dynamic = StudioBackground(artwork: StudioArtwork(), opacityOverride: nil)
+
+        XCTAssertFalse(overridden.observesSharedPreferences)
+        XCTAssertTrue(dynamic.observesSharedPreferences)
+
+        // Structurally verify StudioBackground itself does not directly hold an
+        // ObservedObject<AppPreferences> so thumbnail previews never invalidate
+        // on unrelated AppPreferences mutations.
+        let mirror = Mirror(reflecting: overridden)
+        let holdsPrefsObserver = mirror.children.contains { child in
+            String(describing: type(of: child.value)).contains("ObservedObject<AppPreferences>")
+        }
+        XCTAssertFalse(
+            holdsPrefsObserver,
+            "StudioBackground must isolate AppPreferences observation to a child view when opacityOverride == nil"
+        )
+    }
 }

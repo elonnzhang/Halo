@@ -106,41 +106,44 @@ struct ControlsSettings: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Group {
+                HStack(spacing: 10) {
+                    Group {
+                        if capturing {
+                            Text("Press chord…")
+                        } else {
+                            Text(verbatim: chordLabel)
+                        }
+                    }
+                    .font(.system(.body, design: .monospaced, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: 140, alignment: .center)
+                    .modifier(KeyCapChip(active: capturing))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Summon hotkey"))
+                    .accessibilityValue(capturing ? Text("Press chord…") : Text(verbatim: chordLabel))
                     if capturing {
-                        Text("Press chord…")
+                        Button {
+                            capturing = false
+                        } label: {
+                            Text("Cancel")
+                                .lineLimit(1)
+                                .frame(minWidth: 60)
+                        }
+                        .compatGlassButtonStyle()
                     } else {
-                        Text(verbatim: chordLabel)
+                        Button {
+                            capturing = true
+                        } label: {
+                            Text("Rebind")
+                                .lineLimit(1)
+                                .frame(minWidth: 60)
+                        }
+                        .compatGlassButtonStyle()
                     }
                 }
-                .font(.system(.body, design: .monospaced, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(minWidth: 140, alignment: .center)
-                .modifier(KeyCapChip(active: capturing))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Summon hotkey"))
-                .accessibilityValue(capturing ? Text("Press chord…") : Text(verbatim: chordLabel))
-                if capturing {
-                    Button {
-                        capturing = false
-                    } label: {
-                        Text("Cancel")
-                            .lineLimit(1)
-                            .frame(minWidth: 60)
-                    }
-                    .compatGlassButtonStyle()
-                } else {
-                    Button {
-                        capturing = true
-                    } label: {
-                        Text("Rebind")
-                            .lineLimit(1)
-                            .frame(minWidth: 60)
-                    }
-                    .compatGlassButtonStyle()
-                }
+                .compatGlassEffectContainer(spacing: 10)
                 Button("Reset") {
                     capturing = false
                     prefs.hotkeyKeyCode = 49

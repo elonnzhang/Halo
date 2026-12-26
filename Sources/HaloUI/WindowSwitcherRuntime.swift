@@ -39,22 +39,74 @@ public struct AXWindowRuntime: WindowRuntime {
     public func raiseWindow(id: Int, bundleID: String) async -> Bool {
         guard id >= 0, AXPermissionGate.isTrusted else { return false }
         let timeout = Self.raiseTimeout
+        let preRaiseTimeout = max(0.05, timeout * 0.35)
+        return await Self.performRaiseWindow(
+            timeout: timeout,
+            preRaiseTimeout: preRaiseTimeout,
+            resolve: {
+                Self.resolveWindow(windowIndex: id, bundleID: bundleID, timeout: timeout)
+            },
+            preRaise: { handle in
+                Self.raiseHandle(handle, unminimize: true, timeout: preRaiseTimeout)
+            },
+            activateApp: {
+                await appRuntime.activateAsync(bundleID: bundleID)
+            },
+            postRaise: { handle in
+                Self.raiseHandle(handle, unminimize: true, timeout: timeout)
+            }
+        )
+    }
+
+    /// Orchestrates resolve, best-effort pre-activation raise, app activation,
+    /// and post-activation unminimize + raise using the same resolved window
+    /// handle so macOS Z-order reordering cannot redirect the second raise.
+    /// Extracted for deterministic unit testing without live AX IPC.
+    internal static func performRaiseWindow<Handle: Sendable>(
+        timeout: TimeInterval,
+        preRaiseTimeout: TimeInterval? = nil,
+        resolve: @escaping @Sendable () -> Handle?,
+        preRaise: @escaping @Sendable (Handle) -> Bool,
+        activateApp: () async -> Bool,
+        postRaise: @escaping @Sendable (Handle) -> Bool
+    ) async -> Bool {
         // Resolve the target AXUIElement once and reuse the exact handle
-        // across `activateAsync`. Re-indexing `kAXWindowsAttribute[id]` after
+        // across `activateApp`. Re-indexing `kAXWindowsAttribute[id]` after
         // the first raise would pick a different window because macOS reorders
         // the window list by Z-order as soon as a window is raised.
-        let handle = await Self.withHardTimeout(timeout, fallback: Optional<AXWindowHandle>.none) {
-            Self.resolveAndRaise(windowIndex: id, bundleID: bundleID, timeout: timeout)
+        let handle = await withHardTimeout(timeout, fallback: Optional<Handle>.none) {
+            resolve()
         }
         guard let handle else { return false }
-        let activated = await appRuntime.activateAsync(bundleID: bundleID)
-        guard activated else { return false }
-        // Activation can bring the app's previous key window forward; raise
-        // the exact same window handle once more so it ends up on top.
-        _ = await Self.withHardTimeout(timeout, fallback: false) {
-            Self.raiseHandle(handle, unminimize: false, timeout: timeout)
+        // Attempt a best-effort pre-activation unminimize + raise with a
+        // separate bounded deadline. Even if `preRaise` fails or times out
+        // (e.g. App Nap / hidden Chromium/Electron windows), preserve `handle`
+        // so activation and post-activation raise still recover the window.
+        let bestEffortTimeout = preRaiseTimeout ?? max(0.05, timeout * 0.35)
+        _ = await withHardTimeout(bestEffortTimeout, fallback: false) {
+            preRaise(handle)
         }
-        return true
+        let activated = await activateApp()
+        guard activated else { return false }
+        // Activation can bring the app's previous key window forward or finish
+        // unhiding the app; unminimize and raise the exact same window handle
+        // once more and let that determine final success.
+        return await withHardTimeout(timeout, fallback: false) {
+            postRaise(handle)
+        }
+    }
+
+    /// Resolves a window handle and attempts a pre-activation raise. Even if
+    /// `preRaise` fails (Chromium/Electron/AppKit often reject `AXRaise` while
+    /// hidden or mid-unminimize), the resolved handle is still returned so
+    /// `raiseWindow` can activate the app and retry post-activation.
+    internal static func resolveAndRaiseHandle<Handle>(
+        resolve: () -> Handle?,
+        preRaise: (Handle) -> Bool
+    ) -> Handle? {
+        guard let handle = resolve() else { return nil }
+        _ = preRaise(handle)
+        return handle
     }
 
     // MARK: - AX reads and writes (synchronous, off the main thread)
@@ -85,7 +137,7 @@ public struct AXWindowRuntime: WindowRuntime {
         return summaries
     }
 
-    private static func resolveAndRaise(
+    private static func resolveWindow(
         windowIndex: Int,
         bundleID: String,
         timeout: TimeInterval
@@ -94,9 +146,7 @@ public struct AXWindowRuntime: WindowRuntime {
               let windows = windowElements(of: app),
               windows.indices.contains(windowIndex)
         else { return nil }
-        let handle = AXWindowHandle(element: windows[windowIndex])
-        guard raiseHandle(handle, unminimize: true, timeout: timeout) else { return nil }
-        return handle
+        return AXWindowHandle(element: windows[windowIndex])
     }
 
     private static func raiseHandle(

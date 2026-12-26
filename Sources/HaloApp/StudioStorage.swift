@@ -149,6 +149,16 @@ actor StudioStorage {
         )
     }
 
+    func exportTheme(
+        _ theme: StudioTheme,
+        apps: [String?],
+        includeImages: Bool,
+        to url: URL
+    ) throws {
+        let data = try exportTheme(theme, apps: apps, includeImages: includeImages)
+        try data.write(to: url, options: [.atomic])
+    }
+
     func importTheme(_ data: Data, apps: [String?]) throws -> StudioTheme {
         let parsed = try StudioThemePackage.parseImportPackage(data, apps: apps)
 

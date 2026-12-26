@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import HaloCore
+import HaloUI
 
 /// Each destination is reachable directly from the sidebar, including
 /// the app-specific editor opened from the Action Arc.
@@ -191,6 +192,7 @@ struct SettingsPageHeader<Actions: View>: View {
             HStack(spacing: 8) {
                 actions
             }
+            .compatGlassEffectContainer(spacing: 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, SettingsLayout.pageInset)

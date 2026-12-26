@@ -28,8 +28,6 @@ public struct StudioBackground: View {
     let live: Bool
     let animateTransitions: Bool
     let opacityOverride: Double?
-    @ObservedObject private var prefs = AppPreferences.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         artwork: StudioArtwork,
@@ -49,6 +47,10 @@ public struct StudioBackground: View {
         BackdropTransitionKey(artwork: artwork)
     }
 
+    internal var observesSharedPreferences: Bool {
+        opacityOverride == nil
+    }
+
     internal static func transitionAnimation(
         animateTransitions: Bool,
         reduceMotion: Bool
@@ -57,14 +59,58 @@ public struct StudioBackground: View {
     }
 
     public var body: some View {
+        if let opacityOverride {
+            StudioBackgroundContent(
+                artwork: artwork,
+                center: center,
+                live: live,
+                animateTransitions: animateTransitions,
+                effectiveOpacity: opacityOverride
+            )
+        } else {
+            StudioBackgroundPreferencesReader(
+                artwork: artwork,
+                center: center,
+                live: live,
+                animateTransitions: animateTransitions
+            )
+        }
+    }
+}
+
+private struct StudioBackgroundPreferencesReader: View {
+    let artwork: StudioArtwork
+    let center: UnitPoint
+    let live: Bool
+    let animateTransitions: Bool
+    @ObservedObject private var prefs = AppPreferences.shared
+
+    var body: some View {
+        StudioBackgroundContent(
+            artwork: artwork,
+            center: center,
+            live: live,
+            animateTransitions: animateTransitions,
+            effectiveOpacity: prefs.backdropOpacity
+        )
+    }
+}
+
+private struct StudioBackgroundContent: View {
+    let artwork: StudioArtwork
+    let center: UnitPoint
+    let live: Bool
+    let animateTransitions: Bool
+    let effectiveOpacity: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let theme = artwork.theme
-        let backdropKey = backdropTransitionKey
-        let transitionAnimation = Self.transitionAnimation(
+        let backdropKey = StudioBackground.BackdropTransitionKey(artwork: artwork)
+        let transitionAnimation = StudioBackground.transitionAnimation(
             animateTransitions: animateTransitions,
             reduceMotion: reduceMotion
         )
-
-        let effectiveOpacity = opacityOverride ?? prefs.backdropOpacity
 
         ZStack {
             ZStack {
@@ -403,13 +449,15 @@ public struct StudioWidgets: View {
             let clockFrame = theme.clock.visible ? resolvedFrame(theme.clock, kind: .clock, size: clockSize,
                                                                  in: area, avoiding: [blocked]) : nil
             if let clockFrame {
-                widget(.clock, theme.clock, frame: clockFrame, area: area) {
-                    Text(Date(), style: .time)
-                        .monospacedDigit()
-                        .font(.system(size: 46, weight: .light))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                TimelineView(.everyMinute) { context in
+                    widget(.clock, theme.clock, frame: clockFrame, area: area, clockDate: context.date) {
+                        Text(context.date, style: .time)
+                            .monospacedDigit()
+                            .font(.system(size: 46, weight: .light))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                    }
                 }
             }
             let agentSize = CGSize(width: 214 * unit * theme.agents.scale, height: 54 * unit * theme.agents.scale)
@@ -506,10 +554,10 @@ public struct StudioWidgets: View {
         }
     }
 
-    private func accessibilityValue(for kind: Kind) -> Text {
+    private func accessibilityValue(for kind: Kind, clockDate: Date) -> Text {
         switch kind {
         case .clock:
-            return Text(Date(), style: .time)
+            return Text(clockDate, style: .time)
         case .agents:
             let toolName = currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo"
             return Text(verbatim: "\(toolName), ") + statusText
@@ -517,7 +565,8 @@ public struct StudioWidgets: View {
     }
 
     private func widget<Content: View>(_ kind: Kind, _ item: StudioTheme.Widget, frame: CGRect,
-                                       area: CGRect, @ViewBuilder content: () -> Content) -> some View {
+                                       area: CGRect, clockDate: Date = Date(),
+                                       @ViewBuilder content: () -> Content) -> some View {
         let scale = max(0.1, unit * item.scale)
         let isInteractive = onMove != nil
         return content()
@@ -536,7 +585,7 @@ public struct StudioWidgets: View {
             .focused($focus, equals: kind)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(kind == .clock ? Text("Clock") : Text("Agent status"))
-            .accessibilityValue(accessibilityValue(for: kind))
+            .accessibilityValue(accessibilityValue(for: kind, clockDate: clockDate))
             .onMoveCommand { direction in
                 guard isInteractive else { return }
                 let step: CGSize

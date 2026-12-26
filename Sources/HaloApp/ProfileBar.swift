@@ -32,12 +32,6 @@ struct ProfileBar<Page: View>: View {
     @State private var renameDraft: String = ""
     @FocusState private var renameFieldFocused: Bool
 
-    private enum NewProfileStart: Hashable {
-        case openApps
-        case blank
-        case cloneActive
-    }
-
     @State private var showingNewSheet = false
     @State private var newName: String = ""
     @State private var newStart: NewProfileStart = .cloneActive
@@ -527,35 +521,14 @@ struct ProfileBar<Page: View>: View {
     // MARK: - New profile sheet
 
     private var newProfileSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HaloSheetHeader("New profile")
-            Divider()
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("Name", text: $newName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(createIfValid)
-
-                Picker("Start from", selection: $newStart) {
-                    Text("Open apps").tag(NewProfileStart.openApps)
-                    Text("Blank").tag(NewProfileStart.blank)
-                    Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
-                                prefs.activeProfile.name))
-                        .tag(NewProfileStart.cloneActive)
-                }
-                .pickerStyle(.segmented)
-            }
-            .padding(18)
-            Divider()
-            HaloSheetFooter {
-                Button("Cancel") { showingNewSheet = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Create", action: createIfValid)
-                    .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(trimmedNewName.isEmpty)
-            }
-        }
-        .frame(width: 400)
+        NewProfileSheet(
+            name: $newName,
+            start: $newStart,
+            activeProfileName: prefs.activeProfile.name,
+            canCreate: !trimmedNewName.isEmpty,
+            onCancel: { showingNewSheet = false },
+            onCreate: createIfValid
+        )
     }
 
     private var trimmedNewName: String {
@@ -582,6 +555,70 @@ struct ProfileBar<Page: View>: View {
             format: NSLocalizedString("Profile %d", comment: "Default name for a newly created profile"),
             prefs.profiles.count + 1
         )
+    }
+}
+
+private enum NewProfileStart: Hashable {
+    case openApps
+    case blank
+    case cloneActive
+}
+
+private struct NewProfileSheet: View {
+    @Binding var name: String
+    @Binding var start: NewProfileStart
+    let activeProfileName: String
+    let canCreate: Bool
+    let onCancel: () -> Void
+    let onCreate: () -> Void
+
+    @FocusState private var nameFieldFocused: Bool
+    @State private var didSelectInitialName = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HaloSheetHeader("New profile")
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("Name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($nameFieldFocused)
+                    .onAppear {
+                        nameFieldFocused = true
+                    }
+                    .compatOnChange(of: nameFieldFocused) { focused in
+                        guard focused, !didSelectInitialName else { return }
+                        didSelectInitialName = true
+                        DispatchQueue.main.async {
+                            guard nameFieldFocused,
+                                  NSApp.keyWindow?.firstResponder is NSTextView
+                            else { return }
+                            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                        }
+                    }
+                    .onSubmit(onCreate)
+
+                Picker("Start from", selection: $start) {
+                    Text("Open apps").tag(NewProfileStart.openApps)
+                    Text("Blank").tag(NewProfileStart.blank)
+                    Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
+                                activeProfileName))
+                        .tag(NewProfileStart.cloneActive)
+                }
+                .pickerStyle(.segmented)
+            }
+            .padding(18)
+            Divider()
+            HaloSheetFooter {
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Create", action: onCreate)
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canCreate)
+            }
+        }
+        .frame(width: 400)
     }
 }
 

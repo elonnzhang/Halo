@@ -28,13 +28,13 @@ final class InputMonitorCoordinator {
     private let arc: ActionArcController
     private let handlers: Handlers
 
-    private var keyMonitor: Any?
-    private var flagsMonitor: Any?
-    private var rightMouseMonitor: Any?
-    private var clickOutsideMonitor: Any?
-    private var scrollMonitor: Any?
-    private var magnifyMonitor: Any?
-    private var gridGestureGlobalMonitor: Any?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var flagsMonitor: Any?
+    nonisolated(unsafe) private var rightMouseMonitor: Any?
+    nonisolated(unsafe) private var clickOutsideMonitor: Any?
+    nonisolated(unsafe) private var scrollMonitor: Any?
+    nonisolated(unsafe) private var magnifyMonitor: Any?
+    nonisolated(unsafe) private var gridGestureGlobalMonitor: Any?
     private var lastGridScrollTimestamp: TimeInterval = -1
     private var lastGridMagnifyTimestamp: TimeInterval = -1
     private var scrollAccumDelta: Double = 0
@@ -61,9 +61,35 @@ final class InputMonitorCoordinator {
         self.handlers = handlers
     }
 
+    deinit {
+        let monitors = [
+            keyMonitor,
+            flagsMonitor,
+            rightMouseMonitor,
+            clickOutsideMonitor,
+            scrollMonitor,
+            magnifyMonitor,
+            gridGestureGlobalMonitor,
+        ].compactMap { $0 }
+        guard !monitors.isEmpty else { return }
+        if Thread.isMainThread {
+            for monitor in monitors {
+                NSEvent.removeMonitor(monitor)
+            }
+        } else {
+            let box = UncheckedMonitorListBox(monitors: monitors)
+            DispatchQueue.main.async {
+                for monitor in box.monitors {
+                    NSEvent.removeMonitor(monitor)
+                }
+            }
+        }
+    }
+
     // MARK: - Lifecycle
 
     func install() {
+        uninstall()
         installKeyMonitor()
         installFlagsMonitor()
         installRightMouseMonitor()
@@ -474,4 +500,8 @@ final class InputMonitorCoordinator {
             }
         }
     }
+}
+
+private struct UncheckedMonitorListBox: @unchecked Sendable {
+    let monitors: [Any]
 }

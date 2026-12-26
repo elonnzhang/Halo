@@ -277,6 +277,10 @@ public struct RadialView: View {
     /// The 38pt inset leaves ~12pt between the strip and the top slot's
     /// hover label chip. The strip fades out while the Action Arc is up
     /// because the top slot's arc chips reach into the same band.
+    internal static func isProfileTabStripAccessibilityHidden(arcActive: Bool) -> Bool {
+        arcActive
+    }
+
     private var profileTabStrip: some View {
         let placeBelow = state.edgeAnchor == .top
         let arcActive = state.activeArc != nil
@@ -293,6 +297,7 @@ public struct RadialView: View {
                alignment: placeBelow ? .bottom : .top)
         .opacity(arcActive ? 0 : 1)
         .allowsHitTesting(state.profilePills.count > 1 && !arcActive)
+        .accessibilityHidden(Self.isProfileTabStripAccessibilityHidden(arcActive: arcActive))
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion),
                    value: state.edgeAnchor)
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion),

@@ -17,13 +17,14 @@ import HaloUI
 ///   the source pin into an empty target, leaving the source empty).
 struct BindingWheelView: View {
     @ObservedObject var prefs: AppPreferences
+    let snapshot: WheelSlotSnapshot
 
     @State private var editingSlot: Int? = nil
     @State private var pickerForSlot: Int? = nil
     @State private var draggedSlot: Int? = nil
     @State private var hoverSlot: Int? = nil
-    @State private var runningAppsRevision = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     // Geometry tuned for the centered dark preview stage inside Settings → Apps.
     private let diameter: CGFloat = 256
@@ -45,35 +46,7 @@ struct BindingWheelView: View {
     }
 
     private var resolvedSlots: [Int: WheelResolvedSlot] {
-        _ = runningAppsRevision
-        let snapshot: WheelSlotSnapshot
-        if let delegate = NSApp.delegate as? AppDelegate {
-            snapshot = delegate.wheelSnapshot()
-        } else {
-            let records = UsageStore().allRecords()
-            let runningBundleIDs = prefs.slotSource == .runningDockApps
-                ? AppDelegate.orderedRunningDockBundleIDs()
-                : []
-            snapshot = WheelSlotResolver.resolve(
-                slotCount: prefs.slotCount,
-                frequencyProfile: prefs.frequencyProfile,
-                pinnedBundleIDs: prefs.pinnedBundleIDs,
-                usageRecords: records,
-                identityOverride: { prefs.identityOverride(for: $0) },
-                appRef: { bundleID in
-                    let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-                        .map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
-                    return AppRef(bundleID: bundleID, name: name)
-                },
-                extractColor: { bundleID in
-                    AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
-                },
-                slotSource: prefs.slotSource,
-                runningBundleIDs: runningBundleIDs,
-                spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
-            )
-        }
-        return Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })
+        Dictionary(uniqueKeysWithValues: snapshot.slots.map { ($0.index, $0) })
     }
 
     private func ringLayout(for slotCount: Int) -> RadialRingLayout {
@@ -104,6 +77,20 @@ struct BindingWheelView: View {
             centerHub
         }
         .frame(width: diameter + 28, height: diameter + 28)
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.plainText], delegate: WheelContainerDropDelegate(
+            draggedSlot: $draggedSlot,
+            hoverSlot: $hoverSlot
+        ))
+        .onContinuousHover { _ in
+            // If a pin drag was cancelled via Esc or dropped outside the wheel,
+            // AppKit never calls `performDrop`. Clear stale drag state as soon
+            // as the pointer moves without the primary mouse button held.
+            if draggedSlot != nil, (NSEvent.pressedMouseButtons & 1) == 0 {
+                draggedSlot = nil
+                hoverSlot = nil
+            }
+        }
         .animation(
             reduceMotion
                 ? .easeOut(duration: 0.05)
@@ -123,12 +110,15 @@ struct BindingWheelView: View {
         .compatOnChange(of: prefs.activeProfileID) { _ in
             resetInteractionState()
         }
+        .compatOnChange(of: controlActiveState) { state in
+            if state == .inactive {
+                draggedSlot = nil
+                hoverSlot = nil
+            }
+        }
         .onDisappear {
             draggedSlot = nil
             hoverSlot = nil
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
-            runningAppsRevision &+= 1
         }
         .sheet(item: pickerSheetBinding) { wrap in
             AppPickerSheet { picked in
@@ -330,7 +320,7 @@ struct BindingWheelView: View {
                 onClose: { editingSlot = nil }
             )
         }
-        .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, canPin: canPin))
+        .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, resolved: resolved, canPin: canPin))
         .accessibilityLabel(Text(verbatim: slotAccessibilityLabel(
             slot: slot,
             pinnedID: pinnedID,
@@ -445,8 +435,11 @@ struct BindingWheelView: View {
     // MARK: Helpers
 
     private func sectorFill(for slot: Int, resolved: WheelResolvedSlot?) -> Color {
-        if let resolved, resolved.hasChromaticColor {
-            return resolved.identityColor.swiftUIColor.opacity(resolved.isPinned ? 0.16 : 0.08)
+        if let resolved {
+            if resolved.hasChromaticColor {
+                return resolved.identityColor.swiftUIColor.opacity(resolved.isPinned ? 0.16 : 0.08)
+            }
+            return Color.white.opacity(resolved.isPinned ? 0.05 : 0.03)
         }
         guard let id = prefs.pinnedBundleIDs[safe: slot] ?? nil else {
             return Color.white.opacity(0.03)
@@ -489,10 +482,25 @@ struct BindingWheelView: View {
         hoverSlot = nil
     }
 
-    private func helpText(slot: Int, pinnedID: String?, autoApp: AppRef?, canPin: Bool) -> String {
-        if let id = pinnedID,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-            let name = (url.lastPathComponent as NSString).deletingPathExtension
+    private func resolvedPinnedAppName(bundleID: String, resolved: WheelResolvedSlot?) -> String {
+        if let app = resolved?.app, app.bundleID == bundleID, !app.name.isEmpty {
+            return app.name
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return (url.lastPathComponent as NSString).deletingPathExtension
+        }
+        return bundleID
+    }
+
+    private func helpText(
+        slot: Int,
+        pinnedID: String?,
+        autoApp: AppRef?,
+        resolved: WheelResolvedSlot?,
+        canPin: Bool
+    ) -> String {
+        if let id = pinnedID {
+            let name = resolvedPinnedAppName(bundleID: id, resolved: resolved)
             return String(format: NSLocalizedString("%@ (Pinned) · drag to swap slots",
                                                     comment: "Slot tooltip when pinned"),
                           name)
@@ -520,12 +528,7 @@ struct BindingWheelView: View {
     ) -> String {
         let slotNumber = slot + 1
         if let id = pinnedID {
-            let name: String
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                name = (url.lastPathComponent as NSString).deletingPathExtension
-            } else {
-                name = resolved?.app?.name ?? id
-            }
+            let name = resolvedPinnedAppName(bundleID: id, resolved: resolved)
             return String(
                 format: NSLocalizedString("Slot %1$d, %2$@, %3$@", comment: "VoiceOver label for populated wheel slot"),
                 slotNumber,
@@ -653,8 +656,8 @@ private struct SlotDropDelegate: DropDelegate {
     @Binding var hoverSlot: Int?
 
     func dropEntered(info: DropInfo) {
-        guard enabled, let source = draggedSlot, source != targetSlot else { return }
-        hoverSlot = targetSlot
+        guard enabled, let source = draggedSlot else { return }
+        hoverSlot = source == targetSlot ? nil : targetSlot
     }
 
     func dropExited(info: DropInfo) {
@@ -662,7 +665,7 @@ private struct SlotDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard enabled, let source = draggedSlot, source != targetSlot else {
+        guard enabled, draggedSlot != nil else {
             return DropProposal(operation: .forbidden)
         }
         return DropProposal(operation: .move)
@@ -673,8 +676,34 @@ private struct SlotDropDelegate: DropDelegate {
             draggedSlot = nil
             hoverSlot = nil
         }
-        guard enabled, let source = draggedSlot, source != targetSlot else { return false }
-        prefs.swapPins(at: source, and: targetSlot)
+        guard enabled, let source = draggedSlot else { return false }
+        if source != targetSlot {
+            prefs.swapPins(at: source, and: targetSlot)
+        }
+        return true
+    }
+}
+
+/// Fallback drop delegate on the wheel container so dropping a dragged pin on
+/// the hub, gaps, or margin around slots resets `draggedSlot` and `hoverSlot`
+/// cleanly instead of leaving the source slot permanently dimmed.
+private struct WheelContainerDropDelegate: DropDelegate {
+    @Binding var draggedSlot: Int?
+    @Binding var hoverSlot: Int?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedSlot != nil
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard draggedSlot != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard draggedSlot != nil else { return false }
+        draggedSlot = nil
+        hoverSlot = nil
         return true
     }
 }

@@ -412,6 +412,12 @@ struct AllGridDemo: View {
             }
         }
         .onAppear { if reduceMotion { expanded = true } }
+        .compatOnChange(of: reduceMotion) { reduced in
+            if reduced {
+                tabDown = false
+                expanded = true
+            }
+        }
         .demoLoop(every: 2.4, enabled: !reduceMotion) { toggle() }
     }
 
@@ -513,6 +519,12 @@ struct ActionArcDemo: View {
             }
         }
         .onAppear { if reduceMotion { open = true } }
+        .compatOnChange(of: reduceMotion) { reduced in
+            if reduced {
+                shiftDown = false
+                open = true
+            }
+        }
         .demoLoop(every: 2.4, enabled: !reduceMotion) { toggle() }
     }
 

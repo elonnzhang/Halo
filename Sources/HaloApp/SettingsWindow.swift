@@ -45,8 +45,15 @@ final class SettingsWindowController {
     }
 
     deinit {
-        if let keyMonitor, Thread.isMainThread {
-            NSEvent.removeMonitor(keyMonitor)
+        if let keyMonitor {
+            if Thread.isMainThread {
+                NSEvent.removeMonitor(keyMonitor)
+            } else {
+                let box = UncheckedEventMonitorBox(monitor: keyMonitor)
+                DispatchQueue.main.async {
+                    NSEvent.removeMonitor(box.monitor)
+                }
+            }
         }
     }
 
@@ -167,7 +174,7 @@ private final class WindowCloseObserver {
 
 struct SettingsRootView: View {
     @ObservedObject var prefs: AppPreferences
-    @StateObject private var focus = SettingsFocusCoordinator.shared
+    @ObservedObject private var focus = SettingsFocusCoordinator.shared
     @ObservedObject private var toastCenter = SettingsToastCenter.shared
     @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
@@ -279,11 +286,12 @@ struct AppsTab: View {
     @State private var runningAppsRevision = 0
 
     var body: some View {
+        let snapshot = liveWheelSnapshot
         ProfileBar(prefs: prefs) {
-            wheelStageCard
+            wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
 
-            profileSettingsCard
+            profileSettingsCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
 
             if !prefs.overflowPinnedBundleIDs.isEmpty {
@@ -314,7 +322,7 @@ struct AppsTab: View {
 
     /// Centered dark smoked preview stage so the translucent radial wheel
     /// pops crisply against both Light and Dark Settings appearances.
-    private var wheelStageCard: some View {
+    private func wheelStageCard(snapshot: WheelSlotSnapshot) -> some View {
         ZStack {
             HaloWheelStageSurface(
                 tint: prefs.activeProfile.tint?.swiftUIColor,
@@ -333,7 +341,7 @@ struct AppsTab: View {
                             .lineLimit(1)
                         Text("·")
                             .foregroundStyle(Color.white.opacity(0.38))
-                        Text(bindingSummary)
+                        Text(bindingSummary(snapshot: snapshot))
                             .font(HaloFont.caption)
                             .foregroundStyle(Color.white.opacity(0.64))
                             .lineLimit(1)
@@ -358,7 +366,7 @@ struct AppsTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                BindingWheelView(prefs: prefs)
+                BindingWheelView(prefs: prefs, snapshot: snapshot)
                     .padding(.vertical, 2)
 
                 HStack(spacing: 16) {
@@ -386,11 +394,11 @@ struct AppsTab: View {
 
     /// Clean grouped card aligned directly beneath the wheel stage, matching
     /// native macOS 27 grouped form rows across the rest of Settings.
-    private var profileSettingsCard: some View {
+    private func profileSettingsCard(snapshot: WheelSlotSnapshot) -> some View {
         SettingsGroupedCard {
             SettingsCardRow("Slot count") {
                 if prefs.slotSource == .runningDockApps {
-                    dynamicSlotCountBadge
+                    dynamicSlotCountBadge(snapshot: snapshot)
                 } else {
                     Picker("Slot count", selection: Binding(
                         get: { prefs.slotCount },
@@ -610,6 +618,8 @@ struct AppsTab: View {
         ("Magenta tint", IdentityColor(lightness: 0.65, chroma: 0.18, hue: 325)),
     ]
 
+    private let fallbackColorExtractor = DominantColorExtractor()
+
     private var liveWheelSnapshot: WheelSlotSnapshot {
         _ = runningAppsRevision
         if let delegate = NSApp.delegate as? AppDelegate {
@@ -625,16 +635,21 @@ struct AppsTab: View {
             pinnedBundleIDs: prefs.pinnedBundleIDs,
             usageRecords: records,
             identityOverride: { prefs.identityOverride(for: $0) },
-            appRef: { AppRef(bundleID: $0, name: $0) },
-            extractColor: { _ in nil },
+            appRef: { bundleID in
+                let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                    .map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
+                return AppRef(bundleID: bundleID, name: name)
+            },
+            extractColor: { bundleID in
+                AppIconResolver.icon(for: bundleID).flatMap { fallbackColorExtractor.extract(from: $0) }
+            },
             slotSource: prefs.slotSource,
             runningBundleIDs: runningBundleIDs,
             spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
         )
     }
 
-    private var dynamicSlotCountBadge: some View {
-        let snapshot = liveWheelSnapshot
+    private func dynamicSlotCountBadge(snapshot: WheelSlotSnapshot) -> some View {
         let appCount = snapshot.appCount
         let ringCount = RadialGeometry.ringCounts(for: snapshot.displaySlotCount).count
         let label: String
@@ -675,8 +690,7 @@ struct AppsTab: View {
         )
     }
 
-    private var bindingSummary: String {
-        let snapshot = liveWheelSnapshot
+    private func bindingSummary(snapshot: WheelSlotSnapshot) -> String {
         let slots = prefs.slotCount
         let pinned = snapshot.slots.filter(\.isPinned).count
         let autoCount = snapshot.slots.filter { !$0.isPinned && $0.app != nil }.count
@@ -740,6 +754,10 @@ struct AppPickerSheet: View {
         AppListPicker(onPick: onPick)
             .frame(width: 560, height: 560)
     }
+}
+
+private struct UncheckedEventMonitorBox: @unchecked Sendable {
+    let monitor: Any
 }
 
 private extension Array {

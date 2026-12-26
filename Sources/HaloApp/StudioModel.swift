@@ -220,9 +220,9 @@ final class StudioModel: ObservableObject {
     private var appliedByTool: [UUID: (tool: String, theme: StudioTheme)] = [:]
 
     private var revision = UUID()
-    private var job: Task<Void, Never>?
-    private var importTask: Task<Void, Never>?
-    private var assetTask: Task<Void, Never>?
+    nonisolated(unsafe) private var job: Task<Void, Never>?
+    nonisolated(unsafe) private var importTask: Task<Void, Never>?
+    nonisolated(unsafe) private var assetTask: Task<Void, Never>?
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
 
@@ -268,6 +268,12 @@ final class StudioModel: ObservableObject {
             self.stageFocusReset &+= 1
             if let app = slot.app { self.selectPetal(app.bundleID) }
         }
+    }
+
+    deinit {
+        job?.cancel()
+        importTask?.cancel()
+        assetTask?.cancel()
     }
 
     var theme: StudioTheme { draft.theme }
@@ -757,8 +763,7 @@ final class StudioModel: ObservableObject {
         let ids = profileApps.map { $0?.bundleID }
         Task { [weak self, storage] in
             do {
-                let data = try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages)
-                try data.write(to: url, options: .atomic)
+                try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages, to: url)
                 guard let self, self.profileID == targetProfile else { return }
                 self.message = NSLocalizedString("Theme exported.", comment: "")
             } catch {

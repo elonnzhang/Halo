@@ -218,6 +218,172 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertLessThan(elapsed, .milliseconds(500))
     }
 
+    // MARK: - AXWindowRuntime.resolveAndRaiseHandle & performRaiseWindow
+
+    func testResolveAndRaiseHandleReturnsHandleEvenWhenPreRaiseFails() {
+        var preRaiseCalledWith: String?
+        let handle = AXWindowRuntime.resolveAndRaiseHandle(
+            resolve: { "window-handle-1" },
+            preRaise: { resolved in
+                preRaiseCalledWith = resolved
+                return false
+            }
+        )
+        XCTAssertEqual(handle, "window-handle-1")
+        XCTAssertEqual(preRaiseCalledWith, "window-handle-1")
+
+        var skippedPreRaise = false
+        let missing = AXWindowRuntime.resolveAndRaiseHandle(
+            resolve: { Optional<String>.none },
+            preRaise: { _ in
+                skippedPreRaise = true
+                return true
+            }
+        )
+        XCTAssertNil(missing)
+        XCTAssertFalse(skippedPreRaise)
+    }
+
+    func testPerformRaiseWindowActivatesAndSucceedsWhenPreRaiseFailsButPostRaiseSucceeds() async {
+        let trace = EventTrace()
+        let result = await AXWindowRuntime.performRaiseWindow(
+            timeout: 1.0,
+            resolve: {
+                trace.append("resolve")
+                return "electron-window-42"
+            },
+            preRaise: { handle in
+                trace.append("preRaise:\(handle)")
+                return false
+            },
+            activateApp: {
+                trace.append("activate")
+                return true
+            },
+            postRaise: { handle in
+                trace.append("postRaise:\(handle)")
+                return true
+            }
+        )
+
+        XCTAssertTrue(result)
+        XCTAssertEqual(
+            trace.events,
+            ["resolve", "preRaise:electron-window-42", "activate", "postRaise:electron-window-42"]
+        )
+    }
+
+    func testPerformRaiseWindowActivatesAndSucceedsWhenPreRaiseTimesOut() async {
+        let trace = EventTrace()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+
+        let result = await AXWindowRuntime.performRaiseWindow(
+            timeout: 1.0,
+            preRaiseTimeout: 0.04,
+            resolve: {
+                trace.append("resolve")
+                return "appnap-window-99"
+            },
+            preRaise: { handle in
+                trace.append("preRaise-start:\(handle)")
+                _ = gate.wait(timeout: .now() + .seconds(2))
+                return false
+            },
+            activateApp: {
+                trace.append("activate")
+                return true
+            },
+            postRaise: { handle in
+                trace.append("postRaise:\(handle)")
+                return true
+            }
+        )
+
+        XCTAssertTrue(result)
+        XCTAssertEqual(
+            trace.events,
+            ["resolve", "preRaise-start:appnap-window-99", "activate", "postRaise:appnap-window-99"]
+        )
+    }
+
+    func testPerformRaiseWindowFailsWhenPostRaiseFailsAfterActivation() async {
+        let trace = EventTrace()
+        let result = await AXWindowRuntime.performRaiseWindow(
+            timeout: 1.0,
+            resolve: {
+                trace.append("resolve")
+                return "window-7"
+            },
+            preRaise: { handle in
+                trace.append("preRaise:\(handle)")
+                return false
+            },
+            activateApp: {
+                trace.append("activate")
+                return true
+            },
+            postRaise: { handle in
+                trace.append("postRaise:\(handle)")
+                return false
+            }
+        )
+
+        XCTAssertFalse(result)
+        XCTAssertEqual(
+            trace.events,
+            ["resolve", "preRaise:window-7", "activate", "postRaise:window-7"]
+        )
+    }
+
+    func testPerformRaiseWindowStopsWhenResolveOrActivationFails() async {
+        let resolveFailTrace = EventTrace()
+        let resolveFailed = await AXWindowRuntime.performRaiseWindow(
+            timeout: 1.0,
+            resolve: {
+                resolveFailTrace.append("resolve:nil")
+                return Optional<String>.none
+            },
+            preRaise: { _ in
+                resolveFailTrace.append("preRaise")
+                return true
+            },
+            activateApp: {
+                resolveFailTrace.append("activate")
+                return true
+            },
+            postRaise: { _ in
+                resolveFailTrace.append("postRaise")
+                return true
+            }
+        )
+        XCTAssertFalse(resolveFailed)
+        XCTAssertEqual(resolveFailTrace.events, ["resolve:nil"])
+
+        let activateFailTrace = EventTrace()
+        let activateFailed = await AXWindowRuntime.performRaiseWindow(
+            timeout: 1.0,
+            resolve: {
+                activateFailTrace.append("resolve")
+                return "window-9"
+            },
+            preRaise: { _ in
+                activateFailTrace.append("preRaise")
+                return true
+            },
+            activateApp: {
+                activateFailTrace.append("activate:false")
+                return false
+            },
+            postRaise: { _ in
+                activateFailTrace.append("postRaise")
+                return true
+            }
+        )
+        XCTAssertFalse(activateFailed)
+        XCTAssertEqual(activateFailTrace.events, ["resolve", "preRaise", "activate:false"])
+    }
+
     // MARK: - ContinuationTimeoutGate
 
     func testContinuationTimeoutGateHandlesEarlyResumeAndCancelsTimeout() async {
@@ -276,5 +442,22 @@ private final class LockedFlag: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return flag
+    }
+}
+
+private final class EventTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    func append(_ event: String) {
+        lock.lock()
+        storage.append(event)
+        lock.unlock()
+    }
+
+    var events: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }

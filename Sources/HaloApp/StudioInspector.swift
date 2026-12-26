@@ -4,7 +4,6 @@ import HaloUI
 
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
-    @ObservedObject private var prefs = AppPreferences.shared
     @State private var forgeHue: Double = 0
     @State private var forgeMood: StudioForgeMood = .vibrant
     /// Tracks the last hex colour forged so switching moods back and forth
@@ -224,7 +223,7 @@ struct StudioInspector: View {
         if hasContour {
             contourSliders
         }
-        HStack {
+        HStack(spacing: 8) {
             if hasContour {
                 Button { model.showHandles = true } label: {
                     Label("Edit contour…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
@@ -241,6 +240,7 @@ struct StudioInspector: View {
                 .help("Remove texture")
             }
         }
+        .compatGlassEffectContainer(spacing: 8)
         Toggle("Selection ripple", isOn: model.binding(\.ripple))
     }
 
@@ -280,20 +280,7 @@ struct StudioInspector: View {
         }
         if theme.backdrop == .gradient { colorPicker("Gradient start", hex: model.binding(\.backgroundColor)) }
         if theme.backdrop != .transparent {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text("Backdrop opacity")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $prefs.backdropOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
-                    .accessibilityLabel(Text("Backdrop opacity"))
-                    .accessibilityValue(Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0))))
-            }
+            BackdropOpacitySlider()
             slider("Dimming", \.dim, 0...0.85)
         }
         if theme.backdrop == .image {
@@ -301,7 +288,7 @@ struct StudioInspector: View {
             slider("Crop vertically", \.cropY)
         }
         if theme.picture != nil {
-            HStack {
+            HStack(spacing: 8) {
                 Button("Import background…") { model.importFile(.picture) }
                     .compatGlassButtonStyle()
                 Button("Remove") {
@@ -312,6 +299,7 @@ struct StudioInspector: View {
                 }
                 .compatGlassButtonStyle()
             }
+            .compatGlassEffectContainer(spacing: 8)
         }
     }
 
@@ -542,6 +530,27 @@ struct StudioInspector: View {
             guard nextHex.caseInsensitiveCompare(hex.wrappedValue) != .orderedSame else { return }
             hex.wrappedValue = nextHex
         }), supportsOpacity: false)
+    }
+}
+
+private struct BackdropOpacitySlider: View {
+    @ObservedObject private var prefs = AppPreferences.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Backdrop opacity")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $prefs.backdropOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
+                .accessibilityLabel(Text("Backdrop opacity"))
+                .accessibilityValue(Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0))))
+        }
     }
 }
 

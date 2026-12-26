@@ -42,6 +42,13 @@ extension RadialView {
 
     // MARK: - Wheel background (liquid glass)
 
+    /// Diameter of the unmasked High Contrast rim stroke: sits right on the
+    /// visible disc rim (`visibleOuterRadius * 2`), outside every sector icon
+    /// and digit-key hint on both single-ring and multi-ring layouts.
+    internal static func highContrastRimDiameter(for layout: RadialRingLayout) -> CGFloat {
+        layout.visibleOuterRadius * 2
+    }
+
     var wheelBackground: some View {
         let layout = ringLayout
         let d = layout.discDiameter
@@ -146,10 +153,6 @@ extension RadialView {
                 Circle()
                     .fill(chrome.highContrastPlate)
                     .allowsHitTesting(false)
-                Circle()
-                    .strokeBorder(chrome.highContrastRim, lineWidth: 1.5)
-                    .padding(1)
-                    .allowsHitTesting(false)
             }
 
             if layout.isMultiRing {
@@ -207,6 +210,15 @@ extension RadialView {
         // bug on macOS 12). The widened soft-edge mask alone gives a
         // good-enough rim feathering without forfeiting vibrancy.
         .shadow(color: .black.opacity(0.34), radius: 28, x: 0, y: 14)
+        .overlay {
+            if chrome.highContrast {
+                let rimDiameter = Self.highContrastRimDiameter(for: layout)
+                Circle()
+                    .strokeBorder(chrome.highContrastRim, lineWidth: 1.5)
+                    .frame(width: rimDiameter, height: rimDiameter)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     /// Base glass disc. Liquid Glass on macOS 26+, `NSVisualEffectView`
