@@ -162,7 +162,7 @@ public enum DiagnosticLog {
         let baseName = "Halo-diagnostic-\(stamp)"
 
         var body = Data()
-        if let header = makeHeader(logPath: currentLogURL.path).data(using: .utf8) {
+        if let header = makeHeader(logPath: currentLogURL.path, now: now).data(using: .utf8) {
             body.append(header)
         }
 
@@ -282,11 +282,12 @@ public enum DiagnosticLog {
 
     static func makeHeader(
         logPath: String = HaloLog.logFileURL.path,
-        homeDirectory: String = NSHomeDirectory()
+        homeDirectory: String = NSHomeDirectory(),
+        now: Date = Date()
     ) -> String {
         """
         ===== Halo diagnostic =====
-        Generated: \(Date())
+        Generated: \(now)
         Halo version: \(Halo.version)
         macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
         Hardware: \(hardwareIdentifier())

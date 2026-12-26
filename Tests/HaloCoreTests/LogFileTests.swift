@@ -744,4 +744,38 @@ final class LogFileTests: XCTestCase {
             ])
         )
     }
+
+    // MARK: - Batch 119 / Wave-45: Deterministic export header timestamp
+
+    func test_export_usesInjectedNowDateInExportedHeader() throws {
+        let currentURL = dir.appendingPathComponent("halo.log")
+        let missingRotated = dir.appendingPathComponent("halo.log.1")
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try "2026-06-15T08:01:00.000Z [INFO ] [test] deterministic header entry\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let exportedURL = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {},
+            now: fixedNow
+        )
+
+        let exportedContent = try String(contentsOf: exportedURL, encoding: .utf8)
+        XCTAssertTrue(
+            exportedContent.contains("Generated: \(fixedNow)\n"),
+            "Expected exported header to contain exact fixed timestamp 'Generated: \(fixedNow)', got:\n\(exportedContent)"
+        )
+
+        let directHeader = DiagnosticLog.makeHeader(
+            logPath: currentURL.path,
+            homeDirectory: "/Users/alice",
+            now: fixedNow
+        )
+        XCTAssertTrue(directHeader.contains("Generated: \(fixedNow)\n"), directHeader)
+    }
 }

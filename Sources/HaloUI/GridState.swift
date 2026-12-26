@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import HaloCore
 
 /// Source of truth for the ALL watchOS Launchpad honeycomb.
@@ -799,6 +800,10 @@ public final class GridState: ObservableObject {
             homeApps,
         ].compactMap { $0 }
 
+        return scanInstalledApps(in: searchPaths)
+    }
+
+    nonisolated internal static func scanInstalledApps(in searchPaths: [URL]) -> [GridApp] {
         var seen: Set<String> = []
         var out: [GridApp] = []
 
@@ -856,11 +861,17 @@ public final class GridState: ObservableObject {
     ) {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isApplicationKey],
+            includingPropertiesForKeys: [
+                .isDirectoryKey,
+                .isPackageKey,
+                .isSymbolicLinkKey,
+                .isApplicationKey,
+                .contentTypeKey,
+            ],
             options: [.skipsHiddenFiles]
         )) ?? []
         for url in urls {
-            if url.pathExtension == "app" {
+            if url.pathExtension.lowercased() == "app" {
                 guard let bundle = Bundle(url: url),
                       let bid = bundle.bundleIdentifier,
                       !seen.contains(bid)
@@ -875,10 +886,16 @@ public final class GridState: ObservableObject {
                 }()
                 out.append(GridApp(bundleID: bid, name: display, url: url))
             } else if depth < 2 {
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if isDir {
-                    collect(in: url, depth: depth + 1, seen: &seen, into: &out)
-                }
+                guard let values = try? url.resourceValues(
+                    forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .contentTypeKey]
+                ),
+                      values.isDirectory == true,
+                      values.isPackage == false,
+                      values.isSymbolicLink == false,
+                      values.contentType?.conforms(to: .bundle) != true,
+                      values.contentType?.conforms(to: .package) != true
+                else { continue }
+                collect(in: url, depth: depth + 1, seen: &seen, into: &out)
             }
         }
     }

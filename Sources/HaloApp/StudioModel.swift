@@ -266,6 +266,8 @@ final class StudioModel: ObservableObject {
     nonisolated(unsafe) private var importTask: Task<Void, Never>?
     nonisolated(unsafe) private var assetTask: Task<Void, Never>?
     nonisolated(unsafe) private var pulseClearTask: Task<Void, Never>?
+    nonisolated(unsafe) private var colorWarmupTask: Task<Void, Never>?
+    private var colorWarmupGeneration: UInt64 = 0
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
 
@@ -331,6 +333,13 @@ final class StudioModel: ObservableObject {
         importTask?.cancel()
         assetTask?.cancel()
         pulseClearTask?.cancel()
+        colorWarmupTask?.cancel()
+    }
+
+    private func cancelColorWarmup() {
+        colorWarmupTask?.cancel()
+        colorWarmupTask = nil
+        colorWarmupGeneration &+= 1
     }
 
     private func triggerPulse(color: IdentityColor) {
@@ -439,6 +448,7 @@ final class StudioModel: ObservableObject {
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
         cancelInFlightOperations(clearMessage: true)
+        cancelColorWarmup()
         clearPulse()
         showHandles = false
         profileID = id
@@ -494,6 +504,7 @@ final class StudioModel: ObservableObject {
         immersive = false
         showHandles = false
         clearPulse()
+        cancelColorWarmup()
         assetTask?.cancel()
         assetTask = nil
         tools.cancelAllProbes()
@@ -511,6 +522,7 @@ final class StudioModel: ObservableObject {
 
         guard isWindowOpen else {
             if !liveIDs.contains(profileID) {
+                cancelColorWarmup()
                 assetTask?.cancel()
                 assetTask = nil
                 clearPulse()
@@ -533,12 +545,34 @@ final class StudioModel: ObservableObject {
     }
 
     func refreshSlots(_ profile: BindingProfile) {
+        cancelColorWarmup()
         let current = snapshot(profile)
-        let runningBundleIDs = Set(
-            NSWorkspace.shared.runningApplications
-                .filter { !$0.isTerminated }
-                .compactMap(\.bundleIdentifier)
-        )
+        var seenSlotBundleIDs = Set<String>()
+        var distinctSlotBundleIDs: [String] = []
+        for slot in current.slots {
+            guard let bundleID = slot.app?.bundleID, !bundleID.isEmpty else { continue }
+            if seenSlotBundleIDs.insert(bundleID).inserted {
+                distinctSlotBundleIDs.append(bundleID)
+            }
+        }
+        let runningBundleIDs: Set<String>
+        if distinctSlotBundleIDs.count <= 12 {
+            var active = Set<String>()
+            for bundleID in distinctSlotBundleIDs {
+                if NSRunningApplication
+                    .runningApplications(withBundleIdentifier: bundleID)
+                    .contains(where: { !$0.isTerminated }) {
+                    active.insert(bundleID)
+                }
+            }
+            runningBundleIDs = active
+        } else {
+            runningBundleIDs = Set(
+                NSWorkspace.shared.runningApplications
+                    .filter { !$0.isTerminated }
+                    .compactMap(\.bundleIdentifier)
+            )
+        }
         sourceSlots = current.slots.map { slot in
             let runState: HaloSlot.RunState
             if let bundleID = slot.app?.bundleID {
@@ -554,6 +588,117 @@ final class StudioModel: ObservableObject {
             selectedAppID = profileUniqueApps.first?.bundleID
         } else if selectedAppID == nil {
             selectedAppID = profileUniqueApps.first?.bundleID
+        }
+
+        guard let delegate = NSApp?.delegate as? AppDelegate else { return }
+        let overrides = profile.identityOverrides
+        let missingColorBundleIDs = distinctSlotBundleIDs.filter { bid in
+            !overrides.keys.contains(bid) && !delegate.hasCachedIdentityColor(for: bid)
+        }
+        guard !missingColorBundleIDs.isEmpty else { return }
+
+        let generation = colorWarmupGeneration
+        let targetProfileID = profile.id
+        colorWarmupTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                var extracted: [String: IdentityColor?] = [:]
+                let extractor = DominantColorExtractor()
+                extracted.reserveCapacity(missingColorBundleIDs.count)
+                for bundleID in missingColorBundleIDs {
+                    if Task.isCancelled { return extracted }
+                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                        ?? AppIconResolver.cgIcon(for: bundleID)
+                    else { continue }
+                    extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                }
+                return extracted
+            }
+            let extracted = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.colorWarmupGeneration == generation,
+                  self.profileID == targetProfileID
+            else { return }
+            self.colorWarmupTask = nil
+            guard !extracted.isEmpty else { return }
+            let liveDelegate = NSApp?.delegate as? AppDelegate
+            liveDelegate?.seedIdentityColorCache(extracted)
+            self.applyResolvedColorsInPlace(
+                extracted: extracted,
+                profileID: targetProfileID,
+                delegate: liveDelegate
+            )
+        }
+    }
+
+    private func applyResolvedColorsInPlace(
+        extracted: [String: IdentityColor?],
+        profileID targetProfileID: UUID,
+        delegate: AppDelegate?
+    ) {
+        var resolvedBySlot: [Int: IdentityColor] = [:]
+        if let delegate,
+           let profile = prefs.profiles.first(where: { $0.id == targetProfileID }) {
+            let currentBundleIDs = sourceSlots.compactMap { $0.app?.bundleID }
+            let refreshed = delegate.wheelSnapshot(
+                profile: profile,
+                runningDockBundleIDs: profile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                cachedColorsOnly: true
+            )
+            let byIndex = Dictionary(
+                refreshed.slots.map { ($0.index, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for slot in sourceSlots {
+                guard let bundleID = slot.app?.bundleID else { continue }
+                if let fresh = byIndex[slot.id], fresh.app?.bundleID == bundleID {
+                    resolvedBySlot[slot.id] = fresh.identityColor
+                } else if let raw = extracted[bundleID], let color = raw {
+                    resolvedBySlot[slot.id] = color.sanitized()
+                }
+            }
+        } else {
+            for slot in sourceSlots {
+                guard let bundleID = slot.app?.bundleID,
+                      let raw = extracted[bundleID],
+                      let color = raw
+                else { continue }
+                resolvedBySlot[slot.id] = color.sanitized()
+            }
+        }
+        guard !resolvedBySlot.isEmpty else { return }
+
+        var nextSourceSlots = sourceSlots
+        var didUpdateSource = false
+        for index in nextSourceSlots.indices {
+            let slotID = nextSourceSlots[index].id
+            if let color = resolvedBySlot[slotID],
+               nextSourceSlots[index].identityColor != color {
+                nextSourceSlots[index].identityColor = color
+                didUpdateSource = true
+            }
+        }
+        if didUpdateSource {
+            sourceSlots = nextSourceSlots
+        }
+
+        var nextWheelSlots = wheel.slots
+        var didUpdateWheel = false
+        for index in nextWheelSlots.indices {
+            let slotID = nextWheelSlots[index].id
+            if let color = resolvedBySlot[slotID],
+               nextWheelSlots[index].app != nil,
+               nextWheelSlots[index].identityColor != color {
+                nextWheelSlots[index].identityColor = color
+                didUpdateWheel = true
+            }
+        }
+        if didUpdateWheel {
+            wheel.slots = nextWheelSlots
         }
     }
 

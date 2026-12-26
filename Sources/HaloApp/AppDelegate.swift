@@ -449,6 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
     }
 
+    func cancelAccessibilityRequest() {
+        accessibilityGuide.cancel()
+    }
+
     // MARK: - Preferences sync
 
     private func applyPreferences() {
@@ -1559,7 +1563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
                 activity: state.studioActivity, snapshot: { [unowned self] profile in
-                    self.wheelSnapshot(profile: profile)
+                    self.wheelSnapshot(profile: profile, cachedColorsOnly: true)
                 }, applied: { [weak self] id, artwork in
                     guard let self, self.prefs.activeProfileID == id else { return }
                     self.artworkLoad?.cancel()

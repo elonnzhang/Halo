@@ -244,6 +244,7 @@ final class OnboardingModel: ObservableObject {
             clearAimMissHint()
             wheelState.phase = .idle
         case .permission:
+            (NSApp.delegate as? AppDelegate)?.cancelAccessibilityRequest()
             stopAXPolling()
             onRestoreLevel?()
         default:

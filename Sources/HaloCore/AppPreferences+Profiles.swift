@@ -263,7 +263,8 @@ extension AppPreferences {
 
             _profiles = normalized
             if let raw = defaults.string(forKey: Keys.activeProfile),
-               let uuid = UUID(uuidString: raw) {
+               let uuid = UUID(uuidString: raw),
+               normalized.contains(where: { $0.id == uuid }) {
                 _activeProfileID = uuid
             } else {
                 _activeProfileID = normalized[0].id

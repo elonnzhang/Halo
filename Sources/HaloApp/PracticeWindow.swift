@@ -452,10 +452,20 @@ final class PracticeArenaModel: ObservableObject {
     /// Slot the UI should point at: the just-answered target while feedback
     /// is on screen, otherwise the live round's target.
     var displayedTarget: PracticeTarget? {
+        let base: PracticeTarget?
         if let feedback, session.slots.indices.contains(feedback.attempt.targetSlot) {
-            return session.slots[feedback.attempt.targetSlot]
+            base = session.slots[feedback.attempt.targetSlot]
+        } else {
+            base = session.currentTarget
         }
-        return session.currentTarget
+        guard var target = base else { return nil }
+        if target.isApp,
+           visuals.indices.contains(target.slotIndex),
+           visuals[target.slotIndex].target.bundleID == target.bundleID,
+           let resolvedColor = visuals[target.slotIndex].target.color {
+            target.color = resolvedColor
+        }
+        return target
     }
 
     var showsSummary: Bool { session.isCompleted && feedback == nil }
@@ -478,7 +488,9 @@ final class PracticeArenaModel: ObservableObject {
     var hasAnyApps: Bool { session.appCount > 0 }
     var hasEmptySlots: Bool { session.slots.contains { !$0.isApp } }
     var canPlaySpeedDrill: Bool { session.appCount >= 2 }
-    var hasColoredApps: Bool { session.coloredAppCount >= 2 }
+    var hasColoredApps: Bool {
+        max(session.coloredAppCount, visuals.filter { $0.target.hasChromaticColor }.count) >= 2
+    }
 
     /// Personal bests for the current mode, if the user has ever finished a
     /// run in it.
@@ -531,45 +543,26 @@ final class PracticeArenaModel: ObservableObject {
         let coldBundleIDs = slotVisuals.compactMap { visual -> String? in
             guard visual.icon == nil,
                   let bundleID = visual.target.bundleID,
+                  !bundleID.isEmpty,
                   seenCold.insert(bundleID).inserted
             else { return nil }
             return bundleID
         }
-        if !coldBundleIDs.isEmpty {
-            iconWarmupTask = Task { @MainActor [weak self] in
-                let worker = Task.detached(priority: .userInitiated) {
-                    for bundleID in coldBundleIDs {
-                        guard !Task.isCancelled else { return }
-                        AppIconResolver.prefetchIcon(bundleID: bundleID)
-                    }
-                }
-                await withTaskCancellationHandler {
-                    await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                guard let self,
-                      !Task.isCancelled,
-                      self.iconWarmupGeneration == warmupGeneration
-                else { return }
-                self.iconWarmupTask = nil
-                var updatedAny = false
-                let refreshed = self.visuals.map { visual -> PracticeSlotVisual in
-                    guard visual.icon == nil,
-                          let bundleID = visual.target.bundleID,
-                          let icon = AppIconResolver.cachedIcon(for: bundleID)
-                    else { return visual }
-                    updatedAny = true
-                    return PracticeSlotVisual(
-                        target: visual.target,
-                        icon: icon,
-                        directionLabel: visual.directionLabel
-                    )
-                }
-                if updatedAny {
-                    self.visuals = refreshed
-                }
+        let missingColorBundleIDs: [String]
+        if snapshotProvider == nil, let delegate = NSApp?.delegate as? AppDelegate {
+            let overrides = appliedProfile.identityOverrides
+            var seenMissingColor = Set<String>()
+            missingColorBundleIDs = wheel.slots.compactMap { slot -> String? in
+                guard let bundleID = slot.app?.bundleID,
+                      !bundleID.isEmpty,
+                      overrides[bundleID] == nil,
+                      !delegate.hasCachedIdentityColor(for: bundleID),
+                      seenMissingColor.insert(bundleID).inserted
+                else { return nil }
+                return bundleID
             }
+        } else {
+            missingColorBundleIDs = []
         }
         session = PracticeSession(mode: mode, slots: targets, seed: Self.randomSeed())
         didSubmitCurrentRun = false
@@ -614,6 +607,160 @@ final class PracticeArenaModel: ObservableObject {
         resetRoundState()
         if shouldAnnounce {
             announceCurrentTarget()
+        }
+
+        if !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
+            iconWarmupTask = Task { @MainActor [weak self] in
+                let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                    var extracted: [String: IdentityColor?] = [:]
+                    if !missingColorBundleIDs.isEmpty {
+                        let extractor = DominantColorExtractor()
+                        extracted.reserveCapacity(missingColorBundleIDs.count)
+                        for bundleID in missingColorBundleIDs {
+                            if Task.isCancelled { return extracted }
+                            guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                                ?? AppIconResolver.cgIcon(for: bundleID)
+                            else { continue }
+                            extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                        }
+                    }
+                    for bundleID in coldBundleIDs {
+                        if Task.isCancelled { return extracted }
+                        if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                            AppIconResolver.prefetchIcon(bundleID: bundleID)
+                        }
+                    }
+                    return extracted
+                }
+                let extracted = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.iconWarmupGeneration == warmupGeneration
+                else { return }
+                self.iconWarmupTask = nil
+                self.applyWarmedIconsAndColors(
+                    extracted: extracted,
+                    profileID: targetProfileID,
+                    announceIfRebuilt: shouldAnnounce
+                )
+            }
+        }
+    }
+
+    private func applyWarmedIconsAndColors(
+        extracted: [String: IdentityColor?],
+        profileID targetProfileID: UUID,
+        announceIfRebuilt: Bool
+    ) {
+        let delegate = NSApp?.delegate as? AppDelegate
+        var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
+        if !extracted.isEmpty {
+            delegate?.seedIdentityColorCache(extracted)
+            if let delegate,
+               let profile = prefs.profiles.first(where: { $0.id == targetProfileID }) {
+                let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
+                let refreshed = delegate.wheelSnapshot(
+                    profile: profile,
+                    runningDockBundleIDs: profile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                    cachedColorsOnly: true
+                )
+                let byIndex = Dictionary(
+                    refreshed.slots.map { ($0.index, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                for slot in wheelState.slots {
+                    guard let bundleID = slot.app?.bundleID else { continue }
+                    if let fresh = byIndex[slot.id], fresh.app?.bundleID == bundleID {
+                        resolvedBySlot[slot.id] = (fresh.identityColor, fresh.hasCandidateColor)
+                    } else if let raw = extracted[bundleID], let color = raw {
+                        resolvedBySlot[slot.id] = (color.sanitized(), true)
+                    }
+                }
+            } else {
+                for slot in wheelState.slots {
+                    guard let bundleID = slot.app?.bundleID,
+                          let raw = extracted[bundleID],
+                          let color = raw
+                    else { continue }
+                    resolvedBySlot[slot.id] = (color.sanitized(), true)
+                }
+            }
+        }
+
+        if !resolvedBySlot.isEmpty {
+            var nextWheelSlots = wheelState.slots
+            var didUpdateWheel = false
+            for index in nextWheelSlots.indices {
+                let slotID = nextWheelSlots[index].id
+                if let resolved = resolvedBySlot[slotID],
+                   nextWheelSlots[index].identityColor != resolved.color {
+                    nextWheelSlots[index].identityColor = resolved.color
+                    didUpdateWheel = true
+                }
+            }
+            if didUpdateWheel {
+                wheelState.slots = nextWheelSlots
+            }
+        }
+
+        var didUpdateVisuals = false
+        let refreshedVisuals = visuals.map { visual -> PracticeSlotVisual in
+            var nextTarget = visual.target
+            var nextIcon = visual.icon
+            var changed = false
+            if nextIcon == nil,
+               let bundleID = nextTarget.bundleID,
+               let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                nextIcon = icon
+                changed = true
+            }
+            if nextTarget.isApp, let resolved = resolvedBySlot[nextTarget.slotIndex] {
+                let nextColor: IdentityColor? = resolved.hasCandidate ? resolved.color : nil
+                if nextTarget.color != nextColor {
+                    nextTarget.color = nextColor
+                    changed = true
+                }
+            }
+            guard changed else { return visual }
+            didUpdateVisuals = true
+            return PracticeSlotVisual(
+                target: nextTarget,
+                icon: nextIcon,
+                directionLabel: visual.directionLabel
+            )
+        }
+        if didUpdateVisuals {
+            visuals = refreshedVisuals
+        }
+
+        if mode == .colorMemory,
+           !extracted.isEmpty,
+           !isMidRound,
+           session.attempts.isEmpty,
+           !showsSummary,
+           feedback == nil {
+            let hydratedTargets = visuals.map(\.target)
+            if hydratedTargets != session.slots {
+                let wasUnavailable = session.isUnavailable
+                let previousTarget = session.currentTarget
+                let rebuilt = PracticeSession(
+                    mode: .colorMemory,
+                    slots: hydratedTargets,
+                    seed: Self.randomSeed()
+                )
+                session = rebuilt
+                didSubmitCurrentRun = false
+                lastRunDelta = nil
+                resetRoundState()
+                onRunStarted?()
+                if (announceIfRebuilt || wasUnavailable) && (wasUnavailable || rebuilt.currentTarget != previousTarget) {
+                    announceCurrentTarget()
+                }
+            }
         }
     }
 
@@ -899,7 +1046,7 @@ final class PracticeArenaModel: ObservableObject {
             practicedProfileID = targetProfile.id
         }
         if let delegate = NSApp.delegate as? AppDelegate {
-            return (targetProfile.name, targetProfile.tint, delegate.wheelSnapshot(profile: targetProfile))
+            return (targetProfile.name, targetProfile.tint, delegate.wheelSnapshot(profile: targetProfile, cachedColorsOnly: true))
         }
         // Fallback for previews/standalone hosts: uses the exact same
         // `WheelSlotResolver` and read-only `UsageStore` records.

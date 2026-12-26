@@ -1105,4 +1105,88 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(changes, 0)
         XCTAssertEqual(prefs.profiles, beforeProfiles)
     }
+
+    // MARK: - Batch 119 / Wave-45: Dangling activeProfileID self-heal on load
+
+    func test_loadProfiles_selfHealsDanglingActiveProfileIDImmediatelyOnActiveProfileIDRead() throws {
+        let defaults = freshDefaults()
+        let first = BindingProfile(
+            id: UUID(),
+            name: "Primary",
+            pinnedBundleIDs: Array(repeating: nil, count: 10),
+            slotCount: 10,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        let second = BindingProfile(
+            id: UUID(),
+            name: "Secondary",
+            pinnedBundleIDs: Array(repeating: nil, count: 6),
+            slotCount: 6,
+            frequencyProfile: .mruOnly,
+            slotSource: .usageAndPins
+        )
+        let danglingID = UUID()
+
+        defaults.set(try JSONEncoder().encode([first, second]), forKey: "halo.prefs.profiles.v1")
+        defaults.set(danglingID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+        // Seed contrasting legacy keys to confirm self-heal mirrors normalized[0].
+        defaults.set(4, forKey: "halo.prefs.slotCount")
+        defaults.set(FrequencyProfile.mruOnly.rawValue, forKey: "halo.prefs.frequencyProfile")
+
+        let prefs = AppPreferences(defaults: defaults)
+        // Reading activeProfileID directly (without reading activeProfile first) must self-heal.
+        XCTAssertEqual(prefs.activeProfileID, first.id)
+        XCTAssertNotEqual(prefs.activeProfileID, danglingID)
+        XCTAssertEqual(defaults.string(forKey: "halo.prefs.activeProfileID"), first.id.uuidString)
+        XCTAssertEqual(defaults.integer(forKey: "halo.prefs.slotCount"), 10)
+        XCTAssertEqual(defaults.string(forKey: "halo.prefs.frequencyProfile"), FrequencyProfile.mfuOnly.rawValue)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, first.id)
+    }
+
+    func test_loadProfiles_selfHealsDanglingActiveProfileIDWhenDidRepairIsTrue() throws {
+        let defaults = freshDefaults()
+        let sharedID = UUID()
+        let first = BindingProfile(
+            id: sharedID,
+            name: "Primary",
+            pinnedBundleIDs: ["  com.apple.Safari  ", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        // Duplicate profile ID + untrimmed pin force didRepair == true on load.
+        let duplicateIDProfile = BindingProfile(
+            id: sharedID,
+            name: "Duplicate",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            slotSource: .usageAndPins
+        )
+        let danglingID = UUID()
+
+        defaults.set(try JSONEncoder().encode([first, duplicateIDProfile]), forKey: "halo.prefs.profiles.v1")
+        defaults.set(danglingID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        // Must self-heal activeProfileID before writeProfiles persists the repaired snapshot.
+        XCTAssertEqual(prefs.activeProfileID, sharedID)
+        XCTAssertNotEqual(prefs.activeProfileID, danglingID)
+        XCTAssertEqual(defaults.string(forKey: "halo.prefs.activeProfileID"), sharedID.uuidString)
+        XCTAssertEqual(prefs.profiles.count, 2)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs[0], "com.apple.Safari")
+        XCTAssertNotEqual(prefs.profiles[0].id, prefs.profiles[1].id)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, sharedID)
+        XCTAssertEqual(reloaded.profiles[0].pinnedBundleIDs[0], "com.apple.Safari")
+        XCTAssertNotEqual(reloaded.profiles[0].id, reloaded.profiles[1].id)
+    }
 }

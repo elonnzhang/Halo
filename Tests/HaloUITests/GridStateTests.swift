@@ -1372,4 +1372,170 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(forward.map(\.bundleID), ["com.alpha.notes", "com.beta.notes"])
         XCTAssertEqual(reversed.map(\.bundleID), ["com.alpha.notes", "com.beta.notes"])
     }
+
+    // MARK: - Batch 119 / Wave-45: scanInstalledApps symlink & package guards
+
+    private func makeTempScanRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-gridscan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+        }
+        return root
+    }
+
+    private func createFakeAppBundle(
+        at appURL: URL,
+        bundleID: String,
+        displayName: String? = nil
+    ) throws {
+        let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+        var plist: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+        ]
+        if let displayName {
+            plist["CFBundleDisplayName"] = displayName
+            plist["CFBundleName"] = displayName
+        }
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+    }
+
+    func test_scanInstalledApps_skipsDirectorySymlinkLoopsWithoutHangingOrDuplicates() throws {
+        let root = try makeTempScanRoot()
+        let external = try makeTempScanRoot()
+
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Top.app", isDirectory: true),
+            bundleID: "com.test.scan.top",
+            displayName: "Top"
+        )
+        try createFakeAppBundle(
+            at: external.appendingPathComponent("External.app", isDirectory: true),
+            bundleID: "com.test.scan.external",
+            displayName: "External"
+        )
+
+        // Direct self-loop and subdirectory back-loop plus symlink to an external folder.
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("LoopDir"),
+            withDestinationURL: root
+        )
+        let subdir = root.appendingPathComponent("Subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: subdir.appendingPathComponent("BackToRoot"),
+            withDestinationURL: root
+        )
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("LinkedExternalDir"),
+            withDestinationURL: external
+        )
+
+        let scanned = GridState.scanInstalledApps(in: [root])
+        XCTAssertEqual(scanned.map(\.bundleID), ["com.test.scan.top"])
+    }
+
+    func test_scanInstalledApps_doesNotRecurseIntoNonAppPackages() throws {
+        let root = try makeTempScanRoot()
+
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Visible.app", isDirectory: true),
+            bundleID: "com.test.scan.visible",
+            displayName: "Visible"
+        )
+
+        let packages = [
+            ("Demo.bundle", "com.test.scan.helper.bundle"),
+            ("Demo.framework", "com.test.scan.helper.framework"),
+            ("Demo.rtfd", "com.test.scan.helper.rtfd"),
+            ("Demo.xcodeproj", "com.test.scan.helper.xcodeproj"),
+        ]
+        for (pkgName, helperID) in packages {
+            let pkgURL = root.appendingPathComponent(pkgName, isDirectory: true)
+            try FileManager.default.createDirectory(at: pkgURL, withIntermediateDirectories: true)
+            try createFakeAppBundle(
+                at: pkgURL.appendingPathComponent("Helper.app", isDirectory: true),
+                bundleID: helperID,
+                displayName: "Helper"
+            )
+        }
+
+        let scanned = GridState.scanInstalledApps(in: [root])
+        XCTAssertEqual(scanned.map(\.bundleID), ["com.test.scan.visible"])
+    }
+
+    func test_scanInstalledApps_discoversTopLevelSymlinkedAppBundles() throws {
+        let root = try makeTempScanRoot()
+        let cellar = try makeTempScanRoot()
+
+        let realAppURL = cellar.appendingPathComponent("RealTarget.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: realAppURL,
+            bundleID: "com.test.scan.symlinked",
+            displayName: "Symlinked Tool"
+        )
+
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Symlinked.app"),
+            withDestinationURL: realAppURL
+        )
+        // Dangling .app symlink must be ignored cleanly without crashing.
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Broken.app"),
+            withDestinationURL: cellar.appendingPathComponent("Missing.app")
+        )
+
+        let scanned = GridState.scanInstalledApps(in: [root])
+        XCTAssertEqual(scanned.map(\.bundleID), ["com.test.scan.symlinked"])
+        XCTAssertEqual(scanned.first?.name, "Symlinked Tool")
+    }
+
+    func test_scanInstalledApps_traversesRegularSubdirectoriesAndMatchesUppercaseAppExtension() throws {
+        let root = try makeTempScanRoot()
+
+        let utilities = root.appendingPathComponent("Utilities", isDirectory: true)
+        try FileManager.default.createDirectory(at: utilities, withIntermediateDirectories: true)
+        try createFakeAppBundle(
+            at: utilities.appendingPathComponent("SubTool.app", isDirectory: true),
+            bundleID: "com.test.scan.subtool",
+            displayName: "SubTool"
+        )
+
+        let depthTwoDir = root
+            .appendingPathComponent("Outer", isDirectory: true)
+            .appendingPathComponent("Inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: depthTwoDir, withIntermediateDirectories: true)
+        try createFakeAppBundle(
+            at: depthTwoDir.appendingPathComponent("DepthTwo.app", isDirectory: true),
+            bundleID: "com.test.scan.depthtwo",
+            displayName: "DepthTwo"
+        )
+
+        // Depth 3 must remain outside the depth < 2 recursion bound.
+        let depthThreeDir = depthTwoDir.appendingPathComponent("TooDeep", isDirectory: true)
+        try FileManager.default.createDirectory(at: depthThreeDir, withIntermediateDirectories: true)
+        try createFakeAppBundle(
+            at: depthThreeDir.appendingPathComponent("DepthThree.app", isDirectory: true),
+            bundleID: "com.test.scan.depththree",
+            displayName: "DepthThree"
+        )
+
+        // Uppercase .APP extension must be matched case-insensitively.
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("UPPER.APP", isDirectory: true),
+            bundleID: "com.test.scan.upper",
+            displayName: "Upper Tool"
+        )
+
+        let scanned = GridState.scanInstalledApps(in: [root])
+        XCTAssertEqual(
+            scanned.map(\.bundleID),
+            ["com.test.scan.depthtwo", "com.test.scan.subtool", "com.test.scan.upper"]
+        )
+    }
 }
