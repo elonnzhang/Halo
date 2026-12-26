@@ -391,13 +391,19 @@ extension RadialView {
             if prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !ringLayout.isMultiRing {
                 ZStack {
                     ForEach(state.slots) { slot in
-                        if slot.app != nil, !isIdentityHidden(for: slot.id) {
-                            let isHoveredSlot = hoveredSlot?.id == slot.id
-                            if isHoveredSlot {
+                        if slot.app != nil, !isIdentityHidden(for: slot.id), hoveredSlot?.id != slot.id {
+                            compactSlotLabel(for: slot)
+                        }
+                    }
+                    if let slot = hoveredSlot,
+                       slot.app != nil,
+                       !isIdentityHidden(for: slot.id) {
+                        if #available(macOS 26.0, *) {
+                            GlassEffectContainer {
                                 labelChip(for: slot)
-                            } else {
-                                compactSlotLabel(for: slot)
                             }
+                        } else {
+                            labelChip(for: slot)
                         }
                     }
                 }
@@ -459,6 +465,7 @@ extension RadialView {
             .frame(maxWidth: 94)
             .offset(x: center.x, y: -center.y)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func statusSubtitle(for runState: HaloSlot.RunState) -> String? {
@@ -491,7 +498,7 @@ extension RadialView {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, subtitle == nil ? 7 : 5)
-        .modifier(GlassChipBackground(namespace: glassNamespace, slotID: slot.id))
+        .modifier(GlassChipBackground(namespace: glassNamespace, slotID: slot.id, isPracticeMode: isPracticeMode))
         .overlay {
             if isHighContrast {
                 Capsule(style: .continuous)
@@ -768,6 +775,7 @@ private struct KeyHint: View {
             .scaleEffect(isActive && !reduceMotion ? 1.16 : 1.0)
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -931,6 +939,7 @@ private struct PracticeGuidedPulse: View {
 private struct GlassChipBackground: ViewModifier {
     let namespace: Namespace.ID
     let slotID: Int
+    let isPracticeMode: Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -973,7 +982,7 @@ private struct GlassChipBackground: ViewModifier {
                 .background(
                     VisualEffectBackground(
                         material: .hudWindow,
-                        blendingMode: .behindWindow,
+                        blendingMode: isPracticeMode ? .withinWindow : .behindWindow,
                         state: .active
                     )
                     .clipShape(Capsule(style: .continuous))

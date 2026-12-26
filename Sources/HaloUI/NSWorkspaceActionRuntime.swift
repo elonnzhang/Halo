@@ -6,6 +6,14 @@ import HaloCore
 /// don't drag the UI layer; the live impl lives here next to
 /// `NSWorkspaceRuntime`.
 public struct NSWorkspaceActionRuntime: ActionRuntime {
+    /// Dedicated serial queue for all `NSAppleScript` compile/execute work so
+    /// concurrent AppleScript actions never race inside Apple's non-thread-safe
+    /// OSA component manager and never block the main thread.
+    private static let appleScriptQueue = DispatchQueue(
+        label: "com.halo.applescript",
+        qos: .userInitiated
+    )
+
     public init() {}
 
     public func openURL(_ url: URL) -> Bool {
@@ -21,8 +29,12 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         // Activation step: NSWorkspace.openApplication is the post-macOS-14
         // path that cooperatively activates the target; `NSRunningApplication
         // .activate(options:)` silently drops the call when the caller is
-        // an LSUIElement that isn't frontmost.
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+        // an LSUIElement that isn't frontmost. Prefer the running instance's
+        // bundle URL so we don't relaunch a relocated binary (matching
+        // `NSWorkspaceRuntime.bundleURL(for:)`).
+        guard let url = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.bundleURL
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else {
             return false
         }
         let config = NSWorkspace.OpenConfiguration()
@@ -67,16 +79,27 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// no longer surfaces as a shake-and-fail; the AppleScript runtime's
     /// own error dialogs (or the lack of effect) are the user feedback.
     public func runAppleScript(_ source: String) -> Bool {
-        // Sanity-validate the source parses on the calling thread so the
-        // caller gets a fast "false" for obviously malformed scripts.
-        // `NSAppleScript` isn't `Sendable`; construct a fresh instance
-        // inside the background closure so we don't capture across actors.
-        guard NSAppleScript(source: source) != nil else { return false }
-        DispatchQueue.global(qos: .userInitiated).async {
-            var error: NSDictionary?
-            _ = NSAppleScript(source: source)?.executeAndReturnError(&error)
-            if let error = error {
-                let code = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        // `NSAppleScript` isn't `Sendable` and the underlying OSA component
+        // manager is not thread-safe. Construct, compile, and execute on our
+        // private serial queue so concurrent scripts never race and main-thread
+        // UI never stalls.
+        Self.appleScriptQueue.async {
+            guard let script = NSAppleScript(source: source) else {
+                HaloLog.switcher.info("AppleScript failed to initialize")
+                return
+            }
+            var compileError: NSDictionary?
+            guard script.compileAndReturnError(&compileError) else {
+                let code = (compileError?[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+                HaloLog.switcher.info("AppleScript compile failed code=\(code.map(String.init) ?? "unknown")")
+                return
+            }
+            var executeError: NSDictionary?
+            _ = script.executeAndReturnError(&executeError)
+            if let executeError {
+                let code = (executeError[NSAppleScript.errorNumber] as? NSNumber)?.intValue
                 HaloLog.switcher.info("AppleScript failed code=\(code.map(String.init) ?? "unknown")")
             }
         }

@@ -12,15 +12,12 @@ import HaloCore
 /// automatically (0% CPU) at rest.
 struct HoneycombLensView: View {
     @ObservedObject var gridState: GridState
-    @ObservedObject var lens: HoneycombLensModel
     @ObservedObject private var prefs = AppPreferences.shared
     let active: Bool
     let topSafeInset: CGFloat
     let onCommit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
 
     init(
         gridState: GridState,
@@ -29,7 +26,6 @@ struct HoneycombLensView: View {
         onCommit: @escaping () -> Void
     ) {
         self.gridState = gridState
-        self.lens = gridState.lens
         self.active = active
         self.topSafeInset = topSafeInset
         self.onCommit = onCommit
@@ -57,28 +53,15 @@ struct HoneycombLensView: View {
                 if isEmptySearch {
                     emptySearchView
                 } else {
-                    TimelineView(.animation(minimumInterval: nil, paused: !tickActive || !lens.needsDisplayTick)) { timeline in
-                        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
-                            // Touch low-frequency triggers so SwiftUI invalidates Canvas
-                            // on direct input, async icon/color completion, or selection changes.
-                            _ = lens.inputRevision
-                            _ = gridState.iconCacheRevision
-                            _ = gridState.identityColorRevision
-                            _ = gridState.selectedBundleID
-                            _ = gridState.hoveredBundleID
-                            _ = gridState.committingBundleID
-
-                            if tickActive && lens.needsDisplayTick {
-                                lens.stepDisplay(at: timeline.date)
-                            }
-
-                            drawHoneycomb(
-                                in: &context,
-                                size: canvasSize,
-                                metrics: lensMetrics
-                            )
-                        }
-                    }
+                    HoneycombLensCanvas(
+                        gridState: gridState,
+                        lens: gridState.lens,
+                        metrics: lensMetrics,
+                        topSafeInset: topSafeInset,
+                        tickActive: tickActive,
+                        reduceMotion: reduceMotion,
+                        onCommit: onCommit
+                    )
                     .frame(width: size.width, height: size.height)
                     .contentShape(Rectangle())
                     .gesture(dragGesture(viewSize: size))
@@ -92,30 +75,173 @@ struct HoneycombLensView: View {
             .frame(width: size.width, height: size.height)
             .onAppear {
                 syncModel(lensMetrics, animated: false)
-                if active { lens.startEntryBloom(reduceMotion: reduceMotion) }
+                if active { gridState.lens.startEntryBloom(reduceMotion: reduceMotion) }
             }
             .compatOnChange(of: active) { visible in
                 guard visible else { return }
                 syncModel(lensMetrics, animated: false)
-                lens.startEntryBloom(reduceMotion: reduceMotion)
+                gridState.lens.startEntryBloom(reduceMotion: reduceMotion)
             }
             .compatOnChange(of: lensMetrics) { syncModel($0, animated: false) }
-            .compatOnChange(of: gridState.filteredApps.map(\.bundleID)) { _ in
+            .compatOnChange(of: gridState.filteredAppsRevision) { _ in
                 guard active else { return }
                 syncModel(lensMetrics, animated: true)
             }
             .compatOnChange(of: gridState.hoveredBundleID) { _ in
-                lens.notifyHoverChanged()
+                gridState.lens.notifyHoverChanged()
             }
             .compatOnChange(of: gridState.committingBundleID) { target in
                 if target != nil {
-                    lens.startCommitAnimation(reduceMotion: reduceMotion)
+                    gridState.lens.startCommitAnimation(reduceMotion: reduceMotion)
                 }
             }
         }
     }
 
-    // MARK: - Single-pass Metal Canvas drawing
+    // MARK: - Helpers & gestures
+
+    @ViewBuilder
+    private var emptySearchView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.38))
+            VStack(spacing: 4) {
+                Text("No matching apps")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                Text(verbatim: "“\(gridState.searchQuery)”")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 280)
+                Text("Try a different name or initials")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.48))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    gridState.clearSearch()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Clear search")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(verbatim: "⌘⌫")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.white.opacity(0.12))
+                            )
+                    }
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                    )
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
+
+                if gridState.runningOnlyFilter {
+                    Button {
+                        gridState.toggleRunningOnlyFilter()
+                        LiveCurationFeedback.selectionTick()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("All applications")
+                                .font(.system(size: 12, weight: .medium))
+                            Text(verbatim: "⌘L")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Color.white.opacity(0.62))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.white.opacity(0.12))
+                                )
+                        }
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                        )
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
+                }
+            }
+            .compatGlassEffectContainer(spacing: 8)
+            .padding(.top, 4)
+        }
+    }
+
+    private func syncModel(_ metrics: HoneycombLensGeometry.Metrics, animated: Bool) {
+        PerfSignpost.measure("lensSync") {
+            gridState.lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: metrics, animated: animated)
+        }
+    }
+
+    private func dragGesture(viewSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard gridState.committingBundleID == nil else { return }
+                gridState.lens.drag(to: value.location)
+            }
+            .onEnded { value in
+                guard gridState.lens.endDrag() else { return }
+                guard let hitID = gridState.lens.hitTest(
+                    viewPoint: value.location,
+                    viewSize: viewSize,
+                    topSafeInset: topSafeInset
+                ) else { return }
+                launch(hitID)
+            }
+    }
+
+    /// Secondary click over an icon: resolve the app under the click and
+    /// hand it to `onContextMenuRequest`. Leaves the lens in motion so a
+    /// right-click never stops an inertial pan.
+    private func requestContextMenu(at viewPoint: CGPoint, screenPoint: CGPoint, viewSize: CGSize) {
+        guard gridState.committingBundleID == nil, !gridState.isContextMenuOpen,
+              let hitID = gridState.lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
+              let app = gridState.filteredApps.first(where: { $0.bundleID == hitID })
+        else { return }
+        gridState.selectedBundleID = hitID
+        gridState.onContextMenuRequest?(app, screenPoint)
+    }
+
+    private func launch(_ bundleID: String) {
+        guard gridState.committingBundleID == nil else { return }
+        gridState.lens.stop()
+        gridState.selectedBundleID = bundleID
+        onCommit()
+    }
+}
+
+/// Isolated `TimelineView` + Metal `Canvas` observer for `HoneycombLensModel`
+/// so 60–120 Hz `lens.inputRevision` bumps never re-evaluate
+/// `HoneycombLensView.body` or its `.compatOnChange` modifiers.
+private struct HoneycombLensCanvas: View {
+    @ObservedObject var gridState: GridState
+    @ObservedObject var lens: HoneycombLensModel
+    let metrics: HoneycombLensGeometry.Metrics
+    let topSafeInset: CGFloat
+    let tickActive: Bool
+    let reduceMotion: Bool
+    let onCommit: () -> Void
+
+    private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
 
     private struct DrawItem {
         let index: Int
@@ -127,6 +253,48 @@ struct HoneycombLensView: View {
         let isRunning: Bool
         let zRank: Int
     }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: !tickActive || !lens.needsDisplayTick)) { timeline in
+            Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
+                // Touch low-frequency triggers so SwiftUI invalidates Canvas
+                // on direct input, async icon/color completion, or selection changes.
+                _ = lens.inputRevision
+                _ = gridState.filteredAppsRevision
+                _ = gridState.iconCacheRevision
+                _ = gridState.identityColorRevision
+                _ = gridState.selectedBundleID
+                _ = gridState.hoveredBundleID
+                _ = gridState.committingBundleID
+
+                if tickActive && lens.needsDisplayTick {
+                    lens.stepDisplay(at: timeline.date)
+                }
+
+                drawHoneycomb(
+                    in: &context,
+                    size: canvasSize,
+                    metrics: metrics
+                )
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(NSLocalizedString("All applications", comment: "")))
+        .accessibilityValue(accessibilityValueText)
+        .accessibilityAction { onCommit() }
+    }
+
+    private var accessibilityValueText: Text {
+        guard let selectedID = gridState.selectedBundleID,
+              let selected = gridState.apps.first(where: { $0.bundleID == selectedID })
+        else { return Text(verbatim: "") }
+        if gridState.runningBundleIDs.contains(selected.bundleID) {
+            return Text(verbatim: "\(selected.name), \(NSLocalizedString("Running", comment: ""))")
+        }
+        return Text(verbatim: selected.name)
+    }
+
+    // MARK: - Single-pass Metal Canvas drawing
 
     private func drawHoneycomb(
         in context: inout GraphicsContext,
@@ -399,135 +567,6 @@ struct HoneycombLensView: View {
                 labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
             }
         }
-    }
-
-    // MARK: - Helpers & gestures
-
-    @ViewBuilder
-    private var emptySearchView: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.38))
-            VStack(spacing: 4) {
-                Text("No matching apps")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                Text(verbatim: "“\(gridState.searchQuery)”")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.68))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 280)
-                Text("Try a different name or initials")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.48))
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    gridState.clearSearch()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Clear search")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(verbatim: "⌘⌫")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.62))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.white.opacity(0.12))
-                            )
-                    }
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                    )
-                    .contentShape(Capsule(style: .continuous))
-                }
-                .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
-
-                if gridState.runningOnlyFilter {
-                    Button {
-                        gridState.toggleRunningOnlyFilter()
-                        LiveCurationFeedback.selectionTick()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("All applications")
-                                .font(.system(size: 12, weight: .medium))
-                            Text(verbatim: "⌘L")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.white.opacity(0.62))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color.white.opacity(0.12))
-                                )
-                        }
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                        )
-                        .contentShape(Capsule(style: .continuous))
-                    }
-                    .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
-                }
-            }
-            .padding(.top, 4)
-        }
-    }
-
-    private func syncModel(_ metrics: HoneycombLensGeometry.Metrics, animated: Bool) {
-        PerfSignpost.measure("lensSync") {
-            lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: metrics, animated: animated)
-        }
-    }
-
-    private func dragGesture(viewSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                guard gridState.committingBundleID == nil else { return }
-                lens.drag(to: value.location)
-            }
-            .onEnded { value in
-                guard lens.endDrag() else { return }
-                guard let hitID = lens.hitTest(
-                    viewPoint: value.location,
-                    viewSize: viewSize,
-                    topSafeInset: topSafeInset
-                ) else { return }
-                launch(hitID)
-            }
-    }
-
-    /// Secondary click over an icon: resolve the app under the click and
-    /// hand it to `onContextMenuRequest`. Leaves the lens in motion so a
-    /// right-click never stops an inertial pan.
-    private func requestContextMenu(at viewPoint: CGPoint, screenPoint: CGPoint, viewSize: CGSize) {
-        guard gridState.committingBundleID == nil, !gridState.isContextMenuOpen,
-              let hitID = lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
-              let app = gridState.filteredApps.first(where: { $0.bundleID == hitID })
-        else { return }
-        gridState.selectedBundleID = hitID
-        gridState.onContextMenuRequest?(app, screenPoint)
-    }
-
-    private func launch(_ bundleID: String) {
-        guard gridState.committingBundleID == nil else { return }
-        lens.stop()
-        gridState.selectedBundleID = bundleID
-        onCommit()
     }
 }
 

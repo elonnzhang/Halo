@@ -17,7 +17,7 @@ import HaloCore
 public final class HaloWindow {
     public let panel: NSPanel
     private let state: HaloState
-    private var cursorTimer: Timer?
+    nonisolated(unsafe) private var cursorTimer: Timer?
     /// Bumped whenever a summon ends or the grid takes the cursor, so a tick
     /// from an older session can never perform a hover transition after the
     /// target app has become frontmost.
@@ -182,6 +182,25 @@ public final class HaloWindow {
                     self?.handleHapticArcChip(chip)
                 }
             }
+    }
+
+    private struct TimerHandle: @unchecked Sendable {
+        let timer: Timer
+    }
+
+    deinit {
+        guard let timer = cursorTimer else { return }
+        let handle = TimerHandle(timer: timer)
+        let cleanup: @MainActor () -> Void = {
+            handle.timer.invalidate()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
+        }
     }
 
     // MARK: - Haptic routing
@@ -414,9 +433,13 @@ public final class HaloWindow {
         rippleHost.rootView = AnyView(RippleView(color: color).id(generation))
         win.orderFrontRegardless()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
-            guard let self, self.rippleGeneration == generation else { return }
-            win.orderOut(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self, weak win] in
+            guard let self else {
+                win?.orderOut(nil)
+                return
+            }
+            guard self.rippleGeneration == generation else { return }
+            win?.orderOut(nil)
         }
     }
 

@@ -884,4 +884,73 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.searchQuery, "\n\t  \r")
         XCTAssertEqual(state.filteredApps.count, 2)
     }
+
+    // MARK: - filteredAppsRevision monotonicity & stability
+
+    func test_filteredAppsRevision_incrementsOnFilterInvalidationAndStaysStableOnNoOps() {
+        let state = GridState()
+        XCTAssertEqual(state.filteredAppsRevision, 0)
+
+        let alpha = app("com.example.a", "Alpha")
+        let beta = app("com.example.b", "Beta")
+        let gamma = app("com.example.c", "Gamma")
+
+        // Setting apps increments revision; assigning equal apps is a no-op.
+        state.apps = [alpha, beta, gamma]
+        XCTAssertEqual(state.filteredAppsRevision, 1)
+        state.apps = [alpha, beta, gamma]
+        XCTAssertEqual(state.filteredAppsRevision, 1)
+
+        // Reading filteredApps never mutates filteredAppsRevision.
+        _ = state.filteredApps
+        _ = state.filteredApps
+        XCTAssertEqual(state.filteredAppsRevision, 1)
+
+        // Hover-only and selection-only updates keep revision stable.
+        state.hoveredBundleID = alpha.bundleID
+        state.selectedBundleID = beta.bundleID
+        state.cellFrames = [
+            alpha.bundleID: CGRect(x: 10, y: 10, width: 60, height: 60),
+        ]
+        state.hoverSelect(at: CGPoint(x: 30, y: 30), iconSize: 60)
+        XCTAssertEqual(state.filteredAppsRevision, 1)
+
+        // Reordering apps via moveApp increments revision.
+        state.moveApp(bundleID: beta.bundleID, near: alpha.bundleID)
+        XCTAssertEqual(state.filteredAppsRevision, 2)
+
+        // Search query changes increment revision; no-op and whitespace-equivalent queries stay stable.
+        state.searchQuery = "   "
+        XCTAssertEqual(state.filteredAppsRevision, 2, "blank query on empty query must not bump revision")
+        state.searchQuery = "alpha"
+        XCTAssertEqual(state.filteredAppsRevision, 3)
+        state.searchQuery = "alpha"
+        XCTAssertEqual(state.filteredAppsRevision, 3)
+        state.searchQuery = "  alpha  "
+        XCTAssertEqual(state.filteredAppsRevision, 3, "whitespace-equivalent query must not bump revision")
+        state.clearSearch()
+        XCTAssertEqual(state.filteredAppsRevision, 4)
+        state.clearSearch()
+        XCTAssertEqual(state.filteredAppsRevision, 4)
+
+        // runningBundleIDs changes while runningOnlyFilter is off stay stable.
+        state.runningBundleIDs = [alpha.bundleID, beta.bundleID]
+        XCTAssertEqual(state.filteredAppsRevision, 4)
+
+        // Enabling runningOnlyFilter increments revision; setting same bool stays stable.
+        state.runningOnlyFilter = true
+        XCTAssertEqual(state.filteredAppsRevision, 5)
+        state.runningOnlyFilter = true
+        XCTAssertEqual(state.filteredAppsRevision, 5)
+
+        // runningBundleIDs changes while runningOnlyFilter is active increment revision; equal set stays stable.
+        state.runningBundleIDs = [alpha.bundleID, beta.bundleID]
+        XCTAssertEqual(state.filteredAppsRevision, 5)
+        state.runningBundleIDs = [alpha.bundleID]
+        XCTAssertEqual(state.filteredAppsRevision, 6)
+
+        // Disabling runningOnlyFilter increments revision.
+        state.runningOnlyFilter = false
+        XCTAssertEqual(state.filteredAppsRevision, 7)
+    }
 }

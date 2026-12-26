@@ -43,7 +43,7 @@ final class StudioTools: ObservableObject {
         didSet { defaults.set(modelFile, forKey: "halo.studio.sdModel") }
     }
     @Published private(set) var detected: [StudioProvider: StudioCLIInfo] = [:]
-    private var probes: [StudioProvider: Task<Void, Never>] = [:]
+    nonisolated(unsafe) private var probes: [StudioProvider: Task<Void, Never>] = [:]
     private var cancelledProbes: Set<StudioProvider> = []
 
     init(defaults: UserDefaults = .standard) {
@@ -52,6 +52,12 @@ final class StudioTools: ObservableObject {
         model = defaults.string(forKey: "halo.studio.model") ?? ""
         imageTool = defaults.string(forKey: "halo.studio.sdCLI") ?? ""
         modelFile = defaults.string(forKey: "halo.studio.sdModel") ?? ""
+    }
+
+    deinit {
+        for task in probes.values {
+            task.cancel()
+        }
     }
 
     var configuration: Configuration {
@@ -209,6 +215,9 @@ struct StudioToolSettings: View {
         .frame(width: 540, height: 590)
         .onAppear {
             for tool in StudioProvider.allCases where tools.detected[tool] == nil { tools.detect(tool) }
+        }
+        .onExitCommand {
+            if !model.generating { dismiss() }
         }
     }
 

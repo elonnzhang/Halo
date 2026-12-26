@@ -3,7 +3,7 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
-/// Root of the onboarding overlay: aurora scrim + one glass card whose
+/// Root of the onboarding overlay: aurora scrim + one translucent card whose
 /// content slides between `OnboardingStep`s.
 struct OnboardingRootView: View {
     @ObservedObject var model: OnboardingModel
@@ -151,6 +151,7 @@ struct OnboardingRootView: View {
                 action: model.next
             )
         }
+        .compatGlassEffectContainer(spacing: 12)
         .padding(.horizontal, 26)
         .padding(.bottom, 24)
         .padding(.top, 6)
@@ -184,31 +185,27 @@ private struct OnboardingCardBackground: ViewModifier {
             colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
             startPoint: .top, endPoint: .center
         )
-        if #available(macOS 26.0, *) {
-            content
-                .background(meniscus.clipShape(shape))
-                .glassEffect(
-                    .regular.tint(isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.46)),
-                    in: shape
-                )
-                .overlay(stroke.allowsHitTesting(false))
-        } else {
-            content
-                .background {
-                    ZStack {
-                        // `.behindWindow` blending samples the wallpaper, not the
-                        // aurora scrim; lay a theme plate under the material so
-                        // text keeps its contrast on any wallpaper.
-                        isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.88)
-                        VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow, state: .active)
-                            .opacity(0.5)
-                        // Subtle top meniscus highlight.
-                        meniscus
-                    }
+        // Dedicated non-glass translucent material plate across all macOS
+        // versions: `card` hosts glass buttons (`PrimaryPill`,
+        // `OnboardingGlassButton`) and an embedded `RadialView` (which uses
+        // its own `.glassEffect`), so applying `.glassEffect` here would
+        // create glass-on-glass nesting on macOS 26+. `.withinWindow`
+        // blends against the aurora scrim behind the card while the tint
+        // keeps text contrast sharp in both dark and light modes.
+        content
+            .background {
+                ZStack {
+                    VisualEffectBackground(
+                        material: .hudWindow,
+                        blendingMode: .withinWindow,
+                        state: .active
+                    )
+                    (isDark ? Color.black.opacity(0.46) : Color.white.opacity(0.76))
+                    meniscus
                 }
-                .overlay(stroke.allowsHitTesting(false))
-                .clipShape(shape)
-        }
+            }
+            .overlay(stroke.allowsHitTesting(false))
+            .clipShape(shape)
     }
 }
 

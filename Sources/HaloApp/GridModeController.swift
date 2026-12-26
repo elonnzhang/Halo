@@ -176,7 +176,7 @@ final class GridModeController {
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
         state.gridState.endVisit()
-        gridWindow.dismiss(animated: true)
+        gridWindow.dismiss(animated: true, restoreHiddenWindows: true)
         wheel.dismiss(animated: false, restorePreviousFront: true)
     }
 

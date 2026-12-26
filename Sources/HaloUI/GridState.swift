@@ -35,7 +35,10 @@ public final class GridState: ObservableObject {
     }
 
     @Published public var apps: [GridApp] = [] {
-        didSet { invalidateFilteredAppsCache() }
+        didSet {
+            guard apps != oldValue else { return }
+            invalidateFilteredAppsCache()
+        }
     }
     /// Regular apps currently running on macOS; refreshed on every ALL entry.
     @Published public var runningBundleIDs: Set<String> = [] {
@@ -66,7 +69,12 @@ public final class GridState: ObservableObject {
     @Published public var isLoading: Bool = false
     /// Live search input. Drives fuzzy/acronym filtering and the search bar.
     @Published public var searchQuery: String = "" {
-        didSet { invalidateFilteredAppsCache() }
+        didSet {
+            let trimmedNew = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedOld = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmedNew != trimmedOld else { return }
+            invalidateFilteredAppsCache()
+        }
     }
     /// Set on commit so the view plays the watchOS zoom-to-launch transition
     /// during the panel fade, and prevents duplicate launches.
@@ -95,6 +103,11 @@ public final class GridState: ObservableObject {
     /// Bumped as background CGImage icon prefetching finishes batches so the
     /// Canvas picks up newly decoded icons cleanly.
     @Published public private(set) var iconCacheRevision: Int = 0
+    /// Monotonic revision bumped whenever `filteredApps` is invalidated
+    /// (`apps`, `searchQuery`, `runningOnlyFilter`, or `runningBundleIDs`
+    /// while `runningOnlyFilter` is active). Lets `HoneycombLensView` observe
+    /// list changes without allocating or diffing `[String]` arrays per frame.
+    @Published public private(set) var filteredAppsRevision: UInt64 = 0
 
     /// True while the ALL right-click context menu is up. Pauses pointer
     /// retargeting and keeps outside-click handling from cancelling ALL.
@@ -565,6 +578,7 @@ public final class GridState: ObservableObject {
         filteredAppsCache = nil
         filteredAppsCacheQuery = nil
         filteredAppsCacheRunningOnly = nil
+        filteredAppsRevision &+= 1
     }
 
     // MARK: - Viewport geometry

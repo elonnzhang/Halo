@@ -32,7 +32,7 @@ public final class HaloGridWindow {
     /// grid is up. SwiftUI `.onHover` inside the borderless panel is
     /// shadowed by the full-frame pan gesture, so we resolve hover the same
     /// way the wheel does — poll `NSEvent.mouseLocation` and hit-test.
-    private var hoverTimer: Timer?
+    nonisolated(unsafe) private var hoverTimer: Timer?
     private var lastHoverLocation: CGPoint?
 
     public init(state: HaloState) {
@@ -73,6 +73,25 @@ public final class HaloGridWindow {
         panel.contentView = host
 
         self.panel = panel
+    }
+
+    private struct TimerHandle: @unchecked Sendable {
+        let timer: Timer
+    }
+
+    deinit {
+        guard let timer = hoverTimer else { return }
+        let handle = TimerHandle(timer: timer)
+        let cleanup: @MainActor () -> Void = {
+            handle.timer.invalidate()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
+        }
     }
 
     // MARK: - Summon / dismiss
@@ -190,7 +209,7 @@ public final class HaloGridWindow {
     /// Hide the grid, optionally with a fade-out. The fade matches the
     /// wheel's dismiss timing (0.18s ease-in) so a Tab off-and-on of
     /// the ALL profile feels like a single coherent transition.
-    public func dismiss(animated: Bool = true) {
+    public func dismiss(animated: Bool = true, restoreHiddenWindows: Bool = false) {
         stopHoverTimer()
         panel.ignoresMouseEvents = true
         if animated {
@@ -232,7 +251,11 @@ public final class HaloGridWindow {
             }
         }
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
-        for win in hiddenForSummon { win.orderFront(nil) }
+        // Only restore on cancel — on commit or external actions the user is
+        // switching away and we don't want Settings popping back into view.
+        if restoreHiddenWindows {
+            for win in hiddenForSummon { win.orderFront(nil) }
+        }
         hiddenForSummon.removeAll()
     }
 }

@@ -71,6 +71,7 @@ public struct ActionArcView: View {
                 // Layer 1: Liquid Glass circular bases inside one container so
                 // adjacent chips sample cleanly as they fan out.
                 arcChipBasesContainer
+                    .accessibilityHidden(true)
                 // Layer 2: Crisp icons, AX indicator dots, and pill-backed labels
                 // OUTSIDE `GlassEffectContainer` so Liquid Glass never pulls them
                 // into glass sampling or frosts them.
@@ -80,8 +81,8 @@ public struct ActionArcView: View {
             // not SwiftUI.
             .allowsHitTesting(false)
             // Layer 3: same-app window capsules (AX-trusted, ≥ 2 windows).
-            // Clickable, and kept outside any `GlassEffectContainer` so
-            // titles stay crisp.
+            // Clickable; stacked capsules share a `GlassEffectContainer` on
+            // macOS 26+ while keeping crisp text in High Contrast and legacy.
             windowShelfLayer
         }
         // Remount the whole arc when re-anchoring to a different slot so
@@ -143,6 +144,7 @@ public struct ActionArcView: View {
                 }
             }
         }
+        .compatGlassEffectContainer(spacing: ArcWindowShelfLayout.capsuleSpacing)
         .frame(
             width: shelf.size.width,
             height: shelf.size.height,
@@ -271,6 +273,17 @@ public struct ActionArcView: View {
             chipLabel(label, isHovered: isHovered, accent: accent, chrome: chrome)
                 .offset(y: chipDiameter / 2 + 11)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityAddTraits(isHovered ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(
+            gated
+                ? Text(verbatim: NSLocalizedString(
+                    "Needs Accessibility permission",
+                    comment: "Action Arc chip VoiceOver hint when Accessibility permission is required"
+                ))
+                : Text(verbatim: "")
+        )
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isHovered)
         .modifier(ChipEntryAnimation(
             origin: slotOrigin,
@@ -828,22 +841,50 @@ private struct ArcWindowCapsule: View {
     private var isActive: Bool { isHovered || isSelected }
 
     var body: some View {
+        let shape = Capsule(style: .circular)
+        let label = HStack(spacing: 5) {
+            Image(systemName: window.isMinimized ? "minus.rectangle" : "macwindow")
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: 13)
+            Text(verbatim: window.title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(isActive ? chrome.labelActive : chrome.labelIdle)
+        .opacity(window.isMinimized && !isActive ? 0.72 : 1)
+        .padding(.horizontal, 9)
+        .frame(height: ArcWindowShelfLayout.capsuleHeight)
+
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: window.isMinimized ? "minus.rectangle" : "macwindow")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 13)
-                Text(verbatim: window.title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Group {
+                if #available(macOS 26.0, *), !chrome.highContrast {
+                    // Subtle adaptive tint between `label` and `.glassEffect(.regular.interactive(), in:)`
+                    // instead of masking under the opaque 0.82–0.96 `labelPlateFill` (and avoids
+                    // `.regular.tint(...)` inside `GlassEffectContainer`, which breaks AppKit
+                    // offscreen `cacheDisplay` on macOS 26+).
+                    let subtleTint: Color = isActive
+                        ? Color.accentColor.opacity(chrome.isDark ? 0.24 : 0.18)
+                        : (chrome.isDark
+                            ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.22)
+                            : Color.white.opacity(0.28))
+                    label
+                        .background(shape.fill(subtleTint))
+                        .glassEffect(.regular.interactive(), in: shape)
+                } else {
+                    label
+                        .background(legacyCapsuleBackground(shape: shape))
+                }
             }
-            .foregroundStyle(isActive ? chrome.labelActive : chrome.labelIdle)
-            .opacity(window.isMinimized && !isActive ? 0.72 : 1)
-            .padding(.horizontal, 9)
-            .frame(height: ArcWindowShelfLayout.capsuleHeight)
-            .background(capsuleBackground)
-            .contentShape(Capsule(style: .circular))
+            .overlay(
+                shape.strokeBorder(
+                    isActive ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
+                    lineWidth: isActive ? 1.2 : 0.75
+                )
+            )
+            .shadow(color: isActive ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
+            .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .scaleEffect(isActive && !reduceMotion ? 1.04 : 1.0)
@@ -859,30 +900,22 @@ private struct ArcWindowCapsule: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var capsuleBackground: some View {
+    private func legacyCapsuleBackground(shape: Capsule) -> some View {
         ZStack {
             if #available(macOS 26.0, *) {
-                Capsule(style: .circular)
+                shape
                     .fill(.clear)
-                    .glassEffect(.regular, in: Capsule(style: .circular))
+                    .glassEffect(.regular, in: shape)
             } else {
                 VisualEffectBackground(
                     material: .hudWindow,
                     blendingMode: .behindWindow,
                     state: .active
                 )
-                .clipShape(Capsule(style: .circular))
+                .clipShape(shape)
             }
-            Capsule(style: .circular)
-                .fill(chrome.labelPlateFill)
-            Capsule(style: .circular)
-                .strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
-                    lineWidth: isActive ? 1.2 : 0.75
-                )
+            shape.fill(chrome.labelPlateFill)
         }
-        .shadow(color: isActive ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
-        .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 }
 

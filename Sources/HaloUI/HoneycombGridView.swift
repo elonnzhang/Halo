@@ -371,6 +371,7 @@ public struct HoneycombGridView: View {
             ZoomBadgeOverlay(lens: gridState.lens)
             selectionBadge
         }
+        .compatGlassEffectContainer(spacing: 8)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .allowsHitTesting(false)
@@ -380,13 +381,26 @@ public struct HoneycombGridView: View {
     private var selectionBadge: some View {
         if let selectedID = gridState.selectedBundleID,
            let selected = gridState.apps.first(where: { $0.bundleID == selectedID }) {
+            let _ = gridState.iconCacheRevision
             let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
             HStack(spacing: 8) {
-                if let icon = AppIconResolver.icon(for: selected.bundleID) {
-                    Image(nsImage: icon)
+                if let cgIcon = AppIconResolver.cachedCGIcon(for: selected.bundleID) {
+                    Image(decorative: cgIcon, scale: 1)
                         .resizable()
                         .interpolation(.medium)
                         .frame(width: 20, height: 20)
+                } else {
+                    Image(systemName: "app.fill")
+                        .font(.system(size: 14, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.28))
+                        .frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
+                        .onAppear {
+                            gridState.requestIconDecode(bundleID: selected.bundleID, url: selected.url)
+                        }
+                        .compatOnChange(of: selected.bundleID) { _ in
+                            gridState.requestIconDecode(bundleID: selected.bundleID, url: selected.url)
+                        }
                 }
                 Text(selected.name)
                     .font(.system(size: 13, weight: .semibold))
