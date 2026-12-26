@@ -1531,4 +1531,54 @@ extension ActionArcGeometryTests {
             assertValid(layout, expectedSlots: 1, context: "slotCount=\(badSlots)")
         }
     }
+
+    func test_sectorShape_clampsNegativeExcessiveAndGuardsNonFiniteGapDegrees() {
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let sectorCount = 12
+        let slice = 360.0 / Double(sectorCount) // 30°
+        let maxClampedGap = slice * 0.4         // 12°
+
+        // Negative gap clamps to 0° (matches gapDegrees = 0, never expands into neighbors).
+        let zeroGap = SectorShape(index: 0, sectorCount: sectorCount, gapDegrees: 0).path(in: rect)
+        let negGap = SectorShape(index: 0, sectorCount: sectorCount, gapDegrees: -15).path(in: rect)
+        XCTAssertFalse(negGap.isEmpty)
+        XCTAssertEqual(negGap.cgPath, zeroGap.cgPath)
+        let negBounds = negGap.boundingRect
+        XCTAssertTrue(negBounds.origin.x.isFinite && negBounds.origin.y.isFinite)
+        XCTAssertTrue(negBounds.size.width.isFinite && negBounds.size.height.isFinite)
+        XCTAssertTrue(rect.insetBy(dx: -0.01, dy: -0.01).contains(negBounds))
+
+        // Excessive gap (>= slice) clamps to slice * 0.4 instead of inverting into a reflex arc.
+        let clampedRef = SectorShape(index: 0, sectorCount: sectorCount, gapDegrees: maxClampedGap).path(in: rect)
+        for excessive in [30.0, 45.0, 180.0] {
+            let path = SectorShape(index: 0, sectorCount: sectorCount, gapDegrees: excessive).path(in: rect)
+            XCTAssertFalse(path.isEmpty, "gapDegrees=\(excessive)")
+            XCTAssertEqual(path.cgPath, clampedRef.cgPath, "gapDegrees=\(excessive) should clamp to \(maxClampedGap)")
+            let bounds = path.boundingRect
+            XCTAssertTrue(bounds.origin.x.isFinite && bounds.origin.y.isFinite, "gapDegrees=\(excessive)")
+            XCTAssertTrue(bounds.size.width.isFinite && bounds.size.height.isFinite, "gapDegrees=\(excessive)")
+            XCTAssertTrue(rect.insetBy(dx: -0.01, dy: -0.01).contains(bounds), "gapDegrees=\(excessive)")
+            // Midpoint of slot 0 (12 o'clock) is inside; opposite/orthogonal sectors are outside (not inverted).
+            XCTAssertTrue(path.contains(CGPoint(x: 100, y: 40)), "gapDegrees=\(excessive) must contain 12 o'clock")
+            XCTAssertFalse(path.contains(CGPoint(x: 100, y: 160)), "gapDegrees=\(excessive) must not invert over 6 o'clock")
+            XCTAssertFalse(path.contains(CGPoint(x: 160, y: 100)), "gapDegrees=\(excessive) must not invert over 3 o'clock")
+            XCTAssertFalse(path.contains(CGPoint(x: 40, y: 100)), "gapDegrees=\(excessive) must not invert over 9 o'clock")
+        }
+
+        // Non-finite gapDegrees returns empty path (no NaN/infinite path elements) on both shapes.
+        for badGap in [Double.nan, .infinity, -.infinity] {
+            XCTAssertTrue(
+                SectorShape(index: 0, sectorCount: sectorCount, gapDegrees: badGap).path(in: rect).isEmpty,
+                "SectorShape(12) gapDegrees=\(badGap)"
+            )
+            XCTAssertTrue(
+                SectorShape(index: 0, sectorCount: 1, gapDegrees: badGap).path(in: rect).isEmpty,
+                "SectorShape(1) gapDegrees=\(badGap)"
+            )
+            XCTAssertTrue(
+                AnnularSectorShape(index: 0, sectorCount: sectorCount, innerRadius: 30, outerRadius: 90, gapDegrees: badGap).path(in: rect).isEmpty,
+                "AnnularSectorShape(12) gapDegrees=\(badGap)"
+            )
+        }
+    }
 }

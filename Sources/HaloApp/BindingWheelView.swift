@@ -950,14 +950,28 @@ private struct SlotEditorPopover: View {
     let onChangeApp: () -> Void
     let onClose: () -> Void
 
+    private var targetProfile: BindingProfile? {
+        prefs.profiles.first { $0.id == profileID }
+    }
+
+    private var slotCount: Int {
+        guard let count = targetProfile?.slotCount else { return 0 }
+        return max(4, min(12, count))
+    }
+
+    private var slotSource: ProfileSlotSource {
+        targetProfile?.slotSource ?? .usageAndPins
+    }
+
     private var pinnedBundleID: String? {
-        canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
+        guard canPin, let profile = targetProfile, slot < slotCount else { return nil }
+        return profile.pinnedBundleIDs[safe: slot] ?? nil
     }
 
     private var isPinned: Bool { pinnedBundleID != nil }
 
     private var canReorder: Bool {
-        canPin && isPinned && prefs.slotCount > 1
+        canPin && isPinned && slotCount > 1
     }
 
     private var bundleID: String? {
@@ -990,7 +1004,7 @@ private struct SlotEditorPopover: View {
                         Text(isPinned
                              ? NSLocalizedString("Pinned", comment: "Slot badge")
                              : NSLocalizedString(
-                                prefs.slotSource == .runningDockApps ? "Open in Dock" : "Auto-filled",
+                                slotSource == .runningDockApps ? "Open in Dock" : "Auto-filled",
                                 comment: "Slot badge"
                              ))
                             .font(HaloFont.microSemibold)
@@ -1012,7 +1026,7 @@ private struct SlotEditorPopover: View {
                 Text(
                     !canPin
                     ? "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here."
-                    : (prefs.slotSource == .runningDockApps
+                    : (slotSource == .runningDockApps
                         ? "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction."
                         : "Filled automatically from your recent usage. Pin it to keep it locked in this direction.")
                 )
@@ -1030,13 +1044,14 @@ private struct SlotEditorPopover: View {
                 Spacer()
                 ColorPicker("Identity colour", selection: swatchBinding, supportsOpacity: false)
                     .labelsHidden()
+                    .disabled(targetProfile == nil || bundleID == nil)
                 Button("Reset") {
                     if let id = bundleID {
-                        prefs.setIdentityOverride(nil, for: id)
+                        prefs.setIdentityOverride(nil, for: id, in: profileID)
                     }
                 }
                 .buttonStyle(.borderless)
-                .disabled(bundleID.flatMap { prefs.identityOverride(for: $0) } == nil)
+                .disabled(targetProfile == nil || bundleID.flatMap { prefs.identityOverride(for: $0, in: profileID) } == nil)
             }
 
             if let id = bundleID {
@@ -1131,6 +1146,7 @@ private struct SlotEditorPopover: View {
                         .compatGlassButtonStyle()
                     }
                 }
+                .disabled(targetProfile == nil)
                 .compatGlassEffectContainer(spacing: 8)
             }
         }
@@ -1139,7 +1155,7 @@ private struct SlotEditorPopover: View {
     }
 
     private var currentDisplayColor: Color {
-        if let id = bundleID, let override = prefs.identityOverride(for: id) {
+        if let id = bundleID, let override = prefs.identityOverride(for: id, in: profileID) {
             return override.swiftUIColor
         }
         return resolvedColor ?? .gray
@@ -1149,10 +1165,11 @@ private struct SlotEditorPopover: View {
         Binding(
             get: { currentDisplayColor },
             set: { new in
+                guard targetProfile != nil else { return }
                 guard !Self.sameSRGBBytes(new, currentDisplayColor) else { return }
                 if let id = bundleID,
                    let identity = IdentityColor.fromSwiftUI(new) {
-                    prefs.setIdentityOverride(identity, for: id)
+                    prefs.setIdentityOverride(identity, for: id, in: profileID)
                 }
             }
         )
@@ -1172,12 +1189,13 @@ private struct SlotEditorPopover: View {
     }
 
     private func moveSlot(by delta: Int) {
-        guard let target = SlotCycle.adjacentSlot(
-            from: slot,
-            delta: delta,
-            slotCount: prefs.slotCount
-        ) else { return }
-        prefs.swapPins(at: slot, and: target)
+        guard slotCount > 1,
+              let target = SlotCycle.adjacentSlot(
+                  from: slot,
+                  delta: delta,
+                  slotCount: slotCount
+              ) else { return }
+        prefs.swapPins(at: slot, and: target, for: profileID)
         onClose()
     }
 }

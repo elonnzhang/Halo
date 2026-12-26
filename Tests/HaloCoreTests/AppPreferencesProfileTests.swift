@@ -1421,4 +1421,134 @@ final class AppPreferencesProfileTests: XCTestCase {
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.activeProfile.identityOverrides, ["com.a": c2])
     }
+
+    // MARK: - Batch 133 / Wave-52: Profile-scoped identityOverride & swapPins
+
+    func test_profileScopedIdentityOverrideAndSwapPins_mutateInactiveProfileWithoutTouchingActiveProfile() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let defaultID = prefs.activeProfileID
+
+        let red = IdentityColor(lightness: 0.60, chroma: 0.18, hue: 20)
+        let green = IdentityColor(lightness: 0.64, chroma: 0.16, hue: 140)
+        let blue = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 220)
+
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: defaultID)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 1, for: defaultID)
+        prefs.setIdentityOverride(red, for: "com.apple.Safari", in: defaultID)
+
+        let work = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        prefs.setSlotCount(6, for: work.id)
+        prefs.setPinnedBundleID("com.apple.Mail", at: 0, for: work.id)
+        prefs.setPinnedBundleID("com.apple.Terminal", at: 5, for: work.id)
+        prefs.setIdentityOverride(green, for: "com.apple.Mail", in: work.id)
+
+        // Active profile remains Default.
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Mail", in: work.id), green)
+        XCTAssertEqual(prefs.identityOverride(for: "  com.apple.Mail \n", in: work.id), green)
+        XCTAssertNil(prefs.identityOverride(for: "com.apple.Safari", in: work.id))
+        XCTAssertNil(prefs.identityOverride(for: "   ", in: work.id))
+
+        // Set override on inactive Work profile (must not touch active Default's Safari override).
+        prefs.setIdentityOverride(blue, for: "  com.apple.Safari ", in: work.id)
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari"), red)
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari", in: defaultID), red)
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari", in: work.id), blue)
+
+        // Clear override on inactive Work profile.
+        prefs.setIdentityOverride(nil, for: "com.apple.Mail", in: work.id)
+        XCTAssertNil(prefs.identityOverride(for: "com.apple.Mail", in: work.id))
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari", in: defaultID), red)
+
+        // Swap slots on inactive Work profile (including slot 5 beyond Default's 4-slot width).
+        prefs.swapPins(at: 0, and: 5, for: work.id)
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", "com.apple.Notes", nil, nil])
+        XCTAssertEqual(
+            prefs.profiles.first { $0.id == work.id }?.pinnedBundleIDs,
+            ["com.apple.Terminal", nil, nil, nil, nil, "com.apple.Mail"]
+        )
+
+        // Verify persistence across reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, defaultID)
+        XCTAssertEqual(reloaded.pinnedBundleIDs, ["com.apple.Safari", "com.apple.Notes", nil, nil])
+        XCTAssertEqual(reloaded.identityOverride(for: "com.apple.Safari", in: defaultID), red)
+        XCTAssertEqual(reloaded.identityOverride(for: "com.apple.Safari", in: work.id), blue)
+        XCTAssertNil(reloaded.identityOverride(for: "com.apple.Mail", in: work.id))
+        XCTAssertEqual(
+            reloaded.profiles.first { $0.id == work.id }?.pinnedBundleIDs,
+            ["com.apple.Terminal", nil, nil, nil, nil, "com.apple.Mail"]
+        )
+    }
+
+    func test_profileScopedIdentityOverrideAndSwapPins_noOpsAndUnknownProfileEmitZeroNotifications() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let defaultID = prefs.activeProfileID
+
+        let work = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        let deleted = prefs.addProfile(name: "Deleted", cloning: nil, slotSource: .usageAndPins)
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: work.id)
+        let blue = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 220)
+        prefs.setIdentityOverride(blue, for: "com.apple.Safari", in: work.id)
+        prefs.deleteProfile(deleted.id)
+
+        var changes = 0
+        var seenWorkOverrides: [IdentityColor?] = []
+        var seenWorkPins: [[String?]] = []
+        let token = prefs.objectWillChange.sink {
+            changes += 1
+            seenWorkOverrides.append(prefs.identityOverride(for: "com.apple.Safari", in: work.id))
+            seenWorkPins.append(prefs.profiles.first { $0.id == work.id }?.pinnedBundleIDs ?? [])
+        }
+        defer { token.cancel() }
+
+        let beforeProfiles = prefs.profiles
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        // Unchanged override, blank bundleID, and clearing absent override are strict no-ops.
+        prefs.setIdentityOverride(blue, for: "  com.apple.Safari ", in: work.id)
+        prefs.setIdentityOverride(blue, for: "   ", in: work.id)
+        prefs.setIdentityOverride(nil, for: "com.apple.Notes", in: work.id)
+
+        // Unknown / deleted profileIDs are strict no-ops (and reads return nil).
+        XCTAssertNil(prefs.identityOverride(for: "com.apple.Safari", in: deleted.id))
+        XCTAssertNil(prefs.identityOverride(for: "com.apple.Safari", in: UUID()))
+        prefs.setIdentityOverride(blue, for: "com.apple.Safari", in: deleted.id)
+        prefs.setIdentityOverride(blue, for: "com.apple.Safari", in: UUID())
+        prefs.swapPins(at: 0, and: 1, for: deleted.id)
+        prefs.swapPins(at: 0, and: 1, for: UUID())
+
+        // Equal or out-of-range swap indices are strict no-ops.
+        prefs.swapPins(at: 0, and: 0, for: work.id)
+        prefs.swapPins(at: -1, and: 1, for: work.id)
+        prefs.swapPins(at: 0, and: 99, for: work.id)
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.profiles, beforeProfiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+
+        // Valid mutations emit objectWillChange BEFORE mutating state.
+        let green = IdentityColor(lightness: 0.64, chroma: 0.16, hue: 140)
+        prefs.setIdentityOverride(green, for: "com.apple.Safari", in: work.id)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(seenWorkOverrides, [blue])
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari", in: work.id), green)
+
+        prefs.swapPins(at: 0, and: 2, for: work.id)
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(seenWorkPins[1], ["com.apple.Safari", nil, nil, nil])
+        XCTAssertEqual(
+            prefs.profiles.first { $0.id == work.id }?.pinnedBundleIDs,
+            [nil, nil, "com.apple.Safari", nil]
+        )
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+    }
 }

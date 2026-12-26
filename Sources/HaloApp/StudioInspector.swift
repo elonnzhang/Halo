@@ -75,6 +75,7 @@ struct StudioInspector: View {
                         .frame(minWidth: 74, alignment: .trailing)
                 }
                 .buttonStyle(.borderless)
+                .disabled(model.loading || model.saving)
                 .help("Locks protect layers from Agent edits. You can still adjust them here.")
                 .accessibilityValue(locked ? Text("Locked") : Text("Unlocked"))
             }

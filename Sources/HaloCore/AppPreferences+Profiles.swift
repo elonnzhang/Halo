@@ -823,7 +823,15 @@ extension AppPreferences {
     /// Swap the pinned bundle IDs at two slots within the active profile.
     /// No-op when either index is out of range or both indices are equal.
     public func swapPins(at slotA: Int, and slotB: Int) {
-        performSlotSwap(slotA, slotB, guardRunningDockApps: false)
+        swapPins(at: slotA, and: slotB, for: activeProfile.id)
+    }
+
+    /// Swap the pinned bundle IDs at two slots within a specific profile
+    /// without mutating the currently active profile if they differ.
+    /// No-op when `profileID` does not exist, either index is out of range,
+    /// or both indices are equal.
+    public func swapPins(at slotA: Int, and slotB: Int, for profileID: UUID) {
+        performSlotSwap(slotA, slotB, for: profileID, guardRunningDockApps: false)
     }
 
     /// Rotate all pinned slots in the active profile by `delta` positions
@@ -855,16 +863,19 @@ extension AppPreferences {
     /// active profile mirrors live Dock apps, indices are out of range, or
     /// `first == second`.
     public func swapActiveProfileSlots(_ first: Int, _ second: Int) {
-        performSlotSwap(first, second, guardRunningDockApps: true)
+        performSlotSwap(first, second, for: activeProfile.id, guardRunningDockApps: true)
     }
 
-    private func performSlotSwap(_ first: Int, _ second: Int, guardRunningDockApps: Bool) {
-        let current = activeProfile
-        if guardRunningDockApps, current.slotSource == .runningDockApps { return }
-        let activeID = activeProfileID
+    private func performSlotSwap(
+        _ first: Int,
+        _ second: Int,
+        for profileID: UUID,
+        guardRunningDockApps: Bool
+    ) {
         var swappedName: String?
         mutateProfiles { profiles in
-            guard let idx = profiles.firstIndex(where: { $0.id == activeID }) else { return false }
+            guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            if guardRunningDockApps, profiles[idx].slotSource == .runningDockApps { return false }
             let swapped = profiles[idx].swappingSlots(first, second)
             guard swapped != profiles[idx] else { return false }
             profiles[idx] = swapped
@@ -933,23 +944,39 @@ extension AppPreferences {
     // MARK: - Identity color override (projected from active profile)
 
     public func identityOverride(for bundleID: String) -> IdentityColor? {
+        identityOverride(for: bundleID, in: activeProfile.id)
+    }
+
+    /// Return the identity color override for `bundleID` in a specific profile,
+    /// or `nil` when `profileID` does not exist or `bundleID` is blank.
+    public func identityOverride(for bundleID: String, in profileID: UUID) -> IdentityColor? {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return activeProfile.identityOverrides[trimmed]
+        loadProfilesIfNeeded()
+        return _profiles.first(where: { $0.id == profileID })?.identityOverrides[trimmed]
     }
 
     public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String) {
+        setIdentityOverride(color, for: bundleID, in: activeProfile.id)
+    }
+
+    /// Set (or clear, when `color` is `nil`) the identity color override for
+    /// `bundleID` in a specific profile without mutating the currently active
+    /// profile if they differ. Strict no-op when `profileID` does not exist,
+    /// `bundleID` is blank, or the sanitized override is unchanged.
+    public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String, in profileID: UUID) {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = color?.sanitized()
-        guard activeProfile.identityOverrides[trimmed] != sanitized else { return }
-        objectWillChange.send()
-        updateActiveProfile { profile in
+        mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            guard profiles[idx].identityOverrides[trimmed] != sanitized else { return false }
             if let sanitized = sanitized {
-                profile.identityOverrides[trimmed] = sanitized
+                profiles[idx].identityOverrides[trimmed] = sanitized
             } else {
-                profile.identityOverrides.removeValue(forKey: trimmed)
+                profiles[idx].identityOverrides.removeValue(forKey: trimmed)
             }
+            return true
         }
     }
 

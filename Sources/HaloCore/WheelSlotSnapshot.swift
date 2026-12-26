@@ -130,7 +130,20 @@ public enum WheelSlotResolver {
         spatialMemoryMode: Bool = false
     ) -> WheelSlotSnapshot {
         let userMaxN = max(4, min(12, slotCount))
-        let filteredRecords = usageRecords.filter { !blocklist.contains($0.app.bundleID) }
+        let filteredRecords: [UsageRecord] = usageRecords.compactMap { record in
+            guard record.activations > 0,
+                  let normalizedID = normalizedBundleID(record.app.bundleID),
+                  !blocklist.contains(normalizedID)
+            else { return nil }
+            if normalizedID == record.app.bundleID {
+                return record
+            }
+            return UsageRecord(
+                app: AppRef(bundleID: normalizedID, name: record.app.name),
+                activations: record.activations,
+                lastUsed: record.lastUsed
+            )
+        }
         var pinnedAtSlot: [Int: String] = [:]
         var pinnedSet: Set<String> = []
         for index in 0..<min(userMaxN, pinnedBundleIDs.count) {

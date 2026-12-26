@@ -513,4 +513,55 @@ final class WheelSlotSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(dockSnapshot.slots.map(\.isPinned), [true, false, false, false, false])
     }
+
+    // MARK: - Batch 133 / Wave-52: Normalize usageRecords & filter activations <= 0
+
+    func test_resolve_normalizesUsageRecords_filtersBlocklistAndNonPositiveActivations_andPreventsPaddedDuplicates() {
+        let notesColor = color(hue: 120)
+        let mailColor = color(hue: 220)
+        let records = [
+            // Padded blocklist entry must be excluded.
+            record("  com.apple.dock \n", name: "Dock", activations: 99, minutesAgo: 1),
+            // Padded duplicate of pinned app must NOT be duplicated into an auto-filled slot.
+            record(" com.apple.Safari ", name: "Safari", activations: 80, minutesAgo: 1),
+            // Blank bundle IDs must be excluded.
+            record("", name: "Empty", activations: 70, minutesAgo: 1),
+            record("   \t\n ", name: "Whitespace", activations: 60, minutesAgo: 1),
+            // Zero and negative activation counts must be excluded.
+            record("com.example.zero", name: "Zero", activations: 0, minutesAgo: 1),
+            record("com.example.negative", name: "Negative", activations: -5, minutesAgo: 1),
+            // Padded + canonical records for the same app merge (15 + 10 = 25 > Mail's 20) and keep trimmed bundleID.
+            record("  com.apple.Notes \n", name: "Notes", activations: 15, minutesAgo: 2),
+            record("com.apple.Notes", name: "Notes", activations: 10, minutesAgo: 3),
+            record("com.apple.Mail", name: "Mail", activations: 20, minutesAgo: 4),
+        ]
+
+        let snapshot = WheelSlotResolver.resolve(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [nil, nil, "com.apple.Safari", nil],
+            usageRecords: records,
+            identityOverride: { $0 == "com.apple.Notes" ? notesColor : nil },
+            appRef: { AppRef(bundleID: $0, name: $0) },
+            extractColor: { $0 == "com.apple.Mail" ? mailColor : nil }
+        )
+
+        XCTAssertEqual(snapshot.displaySlotCount, 4)
+        // Slot 0: Notes (merged 15+10=25 activations, trimmed ID, override matched).
+        XCTAssertEqual(snapshot.slots[0].app?.bundleID, "com.apple.Notes")
+        XCTAssertFalse(snapshot.slots[0].isPinned)
+        XCTAssertEqual(snapshot.slots[0].identityColor.hue, 120, accuracy: 0.001)
+        // Slot 1: Mail (20 activations).
+        XCTAssertEqual(snapshot.slots[1].app?.bundleID, "com.apple.Mail")
+        XCTAssertFalse(snapshot.slots[1].isPinned)
+        // Slot 2: Pinned Safari (appears once only).
+        XCTAssertEqual(snapshot.slots[2].app?.bundleID, "com.apple.Safari")
+        XCTAssertTrue(snapshot.slots[2].isPinned)
+        // Slot 3: Empty (dock, blank, zero, negative, and duplicate Safari were all excluded).
+        XCTAssertNil(snapshot.slots[3].app)
+        XCTAssertEqual(
+            snapshot.slots.filter { $0.app?.bundleID == "com.apple.Safari" }.count,
+            1
+        )
+    }
 }

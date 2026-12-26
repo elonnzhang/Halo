@@ -102,14 +102,78 @@ final class SwitcherTests: XCTestCase {
         XCTAssertEqual(asyncLaunch, .launched)
         XCTAssertEqual(runtime.launched, ["com.apple.Notes"])
     }
+
+    func test_switchToAsync_returnsFailedWhenAsyncRuntimeFails_despiteOptimisticSyncSuccess() async {
+        let runtime = StubRuntime()
+        runtime.running = ["com.apple.Safari"]
+        // Synchronous activate/launch optimistically succeed (like NSWorkspaceRuntime.openOptimistic),
+        // while async activateAsync/launchAsync fail (corrupt/quarantined/exited mid-commit).
+        runtime.asyncActivateSucceedsFor = []
+        runtime.asyncLaunchSucceedsFor = []
+        let switcher = Switcher(runtime: runtime)
+
+        XCTAssertEqual(switcher.switchTo(bundleID: "com.apple.Safari"), .activated)
+        XCTAssertEqual(switcher.switchTo(bundleID: "com.apple.Notes"), .launched)
+
+        let asyncActivate = await switcher.switchToAsync(bundleID: "com.apple.Safari")
+        XCTAssertEqual(asyncActivate, .failed)
+        XCTAssertEqual(runtime.asyncActivated, [])
+
+        let asyncLaunch = await switcher.switchToAsync(bundleID: "com.apple.Notes")
+        XCTAssertEqual(asyncLaunch, .failed)
+        XCTAssertEqual(runtime.asyncLaunched, [])
+
+        // When async succeeds, switchToAsync reports .activated / .launched.
+        runtime.asyncActivateSucceedsFor = ["com.apple.Safari"]
+        runtime.asyncLaunchSucceedsFor = ["com.apple.Notes"]
+
+        let asyncActivateOK = await switcher.switchToAsync(bundleID: "com.apple.Safari")
+        XCTAssertEqual(asyncActivateOK, .activated)
+        XCTAssertEqual(runtime.asyncActivated, ["com.apple.Safari"])
+
+        let asyncLaunchOK = await switcher.switchToAsync(bundleID: "com.apple.Notes")
+        XCTAssertEqual(asyncLaunchOK, .launched)
+        XCTAssertEqual(runtime.asyncLaunched, ["com.apple.Notes"])
+    }
+
+    func test_sceneLaunchSummary_shouldRestorePreviousFront() async {
+        // Pure summary invariant: restore focus iff zero apps were newly launched.
+        XCTAssertTrue(SceneLaunchSummary().shouldRestorePreviousFront)
+        XCTAssertTrue(SceneLaunchSummary(alreadyRunning: ["com.apple.Safari"]).shouldRestorePreviousFront)
+        XCTAssertTrue(SceneLaunchSummary(failed: ["com.missing.App"]).shouldRestorePreviousFront)
+        XCTAssertTrue(SceneLaunchSummary(alreadyRunning: ["com.apple.Safari"], failed: ["com.missing.App"]).shouldRestorePreviousFront)
+        XCTAssertFalse(SceneLaunchSummary(launched: ["com.apple.Notes"]).shouldRestorePreviousFront)
+        XCTAssertFalse(SceneLaunchSummary(launched: ["com.apple.Notes"], alreadyRunning: ["com.apple.Safari"], failed: ["com.missing.App"]).shouldRestorePreviousFront)
+
+        // End-to-end via launchScene: all already running → restore focus.
+        let runtime = StubRuntime()
+        runtime.running = ["com.apple.Safari", "com.apple.Mail"]
+        runtime.launchSucceedsFor = ["com.apple.Notes"]
+        let switcher = Switcher(runtime: runtime)
+
+        let allRunning = await switcher.launchScene(bundleIDs: ["com.apple.Safari", "com.apple.Mail"])
+        XCTAssertTrue(allRunning.shouldRestorePreviousFront)
+
+        let allFailed = await switcher.launchScene(bundleIDs: ["com.missing.Broken"])
+        XCTAssertTrue(allFailed.shouldRestorePreviousFront)
+
+        let oneLaunched = await switcher.launchScene(bundleIDs: ["com.apple.Safari", "com.apple.Notes"])
+        XCTAssertFalse(oneLaunched.shouldRestorePreviousFront)
+    }
 }
 
 private final class StubRuntime: AppRuntime, @unchecked Sendable {
     var running: [String] = []
     var activated: [String] = []
     var launched: [String] = []
+    var asyncActivated: [String] = []
+    var asyncLaunched: [String] = []
     /// When nil, all bundle IDs launch successfully. When set, only IDs in the set launch.
     var launchSucceedsFor: Set<String>? = nil
+    /// When set, overrides async activate success independently of sync `activate`.
+    var asyncActivateSucceedsFor: Set<String>? = nil
+    /// When set, overrides async launch success independently of sync `launch`.
+    var asyncLaunchSucceedsFor: Set<String>? = nil
 
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
 
@@ -122,5 +186,23 @@ private final class StubRuntime: AppRuntime, @unchecked Sendable {
         if let allowed = launchSucceedsFor, !allowed.contains(bundleID) { return false }
         launched.append(bundleID)
         return true
+    }
+
+    func activateAsync(bundleID: String) async -> Bool {
+        if let allowed = asyncActivateSucceedsFor {
+            guard allowed.contains(bundleID) else { return false }
+            asyncActivated.append(bundleID)
+            return true
+        }
+        return activate(bundleID: bundleID)
+    }
+
+    func launchAsync(bundleID: String) async -> Bool {
+        if let allowed = asyncLaunchSucceedsFor {
+            guard allowed.contains(bundleID) else { return false }
+            asyncLaunched.append(bundleID)
+            return true
+        }
+        return launch(bundleID: bundleID)
     }
 }

@@ -229,10 +229,13 @@ final class GridModeController {
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
-        let outcome = switcher.switchTo(bundleID: bundleID)
-        if outcome == .failed {
-            HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
-            wheel.restoreFallbackFrontApp(fallbackApp)
+        let switcher = self.switcher
+        Task { @MainActor [weak self, switcher] in
+            let outcome = await switcher.switchToAsync(bundleID: bundleID)
+            if outcome == .failed {
+                HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
+                self?.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
     }
 

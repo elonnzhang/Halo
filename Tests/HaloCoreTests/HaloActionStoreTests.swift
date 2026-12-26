@@ -625,4 +625,52 @@ final class HaloActionStoreTests: XCTestCase {
         XCTAssertEqual(changes, 1)
         XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [exact])
     }
+
+    // MARK: - Batch 133 / Wave-52: Canonical key precedence in loadActionMap
+
+    func test_loadActionMap_prefersCanonicalKeyOrderAndUUIDsOverPaddedDuplicatesAndPersistsRepair() throws {
+        let defaults = freshDefaults()
+        let collidingID = UUID()
+        let c1 = HaloAction(id: collidingID, label: "Canonical 1", kind: .openURL, payload: "https://c1.example")
+        let c2 = HaloAction(id: UUID(), label: "Canonical 2", kind: .openURL, payload: "https://c2.example")
+        let c3 = HaloAction(id: UUID(), label: "Canonical 3", kind: .keyboardShortcut, payload: "cmd+l")
+
+        let paddedUniqueID = UUID()
+        let p1 = HaloAction(id: collidingID, label: "Padded Colliding", kind: .openURL, payload: "https://p1.example")
+        let p2 = HaloAction(id: paddedUniqueID, label: "Padded Unique", kind: .openFolder, payload: "~/Downloads")
+        let blankAction = HaloAction(id: UUID(), label: "Blank", kind: .openURL, payload: "https://blank.example")
+
+        // Leading-space key sorts BEFORE canonical key in raw ASCII order.
+        let rawMap: [String: [HaloAction]] = [
+            " com.apple.Safari ": [p1, p2],
+            "com.apple.Safari": [c1, c2, c3],
+            "   ": [blankAction],
+        ]
+        defaults.set(try JSONEncoder().encode(rawMap), forKey: "halo.prefs.actionBindings.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        let loaded = prefs.actions(forBundleID: "com.apple.Safari")
+
+        XCTAssertEqual(prefs.actionBoundBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(loaded.count, 5)
+        // Canonical actions MUST occupy the first 3 Action Arc slots with exact original UUIDs.
+        XCTAssertEqual(Array(loaded.prefix(3)), [c1, c2, c3])
+        XCTAssertEqual(loaded[0].id, collidingID)
+
+        // Padded key's actions follow; colliding UUID is regenerated while non-colliding UUID is kept.
+        XCTAssertEqual(loaded[3].label, "Padded Colliding")
+        XCTAssertNotEqual(loaded[3].id, collidingID)
+        XCTAssertEqual(loaded[4], p2)
+        XCTAssertEqual(Set(loaded.map(\.id)).count, 5)
+
+        // Persisted JSON is repaired to canonical key only.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.actionBindings.v1"))
+        let persistedMap = try JSONDecoder().decode([String: [HaloAction]].self, from: persistedData)
+        XCTAssertEqual(Array(persistedMap.keys), ["com.apple.Safari"])
+        XCTAssertEqual(persistedMap["com.apple.Safari"], loaded)
+
+        // Reloading from repaired storage stays stable.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), loaded)
+    }
 }

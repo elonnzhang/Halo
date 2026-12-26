@@ -263,7 +263,8 @@ extension AppPreferences {
         var normalized: [String: [HaloAction]] = [:]
         normalized.reserveCapacity(decoded.count)
         var didRepair = false
-        for (bundleID, list) in decoded.sorted(by: { $0.key < $1.key }) {
+        for bundleID in ProfileTransfer.canonicalFirstKeys(in: decoded) {
+            guard let list = decoded[bundleID] else { continue }
             guard let key = normalizedBundleID(bundleID) else {
                 didRepair = true
                 continue

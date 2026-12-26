@@ -708,7 +708,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Dismiss the wheel without restoring the previous app (the user is
     /// heading somewhere else), mirroring the grid's external-action path.
-    private func dismissWheelForProfileMenuAction() {
+    @discardableResult
+    private func dismissWheelForProfileMenuAction() -> NSRunningApplication? {
         cancelPendingLaunchCommit()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
@@ -716,7 +717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
         state.hideArc()
-        window.dismiss(animated: true, restorePreviousFront: false)
+        return window.dismiss(animated: true, restorePreviousFront: false)
     }
 
     private func launchSceneFromWheel(profileID: UUID) {
@@ -725,7 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
         let pinned = profile.pinnedBundleIDs.compactMap { $0 }
         guard !pinned.isEmpty else { return }
-        dismissWheelForProfileMenuAction()
+        let fallbackApp = dismissWheelForProfileMenuAction()
         isLaunchingScene = true
         let sw = switcher
         let name = profile.name
@@ -733,6 +734,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { self?.isLaunchingScene = false }
             let summary = await sw.launchScene(bundleIDs: pinned)
             HaloLog.switcher.info("Wheel pill launchScene '\(name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
+            if summary.shouldRestorePreviousFront {
+                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
     }
 
@@ -1754,10 +1758,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Halo off-screen otherwise, eating the fade.
         window.fireRipple(color: slot.identityColor)
         let fallbackApp = window.dismiss()
-        let outcome = switcher.switchTo(bundleID: app.bundleID)
-        if outcome == .failed {
-            updateSlot(slotID: i) { $0.runState = .failed }
-            window.restoreFallbackFrontApp(fallbackApp)
+        let bundleID = app.bundleID
+        let switcher = self.switcher
+        Task { @MainActor [weak self, switcher] in
+            let outcome = await switcher.switchToAsync(bundleID: bundleID)
+            if outcome == .failed {
+                HaloLog.switcher.info("running commit failed bundleID=\(bundleID)")
+                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
     }
 

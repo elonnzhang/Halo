@@ -42,6 +42,8 @@ public struct SceneLaunchSummary: Equatable, Sendable {
     public let alreadyRunning: [String]
     public let failed: [String]
 
+    public var shouldRestorePreviousFront: Bool { launched.isEmpty }
+
     public init(
         launched: [String] = [],
         alreadyRunning: [String] = [],

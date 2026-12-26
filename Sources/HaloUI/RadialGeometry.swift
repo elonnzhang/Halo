@@ -26,7 +26,8 @@ public struct SectorShape: Shape {
               rect.origin.x.isFinite, rect.origin.y.isFinite,
               rect.size.width.isFinite, rect.size.height.isFinite,
               rect.maxX.isFinite, rect.maxY.isFinite,
-              min(rect.size.width, rect.size.height) > 0 else {
+              min(rect.size.width, rect.size.height) > 0,
+              gapDegrees.isFinite else {
             return Path()
         }
 
@@ -43,10 +44,9 @@ public struct SectorShape: Shape {
             return Path(ellipseIn: circleRect)
         }
 
-        guard gapDegrees.isFinite else { return Path() }
-
         let slice = 360.0 / Double(sectorCount)
-        let halfGap = gapDegrees / 2
+        let effectiveGap = min(max(0, gapDegrees), slice * 0.4)
+        let halfGap = effectiveGap / 2
 
         // "0 at top, clockwise" → convert to SwiftUI's Angle (0° at 3 o'clock,
         // CCW) by shifting -90°.

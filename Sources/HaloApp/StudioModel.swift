@@ -788,6 +788,7 @@ final class StudioModel: ObservableObject {
     }
 
     func toggleLock(_ layer: StudioTheme.Layer) {
+        guard !loading, !saving, loadedProfiles.contains(profileID) else { return }
         cancelInFlightOperations(clearMessage: true)
         if !draft.locks.insert(layer).inserted { draft.locks.remove(layer) }
         drafts[profileID] = draft
