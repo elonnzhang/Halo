@@ -962,3 +962,13 @@
 "Show keyboard shortcuts" = "显示键盘快捷键";
 "Focus log filter in Diagnostics" = "在诊断中聚焦日志筛选";
 "Previous or next app petal in Studio" = "在 Studio 中切换上/下一个应用花瓣";
+
+/* 菜单栏当前场景与快捷键提示、练习场场景切换、星图快捷固定 */
+"Profile · %@" = "场景 · %@";
+"Summon Halo (%@)" = "召唤 Halo（%@）";
+"Switch practiced profile (⌘[ / ⌘])" = "切换练习场景（⌘[ / ⌘]）";
+"Practiced profile" = "练习场景";
+"Pin" = "固定";
+"Unpin" = "取消固定";
+"Pin to active profile" = "固定到当前场景";
+"Unpin from active profile" = "从当前场景取消固定";

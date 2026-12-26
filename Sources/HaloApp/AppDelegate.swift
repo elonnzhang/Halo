@@ -403,9 +403,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         whitelistSet = Set(prefs.whitelistedBundleIDs)
         SuppressionMonitor.shared.prune(keeping: whitelistSet)
         applyAppearance()
-        // Keep the menu-bar Profile submenu in sync with prefs. The
-        // submenu is hidden when there's only one profile so users
-        // don't see a degenerate single-item switcher.
+        // Keep the menu-bar Profile submenu and summon shortcut hint in sync
+        // with prefs. The submenu is hidden when there's only one profile so
+        // users don't see a degenerate single-item switcher.
+        menuBar.setSummonShortcut(summonShortcutLabel())
         menuBar.setProfiles(prefs.profiles.map {
             (id: $0.id, name: $0.name, isActive: $0.id == prefs.activeProfileID)
         })
@@ -673,6 +674,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = appearance
     }
 
+    private func summonShortcutLabel() -> String {
+        let modifiers = prefs.hotkeyModifiers.symbols
+        let key = KeyName.label(for: prefs.hotkeyKeyCode)
+        return modifiers.isEmpty ? key : "\(modifiers) \(key)"
+    }
+
     private func registerHotkey() {
         let modifiers = prefs.hotkeyModifiers.carbonMask
         let keyCode = prefs.hotkeyKeyCode
@@ -836,6 +843,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `.launching` / `.failed` only advance to `.running`; they never fall
     /// back to `.launchable` while the app isn't running yet.
     private func refreshSlotRunStates() {
+        guard state.slots.contains(where: { $0.app != nil && $0.runState != .empty }) else {
+            return
+        }
         var updated = state.slots
         var changed = false
         for index in updated.indices {
@@ -861,6 +871,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// previously failed cold launch never lingers into the next summon.
     /// Leaves `.running`, `.launchable`, and `.empty` slots untouched.
     private func resetTransientSlotRunStates() {
+        guard state.slots.contains(where: { $0.runState == .launching || $0.runState == .failed }) else {
+            return
+        }
         var updated = state.slots
         var changed = false
         for index in updated.indices {
@@ -880,14 +893,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if changed { state.slots = updated }
     }
 
+    /// Single-pass O(1)-lookup snapshot of every non-terminated running app's
+    /// bundle identifier (including `.accessory` / background utilities),
+    /// matching `NSRunningApplication.runningApplications(withBundleIdentifier:)`
+    /// semantics without issuing one IPC query per wheel slot.
+    private static func liveRunningBundleIDs(
+        from runningApplications: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    ) -> Set<String> {
+        var ids: Set<String> = []
+        ids.reserveCapacity(runningApplications.count)
+        for app in runningApplications where !app.isTerminated {
+            if let bid = app.bundleIdentifier {
+                ids.insert(bid)
+            }
+        }
+        return ids
+    }
+
     /// AX-free, stably ordered list of currently open regular Dock apps.
     /// Finder comes first (mirroring macOS Dock), followed by remaining open
     /// regular apps ordered by `launchDate` ascending (nil dates last),
     /// tie-broken by `bundleID` ascending, so switching apps never reshuffles
     /// slot positions.
-    static func orderedRunningDockBundleIDs() -> [String] {
+    static func orderedRunningDockBundleIDs(
+        from runningApplications: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    ) -> [String] {
         let selfBundleID = Bundle.main.bundleIdentifier
-        let candidates: [(bundleID: String, launchDate: Date?)] = NSWorkspace.shared.runningApplications.compactMap { app in
+        let candidates: [(bundleID: String, launchDate: Date?)] = runningApplications.compactMap { app in
             guard !app.isTerminated,
                   app.activationPolicy == .regular,
                   let bid = app.bundleIdentifier,
@@ -1020,11 +1052,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the work so the activation observer doesn't churn through
         // identity-color extraction during a grid session.
         guard !state.isGridMode else { return }
-        // Scan running apps once and share it between the active wheel and
-        // the cross-profile layout envelope.
+        // Scan running apps once and share the snapshot across the active
+        // wheel, the cross-profile layout envelope, and slot run-state lookup.
         let needsRunningScan = prefs.activeProfile.slotSource == .runningDockApps
             || prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        let runningDockBundleIDs = needsRunningScan ? Self.orderedRunningDockBundleIDs() : []
+        let runningAppsSnapshot = needsRunningScan ? NSWorkspace.shared.runningApplications : nil
+        let runningDockBundleIDs = runningAppsSnapshot.map { Self.orderedRunningDockBundleIDs(from: $0) } ?? []
         let snapshot = wheelSnapshot(runningDockBundleIDs: runningDockBundleIDs)
         let displayN = snapshot.displaySlotCount
 
@@ -1034,12 +1067,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshLayoutEnvelope(activeDisplayCount: displayN, runningDockBundleIDs: runningDockBundleIDs)
 
         let showsPinState = prefs.activeProfile.slotSource == .usageAndPins
-        // Per-slot lookups: reading bundleIdentifier off every running app
-        // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
+        // Reuse the running-app snapshot only when `.runningDockApps` already
+        // paid for `NSWorkspace.shared.runningApplications`. On `.usageAndPins`
+        // profiles, targeted per-slot `runningApplications(withBundleIdentifier:)`
+        // lookups (~155 µs) stay ~30× faster than scanning every process (~4.8 ms).
+        let liveRunningIDs = runningAppsSnapshot.map { Self.liveRunningBundleIDs(from: $0) }
         state.slots = snapshot.slots.map { slot in
             if let app = slot.app {
-                let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
-                    .contains(where: { !$0.isTerminated })
+                let isRunning: Bool
+                if let liveRunningIDs {
+                    isRunning = liveRunningIDs.contains(app.bundleID)
+                } else {
+                    isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+                        .contains(where: { !$0.isTerminated })
+                }
                 let runState: HaloSlot.RunState = isRunning ? .running : .launchable
                 return HaloSlot(
                     id: slot.index,
@@ -1117,7 +1158,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         suppressNextHoldRelease = false
         state.hideArc()
         input.syncShiftState()
-        refreshLayoutEnvelope()
         window.summon(at: origin)
         applyFrontmostHighlight()
         if prefs.showAllProfile { prefetchRunningIDs() }

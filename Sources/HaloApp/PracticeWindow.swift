@@ -75,7 +75,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         let contentHeight = Self.fittedContentHeight(for: screen, styleMask: styleMask)
 
         let model = PracticeArenaModel(prefs: prefs)
-        let host = NSHostingController(rootView: PracticeArenaView(model: model))
+        let host = NSHostingController(rootView: PracticeArenaView(model: model, prefs: prefs))
         host.sizingOptions = []
         let w = NSWindow(
             contentRect: NSRect(
@@ -157,6 +157,23 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private static func profileCycleShortcut(for event: NSEvent) -> Int? {
+        if let chars = event.charactersIgnoringModifiers {
+            switch chars {
+            case "[": return -1
+            case "]": return 1
+            default: break
+            }
+        }
+        // Physical US-ANSI `[` (33) and `]` (30) fallback so European layouts
+        // (QWERTZ/AZERTY) and non-ASCII input sources can cycle symmetrically.
+        switch Int(event.keyCode) {
+        case 33: return -1
+        case 30: return 1
+        default: return nil
+        }
+    }
+
     private func installMonitors(prefs: AppPreferences) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Only this window's key events, and never behind an open sheet,
@@ -176,6 +193,13 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                     if !event.isARepeat, let model = self.model, model.mode != targetMode {
                         self.scrollAccumDelta = 0
                         model.start(mode: targetMode)
+                    }
+                    return nil
+                }
+                if prefs.profiles.count > 1, let profileDelta = Self.profileCycleShortcut(for: event) {
+                    if !event.isARepeat, let model = self.model {
+                        self.scrollAccumDelta = 0
+                        model.cycleProfile(by: profileDelta)
                     }
                     return nil
                 }
@@ -291,6 +315,7 @@ struct PracticeRippleBurst: Equatable {
 @MainActor
 final class PracticeArenaModel: ObservableObject {
     @Published private(set) var mode: PracticeMode = .guided
+    @Published private(set) var practicedProfileID: UUID
     @Published private(set) var profileName: String = ""
     @Published private(set) var session: PracticeSession
     @Published private(set) var visuals: [PracticeSlotVisual] = []
@@ -328,6 +353,7 @@ final class PracticeArenaModel: ObservableObject {
         statsStore: PracticeStatsStore = PracticeStatsStore()
     ) {
         self.prefs = prefs
+        self.practicedProfileID = prefs.activeProfileID
         self.snapshotProvider = snapshotProvider
         self.statsStore = statsStore
         self.session = PracticeSession(mode: .guided, slots: [], seed: 0)
@@ -335,6 +361,23 @@ final class PracticeArenaModel: ObservableObject {
             self?.commitHoveredWheelSlot()
         }
         start(mode: .guided)
+    }
+
+    private let studioStorage = StudioStorage()
+    private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
+
+    deinit {
+        artworkTask?.cancel()
+    }
+
+    /// Profile currently being practiced in this window (local to Practice
+    /// Arena; never mutates `prefs.activeProfileID`). Falls back to
+    /// `prefs.activeProfile` if the previously chosen profile was deleted.
+    var practicedProfile: BindingProfile {
+        if let match = prefs.profiles.first(where: { $0.id == practicedProfileID }) {
+            return match
+        }
+        return prefs.activeProfile
     }
 
     var slotCount: Int { session.slotCount }
@@ -424,7 +467,30 @@ final class PracticeArenaModel: ObservableObject {
         let safeSlots = OnboardingGeometry.safeSlotCount(wheel.displaySlotCount)
         wheelState.slotCount = safeSlots
         wheelState.layoutEnvelopeSlotCount = safeSlots
-        wheelState.artwork = (NSApp.delegate as? AppDelegate)?.activeArtwork ?? .init()
+        artworkTask?.cancel()
+        artworkTask = nil
+        let targetProfileID = practicedProfile.id
+        if let delegate = NSApp.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
+            wheelState.artwork = delegate.activeArtwork
+        } else {
+            wheelState.artwork = .init()
+            let storage = studioStorage
+            artworkTask = Task { [weak self] in
+                let nextArtwork: StudioArtwork
+                do {
+                    let theme = try await storage.load(targetProfileID)
+                    if theme == StudioTheme() {
+                        nextArtwork = StudioArtwork()
+                    } else {
+                        nextArtwork = try await storage.artwork(for: theme)
+                    }
+                } catch {
+                    nextArtwork = StudioArtwork()
+                }
+                guard let self, !Task.isCancelled, self.practicedProfileID == targetProfileID else { return }
+                self.wheelState.artwork = nextArtwork
+            }
+        }
         wheelState.profileTint = tint
         wheelState.slots = haloSlots
         wheelState.scrollAnchor = nil
@@ -435,9 +501,49 @@ final class PracticeArenaModel: ObservableObject {
         resetRoundState()
     }
 
+    /// Practice a specific profile's wheel without changing Halo's global
+    /// `prefs.activeProfileID`.
+    func selectProfile(_ id: UUID) {
+        guard prefs.profiles.contains(where: { $0.id == id }) else { return }
+        guard practicedProfileID != id else { return }
+        practicedProfileID = id
+        start(mode: mode)
+    }
+
+    /// Step to the previous (`-1`) or next (`+1`) profile for Practice only,
+    /// without mutating `prefs.activeProfileID`.
+    func cycleProfile(by delta: Int) {
+        let profiles = prefs.profiles
+        guard profiles.count > 1 else { return }
+        let currentID = practicedProfile.id
+        let currentIndex = profiles.firstIndex(where: { $0.id == currentID }) ?? 0
+        let count = profiles.count
+        let nextIndex = ((currentIndex + delta) % count + count) % count
+        let nextID = profiles[nextIndex].id
+        guard nextID != practicedProfileID else { return }
+        practicedProfileID = nextID
+        start(mode: mode)
+    }
+
     /// Same mode, fresh snapshot of the latest wheel config + fresh shuffle.
     func playAgain() {
         start(mode: mode)
+    }
+
+    /// Sync live profile renames or pin/slot edits while the Practice window
+    /// stays open; falls back to `prefs.activeProfileID` if the practiced
+    /// profile was deleted.
+    func syncPracticedProfileUpdate(_ updated: BindingProfile?) {
+        guard let updated else {
+            selectProfile(prefs.activeProfileID)
+            return
+        }
+        if profileName != updated.name {
+            profileName = updated.name
+        }
+        if !isMidRound {
+            start(mode: mode)
+        }
     }
 
     /// Refresh snapshot when reopening the Practice window unless a run is
@@ -624,23 +730,26 @@ final class PracticeArenaModel: ObservableObject {
         if let snapshotProvider {
             return snapshotProvider()
         }
-        let activeProfile = prefs.activeProfile
+        let targetProfile = practicedProfile
+        if practicedProfileID != targetProfile.id {
+            practicedProfileID = targetProfile.id
+        }
         if let delegate = NSApp.delegate as? AppDelegate {
-            return (activeProfile.name, activeProfile.tint, delegate.wheelSnapshot())
+            return (targetProfile.name, targetProfile.tint, delegate.wheelSnapshot(profile: targetProfile))
         }
         // Fallback for previews/standalone hosts: uses the exact same
         // `WheelSlotResolver` and read-only `UsageStore` records.
         let records = UsageStore().allRecords()
-        let runningBundleIDs = activeProfile.slotSource == .runningDockApps
+        let runningBundleIDs = targetProfile.slotSource == .runningDockApps
             ? AppDelegate.orderedRunningDockBundleIDs()
             : []
         let snapshot = WheelSlotResolver.resolve(
-            slotCount: activeProfile.slotCount,
-            frequencyProfile: activeProfile.frequencyProfile,
-            pinnedBundleIDs: activeProfile.pinnedBundleIDs,
+            slotCount: targetProfile.slotCount,
+            frequencyProfile: targetProfile.frequencyProfile,
+            pinnedBundleIDs: targetProfile.pinnedBundleIDs,
             usageRecords: records,
-            identityOverride: { [prefs] bundleID in
-                prefs.identityOverride(for: bundleID)
+            identityOverride: { bundleID in
+                targetProfile.identityOverrides[bundleID]
             },
             appRef: { bundleID in
                 AppRef(bundleID: bundleID, name: Self.appName(for: bundleID))
@@ -648,11 +757,11 @@ final class PracticeArenaModel: ObservableObject {
             extractColor: { [extractor] bundleID in
                 AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
             },
-            slotSource: activeProfile.slotSource,
+            slotSource: targetProfile.slotSource,
             runningBundleIDs: runningBundleIDs,
-            spatialMemoryMode: activeProfile.isSpatialMemoryActive
+            spatialMemoryMode: targetProfile.isSpatialMemoryActive
         )
-        return (activeProfile.name, activeProfile.tint, snapshot)
+        return (targetProfile.name, targetProfile.tint, snapshot)
     }
 
     /// Converts a resolved live-wheel snapshot into `PracticeTarget`s,
@@ -707,6 +816,7 @@ final class PracticeArenaModel: ObservableObject {
 
 private struct PracticeArenaView: View {
     @ObservedObject var model: PracticeArenaModel
+    @ObservedObject var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -774,6 +884,9 @@ private struct PracticeArenaView: View {
         }
         .frame(width: 640)
         .frame(minHeight: 360, idealHeight: 780, maxHeight: .infinity)
+        .compatOnChange(of: prefs.profiles.first(where: { $0.id == model.practicedProfileID })) { updated in
+            model.syncPracticedProfileUpdate(updated)
+        }
     }
 
     private var modePicker: some View {
@@ -794,13 +907,48 @@ private struct PracticeArenaView: View {
                 .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
             if !model.profileName.isEmpty {
-                Text(String(
+                let summaryText = String(
                     format: NSLocalizedString("%@ · %d slots", comment: "Practice header wheel snapshot summary"),
                     model.profileName,
                     model.slotCount
-                ))
-                .font(HaloFont.caption)
-                .foregroundStyle(.tertiary)
+                )
+                if prefs.profiles.count > 1 {
+                    Menu {
+                        ForEach(prefs.profiles) { profile in
+                            Button {
+                                model.selectProfile(profile.id)
+                            } label: {
+                                if profile.id == model.practicedProfile.id {
+                                    Label {
+                                        Text(verbatim: profile.name)
+                                    } icon: {
+                                        Image(systemName: "checkmark")
+                                    }
+                                } else {
+                                    Text(verbatim: profile.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(verbatim: summaryText)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(HaloFont.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(Text("Switch practiced profile (⌘[ / ⌘])"))
+                    .accessibilityLabel(Text("Practiced profile"))
+                    .accessibilityValue(Text(verbatim: summaryText))
+                } else {
+                    Text(verbatim: summaryText)
+                        .font(HaloFont.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             if model.hasStatsRecord {
                 PracticeBestStrip(model: model)

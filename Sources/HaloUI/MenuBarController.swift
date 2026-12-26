@@ -56,6 +56,26 @@ public enum MenuBarFocusPresentation {
     public static func iconAlpha(for state: MenuBarFocusState?) -> CGFloat {
         state?.isSuppressed == true ? suppressedIconAlpha : normalIconAlpha
     }
+
+    public static func profileMenuTitle(activeProfileName: String?) -> String {
+        let trimmed = activeProfileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else {
+            return NSLocalizedString("Profile", bundle: .main, comment: "Menu bar profile submenu")
+        }
+        let format = NSLocalizedString("Profile · %@", bundle: .main,
+                                       comment: "Menu bar profile submenu title showing the active profile")
+        return String(format: format, trimmed)
+    }
+
+    public static func summonItemTitle(shortcutLabel: String?) -> String {
+        let trimmed = shortcutLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else {
+            return NSLocalizedString("Summon Halo", bundle: .main, comment: "Menu bar item")
+        }
+        let format = NSLocalizedString("Summon Halo (%@)", bundle: .main,
+                                       comment: "Menu bar summon item with active shortcut hint")
+        return String(format: format, trimmed)
+    }
 }
 
 /// Whitelist edit applied by the menu bar's focus-app toggle.
@@ -78,6 +98,7 @@ public final class MenuBarController {
     public let statusItem: NSStatusItem
     let menu = NSMenu()
     let profileMenu = NSMenu()
+    let summonItem: NSMenuItem
     let profileItem: NSMenuItem
     let launchSceneItem: NSMenuItem
     let presenterModeItem: NSMenuItem
@@ -119,13 +140,13 @@ public final class MenuBarController {
         )
         menuBox = box
 
-        let summon = NSMenuItem(
-            title: NSLocalizedString("Summon Halo", bundle: .main, comment: "Menu bar item"),
+        summonItem = NSMenuItem(
+            title: MenuBarFocusPresentation.summonItemTitle(shortcutLabel: nil),
             action: #selector(MenuBox.fire(_:)),
             keyEquivalent: ""
         )
-        summon.target = box
-        summon.representedObject = HaloMenuAction.summon
+        summonItem.target = box
+        summonItem.representedObject = HaloMenuAction.summon
 
         focusToggleItem = NSMenuItem(title: "",
                                      action: #selector(MenuBox.fireFocusToggle(_:)),
@@ -193,7 +214,7 @@ public final class MenuBarController {
         quit.target = box
         quit.representedObject = HaloMenuAction.quit
 
-        menu.addItem(summon)
+        menu.addItem(summonItem)
         menu.addItem(focusToggleItem)
         menu.addItem(.separator())
         menu.addItem(profileItem)
@@ -228,7 +249,15 @@ public final class MenuBarController {
             item.state = entry.isActive ? .on : .off
             profileMenu.addItem(item)
         }
+        profileItem.title = MenuBarFocusPresentation.profileMenuTitle(
+            activeProfileName: entries.first(where: \.isActive)?.name
+        )
         profileItem.isHidden = entries.count <= 1
+    }
+
+    /// Sync the "Summon Halo" menu item title with the active summon shortcut hint.
+    public func setSummonShortcut(_ label: String?) {
+        summonItem.title = MenuBarFocusPresentation.summonItemTitle(shortcutLabel: label)
     }
 
     /// Show or hide the menu-bar "Launch Scene" action for the active profile.

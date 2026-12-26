@@ -12,6 +12,9 @@ import HaloCore
 /// Layout and hit-testing live in `ConstellationGeometry`.
 public struct AppConstellationView: View {
     public let nodes: [ConstellationNodeInput]
+    public var canTogglePin: Bool = false
+    public var pinnedBundleIDs: Set<String>? = nil
+    public var onTogglePin: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: String?
@@ -22,8 +25,16 @@ public struct AppConstellationView: View {
     private static let cornerRadius: CGFloat = 12
     private static let infoBarHeight: CGFloat = 38
 
-    public init(nodes: [ConstellationNodeInput]) {
+    public init(
+        nodes: [ConstellationNodeInput],
+        canTogglePin: Bool = false,
+        pinnedBundleIDs: Set<String>? = nil,
+        onTogglePin: ((String) -> Void)? = nil
+    ) {
         self.nodes = nodes
+        self.canTogglePin = canTogglePin
+        self.pinnedBundleIDs = pinnedBundleIDs
+        self.onTogglePin = onTogglePin
     }
 
     public var body: some View {
@@ -228,6 +239,30 @@ public struct AppConstellationView: View {
                 .padding(.vertical, 2)
                 .background(Capsule().fill(sourceColor(for: node).opacity(0.16)))
                 .lineLimit(1)
+            if canTogglePin, selectedID == node.id, let onTogglePin {
+                let isPinned = pinnedBundleIDs?.contains(node.id)
+                    ?? (node.isSlotted && node.source == .pinned)
+                Button {
+                    onTogglePin(node.id)
+                } label: {
+                    Label(
+                        isPinned
+                            ? NSLocalizedString("Unpin", bundle: .main, comment: "Constellation action: unpin selected app")
+                            : NSLocalizedString("Pin", bundle: .main, comment: "Constellation action: pin selected app"),
+                        systemImage: isPinned ? "pin.slash" : "pin.fill"
+                    )
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+                .fixedSize()
+                .help(
+                    Text(
+                        verbatim: isPinned
+                            ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
+                            : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
+                    )
+                )
+            }
         }
     }
 

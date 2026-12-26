@@ -397,4 +397,56 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertEqual(controller.profileMenu.items.map(\.title), ["C"])
         XCTAssertTrue(controller.profileItem.isHidden)
     }
+
+    func testProfileItemTitleShowsActiveProfileAndFallsBackWhenEmpty() {
+        XCTAssertEqual(MenuBarFocusPresentation.profileMenuTitle(activeProfileName: "Work"), "Profile · Work")
+        XCTAssertEqual(MenuBarFocusPresentation.profileMenuTitle(activeProfileName: nil), "Profile")
+        XCTAssertEqual(MenuBarFocusPresentation.profileMenuTitle(activeProfileName: "   "), "Profile")
+
+        let work = UUID()
+        let home = UUID()
+        controller.setProfiles([
+            (id: work, name: "Work", isActive: true),
+            (id: home, name: "Home", isActive: false),
+        ])
+        XCTAssertEqual(controller.profileItem.title, "Profile · Work")
+
+        controller.setProfiles([
+            (id: work, name: "Work", isActive: false),
+            (id: home, name: "Home", isActive: true),
+        ])
+        XCTAssertEqual(controller.profileItem.title, "Profile · Home")
+
+        controller.setProfiles([
+            (id: work, name: "   ", isActive: true),
+            (id: home, name: "Home", isActive: false),
+        ])
+        XCTAssertEqual(controller.profileItem.title, "Profile")
+
+        controller.setProfiles([
+            (id: work, name: "Work", isActive: false),
+            (id: home, name: "Home", isActive: false),
+        ])
+        XCTAssertEqual(controller.profileItem.title, "Profile")
+    }
+
+    func testSummonItemTitleUpdatesWithShortcutHintAndFallsBackWhenEmpty() {
+        XCTAssertEqual(MenuBarFocusPresentation.summonItemTitle(shortcutLabel: "⌥⌘ Space"), "Summon Halo (⌥⌘ Space)")
+        XCTAssertEqual(MenuBarFocusPresentation.summonItemTitle(shortcutLabel: nil), "Summon Halo")
+        XCTAssertEqual(MenuBarFocusPresentation.summonItemTitle(shortcutLabel: "  "), "Summon Halo")
+
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo")
+
+        controller.setSummonShortcut("⌥⌘ Space")
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo (⌥⌘ Space)")
+
+        controller.setSummonShortcut("⌥Space")
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo (⌥Space)")
+
+        controller.setSummonShortcut("")
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo")
+
+        controller.setSummonShortcut(nil)
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo")
+    }
 }

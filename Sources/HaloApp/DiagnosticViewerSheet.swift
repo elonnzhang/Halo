@@ -133,6 +133,7 @@ struct DiagnosticViewerSheet: View {
         .compatOnChange(of: prefs.slotCount) { _ in refreshInsights() }
         .compatOnChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
         .compatOnChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
+        .compatOnChange(of: prefs.activeProfile.overflowPinnedBundleIDs) { _ in refreshInsights() }
         .compatOnChange(of: prefs.spatialMemoryMode) { _ in refreshInsights() }
         .compatOnChange(of: prefs.slotSource) { _ in refreshInsights() }
         .alert("Clear 7-day usage history?", isPresented: $confirmingClearUsage) {
@@ -332,11 +333,33 @@ struct DiagnosticViewerSheet: View {
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
+    private var activePinnedBundleIDs: Set<String> {
+        let profile = prefs.activeProfile
+        var ids = Set(
+            profile.pinnedBundleIDs
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        ids.formUnion(
+            profile.overflowPinnedBundleIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        return ids
+    }
+
     private var constellationSection: some View {
         DisclosureGroup(isExpanded: $constellationExpanded) {
-            AppConstellationView(nodes: constellationNodes)
-                .frame(height: 210)
-                .padding(.top, 6)
+            AppConstellationView(
+                nodes: constellationNodes,
+                canTogglePin: prefs.slotSource == .usageAndPins,
+                pinnedBundleIDs: activePinnedBundleIDs,
+                onTogglePin: { bundleID in
+                    prefs.togglePinInActiveProfile(bundleID: bundleID)
+                }
+            )
+            .frame(height: 210)
+            .padding(.top, 6)
         } label: {
             HStack(spacing: 8) {
                 Text("App Constellation")
