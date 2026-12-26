@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 import HaloCore
@@ -513,5 +514,233 @@ final class StudioAssetCleanerTests: XCTestCase {
         XCTAssertFalse(symlinkAssetsReport.abortedDueToUnreadableTheme)
         XCTAssertTrue(symlinkAssetsReport.removedAssetIDs.isEmpty)
         XCTAssertTrue(pathExists(externalAssetFile))
+    }
+
+    func testFailClosedWhenLiveThemeIsDanglingSymlinkWithoutInvokingLoadTheme() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let orphanAssetID = UUID()
+        let missingTarget = rootDir.appendingPathComponent("does-not-exist.json")
+        let danglingThemeURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        try FileManager.default.createSymbolicLink(at: danglingThemeURL, withDestinationURL: missingTarget)
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        var loadThemeCalls = 0
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: { url in
+                loadThemeCalls += 1
+                return try decodeTheme(at: url)
+            }
+        )
+
+        XCTAssertTrue(report.abortedDueToUnreadableTheme)
+        XCTAssertEqual(report.removedThemes, 0)
+        XCTAssertTrue(report.removedAssetIDs.isEmpty)
+        XCTAssertEqual(loadThemeCalls, 0)
+        XCTAssertTrue(pathExists(danglingThemeURL))
+        XCTAssertTrue(pathExists(orphanAssetURL))
+    }
+
+    func testFailClosedWhenSymlinkedThemePresentWithNilActiveProfileIDs() throws {
+        try ensureDirs()
+
+        let validProfileID = UUID()
+        let symlinkProfileID = UUID()
+        let liveAssetID = UUID()
+        let orphanAssetID = UUID()
+
+        var validTheme = StudioTheme()
+        validTheme.texture = liveAssetID
+        let validThemeURL = try writeTheme(validTheme, for: validProfileID)
+
+        let externalTheme = rootDir.appendingPathComponent("external-valid.json")
+        try JSONEncoder().encode(StudioTheme()).write(to: externalTheme)
+        let symlinkThemeURL = themesDir.appendingPathComponent("\(symlinkProfileID.uuidString).json")
+        try FileManager.default.createSymbolicLink(at: symlinkThemeURL, withDestinationURL: externalTheme)
+
+        let liveAssetURL = try writeAsset(liveAssetID)
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        var loadedURLs: [URL] = []
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: nil,
+            loadTheme: { url in
+                loadedURLs.append(url)
+                return try decodeTheme(at: url)
+            }
+        )
+
+        XCTAssertTrue(report.abortedDueToUnreadableTheme)
+        XCTAssertEqual(report.removedThemes, 0)
+        XCTAssertTrue(report.removedAssetIDs.isEmpty)
+        XCTAssertFalse(loadedURLs.contains(symlinkThemeURL))
+        XCTAssertTrue(pathExists(validThemeURL))
+        XCTAssertTrue(pathExists(symlinkThemeURL))
+        XCTAssertTrue(pathExists(externalTheme))
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertTrue(pathExists(orphanAssetURL))
+    }
+
+    func testSkipsDanglingSymlinkAssetWhilePruningRegularOrphan() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let danglingAssetID = UUID()
+        let regularOrphanID = UUID()
+
+        _ = try writeTheme(StudioTheme(), for: liveProfileID)
+
+        let missingTarget = rootDir.appendingPathComponent("missing-asset.png")
+        let danglingAssetURL = assetsDir.appendingPathComponent("\(danglingAssetID.uuidString).png")
+        try FileManager.default.createSymbolicLink(at: danglingAssetURL, withDestinationURL: missingTarget)
+        let regularOrphanURL = try writeAsset(regularOrphanID)
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: decodeTheme(at:)
+        )
+
+        XCTAssertEqual(
+            report,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [regularOrphanID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(danglingAssetURL))
+        XCTAssertFalse(pathExists(regularOrphanURL))
+    }
+
+    func testFailClosedWhenThemesDirOrLiveThemeIsFIFO_andSkipsFIFOAsset() throws {
+        // 1. FIFO at themesDir must fail closed without hanging and leave assets intact.
+        try ensureDirs(themes: false, assets: true)
+        XCTAssertEqual(mkfifo(themesDir.path, 0o600), 0)
+        let orphanAssetID = UUID()
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        let fifoDirReport = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [],
+            loadTheme: decodeTheme(at:)
+        )
+        XCTAssertTrue(fifoDirReport.abortedDueToUnreadableTheme)
+        XCTAssertEqual(fifoDirReport.removedThemes, 0)
+        XCTAssertTrue(fifoDirReport.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(orphanAssetURL))
+
+        // 2. FIFO as a live profile theme must fail closed without invoking loadTheme (no hang).
+        try FileManager.default.removeItem(at: themesDir)
+        try ensureDirs(themes: true, assets: false)
+        let liveProfileID = UUID()
+        let fifoThemeURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        XCTAssertEqual(mkfifo(fifoThemeURL.path, 0o600), 0)
+
+        var loadThemeCalls = 0
+        let fifoThemeReport = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: { url in
+                loadThemeCalls += 1
+                return try decodeTheme(at: url)
+            }
+        )
+        XCTAssertTrue(fifoThemeReport.abortedDueToUnreadableTheme)
+        XCTAssertTrue(fifoThemeReport.removedAssetIDs.isEmpty)
+        XCTAssertEqual(loadThemeCalls, 0)
+        XCTAssertTrue(pathExists(fifoThemeURL))
+        XCTAssertTrue(pathExists(orphanAssetURL))
+
+        // 3. FIFO as an asset PNG must be skipped safely while regular orphan PNG is removed.
+        try FileManager.default.removeItem(at: fifoThemeURL)
+        _ = try writeTheme(StudioTheme(), for: liveProfileID)
+        let fifoAssetID = UUID()
+        let fifoAssetURL = assetsDir.appendingPathComponent("\(fifoAssetID.uuidString).png")
+        XCTAssertEqual(mkfifo(fifoAssetURL.path, 0o600), 0)
+
+        let fifoAssetReport = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: decodeTheme(at:)
+        )
+        XCTAssertEqual(
+            fifoAssetReport,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [orphanAssetID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(fifoAssetURL))
+        XCTAssertFalse(pathExists(orphanAssetURL))
+    }
+
+    func testFailClosedWhenThemesDirIsUnreadable() throws {
+        try XCTSkipIf(geteuid() == 0, "chmod 000 does not block directory enumeration as root")
+        try ensureDirs()
+
+        let orphanAssetID = UUID()
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: themesDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: themesDir.path)
+        }
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [],
+            loadTheme: decodeTheme(at:)
+        )
+
+        XCTAssertTrue(report.abortedDueToUnreadableTheme)
+        XCTAssertEqual(report.removedThemes, 0)
+        XCTAssertTrue(report.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(orphanAssetURL))
+    }
+
+    func testAbortsAssetPruningAfterRemovingStaleThemeWhenLiveThemeFailsClosed() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let deletedProfileID = UUID()
+        let orphanAssetID = UUID()
+
+        let staleThemeURL = try writeTheme(StudioTheme(), for: deletedProfileID)
+        let externalTheme = rootDir.appendingPathComponent("symlinked-live.json")
+        try JSONEncoder().encode(StudioTheme()).write(to: externalTheme)
+        let liveSymlinkURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        try FileManager.default.createSymbolicLink(at: liveSymlinkURL, withDestinationURL: externalTheme)
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: decodeTheme(at:)
+        )
+
+        XCTAssertEqual(
+            report,
+            StudioAssetPruneReport(
+                removedThemes: 1,
+                removedAssetIDs: [],
+                abortedDueToUnreadableTheme: true
+            )
+        )
+        XCTAssertFalse(pathExists(staleThemeURL))
+        XCTAssertTrue(pathExists(liveSymlinkURL))
+        XCTAssertTrue(pathExists(orphanAssetURL))
     }
 }

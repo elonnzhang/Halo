@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import HaloCore
 import ImageIO
@@ -35,8 +36,12 @@ actor StudioStorage {
 
     func load(_ profile: UUID) throws -> StudioTheme {
         let url = themeURL(for: profile)
-        guard FileManager.default.fileExists(atPath: url.path) else { return StudioTheme() }
-        return try loadTheme(at: url)
+        guard let data = try readBoundedIfPresent(
+            url,
+            maxBytes: StudioThemePackage.maxStoredThemeBytes,
+            error: .invalidTheme
+        ) else { return StudioTheme() }
+        return try StudioThemePackage.decodeSavedTheme(data)
     }
 
     private func loadTheme(at url: URL) throws -> StudioTheme {
@@ -64,12 +69,22 @@ actor StudioStorage {
     }
 
     func image(_ id: UUID) throws -> CGImage {
-        if let cached = cache[id] { return cached }
+        if let cached = cache[id] {
+            promoteInCache(id)
+            return cached
+        }
         let data = try readAssetData(id)
         let opts = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, opts),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
-              let cg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+              Self.hasValidPixelDimensions(source),
+              let cg = CGImageSourceCreateImageAtIndex(
+                  source,
+                  0,
+                  [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+              ),
+              cg.width > 0,
+              cg.height > 0
         else { throw StudioError.invalidImage }
         remember(cg, for: id)
         return cg
@@ -172,19 +187,24 @@ actor StudioStorage {
 
     private struct SanitizedImage { let png: Data; let image: CGImage }
 
-    private func sanitizeImage(_ data: Data) throws -> SanitizedImage {
-        guard !data.isEmpty, data.count <= Self.maxImageBytes else { throw StudioError.invalidImage }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let typeID = CGImageSourceGetType(source) as String?, Self.allowedImageTypes.contains(typeID),
-              CGImageSourceGetCount(source) >= 1,
+    private static func hasValidPixelDimensions(_ source: CGImageSource) -> Bool {
+        guard CGImageSourceGetCount(source) >= 1,
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
               w > 0, h > 0
-        else { throw StudioError.invalidImage }
+        else { return false }
 
         let (pixels, overflow) = w.multipliedReportingOverflow(by: h)
-        guard !overflow, pixels <= Self.maxDecodedPixels else { throw StudioError.invalidImage }
+        return !overflow && pixels <= Self.maxDecodedPixels
+    }
+
+    private func sanitizeImage(_ data: Data) throws -> SanitizedImage {
+        guard !data.isEmpty, data.count <= Self.maxImageBytes else { throw StudioError.invalidImage }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let typeID = CGImageSourceGetType(source) as String?, Self.allowedImageTypes.contains(typeID),
+              Self.hasValidPixelDimensions(source)
+        else { throw StudioError.invalidImage }
 
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -210,14 +230,60 @@ actor StudioStorage {
 
     private func readAssetData(_ id: UUID) throws -> Data {
         let url = assetURL(for: id)
-        guard FileManager.default.fileExists(atPath: url.path) else { throw StudioError.missingAsset }
-        return try readBounded(url, maxBytes: Self.maxImageBytes, error: .invalidImage)
+        guard let data = try readBoundedIfPresent(
+            url,
+            maxBytes: Self.maxImageBytes,
+            error: .invalidImage
+        ) else { throw StudioError.missingAsset }
+        return data
     }
 
     private func readBounded(_ url: URL, maxBytes: Int, error: StudioError) throws -> Data {
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
-           size.intValue > maxBytes { throw error }
-        guard let data = try? Data(contentsOf: url), data.count <= maxBytes else { throw error }
+        guard let data = try readBoundedIfPresent(url, maxBytes: maxBytes, error: error) else {
+            throw error
+        }
+        return data
+    }
+
+    /// Atomically opens `url` without following symlinks or blocking on FIFOs,
+    /// verifies the open descriptor is a regular file within `maxBytes`, and
+    /// reads at most `maxBytes` bytes. Returns `nil` solely for `ENOENT`;
+    /// dangling symlinks (`ELOOP`), non-regular files, and oversized files fail
+    /// closed by throwing `error`.
+    private func readBoundedIfPresent(_ url: URL, maxBytes: Int, error: StudioError) throws -> Data? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            throw error
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(maxBytes)
+        else { throw error }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), maxBytes))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, raw.count)
+            }
+            if count > 0 {
+                if data.count + count > maxBytes { throw error }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw error
+            }
+        }
         return data
     }
 
@@ -226,8 +292,21 @@ actor StudioStorage {
         try data.write(to: url, options: [.atomic])
     }
 
+    private func promoteInCache(_ id: UUID) {
+        if let index = cacheOrder.firstIndex(of: id) {
+            if index != cacheOrder.count - 1 {
+                cacheOrder.remove(at: index)
+                cacheOrder.append(id)
+            }
+        } else {
+            cacheOrder.append(id)
+        }
+    }
+
     private func remember(_ cgImage: CGImage, for id: UUID) {
-        if cache[id] == nil {
+        if cache[id] != nil {
+            promoteInCache(id)
+        } else {
             if cacheOrder.count >= Self.maxCachedImages, let oldest = cacheOrder.first {
                 cacheOrder.removeFirst()
                 cache.removeValue(forKey: oldest)

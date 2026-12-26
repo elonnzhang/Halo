@@ -69,6 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var identityColorCache: [String: IdentityColor?] = [:]
     private var summonRunningIDs: Set<String>?
     private var summonGeneration = 0
+    private var launchCommitGeneration: UInt = 0
+    private var launchCommitTask: Task<Void, Never>?
+    private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
 
     /// Snapshots of prefs the hot-path needs without going through
@@ -102,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // `cycleProfileWhileSummoned` which handles the same case.
             if id == GridProfile.id {
                 guard !self.state.isGridMode else { return }
+                self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
                 self.state.hideArc()
                 self.state.phase = .idle
@@ -112,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Currently in grid mode and the user clicked a real
             // profile pill — leave grid mode and switch.
             if self.state.isGridMode {
+                self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
                 self.state.hideArc()
                 self.state.phase = .idle
@@ -120,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             guard id != self.prefs.activeProfileID else { return }
+            self.cancelPendingLaunchCommit()
             self.state.scrollAnchor = nil
             self.state.hideArc()
             self.state.phase = .idle
@@ -157,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.openActionEditor(forBundleID: bundleID)
             },
             onBeforeWindowCommit: { [weak self] in
+                self?.cancelPendingLaunchCommit()
                 self?.onboarding.dismiss()
                 self?.input.resetScrollAccumulator()
                 self?.state.scrollAnchor = nil
@@ -274,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        cancelPendingLaunchCommit()
         artworkLoad?.cancel()
         artworkLoad = nil
         prefsObserver?.cancel()
@@ -547,6 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Dismiss the wheel without restoring the previous app (the user is
     /// heading somewhere else), mirroring the grid's external-action path.
     private func dismissWheelForProfileMenuAction() {
+        cancelPendingLaunchCommit()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
@@ -1066,6 +1075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shared summon path for the hotkey / double-tap and the menu bar.
     private func summonWheel(at origin: CGPoint?, source: String) {
         HaloLog.summon.debug("summon source=\(source)")
+        cancelPendingLaunchCommit()
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -1194,6 +1204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func commitSelection() {
+        cancelPendingLaunchCommit()
         // Tear down the first-summon onboarding chip as soon as the user
         // commits — the lesson is over, no need to keep the hint floating.
         onboarding.dismiss()
@@ -1257,17 +1268,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let color = slot.identityColor
             let bundleID = app.bundleID
             let switcher = self.switcher
-            Task { @MainActor [weak self] in
+            let generation = launchCommitGeneration
+            launchCommitTask = Task { @MainActor [weak self] in
+                defer {
+                    if let self, self.launchCommitGeneration == generation {
+                        self.launchCommitTask = nil
+                    }
+                }
                 // Hold Halo for ~0.9s so the spinner is visible even
                 // when the launch resolves faster than that.
-                async let dwell: () = Task.sleep(nanoseconds: 900_000_000)
+                async let dwell: () = Task.sleep(for: .milliseconds(900))
                 async let outcome = switcher.switchToAsync(bundleID: bundleID)
                 let result = await outcome
                 _ = try? await dwell
-                guard let self = self else { return }
+                guard let self,
+                      !Task.isCancelled,
+                      self.launchCommitGeneration == generation,
+                      self.state.phase == .committing(i),
+                      !self.state.isGridMode
+                else { return }
                 if result == .failed {
                     self.updateSlot(slotID: i) { $0.runState = .failed }
-                    self.shakeAndDismiss()
+                    await self.shakeAndDismiss(forSlot: i, generation: generation)
                 } else {
                     self.window.fireRipple(color: color)
                     self.window.dismiss()
@@ -1301,6 +1323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cancel() {
         HaloLog.summon.debug("cancel")
+        cancelPendingLaunchCommit()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
@@ -1331,22 +1354,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var pinPickerController: PinPickerWindowController?
 
-    private func shakeAndDismiss() {
-        let win = window.panel
-        let origin = win.frame.origin
-        var step = 0
-        func tick() {
-            step += 1
-            let offset: CGFloat = (step % 2 == 0) ? 3 : -3
-            win.setFrameOrigin(NSPoint(x: origin.x + offset, y: origin.y))
-            if step < 4 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: tick)
-            } else {
-                win.setFrameOrigin(origin)
-                self.window.dismiss()
+    private func cancelPendingLaunchCommit() {
+        launchCommitGeneration &+= 1
+        launchCommitTask?.cancel()
+        launchCommitTask = nil
+        if let origin = pendingShakeOrigin {
+            pendingShakeOrigin = nil
+            window?.panel.setFrameOrigin(origin)
+        }
+    }
+
+    private func shakeAndDismiss(forSlot slotIndex: Int, generation: UInt) async {
+        guard !Task.isCancelled,
+              launchCommitGeneration == generation,
+              state.phase == .committing(slotIndex),
+              !state.isGridMode
+        else { return }
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.dismiss()
+            return
+        }
+
+        let origin = window.panel.frame.origin
+        pendingShakeOrigin = origin
+        defer {
+            if let savedOrigin = pendingShakeOrigin {
+                pendingShakeOrigin = nil
+                window.panel.setFrameOrigin(savedOrigin)
             }
         }
-        tick()
+
+        for step in 1...4 {
+            guard !Task.isCancelled,
+                  launchCommitGeneration == generation,
+                  state.phase == .committing(slotIndex),
+                  !state.isGridMode
+            else { return }
+            let offset: CGFloat = (step % 2 == 0) ? 3 : -3
+            window.panel.setFrameOrigin(NSPoint(x: origin.x + offset, y: origin.y))
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+
+        guard !Task.isCancelled,
+              launchCommitGeneration == generation,
+              state.phase == .committing(slotIndex),
+              !state.isGridMode
+        else { return }
+        pendingShakeOrigin = nil
+        window.panel.setFrameOrigin(origin)
+        window.dismiss()
     }
 
     /// Cycle the active profile while Halo is summoned. Resets per-summon
@@ -1373,6 +1430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Drop transient state before the profile flip so the old slot
         // index doesn't leak through to the new (possibly shorter) wheel.
+        cancelPendingLaunchCommit()
         state.scrollAnchor = nil
         state.hideArc()
         state.phase = .idle
@@ -1420,6 +1478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func enterGridModeBody() {
         guard !state.isGridMode else { return }
+        cancelPendingLaunchCommit()
         // Trigger an app scan on first entry. Subsequent entries reuse
         // the cached list so cycle Tab → ALL → Tab → ALL doesn't churn
         // the disk.

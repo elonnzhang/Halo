@@ -22,6 +22,8 @@ public enum FlowGeometry {
         lineSpacing: CGFloat
     ) -> Result {
         let limit: CGFloat = maxWidth.isFinite ? max(maxWidth, 0) : .infinity
+        let horizontalSpacing = sanitized(spacing)
+        let verticalSpacing = sanitized(lineSpacing)
         // Absorbs float error so a row that fits exactly is not wrapped.
         let tolerance: CGFloat = 0.001
 
@@ -35,22 +37,31 @@ public enum FlowGeometry {
         for raw in sizes {
             let width = min(sanitized(raw.width), limit)
             let height = sanitized(raw.height)
-            if x > 0, x + width > limit + tolerance {
-                y += rowHeight + lineSpacing
+            let nextRight = x + width
+            let shouldWrap = x > 0 && (!nextRight.isFinite || nextRight > limit + tolerance)
+            if shouldWrap {
+                y = saturatingAdd(y, saturatingAdd(rowHeight, verticalSpacing))
                 x = 0
                 rowHeight = 0
             }
-            frames.append(CGRect(x: x, y: y, width: width, height: height))
-            usedWidth = max(usedWidth, x + width)
-            x += width + spacing
+            let clampedX = x.isFinite ? x : 0
+            let clampedY = y.isFinite ? y : 0
+            frames.append(CGRect(x: clampedX, y: clampedY, width: width, height: height))
+            usedWidth = max(usedWidth, saturatingAdd(clampedX, width))
+            x = saturatingAdd(clampedX, saturatingAdd(width, horizontalSpacing))
             rowHeight = max(rowHeight, height)
         }
 
-        let totalHeight = frames.isEmpty ? 0 : y + rowHeight
+        let totalHeight = frames.isEmpty ? 0 : saturatingAdd(y, rowHeight)
         return Result(frames: frames, size: CGSize(width: usedWidth, height: totalHeight))
     }
 
     private static func sanitized(_ value: CGFloat) -> CGFloat {
         value.isFinite ? max(value, 0) : 0
+    }
+
+    private static func saturatingAdd(_ lhs: CGFloat, _ rhs: CGFloat) -> CGFloat {
+        let sum = lhs + rhs
+        return sum.isFinite ? sum : CGFloat.greatestFiniteMagnitude
     }
 }

@@ -297,4 +297,126 @@ final class ConstellationGeometryTests: XCTestCase {
             XCTAssertEqual(ConstellationGeometry.hitTest(point: diagonalCloserToA, nodes: order)?.id, a.id)
         }
     }
+
+    func testHitTestNonFiniteAndNegativePaddingDoesNotMatchDistantNodes() throws {
+        let layout = ConstellationGeometry.layout(nodes: [slot(0, score: 1)], in: canvas)
+        let node = try XCTUnwrap(layout.first)
+        let farPoint = CGPoint(x: node.center.x + node.radius + 50, y: node.center.y)
+        let justOutsideRadius = CGPoint(x: node.center.x + node.radius + 0.5, y: node.center.y)
+        let insideRadius = CGPoint(x: node.center.x + node.radius * 0.5, y: node.center.y)
+
+        for badPadding in [CGFloat.infinity, -.infinity, .nan, -10] {
+            XCTAssertNil(
+                ConstellationGeometry.hitTest(point: farPoint, nodes: layout, padding: badPadding),
+                "padding \(badPadding) must not match distant node"
+            )
+            XCTAssertNil(
+                ConstellationGeometry.hitTest(point: justOutsideRadius, nodes: layout, padding: badPadding),
+                "padding \(badPadding) must clamp to 0"
+            )
+            XCTAssertEqual(
+                ConstellationGeometry.hitTest(point: insideRadius, nodes: layout, padding: badPadding)?.id,
+                node.id,
+                "padding \(badPadding) should still match inside node.radius"
+            )
+        }
+    }
+
+    func testHitTestSkipsNonFiniteOrNegativeRadiusNodes() {
+        let valid = ConstellationNodeLayout(input: slot(0, score: 1), center: CGPoint(x: 100, y: 100), radius: 20, orbit: 0)
+        let badNodes = [
+            ConstellationNodeLayout(input: slot(1, score: 1), center: CGPoint(x: CGFloat.nan, y: 100), radius: 20, orbit: 0),
+            ConstellationNodeLayout(input: slot(2, score: 1), center: CGPoint(x: 100, y: CGFloat.infinity), radius: 20, orbit: 0),
+            ConstellationNodeLayout(input: slot(3, score: 1), center: CGPoint(x: 100, y: 100), radius: .nan, orbit: 0),
+            ConstellationNodeLayout(input: slot(4, score: 1), center: CGPoint(x: 100, y: 100), radius: .infinity, orbit: 0),
+            ConstellationNodeLayout(input: slot(5, score: 1), center: CGPoint(x: 100, y: 100), radius: -5, orbit: 0),
+        ]
+
+        XCTAssertNil(ConstellationGeometry.hitTest(point: CGPoint(x: 100, y: 100), nodes: badNodes))
+        XCTAssertEqual(
+            ConstellationGeometry.hitTest(point: CGPoint(x: 100, y: 100), nodes: badNodes + [valid])?.id,
+            valid.id
+        )
+        XCTAssertNil(ConstellationGeometry.hitTest(point: CGPoint(x: 0, y: CGFloat.infinity), nodes: [valid]))
+        XCTAssertNil(ConstellationGeometry.hitTest(point: CGPoint(x: -CGFloat.infinity, y: 0), nodes: [valid]))
+    }
+
+    func testOrbitAxesAndLayoutHandleNonFiniteAndExtremeCanvasSizes() {
+        let invalidSizes: [CGSize] = [
+            .zero,
+            CGSize(width: -100, height: 100),
+            CGSize(width: 100, height: -100),
+            CGSize(width: CGFloat.nan, height: 100),
+            CGSize(width: 100, height: CGFloat.nan),
+            CGSize(width: CGFloat.infinity, height: 100),
+            CGSize(width: 100, height: CGFloat.infinity),
+            CGSize(width: -CGFloat.infinity, height: -CGFloat.infinity),
+        ]
+        for size in invalidSizes {
+            let axes = ConstellationGeometry.orbitAxes(in: size)
+            XCTAssertEqual(axes.inner, .zero, "size \(size)")
+            XCTAssertEqual(axes.outer, .zero, "size \(size)")
+            XCTAssertTrue(ConstellationGeometry.layout(nodes: mixedInputs(), in: size).isEmpty, "size \(size)")
+        }
+
+        let extremeSizes: [CGSize] = [
+            CGSize(width: CGFloat(1e308), height: CGFloat(1e308)),
+            CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            CGSize(width: 1000, height: CGFloat.greatestFiniteMagnitude),
+            CGSize(width: CGFloat.greatestFiniteMagnitude, height: 1000),
+            CGSize(width: 1e-6, height: 1e-6),
+        ]
+        let nodes = mixedInputs(slots: 8, runnerUps: 8)
+        for size in extremeSizes {
+            let axes = ConstellationGeometry.orbitAxes(in: size)
+            XCTAssertTrue(axes.outer.width.isFinite && axes.outer.height.isFinite, "size \(size)")
+            XCTAssertTrue(axes.inner.width.isFinite && axes.inner.height.isFinite, "size \(size)")
+            XCTAssertGreaterThanOrEqual(axes.outer.width, 0, "size \(size)")
+            XCTAssertGreaterThanOrEqual(axes.outer.height, 0, "size \(size)")
+            XCTAssertLessThanOrEqual(axes.inner.width, axes.outer.width, "size \(size)")
+            XCTAssertLessThanOrEqual(axes.inner.height, axes.outer.height, "size \(size)")
+
+            let laidOut = ConstellationGeometry.layout(nodes: nodes, in: size)
+            XCTAssertEqual(laidOut.count, 16, "size \(size)")
+            for node in laidOut {
+                XCTAssertTrue(node.center.x.isFinite && node.center.y.isFinite && node.radius.isFinite, "size \(size)")
+                XCTAssertGreaterThanOrEqual(node.center.x, 0, "size \(size)")
+                XCTAssertLessThanOrEqual(node.center.x, size.width, "size \(size)")
+                XCTAssertGreaterThanOrEqual(node.center.y, 0, "size \(size)")
+                XCTAssertLessThanOrEqual(node.center.y, size.height, "size \(size)")
+            }
+        }
+    }
+
+    func testDuplicateAndNonFiniteNormalizedScoreTieBreakingAndZeroInputs() {
+        XCTAssertEqual(ConstellationGeometry.nodeRadius(for: .nan), ConstellationGeometry.minNodeRadius, accuracy: 1e-6)
+        XCTAssertEqual(ConstellationGeometry.nodeRadius(for: .infinity), ConstellationGeometry.minNodeRadius, accuracy: 1e-6)
+        XCTAssertEqual(ConstellationGeometry.nodeRadius(for: -.infinity), ConstellationGeometry.minNodeRadius, accuracy: 1e-6)
+        XCTAssertEqual(ConstellationGeometry.nodeRadius(for: -5), ConstellationGeometry.minNodeRadius, accuracy: 1e-6)
+        XCTAssertEqual(ConstellationGeometry.nodeRadius(for: 5), ConstellationGeometry.maxNodeRadius, accuracy: 1e-6)
+
+        // All zero-activity unslotted or blank-id inputs produce an empty constellation.
+        let emptyMeaningful = [
+            runnerUp("zeroA", activations: 0, score: 0.5),
+            runnerUp("negA", activations: -2, score: 1.0),
+            ConstellationNodeInput(
+                id: "", label: "Blank", activations7d: 100, normalizedScore: 1,
+                activationShare: 1, source: .mfu, isSlotted: true, slotIndex: 0, color: color
+            ),
+        ]
+        XCTAssertTrue(ConstellationGeometry.layout(nodes: emptyMeaningful, in: canvas).isEmpty)
+
+        // Equal activations with duplicate IDs and non-finite normalizedScore stay deterministic.
+        let runnerUps = [
+            runnerUp("b", activations: 10, score: .nan),
+            runnerUp("a", activations: 10, score: .infinity),
+            runnerUp("c", activations: 10, score: 0.5),
+            runnerUp("a", activations: 10, score: 0.9),  // duplicate id of earlier runnerUp("a")
+            runnerUp("d", activations: 10, score: -.infinity),
+        ]
+        let result = ConstellationGeometry.layout(nodes: runnerUps, in: canvas)
+        // "c" has sanitized score 0.5; "a", "b", "d" all sanitize to 0 and sort by id.
+        XCTAssertEqual(result.map(\.id), ["com.test.c", "com.test.a", "com.test.b", "com.test.d"])
+        assertInsideCanvas(result, canvas)
+    }
 }

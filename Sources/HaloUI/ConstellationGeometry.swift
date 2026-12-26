@@ -104,8 +104,15 @@ public enum ConstellationGeometry {
     public static func orbitAxes(in size: CGSize) -> (inner: CGSize, outer: CGSize) {
         guard isUsable(size) else { return (.zero, .zero) }
         let reach = maxNodeRadius + edgeInset
+        let maxHalfWidth = max(0, size.width / 2 - reach)
         let outerB = max(0, size.height / 2 - reach)
-        let outerA = max(0, min(size.width / 2 - reach, max(outerB, outerB * maxOrbitAspect)))
+        let aspectLimitedA: CGFloat
+        if outerB > CGFloat.greatestFiniteMagnitude / maxOrbitAspect {
+            aspectLimitedA = maxHalfWidth
+        } else {
+            aspectLimitedA = max(outerB, outerB * maxOrbitAspect)
+        }
+        let outerA = max(0, min(maxHalfWidth, aspectLimitedA))
         let outer = CGSize(width: outerA, height: outerB)
         let inner = CGSize(width: outerA * innerOrbitScale.width, height: outerB * innerOrbitScale.height)
         return (inner, outer)
@@ -167,11 +174,17 @@ public enum ConstellationGeometry {
         padding: CGFloat = 6
     ) -> ConstellationNodeLayout? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
+        let safePadding: CGFloat = padding.isFinite ? max(0, padding) : 0
         var best: ConstellationNodeLayout?
         var bestDistance = CGFloat.infinity
         for node in nodes {
+            guard node.center.x.isFinite,
+                  node.center.y.isFinite,
+                  node.radius.isFinite,
+                  node.radius >= 0 else { continue }
             let d = hypot(point.x - node.center.x, point.y - node.center.y)
-            if d <= node.radius + max(0, padding), d < bestDistance {
+            guard d.isFinite else { continue }
+            if d <= node.radius + safePadding, d < bestDistance {
                 best = node
                 bestDistance = d
             }
@@ -281,12 +294,20 @@ public enum ConstellationGeometry {
 
         init(axes: CGSize, samples: Int) {
             self.samples = samples
+            let w = axes.width.isFinite && axes.width > 0 ? axes.width : 0
+            let h = axes.height.isFinite && axes.height > 0 ? axes.height : 0
+            let scale = max(w, h)
+            guard scale > 0, scale.isFinite else {
+                cumulative = Array(repeating: 0, count: samples + 1)
+                return
+            }
+            let normalizedAxes = CGSize(width: w / scale, height: h / scale)
             var lengths: [CGFloat] = [0]
             lengths.reserveCapacity(samples + 1)
-            var previous = ArcTable.unitPoint(at: 0, axes: axes)
+            var previous = ArcTable.unitPoint(at: 0, axes: normalizedAxes)
             var total: CGFloat = 0
             for i in 1...samples {
-                let p = ArcTable.unitPoint(at: CGFloat(i) / CGFloat(samples), axes: axes)
+                let p = ArcTable.unitPoint(at: CGFloat(i) / CGFloat(samples), axes: normalizedAxes)
                 total += hypot(p.x - previous.x, p.y - previous.y)
                 lengths.append(total)
                 previous = p
@@ -295,16 +316,18 @@ public enum ConstellationGeometry {
         }
 
         static func unitPoint(at t: CGFloat, axes: CGSize) -> CGPoint {
+            guard t.isFinite, axes.width.isFinite, axes.height.isFinite else { return .zero }
             let angle = -CGFloat.pi / 2 + t * 2 * CGFloat.pi
             return CGPoint(x: axes.width * cos(angle), y: axes.height * sin(angle))
         }
 
         func point(atFraction raw: CGFloat, center: CGPoint, axes: CGSize) -> CGPoint {
+            guard raw.isFinite else { return center }
             var fraction = raw.truncatingRemainder(dividingBy: 1)
             if fraction < 0 { fraction += 1 }
             let total = cumulative.last ?? 0
             let t: CGFloat
-            if total > 0 {
+            if total > 0, total.isFinite {
                 let target = fraction * total
                 var lo = 0
                 var hi = samples

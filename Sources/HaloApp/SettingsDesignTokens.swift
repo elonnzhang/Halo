@@ -563,9 +563,9 @@ final class SettingsToastCenter: ObservableObject {
         )
         current = item
 
-        let clampedDuration = max(0.5, duration)
+        let clampedDuration = duration.isFinite ? min(max(0.5, duration), 60.0) : 4.0
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(clampedDuration * 1_000_000_000))
+            try? await Task.sleep(for: .seconds(clampedDuration))
             guard !Task.isCancelled else { return }
             if self?.current?.id == item.id {
                 self?.current = nil
@@ -632,7 +632,7 @@ struct SettingsToastOverlay: View {
                 Button(actionTitle) {
                     center.performAction()
                 }
-                .compatGlassButtonStyle()
+                .buttonStyle(.bordered)
                 .controlSize(.small)
             }
 
@@ -656,9 +656,7 @@ struct SettingsToastOverlay: View {
 
         if #available(macOS 26.0, *) {
             content
-                .background {
-                    Color.clear.glassEffect(.regular, in: shape)
-                }
+                .glassEffect(.regular, in: shape)
                 .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
                 .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
         } else {
