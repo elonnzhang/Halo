@@ -598,4 +598,23 @@ public struct PracticeSession: Equatable, Sendable {
             hasFeedback: hasFeedback
         )
     }
+
+    /// Whether a completed background Dock-app scan should rebuild the active
+    /// Practice session. Requires `shouldAutoRefreshRunningDock(...)` and an
+    /// actual change in resolved slot bundle IDs.
+    public static func shouldApplyRunningDockRefresh(
+        slotSource: ProfileSlotSource,
+        previousBundleIDs: [String?],
+        updatedBundleIDs: [String?],
+        isMidRound: Bool,
+        showsSummary: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        shouldAutoRefreshRunningDock(
+            slotSource: slotSource,
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: hasFeedback
+        ) && previousBundleIDs != updatedBundleIDs
+    }
 }

@@ -1504,7 +1504,11 @@ struct DiagnosticViewerSheet: View {
         let activeProfileID = prefs.activeProfileID
         let actions = prefs.allActionBindings
         let settings = SnapshotSettings(preferences: prefs)
-        let usageRecords = resolvedUsageStore.allRecords()
+        let usageRecords = resolvedUsageStore.allRecords().filter {
+            !UsageInsights.systemBundleBlocklist.contains(
+                $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
         let now = Date()
 
         Task { @MainActor in

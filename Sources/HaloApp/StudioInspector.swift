@@ -281,6 +281,7 @@ struct StudioInspector: View {
             }
             Button("Import texture…") { model.importFile(.texture) }
                 .compatGlassButtonStyle()
+                .disabled(!model.canImport)
             if theme.texture != nil {
                 Button { model.edit { $0.texture = nil } } label: {
                     Label("Remove texture", systemImage: "trash").labelStyle(.iconOnly)
@@ -318,6 +319,7 @@ struct StudioInspector: View {
                     tile("Import", selected: false, height: 48, action: { model.importFile(.picture) }) {
                         Image(systemName: addImageSymbolName).font(.title2)
                     }
+                    .disabled(!model.canImport)
                     .help("Import background…")
                     .accessibilityLabel(Text("Import background…"))
                 } else {
@@ -343,6 +345,7 @@ struct StudioInspector: View {
             HStack(spacing: 8) {
                 Button("Import background…") { model.importFile(.picture) }
                     .compatGlassButtonStyle()
+                    .disabled(!model.canImport)
                 Button("Remove") {
                     model.edit {
                         $0.picture = nil

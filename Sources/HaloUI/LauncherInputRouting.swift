@@ -15,6 +15,7 @@ public enum LauncherLocalClickDismissPolicy {
         isGridContextMenuOpen: Bool,
         clickTimestamp: TimeInterval,
         profileMenuClosedAt: TimeInterval,
+        gridContextMenuClosedAt: TimeInterval = 0,
         hasTargetWindow: Bool,
         isTargetLauncherPanel: Bool
     ) -> Bool {
@@ -22,6 +23,7 @@ public enum LauncherLocalClickDismissPolicy {
             && !isProfileMenuOpen
             && !isGridContextMenuOpen
             && clickTimestamp > profileMenuClosedAt
+            && clickTimestamp > gridContextMenuClosedAt
             && hasTargetWindow
             && !isTargetLauncherPanel
     }

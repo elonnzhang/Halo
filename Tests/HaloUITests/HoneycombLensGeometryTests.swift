@@ -640,8 +640,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         let ids = (0..<19).map { "app.\($0)" }
         lens.sync(ids: ids, metrics: m)
 
-        lens.centre(on: "app.10")
         lens.zoomBy(factor: 1.35)
+        lens.centre(on: "app.10")
         lens.startEntryBloom(reduceMotion: false)
         XCTAssertTrue(lens.hasActiveAnimation)
         XCTAssertTrue(lens.needsDisplayTick)
@@ -757,8 +757,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         let lens = state.lens
         lens.reduceMotionOverride = false
         lens.sync(ids: ids, metrics: m)
-        lens.centre(on: "app.12")
         lens.zoomBy(factor: 1.45)
+        lens.centre(on: "app.12")
 
         let t0 = Date(timeIntervalSinceReferenceDate: 1_000.0)
         lens.stepDisplay(at: t0)
@@ -798,8 +798,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         let refLens = refState.lens
         refLens.reduceMotionOverride = false
         refLens.sync(ids: ids, metrics: m)
-        refLens.centre(on: "app.12")
         refLens.zoomBy(factor: 1.45)
+        refLens.centre(on: "app.12")
         refLens.stepDisplay(at: t0)
         refLens.stepDisplay(at: t0.addingTimeInterval(1.0 / 120.0))
         _ = refLens.advance(dt: 1.0 / 24.0)
@@ -1312,10 +1312,10 @@ final class HoneycombLensGeometryTests: XCTestCase {
             let ids = (0..<19).map { "app.\($0)" }
             lens.sync(ids: ids, metrics: m)
 
-            // Spawn all three tasks (`scrollIdleTask`, `zoomBadgeTask`, and `pauseTask`)
+            // Spawn all three tasks (`zoomBadgeTask`, `scrollIdleTask`, and `pauseTask`)
             // and deliberately drop the model without calling `stop()`.
-            lens.scroll(by: CGSize(width: -30, height: -15), phase: .changed)
             lens.zoomBy(factor: 1.35)
+            lens.scroll(by: CGSize(width: -30, height: -15), phase: .changed)
             lens.reduceMotionOverride = true
             lens.stepDisplay(at: Date(timeIntervalSinceReferenceDate: 100.0))
 
@@ -1549,5 +1549,161 @@ final class HoneycombLensGeometryTests: XCTestCase {
             window.panel.contentView?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]),
             .darkAqua
         )
+    }
+
+    // MARK: - Batch 139: Pinch / zoomBy cancels active scroll & pan motion
+
+    func testMagnifyCancelsActiveCoastingAndPanTargetAndKeepsAnchorStable() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // 1. Start inertial coasting via a fast drag release.
+        lens.drag(to: CGPoint(x: 720, y: 450))
+        try await Task.sleep(for: .milliseconds(16))
+        lens.drag(to: CGPoint(x: 620, y: 410))
+        let wasClick = lens.endDrag()
+        XCTAssertFalse(wasClick)
+        XCTAssertTrue(lens.isMoving)
+        XCTAssertTrue(lens.hasActiveAnimation)
+
+        // Start a pinch around an off-center cursor anchor while coasting.
+        let anchor = CGSize(width: 140, height: -70)
+        let worldBeforePinch = CGPoint(
+            x: lens.at.x + anchor.width / lens.zoom,
+            y: lens.at.y + anchor.height / lens.zoom
+        )
+        lens.magnify(by: 0.25, phase: .began, anchorOffset: anchor)
+        let atAfterBegan = lens.at
+        let zoomAfterBegan = lens.zoom
+
+        let worldAfterBegan = CGPoint(
+            x: atAfterBegan.x + anchor.width / zoomAfterBegan,
+            y: atAfterBegan.y + anchor.height / zoomAfterBegan
+        )
+        XCTAssertEqual(worldAfterBegan.x, worldBeforePinch.x, accuracy: 0.01)
+        XCTAssertEqual(worldAfterBegan.y, worldBeforePinch.y, accuracy: 0.01)
+
+        // Stepping physics while pinching must NOT drift `at` from old coasting velocity.
+        for _ in 0..<30 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, atAfterBegan.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, atAfterBegan.y, accuracy: 0.001)
+
+        lens.magnify(by: 0, phase: .ended, anchorOffset: anchor)
+        lens.stop()
+
+        // 2. Start a programmatic glide (`panTarget != nil`) and verify an orphaned
+        // `.ended` / `.cancelled` does NOT cancel it, whereas `.began` does.
+        lens.centre(on: "app.20")
+        XCTAssertTrue(lens.isMoving)
+        lens.magnify(by: 0, phase: .ended, anchorOffset: anchor)
+        lens.magnify(by: 0, phase: .cancelled, anchorOffset: anchor)
+        XCTAssertTrue(lens.isMoving, "orphaned magnify end/cancel must not kill active pan glide")
+        _ = lens.advance(dt: 1.0 / 60.0)
+        let atAfterOneStep = lens.at
+        XCTAssertNotEqual(atAfterOneStep, atAfterBegan)
+
+        let worldBeforeSecondPinch = CGPoint(
+            x: lens.at.x + anchor.width / lens.zoom,
+            y: lens.at.y + anchor.height / lens.zoom
+        )
+        lens.magnify(by: 0.15, phase: .began, anchorOffset: anchor)
+        let atDuringSecondPinch = lens.at
+        let worldDuringSecondPinch = CGPoint(
+            x: atDuringSecondPinch.x + anchor.width / lens.zoom,
+            y: atDuringSecondPinch.y + anchor.height / lens.zoom
+        )
+        XCTAssertEqual(worldDuringSecondPinch.x, worldBeforeSecondPinch.x, accuracy: 0.01)
+        XCTAssertEqual(worldDuringSecondPinch.y, worldBeforeSecondPinch.y, accuracy: 0.01)
+
+        // Old `panTarget` toward app.20 must be cancelled so physics stays locked on anchor.
+        for _ in 0..<45 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, atDuringSecondPinch.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, atDuringSecondPinch.y, accuracy: 0.001)
+        lens.stop()
+    }
+
+    func testMagnifyCancelsPendingScrollIdleSnapBackDuringPinch() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        // Overscroll past bounds and end finger phase so `scrollIdleTask` (55ms) is armed.
+        lens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        lens.scroll(by: .zero, phase: .ended)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+
+        // Enter pinch before the scroll idle grace window fires.
+        let anchor = CGSize(width: 80, height: 40)
+        lens.magnify(by: 0.15, phase: .began, anchorOffset: anchor)
+        let atDuringPinch = lens.at
+        XCTAssertGreaterThan(atDuringPinch.x, bounds.maxX)
+
+        // Wait past the 55ms scrollIdleTask grace window; snap-back must NOT fire mid-pinch.
+        try await Task.sleep(for: .milliseconds(95))
+        for _ in 0..<30 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, atDuringPinch.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, atDuringPinch.y, accuracy: 0.001)
+
+        // Once the pinch ends, overscroll snaps cleanly back into bounds.
+        lens.magnify(by: 0, phase: .ended, anchorOffset: anchor)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, bounds.maxX, accuracy: 0.5)
+        lens.stop()
+    }
+
+    func testZoomByCancelsActivePanTargetAndCoastingAndConvergesOnZoomedAnchor() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // 1. Cancel active programmatic panTarget before converging on zoomed anchor.
+        lens.centre(on: "app.25")
+        XCTAssertTrue(lens.isMoving)
+        let anchor = CGSize(width: 120, height: -60)
+        let expectedAtAfterZoom = HoneycombLensGeometry.zoomAnchorPan(
+            at: lens.at,
+            oldZoom: lens.zoom,
+            newZoom: 1.35,
+            anchorOffset: anchor
+        )
+        lens.zoomBy(factor: 1.35, anchorOffset: anchor)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+
+        XCTAssertEqual(lens.zoom, 1.35, accuracy: 0.005)
+        XCTAssertEqual(lens.at.x, expectedAtAfterZoom.x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, expectedAtAfterZoom.y, accuracy: 0.5)
+        XCTAssertFalse(lens.isMoving)
+
+        // 2. Cancel active inertial coasting on zoomBy.
+        lens.drag(to: CGPoint(x: 720, y: 450))
+        try await Task.sleep(for: .milliseconds(16))
+        lens.drag(to: CGPoint(x: 640, y: 420))
+        _ = lens.endDrag()
+        XCTAssertTrue(lens.isMoving)
+
+        let anchor2 = CGSize(width: -90, height: 50)
+        let expectedAtAfterCoastZoom = HoneycombLensGeometry.zoomAnchorPan(
+            at: lens.at,
+            oldZoom: lens.zoom,
+            newZoom: min(lens.zoom * 1.15, HoneycombLensGeometry.maxZoom),
+            anchorOffset: anchor2
+        )
+        let targetZoom2 = min(lens.zoom * 1.15, HoneycombLensGeometry.maxZoom)
+        lens.zoomBy(factor: 1.15, anchorOffset: anchor2)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+
+        XCTAssertEqual(lens.zoom, targetZoom2, accuracy: 0.005)
+        XCTAssertEqual(lens.at.x, expectedAtAfterCoastZoom.x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, expectedAtAfterCoastZoom.y, accuracy: 0.5)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
     }
 }

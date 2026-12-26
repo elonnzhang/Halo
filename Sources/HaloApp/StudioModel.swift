@@ -969,8 +969,10 @@ final class StudioModel: ObservableObject {
         return ids
     }
 
+    var canImport: Bool { !loading && !saving && !generating && !importing }
+
     func importFile(_ kind: ImportKind) {
-        guard !loading, !saving, !generating else { return }
+        guard canImport else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = kind == .theme ? [UTType(filenameExtension: "halotheme") ?? .json] : [.png, .jpeg, .webP]
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -978,7 +980,7 @@ final class StudioModel: ObservableObject {
     }
 
     func importFromURL(_ url: URL, kind: ImportKind) {
-        guard !loading, !saving, !generating else { return }
+        guard canImport else { return }
         cancelInFlightOperations(clearMessage: true)
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }

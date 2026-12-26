@@ -1595,4 +1595,24 @@ final class StudioCLITests: XCTestCase {
             XCTAssertEqual(info.detail, StudioCLI.DetailKey.agyOfflineUnverified)
         }
     }
+
+    // MARK: - 9. Local Tool Configuration Trimming Helpers
+
+    func test_trimmedNonEmpty_andHasUsableImageTool_handleWhitespaceAndNormalValues() {
+        XCTAssertNil(StudioCLI.trimmedNonEmpty(""))
+        XCTAssertNil(StudioCLI.trimmedNonEmpty("   "))
+        XCTAssertNil(StudioCLI.trimmedNonEmpty("\t\n \r\n"))
+        XCTAssertEqual(StudioCLI.trimmedNonEmpty("llama3.2"), "llama3.2")
+        XCTAssertEqual(StudioCLI.trimmedNonEmpty("  llama3.2:latest \n"), "llama3.2:latest")
+        XCTAssertEqual(StudioCLI.trimmedNonEmpty("\t/opt/homebrew/bin/sd-cli  "), "/opt/homebrew/bin/sd-cli")
+
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "", modelFile: ""))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "   \n", modelFile: "\t  "))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: ""))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "   \t "))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: " \n ", modelFile: "/models/sd.gguf"))
+        XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "  /usr/local/bin/sd-cli\n", modelFile: "\t/models/sd.gguf  "))
+    }
 }

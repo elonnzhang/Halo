@@ -332,6 +332,7 @@ private struct StudioEditor: View {
             HStack(spacing: 8) {
                 Menu {
                     Button("Import theme…") { model.importFile(.theme) }
+                        .disabled(!model.canImport)
                     Button("Export style only…") { model.exportTheme(includeImages: false) }
                     Button("Export with images…") { model.exportTheme(includeImages: true) }
                 } label: { Label("Theme files", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }

@@ -1695,4 +1695,24 @@ final class LauncherUIPolishTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 139 / Wave-55: PracticeGuidedPulse live Reduce Motion appearance
+
+    func test_practiceGuidedPulse_resolvedAppearance_coversAllReduceMotionAndPulsingStates() {
+        let normalResting = PracticeGuidedPulse.resolvedAppearance(reduceMotion: false, pulsing: false)
+        XCTAssertEqual(normalResting.shadowRadius, 4, accuracy: 0.0001)
+        XCTAssertEqual(normalResting.opacity, 0.35, accuracy: 0.0001)
+
+        let normalPulsing = PracticeGuidedPulse.resolvedAppearance(reduceMotion: false, pulsing: true)
+        XCTAssertEqual(normalPulsing.shadowRadius, 14, accuracy: 0.0001)
+        XCTAssertEqual(normalPulsing.opacity, 0.95, accuracy: 0.0001)
+
+        let reducedResting = PracticeGuidedPulse.resolvedAppearance(reduceMotion: true, pulsing: false)
+        XCTAssertEqual(reducedResting.shadowRadius, 10, accuracy: 0.0001)
+        XCTAssertEqual(reducedResting.opacity, 0.85, accuracy: 0.0001)
+
+        let reducedPulsing = PracticeGuidedPulse.resolvedAppearance(reduceMotion: true, pulsing: true)
+        XCTAssertEqual(reducedPulsing.shadowRadius, 10, accuracy: 0.0001)
+        XCTAssertEqual(reducedPulsing.opacity, 0.85, accuracy: 0.0001)
+    }
 }

@@ -102,6 +102,47 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
     }
 
+    func test_localClickDismiss_respectsGridContextMenuCloseTimestamp() {
+        // Click at or before gridContextMenuClosedAt must not dismiss ALL Launchpad.
+        XCTAssertFalse(
+            LauncherLocalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 200.0,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                hasTargetWindow: true,
+                isTargetLauncherPanel: false
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 199.95,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                hasTargetWindow: true,
+                isTargetLauncherPanel: false
+            )
+        )
+        // Subsequent click strictly after both menu close timestamps is allowed to dismiss.
+        XCTAssertTrue(
+            LauncherLocalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 200.05,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                hasTargetWindow: true,
+                isTargetLauncherPanel: false
+            )
+        )
+    }
+
     // MARK: - GridKeyRouting
 
     func test_gridKeyRouting_spaceVariantsPreserveIMEAndSystemShortcuts() {

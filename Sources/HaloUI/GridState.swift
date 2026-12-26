@@ -160,6 +160,11 @@ public final class GridState: ObservableObject {
     /// True while the ALL right-click context menu is up. Pauses pointer
     /// retargeting and keeps outside-click handling from cancelling ALL.
     @Published public var isContextMenuOpen: Bool = false
+    /// `ProcessInfo.systemUptime` recorded when the ALL context menu closes.
+    /// Click-outside monitors ignore clicks whose `event.timestamp` is at or
+    /// before this instant so the click that dismisses `NSMenu.popUp` never
+    /// also dismisses ALL Launchpad.
+    public var contextMenuClosedAt: TimeInterval = 0
     /// Called on a secondary click over an icon with the target app and
     /// the click location in screen coordinates (Cocoa, y-up).
     public var onContextMenuRequest: ((GridApp, CGPoint) -> Void)?
@@ -928,6 +933,7 @@ public final class GridState: ObservableObject {
         runningOnlyFilter = false
         committingBundleID = nil
         isContextMenuOpen = false
+        contextMenuClosedAt = 0
     }
 
     public func endVisit() {

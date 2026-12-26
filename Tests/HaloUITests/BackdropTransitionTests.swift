@@ -1021,4 +1021,65 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertEqual(activity.status, .needsInput)
         XCTAssertEqual(activity.tool, "Claude")
     }
+
+    // MARK: - Batch 139: Re-entrant StudioBackdropPanel.present Reduce Motion enterScale settle
+
+    @MainActor
+    func test_backdropPanel_reentrantPresentUnderReduceMotion_snapsEnterScaleWithoutAnimation() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        var night = StudioTheme()
+        night.backdrop = .night
+
+        // 1. Already-visible branch: start under normal motion so enterScale == 1.018,
+        // then enable Reduce Motion and re-enter present(...) while visible.
+        backdrop.reduceMotionOverride = false
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        backdrop.reduceMotionOverride = true
+        state.artwork = StudioArtwork(theme: night)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            backdrop.lastEnterScaleSettleWasAnimated,
+            false,
+            "already-visible re-entry under Reduce Motion must snap enterScale without scale animation"
+        )
+
+        // 2. wasHiding branch: reset cleanly, present under normal motion (enterScale == 1.018),
+        // start an animated hide, then enable Reduce Motion and interrupt via present(...).
+        backdrop.hide(animated: false)
+        backdrop.reduceMotionOverride = false
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        backdrop.reduceMotionOverride = true
+        state.artwork = StudioArtwork(theme: night)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            backdrop.lastEnterScaleSettleWasAnimated,
+            false,
+            "wasHiding re-entry under Reduce Motion must snap enterScale without scale animation"
+        )
+    }
 }

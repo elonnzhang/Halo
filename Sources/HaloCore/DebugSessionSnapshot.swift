@@ -312,7 +312,8 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         anonymize: Bool = true,
         now: Date = Date(),
         haloVersion: String = Halo.version,
-        macOSVersion: String = DebugSessionSnapshot.currentMacOSVersion()
+        macOSVersion: String = DebugSessionSnapshot.currentMacOSVersion(),
+        systemBundleBlocklist: Set<String> = UsageInsights.systemBundleBlocklist
     ) -> DebugSessionSnapshot {
         var tokenizer = AppTokenizer(anonymize: anonymize)
         var actionCountByBundleID: [String: Int] = [:]
@@ -345,7 +346,7 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
             )
         }
 
-        let usageSummary = topUsage(usageRecords).map { usage in
+        let usageSummary = topUsage(usageRecords, blocklist: systemBundleBlocklist).map { usage in
             SnapshotUsageEntry(
                 appToken: tokenizer.token(for: usage.bundleID),
                 activations7d: usage.activations,
@@ -376,7 +377,8 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         preferences prefs: AppPreferences,
         usageRecords: [UsageRecord],
         anonymize: Bool = true,
-        now: Date = Date()
+        now: Date = Date(),
+        systemBundleBlocklist: Set<String> = UsageInsights.systemBundleBlocklist
     ) -> DebugSessionSnapshot {
         make(
             profiles: prefs.profiles,
@@ -385,7 +387,8 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
             usageRecords: usageRecords,
             settings: SnapshotSettings(preferences: prefs),
             anonymize: anonymize,
-            now: now
+            now: now,
+            systemBundleBlocklist: systemBundleBlocklist
         )
     }
 
@@ -418,12 +421,18 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Merges records sharing a bundle ID, then keeps the busiest
-    /// `usageEntryLimit` apps (ties: most recent first, then bundle ID).
-    private static func topUsage(_ records: [UsageRecord]) -> [AggregatedUsage] {
+    /// Merges records sharing a bundle ID, skips blocklisted system processes,
+    /// then keeps the busiest `usageEntryLimit` apps (ties: most recent first,
+    /// then bundle ID).
+    private static func topUsage(
+        _ records: [UsageRecord],
+        blocklist: Set<String>
+    ) -> [AggregatedUsage] {
         var byBundleID: [String: AggregatedUsage] = [:]
         for record in records {
-            guard let bundleID = normalizedBundleID(record.app.bundleID) else { continue }
+            guard let bundleID = normalizedBundleID(record.app.bundleID),
+                  !blocklist.contains(bundleID)
+            else { continue }
             let activations = max(0, record.activations)
             if var existing = byBundleID[bundleID] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)

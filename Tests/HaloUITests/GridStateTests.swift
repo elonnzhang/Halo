@@ -183,6 +183,28 @@ final class GridStateTests: XCTestCase {
         XCTAssertFalse(state.isPointerSelectionPaused)
     }
 
+    func test_contextMenuClosedAt_preservedByEndVisitAndClearedByResetViewport() {
+        let state = GridState()
+        XCTAssertEqual(state.contextMenuClosedAt, 0)
+
+        state.isContextMenuOpen = true
+        state.contextMenuClosedAt = 1234.5
+        state.endVisit()
+        XCTAssertFalse(state.isContextMenuOpen)
+        XCTAssertEqual(
+            state.contextMenuClosedAt,
+            1234.5,
+            "endVisit() must preserve contextMenuClosedAt so late outside-click events from the closing menu are still ignored"
+        )
+
+        state.resetViewport()
+        XCTAssertEqual(
+            state.contextMenuClosedAt,
+            0,
+            "resetViewport() must reset contextMenuClosedAt for a fresh ALL visit"
+        )
+    }
+
     // MARK: - Zoom anchor includes the menu bar band
 
     func test_cursorOffset_anchorsOnViewportCentreBelowMenuBarInset() {

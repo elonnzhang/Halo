@@ -1089,22 +1089,44 @@ internal struct EmptySlotMark: View {
 
 // MARK: - Practice guided pulse overlay
 
-private struct PracticeGuidedPulse: View {
+internal struct PracticeGuidedPulse: View {
     let sector: StudioSector
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    internal static func resolvedAppearance(
+        reduceMotion: Bool,
+        pulsing: Bool
+    ) -> (shadowRadius: CGFloat, opacity: Double) {
+        if reduceMotion {
+            return (10, 0.85)
+        }
+        return (pulsing ? 14 : 4, pulsing ? 0.95 : 0.35)
+    }
+
     var body: some View {
-        sector
+        let appearance = Self.resolvedAppearance(reduceMotion: reduceMotion, pulsing: pulse)
+        return sector
             .stroke(Color.accentColor, lineWidth: 3)
-            .shadow(color: Color.accentColor.opacity(0.8), radius: reduceMotion ? 10 : (pulse ? 14 : 4))
-            .opacity(reduceMotion ? 0.85 : (pulse ? 0.95 : 0.35))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
+            .shadow(color: Color.accentColor.opacity(0.8), radius: appearance.shadowRadius)
+            .opacity(appearance.opacity)
+            .id(reduceMotion)
+            .onAppear { syncPulse(for: reduceMotion) }
+            .compatOnChange(of: reduceMotion) { syncPulse(for: $0) }
+    }
+
+    private func syncPulse(for reduceMotion: Bool) {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                pulse = false
             }
+        } else {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
     }
 }
 

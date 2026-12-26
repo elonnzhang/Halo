@@ -720,4 +720,54 @@ final class DebugSessionSnapshotTests: XCTestCase {
         let roundTripped = try JSONDecoder().decode(SnapshotSettings.self, from: try JSONEncoder().encode(positive))
         XCTAssertEqual(roundTripped.whitelistCount, 5)
     }
+
+    func test_systemBundleBlocklist_excludesSystemDaemonsWithoutShiftingAppTokens() {
+        let records = [
+            record("com.apple.loginwindow", name: "loginwindow", activations: 500, ageSeconds: 10),
+            record(" com.apple.dock ", name: "Dock", activations: 300, ageSeconds: 20),
+            record("com.apple.controlcenter\n", name: "Control Center", activations: 150, ageSeconds: 30),
+            record("com.apple.Safari", name: "Safari", activations: 25, ageSeconds: 60),
+            record("com.apple.Notes", name: "Notes", activations: 10, ageSeconds: 10 * 86_400),
+            record("com.example.ZeroApp", name: "ZeroApp", activations: 0, ageSeconds: 120),
+        ]
+
+        let anon = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: records,
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        // System daemons are stripped before tokenization so normal apps stay app-01..app-03,
+        // while zero-activation and >=7d records are still preserved.
+        XCTAssertEqual(
+            anon.usageSummary,
+            [
+                SnapshotUsageEntry(appToken: "app-01", activations7d: 25, lastUsedBucket: .underOneHour),
+                SnapshotUsageEntry(appToken: "app-02", activations7d: 10, lastUsedBucket: .weekOrOlder),
+                SnapshotUsageEntry(appToken: "app-03", activations7d: 0, lastUsedBucket: .underOneHour),
+            ]
+        )
+
+        let plain = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: records,
+            settings: settings,
+            anonymize: false,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(
+            plain.usageSummary.map(\.appToken),
+            ["com.apple.Safari", "com.apple.Notes", "com.example.ZeroApp"]
+        )
+    }
 }

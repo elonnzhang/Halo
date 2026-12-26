@@ -398,7 +398,6 @@ final class PracticeArenaModel: ObservableObject {
 
     private let prefs: AppPreferences
     private let statsStore: PracticeStatsStore
-    private let extractor = DominantColorExtractor()
     private let snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))?
     private var roundStartedAt = ProcessInfo.processInfo.systemUptime
     private nonisolated(unsafe) var feedbackTask: Task<Void, Never>?
@@ -456,11 +455,15 @@ final class PracticeArenaModel: ObservableObject {
     private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
     private nonisolated(unsafe) var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
+    private var cachedRunningDockBundleIDs: [String]?
+    private nonisolated(unsafe) var runningDockScanTask: Task<Void, Never>?
+    private var runningDockScanGeneration: UInt64 = 0
 
     deinit {
         feedbackTask?.cancel()
         artworkTask?.cancel()
         iconWarmupTask?.cancel()
+        runningDockScanTask?.cancel()
     }
 
     /// Profile currently being practiced in this window (local to Practice
@@ -573,8 +576,20 @@ final class PracticeArenaModel: ObservableObject {
         let (name, tint, wheel) = precomputedSnapshot ?? resolveCurrentWheelSnapshot()
         let appliedProfile = practicedProfile
         lastAppliedProfile = appliedProfile
+        if appliedProfile.slotSource != .runningDockApps {
+            runningDockScanTask?.cancel()
+            runningDockScanTask = nil
+            runningDockScanGeneration &+= 1
+        }
         profileName = name
-        let (targets, slotVisuals, haloSlots) = Self.buildVisuals(from: wheel, synchronousIcons: false)
+        let precomputedRunning: Set<String>? = appliedProfile.slotSource == .runningDockApps
+            ? cachedRunningDockBundleIDs.map(Set.init)
+            : nil
+        let (targets, slotVisuals, haloSlots) = Self.buildVisuals(
+            from: wheel,
+            synchronousIcons: false,
+            precomputedRunningBundleIDs: precomputedRunning
+        )
         visuals = slotVisuals
         directionLabels = Dictionary(
             uniqueKeysWithValues: slotVisuals.map { ($0.target.slotIndex, $0.directionLabel) }
@@ -589,14 +604,15 @@ final class PracticeArenaModel: ObservableObject {
             return bundleID
         }
         let missingColorBundleIDs: [String]
-        if snapshotProvider == nil, let delegate = NSApp?.delegate as? AppDelegate {
+        if snapshotProvider == nil {
+            let delegate = NSApp?.delegate as? AppDelegate
             let overrides = appliedProfile.identityOverrides
             var seenMissingColor = Set<String>()
             missingColorBundleIDs = wheel.slots.compactMap { slot -> String? in
                 guard let bundleID = slot.app?.bundleID,
                       !bundleID.isEmpty,
                       overrides[bundleID] == nil,
-                      !delegate.hasCachedIdentityColor(for: bundleID),
+                      delegate?.hasCachedIdentityColor(for: bundleID) != true,
                       seenMissingColor.insert(bundleID).inserted
                 else { return nil }
                 return bundleID
@@ -645,8 +661,17 @@ final class PracticeArenaModel: ObservableObject {
         animateWheelSummon()
 
         resetRoundState()
-        if shouldAnnounce {
+        let awaitingInitialDockScan = snapshotProvider == nil
+            && appliedProfile.slotSource == .runningDockApps
+            && cachedRunningDockBundleIDs == nil
+        if shouldAnnounce && !awaitingInitialDockScan {
             announceCurrentTarget()
+        }
+
+        if snapshotProvider == nil,
+           precomputedSnapshot == nil,
+           appliedProfile.slotSource == .runningDockApps {
+            scheduleRunningDockScan(announceIfChanged: shouldAnnounce)
         }
 
         if !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
@@ -881,12 +906,73 @@ final class PracticeArenaModel: ObservableObject {
             hasFeedback: feedback != nil
         ) else { return }
 
-        let resolved = resolveCurrentWheelSnapshot()
-        let currentBundleIDs = session.slots.map(\.bundleID)
-        let freshBundleIDs = resolved.snapshot.slots.map { $0.app?.bundleID }
-        guard freshBundleIDs != currentBundleIDs else { return }
+        if snapshotProvider != nil {
+            let resolved = resolveCurrentWheelSnapshot()
+            guard PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: practicedProfile.slotSource,
+                previousBundleIDs: session.slots.map(\.bundleID),
+                updatedBundleIDs: resolved.snapshot.slots.map { $0.app?.bundleID },
+                isMidRound: isMidRound,
+                showsSummary: showsSummary,
+                hasFeedback: feedback != nil
+            ) else { return }
+            start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
+            return
+        }
 
-        start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
+        scheduleRunningDockScan(announceIfChanged: false)
+    }
+
+    private func scheduleRunningDockScan(announceIfChanged: Bool) {
+        guard snapshotProvider == nil, practicedProfile.slotSource == .runningDockApps else { return }
+        runningDockScanTask?.cancel()
+        runningDockScanGeneration &+= 1
+        let generation = runningDockScanGeneration
+        runningDockScanTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                AppDelegate.orderedRunningDockBundleIDs()
+            }
+            let scanned = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningDockScanGeneration == generation
+            else { return }
+            self.runningDockScanTask = nil
+            let wasInitialNil = self.cachedRunningDockBundleIDs == nil
+            self.cachedRunningDockBundleIDs = scanned
+            guard self.practicedProfile.slotSource == .runningDockApps else { return }
+            let freshSnapshot = self.resolveCurrentWheelSnapshot(runningDockBundleIDs: scanned)
+            let previousBundleIDs = self.session.slots.map(\.bundleID)
+            let updatedBundleIDs = freshSnapshot.snapshot.slots.map { $0.app?.bundleID }
+            let wasUnavailable = self.session.isUnavailable
+            if PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: self.practicedProfile.slotSource,
+                previousBundleIDs: previousBundleIDs,
+                updatedBundleIDs: updatedBundleIDs,
+                isMidRound: self.isMidRound,
+                showsSummary: self.showsSummary,
+                hasFeedback: self.feedback != nil
+            ) {
+                self.start(
+                    mode: self.mode,
+                    announce: announceIfChanged || wasUnavailable || wasInitialNil,
+                    precomputedSnapshot: freshSnapshot
+                )
+            } else if wasInitialNil,
+                      PracticeSession.shouldAutoRefreshRunningDock(
+                          slotSource: self.practicedProfile.slotSource,
+                          isMidRound: self.isMidRound,
+                          showsSummary: self.showsSummary,
+                          hasFeedback: self.feedback != nil
+                      ),
+                      announceIfChanged || !wasUnavailable {
+                self.announceCurrentTarget(priority: .medium)
+            }
+        }
     }
 
     func openAppsSettings() {
@@ -901,6 +987,9 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
+        runningDockScanTask?.cancel()
+        runningDockScanTask = nil
+        runningDockScanGeneration &+= 1
     }
 
     /// Clear the personal bests for the active mode only.
@@ -1065,6 +1154,11 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     func announceCurrentTarget(priority: NSAccessibilityPriorityLevel = .high) {
+        if snapshotProvider == nil,
+           practicedProfile.slotSource == .runningDockApps,
+           cachedRunningDockBundleIDs == nil {
+            return
+        }
         guard !session.isCompleted, !session.isUnavailable, let target = session.currentTarget else {
             return
         }
@@ -1109,7 +1203,9 @@ final class PracticeArenaModel: ObservableObject {
         UInt64.random(in: .min ... .max)
     }
 
-    private func resolveCurrentWheelSnapshot() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot) {
+    private func resolveCurrentWheelSnapshot(
+        runningDockBundleIDs: [String]? = nil
+    ) -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot) {
         if let snapshotProvider {
             return snapshotProvider()
         }
@@ -1117,15 +1213,25 @@ final class PracticeArenaModel: ObservableObject {
         if practicedProfileID != targetProfile.id {
             practicedProfileID = targetProfile.id
         }
+        let effectiveRunningBundleIDs = targetProfile.slotSource == .runningDockApps
+            ? (runningDockBundleIDs ?? cachedRunningDockBundleIDs ?? [])
+            : []
         if let delegate = NSApp?.delegate as? AppDelegate {
-            return (targetProfile.name, targetProfile.tint, delegate.wheelSnapshot(profile: targetProfile, cachedColorsOnly: true))
+            return (
+                targetProfile.name,
+                targetProfile.tint,
+                delegate.wheelSnapshot(
+                    profile: targetProfile,
+                    runningDockBundleIDs: targetProfile.slotSource == .runningDockApps ? effectiveRunningBundleIDs : nil,
+                    cachedColorsOnly: true
+                )
+            )
         }
         // Fallback for previews/standalone hosts: uses the exact same
-        // `WheelSlotResolver` and read-only `UsageStore` records.
+        // `WheelSlotResolver` and read-only `UsageStore` records without
+        // blocking `@MainActor` on synchronous icon decoding, colour
+        // extraction, or `NSWorkspace.shared.runningApplications` scanning.
         let records = UsageStore().allRecords()
-        let runningBundleIDs = targetProfile.slotSource == .runningDockApps
-            ? AppDelegate.orderedRunningDockBundleIDs()
-            : []
         let snapshot = WheelSlotResolver.resolve(
             slotCount: targetProfile.slotCount,
             frequencyProfile: targetProfile.frequencyProfile,
@@ -1137,11 +1243,9 @@ final class PracticeArenaModel: ObservableObject {
             appRef: { bundleID in
                 AppRef(bundleID: bundleID, name: Self.appName(for: bundleID))
             },
-            extractColor: { [extractor] bundleID in
-                AppIconResolver.icon(for: bundleID).flatMap { extractor.extract(from: $0) }
-            },
+            extractColor: { _ in nil },
             slotSource: targetProfile.slotSource,
-            runningBundleIDs: runningBundleIDs,
+            runningBundleIDs: effectiveRunningBundleIDs,
             spatialMemoryMode: targetProfile.isSpatialMemoryActive
         )
         return (targetProfile.name, targetProfile.tint, snapshot)
@@ -1153,13 +1257,16 @@ final class PracticeArenaModel: ObservableObject {
     /// onboarding's interactive wheel step.
     static func buildVisuals(
         from snapshot: WheelSlotSnapshot,
-        synchronousIcons: Bool = true
+        synchronousIcons: Bool = true,
+        precomputedRunningBundleIDs: Set<String>? = nil
     ) -> (targets: [PracticeTarget], visuals: [PracticeSlotVisual], haloSlots: [HaloSlot]) {
         let n = snapshot.displaySlotCount
         let emptySlotTitle = NSLocalizedString("Empty slot", comment: "Practice hub label for an empty wheel slot")
         let targets = snapshot.practiceTargets { _ in emptySlotTitle }
         let isRunning: (String) -> Bool
-        if snapshot.slots.count <= 12 {
+        if let precomputedRunningBundleIDs {
+            isRunning = { precomputedRunningBundleIDs.contains($0) }
+        } else if snapshot.slots.count <= 12 {
             var runningCache: [String: Bool] = [:]
             isRunning = { bundleID in
                 if let cached = runningCache[bundleID] { return cached }

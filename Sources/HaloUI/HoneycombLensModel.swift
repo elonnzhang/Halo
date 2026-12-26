@@ -542,7 +542,12 @@ public final class HoneycombLensModel: ObservableObject {
               delta.isFinite,
               anchorOffset.width.isFinite, anchorOffset.height.isFinite
         else { return }
-        if phase == .began || !isPinching {
+        let isEnding = (phase == .ended || phase == .cancelled)
+        if phase == .began || (!isPinching && !isEnding) {
+            scrollIdleTask?.cancel()
+            scrollIdleTask = nil
+            isScrollingActive = false
+            cancelPanMotion()
             isPinching = true
             zoomTarget = nil
             zoomVelocity = 0
@@ -550,7 +555,8 @@ public final class HoneycombLensModel: ObservableObject {
             state?.hoveredBundleID = nil
         }
 
-        if phase == .ended || phase == .cancelled {
+        if isEnding {
+            guard isPinching else { return }
             isPinching = false
             let clamped = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
             if abs(clamped - zoom) > 0.002 {
@@ -581,6 +587,10 @@ public final class HoneycombLensModel: ObservableObject {
               factor.isFinite, factor > 0,
               anchorOffset.width.isFinite, anchorOffset.height.isFinite
         else { return }
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
+        isScrollingActive = false
+        cancelPanMotion()
         let base = zoomTarget ?? zoom
         let nextTarget = min(
             max(base * factor, HoneycombLensGeometry.minZoom),

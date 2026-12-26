@@ -304,7 +304,10 @@ final class GridModeController {
         }
 
         state.gridState.isContextMenuOpen = true
-        defer { state.gridState.isContextMenuOpen = false }
+        defer {
+            state.gridState.contextMenuClosedAt = ProcessInfo.processInfo.systemUptime
+            state.gridState.isContextMenuOpen = false
+        }
         // Blocks in a menu tracking loop until the user picks or dismisses.
         menu.popUp(positioning: nil, at: screenPoint, in: nil)
     }

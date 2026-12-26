@@ -791,4 +791,116 @@ final class PracticeSessionTests: XCTestCase {
             }
         }
     }
+
+    func test_shouldApplyRunningDockRefresh_coversChangesReorderingSlotCountsAndProtection() {
+        let initial: [String?] = ["com.apple.Safari", "com.apple.Finder", nil, nil]
+
+        // Unchanged bundle IDs -> skip rebuild even when idle.
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: initial,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: [nil, nil, nil, nil],
+                updatedBundleIDs: [nil, nil, nil, nil],
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Added/replaced app -> apply refresh.
+        let added: [String?] = ["com.apple.Safari", "com.apple.Finder", "com.apple.Notes", nil]
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: added,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Reordered apps -> apply refresh.
+        let reordered: [String?] = ["com.apple.Finder", "com.apple.Safari", nil, nil]
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: reordered,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Slot-count change -> apply refresh.
+        let expanded: [String?] = ["com.apple.Safari", "com.apple.Finder", nil, nil, nil, nil]
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: expanded,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Non-.runningDockApps profiles never apply refresh even when bundle IDs differ.
+        for slotSource in ProfileSlotSource.allCases where slotSource != .runningDockApps {
+            XCTAssertFalse(
+                PracticeSession.shouldApplyRunningDockRefresh(
+                    slotSource: slotSource,
+                    previousBundleIDs: initial,
+                    updatedBundleIDs: added,
+                    isMidRound: false,
+                    showsSummary: false,
+                    hasFeedback: false
+                ),
+                "slotSource=\(slotSource)"
+            )
+        }
+
+        // Mid-round, summary, and feedback states block refresh even when bundle IDs differ.
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: added,
+                isMidRound: true,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: added,
+                isMidRound: false,
+                showsSummary: true,
+                hasFeedback: false
+            )
+        )
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: added,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: true
+            )
+        )
+    }
 }

@@ -577,6 +577,7 @@ final class InputMonitorCoordinator {
                 isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
                 clickTimestamp: clickTimestamp,
                 profileMenuClosedAt: self.state.profileMenuClosedAt,
+                gridContextMenuClosedAt: self.state.gridState.contextMenuClosedAt,
                 hasTargetWindow: targetWindow != nil,
                 isTargetLauncherPanel: isTargetLauncherPanel
             ) {
@@ -604,7 +605,8 @@ final class InputMonitorCoordinator {
                 // monitor callback or before this MainActor Task executes.
                 if self.state.isProfileMenuOpen
                     || clickTimestamp <= self.state.profileMenuClosedAt
-                    || self.state.gridState.isContextMenuOpen {
+                    || self.state.gridState.isContextMenuOpen
+                    || clickTimestamp <= self.state.gridState.contextMenuClosedAt {
                     return
                 }
                 // In grid mode the panel covers the whole screen, so

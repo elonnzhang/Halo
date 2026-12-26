@@ -56,9 +56,7 @@ final class StudioTools: ObservableObject {
         modelFile = defaults.string(forKey: "halo.studio.sdModel") ?? ""
         var initialCustomPaths: [StudioProvider: String] = [:]
         for tool in StudioProvider.allCases {
-            let trimmed = defaults.string(forKey: Self.pathDefaultsKey(for: tool))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !trimmed.isEmpty {
+            if let trimmed = defaults.string(forKey: Self.pathDefaultsKey(for: tool)).flatMap(StudioCLI.trimmedNonEmpty) {
                 initialCustomPaths[tool] = trimmed
             }
         }
@@ -72,15 +70,22 @@ final class StudioTools: ObservableObject {
     }
 
     var configuration: Configuration {
-        Configuration(provider: provider, path: detected[provider]?.path ?? "", model: model,
-                      imageTool: imageTool, modelFile: modelFile)
+        Configuration(
+            provider: provider,
+            path: StudioCLI.trimmedNonEmpty(detected[provider]?.path ?? "") ?? "",
+            model: StudioCLI.trimmedNonEmpty(model) ?? "",
+            imageTool: StudioCLI.trimmedNonEmpty(imageTool) ?? "",
+            modelFile: StudioCLI.trimmedNonEmpty(modelFile) ?? ""
+        )
     }
 
     var canGenerate: Bool {
-        detected[provider]?.canGenerate == true && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        detected[provider]?.canGenerate == true && StudioCLI.trimmedNonEmpty(model) != nil
     }
 
-    var hasImageTool: Bool { !imageTool.isEmpty && !modelFile.isEmpty }
+    var hasImageTool: Bool {
+        StudioCLI.hasUsableImageTool(imageTool: imageTool, modelFile: modelFile)
+    }
 
     func unavailableReason(for target: StudioModel.Target) -> String? {
         switch target {
@@ -91,7 +96,7 @@ final class StudioTools: ObservableObject {
             if !info.canGenerate {
                 return NSLocalizedString(info.detail, comment: "Studio CLI availability")
             }
-            if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if StudioCLI.trimmedNonEmpty(model) == nil {
                 return NSLocalizedString(
                     "Enter an installed Ollama model in Local tools to generate, or try the style presets and manual controls on the right.",
                     comment: "Studio missing local model hint"
@@ -99,16 +104,18 @@ final class StudioTools: ObservableObject {
             }
             return nil
         case .picture, .texture:
-            if imageTool.isEmpty && modelFile.isEmpty {
+            let hasTool = StudioCLI.trimmedNonEmpty(imageTool) != nil
+            let hasModel = StudioCLI.trimmedNonEmpty(modelFile) != nil
+            if !hasTool && !hasModel {
                 return NSLocalizedString(
                     "Choose local sd-cli and a model file in Local tools, or import an image on the right.",
                     comment: "Studio missing image tool and model"
                 )
             }
-            if imageTool.isEmpty {
+            if !hasTool {
                 return NSLocalizedString("Choose a local sd-cli executable in Local tools.", comment: "")
             }
-            if modelFile.isEmpty {
+            if !hasModel {
                 return NSLocalizedString("Choose a local image model file in Local tools.", comment: "")
             }
             return nil
@@ -126,7 +133,7 @@ final class StudioTools: ObservableObject {
     func detect(_ tool: StudioProvider, custom: String? = nil) {
         let key = Self.pathDefaultsKey(for: tool)
         if let custom {
-            let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = StudioCLI.trimmedNonEmpty(custom) ?? ""
             defaults.set(trimmed, forKey: key)
             if trimmed.isEmpty {
                 customPaths.removeValue(forKey: tool)
@@ -208,7 +215,7 @@ struct StudioToolSettings: View {
                             choose { tools.detect(tools.provider, custom: $0) }
                         }
                         .compatGlassButtonStyle()
-                        if !tools.customPath(for: tools.provider).isEmpty {
+                        if StudioCLI.trimmedNonEmpty(tools.customPath(for: tools.provider)) != nil {
                             Button("Clear") { tools.detect(tools.provider, custom: "") }
                                 .compatGlassButtonStyle()
                                 .accessibilityLabel(Text("Clear custom executable"))
@@ -219,7 +226,7 @@ struct StudioToolSettings: View {
                         TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
                         Button("Test generation") { model.generate(test: true) }
                             .compatGlassButtonStyle()
-                            .disabled(!tools.canGenerate || model.generating)
+                            .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing)
                     }
                 } header: {
                     Text("Theme agent")
@@ -229,8 +236,8 @@ struct StudioToolSettings: View {
                 Section {
                     LabeledContent("sd-cli") {
                         HStack(spacing: 6) {
-                            if !tools.imageTool.isEmpty {
-                                fileLabel(tools.imageTool)
+                            if let trimmedImageTool = StudioCLI.trimmedNonEmpty(tools.imageTool) {
+                                fileLabel(trimmedImageTool)
                                 Button("Clear") { tools.imageTool = "" }
                                     .buttonStyle(.borderless)
                                     .foregroundStyle(.secondary)
@@ -245,8 +252,8 @@ struct StudioToolSettings: View {
                     }
                     LabeledContent("Model file") {
                         HStack(spacing: 6) {
-                            if !tools.modelFile.isEmpty {
-                                fileLabel(tools.modelFile)
+                            if let trimmedModelFile = StudioCLI.trimmedNonEmpty(tools.modelFile) {
+                                fileLabel(trimmedModelFile)
                                 Button("Clear") { tools.modelFile = "" }
                                     .buttonStyle(.borderless)
                                     .foregroundStyle(.secondary)

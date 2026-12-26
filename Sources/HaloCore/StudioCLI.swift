@@ -205,6 +205,17 @@ public enum StudioCLI {
 
     // MARK: - Public API
 
+    /// Returns `raw` trimmed of surrounding whitespace and newlines, or `nil` when empty.
+    public static func trimmedNonEmpty(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// True when both the local image tool path and model file path contain non-whitespace characters.
+    public static func hasUsableImageTool(imageTool: String, modelFile: String) -> Bool {
+        trimmedNonEmpty(imageTool) != nil && trimmedNonEmpty(modelFile) != nil
+    }
+
     /// Detect a local CLI binary and probe its `--version` / `--help` under total network denial.
     public static func detect(_ provider: StudioProvider, path: String?) async -> StudioCLIInfo {
         await detect(provider, path: path, config: .live)

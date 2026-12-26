@@ -103,6 +103,10 @@ final class StudioBackdropPanel {
     /// Test hook to exercise Reduce Motion branches deterministically without
     /// mutating system accessibility settings.
     internal var reduceMotionOverride: Bool?
+    /// Test seam recording whether the most recent non-trivial `enterScale`
+    /// settle ran with a SwiftUI scale animation (`true`) or snapped
+    /// synchronously with animations disabled (`false`).
+    internal private(set) var lastEnterScaleSettleWasAnimated: Bool?
 
     private struct PanelHandle: @unchecked Sendable {
         let panel: NSPanel
@@ -194,9 +198,7 @@ final class StudioBackdropPanel {
             if initialScale != 1.0 {
                 Task { @MainActor [weak self] in
                     guard let self, self.transitionGeneration == generation else { return }
-                    withAnimation(.easeOut(duration: enterDuration)) {
-                        self.model.enterScale = 1.0
-                    }
+                    self.settleEnterScaleIfNeeded(reduceMotion: self.reduceMotion, duration: enterDuration)
                 }
             }
         } else if wasHiding {
@@ -215,14 +217,10 @@ final class StudioBackdropPanel {
                 host?.layoutSubtreeIfNeeded()
                 Task { @MainActor [weak self] in
                     guard let self, self.transitionGeneration == generation else { return }
-                    withAnimation(.easeOut(duration: enterDuration)) {
-                        self.model.enterScale = 1.0
-                    }
+                    self.settleEnterScaleIfNeeded(reduceMotion: self.reduceMotion, duration: enterDuration)
                 }
-            } else if model.enterScale != 1.0 {
-                withAnimation(.easeOut(duration: enterDuration)) {
-                    model.enterScale = 1.0
-                }
+            } else {
+                settleEnterScaleIfNeeded(reduceMotion: rm, duration: enterDuration)
             }
         } else {
             // Already visible (Backdrop A -> Backdrop B): keep the window steady
@@ -237,10 +235,23 @@ final class StudioBackdropPanel {
             } else {
                 window.alphaValue = 1
             }
-            if model.enterScale != 1.0 {
-                withAnimation(.easeOut(duration: enterDuration)) {
-                    model.enterScale = 1.0
-                }
+            settleEnterScaleIfNeeded(reduceMotion: rm, duration: enterDuration)
+        }
+    }
+
+    private func settleEnterScaleIfNeeded(reduceMotion: Bool, duration: TimeInterval) {
+        guard model.enterScale != 1.0 else { return }
+        if reduceMotion {
+            lastEnterScaleSettleWasAnimated = false
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                model.enterScale = 1.0
+            }
+        } else {
+            lastEnterScaleSettleWasAnimated = true
+            withAnimation(.easeOut(duration: duration)) {
+                model.enterScale = 1.0
             }
         }
     }
@@ -382,6 +393,7 @@ final class StudioBackdropPanel {
         model.state = nil
         model.artwork = StudioArtwork()
         model.enterScale = 1.0
+        lastEnterScaleSettleWasAnimated = nil
     }
 }
 
