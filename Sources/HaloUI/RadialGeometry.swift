@@ -1028,4 +1028,74 @@ public enum RadialPanelFrame {
         let anchor = edgeAnchor(for: rect, in: visibleFrame, tolerance: edgeTolerance)
         return RadialPanelPlacement(frame: rect, edgeAnchor: anchor)
     }
+
+    private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && !rect.isEmpty
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
+    }
+
+    /// Inclusive point-in-rect check (`[minX, maxX] × [minY, maxY]`) that
+    /// rejects non-finite points and null/infinite/empty/overflow rects.
+    /// Unlike `CGRect.contains(_:)` (which is half-open on `maxX` and `maxY`),
+    /// this catches cursor coordinates resting on a screen's top or right edge.
+    public static func containsInclusive(_ rect: CGRect, point: CGPoint) -> Bool {
+        guard point.x.isFinite, point.y.isFinite, isValidFiniteRect(rect) else {
+            return false
+        }
+        return point.x >= rect.minX
+            && point.x <= rect.maxX
+            && point.y >= rect.minY
+            && point.y <= rect.maxY
+    }
+
+    /// Resolves the screen frame index that best owns `point`:
+    /// 1. Half-open `rect.contains(point)` (preserves exact ownership on shared
+    ///    borders between adjacent displays).
+    /// 2. Inclusive `containsInclusive(rect, point: point)` (catches top `maxY`
+    ///    and right `maxX` outer edges).
+    /// 3. Nearest valid finite rect by overflow-free clamped Euclidean distance
+    ///    (ties break deterministically to the lower index).
+    public static func screenIndex(containing point: CGPoint, in screenFrames: [CGRect]) -> Int? {
+        guard point.x.isFinite, point.y.isFinite, !screenFrames.isEmpty else {
+            return nil
+        }
+        for (index, rect) in screenFrames.enumerated() where isValidFiniteRect(rect) {
+            if rect.contains(point) {
+                return index
+            }
+        }
+        for (index, rect) in screenFrames.enumerated() where containsInclusive(rect, point: point) {
+            return index
+        }
+        var bestIndex: Int?
+        var bestDistance: CGFloat = .infinity
+        for (index, rect) in screenFrames.enumerated() where isValidFiniteRect(rect) {
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let clampedY = min(max(point.y, rect.minY), rect.maxY)
+            // Scale by 0.25 (exact binary power) before subtracting so even
+            // extreme finite coordinates (e.g. 1e200 or ±greatestFiniteMagnitude)
+            // never overflow intermediate differences or hypot.
+            let distance = hypot(
+                point.x * 0.25 - clampedX * 0.25,
+                point.y * 0.25 - clampedY * 0.25
+            )
+            guard distance.isFinite else { continue }
+            if bestIndex == nil || distance < bestDistance {
+                bestIndex = index
+                bestDistance = distance
+            }
+        }
+        return bestIndex
+    }
 }

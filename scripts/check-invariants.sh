@@ -1026,22 +1026,86 @@ else
     fail "macOS 13 deployment target & Info.plist / CHANGELOG.md version parity guard failed"
 fi
 
-# 11. macOS 14+ SF Symbol guard (must appear inside an #available(macOS 14+) / @available(macOS 14+) scope)
+# 11. Post-macOS 13.0 SF Symbol guard (must appear inside a matching #available / @available scope;
+#     append `// halo-symbol-ignore` on the same source line to opt out a non-symbol dotted string literal)
 if python3 - <<'PY'
 import pathlib
+import plistlib
 import re
 import sys
 
-MACOS14_SYMBOLS = {"photo.badge.plus", "drop.halffull"}
+BASELINE_POST_MACOS13_SYMBOLS = {
+    "photo.badge.plus": (14, 0),
+    "drop.halffull": (14, 0),
+}
+CORE_GLYPHS_PLIST = pathlib.Path(
+    "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/name_availability.plist"
+)
+DOTTED_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)+")
+IGNORE_COMMENT_RE = re.compile(r"\bhalo-symbol-ignore\b")
+
+def parse_version_tuple(raw):
+    parts = []
+    for part in str(raw).split("."):
+        if part.isdigit():
+            parts.append(int(part))
+        else:
+            break
+    if not parts:
+        return ()
+    return (parts[0], parts[1] if len(parts) > 1 else 0)
+
+def format_version(ver):
+    return f"{ver[0]}.{ver[1]}" if ver[1] else f"{ver[0]}"
+
+def load_post_macos13_symbols():
+    symbol_min_version = dict(BASELINE_POST_MACOS13_SYMBOLS)
+    source_desc = "fallback baseline"
+    if CORE_GLYPHS_PLIST.is_file():
+        try:
+            data = plistlib.loads(CORE_GLYPHS_PLIST.read_bytes())
+            year_to_release = data.get("year_to_release", {})
+            raw_symbols = data.get("symbols", {})
+            if isinstance(year_to_release, dict) and isinstance(raw_symbols, dict):
+                year_min_version = {}
+                for year, releases in year_to_release.items():
+                    if not isinstance(releases, dict):
+                        continue
+                    macos_ver = releases.get("macOS")
+                    if macos_ver is None:
+                        continue
+                    ver_tuple = parse_version_tuple(macos_ver)
+                    if ver_tuple and ver_tuple > (13, 0):
+                        year_min_version[year] = ver_tuple
+                loaded_any = False
+                for name, year in raw_symbols.items():
+                    if isinstance(name, str) and "." in name and year in year_min_version:
+                        loaded_any = True
+                        min_ver = year_min_version[year]
+                        prev = symbol_min_version.get(name)
+                        symbol_min_version[name] = min(prev, min_ver) if prev is not None else min_ver
+                if loaded_any:
+                    source_desc = "CoreGlyphs.bundle + baseline"
+        except Exception as exc:
+            print(
+                f"warning: could not parse {CORE_GLYPHS_PLIST}: {exc}; using fallback baseline",
+                file=sys.stderr,
+            )
+    return symbol_min_version, source_desc
+
+POST_MACOS13_SYMBOL_MIN_VERSION, SYMBOL_SOURCE = load_post_macos13_symbols()
+POST_MACOS13_SYMBOLS = set(POST_MACOS13_SYMBOL_MIN_VERSION)
 # Match explicit macOS version clauses outside quoted message strings:
-#   #available(macOS 14, *), #available(macOS 14.0, *),
-#   @available(macOS 14, *), @available(macOS, introduced: 14.0)
+#   #available(macOS 13.3, *), #available(macOS 14, *), #available(macOS 14.2, *),
+#   @available(macOS 14, *), @available(macOS, introduced: 14.2)
 AVAIL_RE = re.compile(
-    r"([#@])available\s*\(([^)\"']*(?:\bmacOS\s+(\d+)(?:\.\d+)*\s*,|\bmacOS\s*,\s*introduced\s*:\s*(\d+)(?:\.\d+)*)[^)\"']*)\)"
+    r"([#@])available\s*\(([^)\"']*(?:\bmacOS\s+(\d+)(?:\.(\d+))?(?:\.\d+)*\s*,|\bmacOS\s*,\s*introduced\s*:\s*(\d+)(?:\.(\d+))?(?:\.\d+)*)[^)\"']*)\)"
 )
 
 def strip_comments_keep_strings(source):
     out = []
+    ignored_lines = set()
+    lineno = 1
     i, n = 0, len(source)
     depth = 0
     in_string = False
@@ -1061,6 +1125,7 @@ def strip_comments_keep_strings(source):
             else:
                 if ch == "\n":
                     out.append("\n")
+                    lineno += 1
                 i += 1
         elif in_multiline:
             if source.startswith('"""', i):
@@ -1073,9 +1138,13 @@ def strip_comments_keep_strings(source):
                 out.append(r"\(")
                 i += 2
             elif ch == "\\" and i + 1 < n:
+                if source[i + 1] == "\n":
+                    lineno += 1
                 out.append(source[i:i + 2])
                 i += 2
             else:
+                if ch == "\n":
+                    lineno += 1
                 out.append(ch)
                 i += 1
         elif in_string:
@@ -1085,6 +1154,8 @@ def strip_comments_keep_strings(source):
                 out.append(r"\(")
                 i += 2
             elif ch == "\\" and i + 1 < n:
+                if source[i + 1] == "\n":
+                    lineno += 1
                 out.append(source[i:i + 2])
                 i += 2
             elif ch == '"':
@@ -1092,6 +1163,8 @@ def strip_comments_keep_strings(source):
                 out.append('"')
                 i += 1
             else:
+                if ch == "\n":
+                    lineno += 1
                 out.append(ch)
                 i += 1
         else:
@@ -1101,9 +1174,13 @@ def strip_comments_keep_strings(source):
                 i += 2
             elif source.startswith("//", i):
                 end = source.find("\n", i + 2)
+                comment = source[i + 2:] if end == -1 else source[i + 2:end]
+                if IGNORE_COMMENT_RE.search(comment):
+                    ignored_lines.add(lineno)
                 if end == -1:
                     break
                 out.append("\n")
+                lineno += 1
                 i = end + 1
             elif source.startswith('"""', i):
                 in_multiline = True
@@ -1132,13 +1209,15 @@ def strip_comments_keep_strings(source):
                     interp_stack[-1] = (was_multi, pdepth)
                 i += 1
             else:
+                if ch == "\n":
+                    lineno += 1
                 out.append(ch)
                 i += 1
-    return "".join(out)
+    return "".join(out), ignored_lines
 
 def check_file(rel, source):
-    cleaned = strip_comments_keep_strings(source)
-    if not any(sym in cleaned for sym in MACOS14_SYMBOLS):
+    cleaned, ignored_lines = strip_comments_keep_strings(source)
+    if not (set(DOTTED_TOKEN_RE.findall(cleaned)) & POST_MACOS13_SYMBOLS):
         return []
 
     violations = []
@@ -1146,30 +1225,44 @@ def check_file(rel, source):
     lineno = 1
     brace_depth = 0
     paren_depth = 0
-    avail_block_depths = []      # brace depths of active `if #available(macOS 14+)` / `@available` blocks
-    guard_avail_depths = []      # brace depths where a prior `guard #available(macOS 14+)` succeeded
-    pending_if_avail = False     # waiting for `{` at paren_depth == 0
-    pending_attr_avail = False   # `@available(macOS 14+)` on a declaration (may have `{` or single-line `= expr`)
+    avail_block_depths = []      # (brace_depth, (major, minor)) of active `if #available` / `@available` blocks
+    guard_avail_depths = []      # (brace_depth, (major, minor)) where a prior `guard #available` succeeded
+    pending_if_avail = None      # (major, minor) waiting for `{` at paren_depth == 0
+    pending_attr_avail = None    # (major, minor) on `@available` declaration (may have `{` or single-line `= expr`)
     attr_saw_equals = False
     in_guard_cond = False
-    pending_guard_avail_depth = None
-    in_guard_else_depth = None
+    pending_guard_avail = None   # (brace_depth, (major, minor))
+    in_guard_else = None         # (brace_depth, (major, minor))
     last_kw = ""
     # Stack for string interpolation: (was_multiline, start_line, buf, saved_paren_depth)
     string_stack = []
 
-    def is_guarded():
+    def max_guarded_version():
         # Protected if an outer/current availability block, guard-cleared scope,
-        # or single-line `@available(macOS 14+)` declaration is active.
+        # or single-line `@available(macOS X.Y+)` declaration is active.
         # Only a guard's own `else` branch isn't protected by THAT guard (which
         # hasn't been pushed onto `guard_avail_depths` yet); any outer active
         # `avail_block_depths` or `guard_avail_depths` still applies.
-        return bool(avail_block_depths or guard_avail_depths or pending_attr_avail)
+        best = (0, 0)
+        for _, v in avail_block_depths:
+            if v > best:
+                best = v
+        for _, v in guard_avail_depths:
+            if v > best:
+                best = v
+        if pending_attr_avail is not None and pending_attr_avail > best:
+            best = pending_attr_avail
+        return best
 
-    def check_literal(literal, start_line):
-        if literal in MACOS14_SYMBOLS and not is_guarded():
+    def check_literal(literal, start_line, end_line):
+        if start_line in ignored_lines or end_line in ignored_lines:
+            return
+        required_ver = POST_MACOS13_SYMBOL_MIN_VERSION.get(literal)
+        if required_ver is not None and max_guarded_version() < required_ver:
+            ver_str = format_version(required_ver)
             violations.append(
-                f'{rel}:{start_line}: unguarded macOS 14+ SF Symbol "{literal}" (wrap in #available(macOS 14, *))'
+                f'{rel}:{start_line}: unguarded macOS {ver_str}+ SF Symbol "{literal}" '
+                f'(wrap in #available(macOS {ver_str}, *) or add // halo-symbol-ignore if not an SF Symbol)'
             )
 
     def scan_string_until_end_or_interp(is_multiline, start_line, buf):
@@ -1177,11 +1270,11 @@ def check_file(rel, source):
         while i < n:
             if is_multiline and cleaned.startswith('"""', i):
                 i += 3
-                check_literal("".join(buf).strip(), start_line)
+                check_literal("".join(buf).strip(), start_line, lineno)
                 return False
             if not is_multiline and cleaned[i] == '"':
                 i += 1
-                check_literal("".join(buf), start_line)
+                check_literal("".join(buf), start_line, lineno)
                 return False
             if cleaned.startswith(r"\(", i):
                 i += 2
@@ -1203,8 +1296,8 @@ def check_file(rel, source):
         ch = cleaned[i]
         if ch == "\n":
             lineno += 1
-            if pending_attr_avail and attr_saw_equals and paren_depth == 0:
-                pending_attr_avail = False
+            if pending_attr_avail is not None and attr_saw_equals and paren_depth == 0:
+                pending_attr_avail = None
                 attr_saw_equals = False
             i += 1
             continue
@@ -1247,16 +1340,21 @@ def check_file(rel, source):
             m = AVAIL_RE.match(cleaned, i)
             if m:
                 kind = m.group(1)
-                major_str = m.group(3) or m.group(4)
-                major = int(major_str) if major_str else 0
-                if major >= 14:
+                if m.group(3) is not None:
+                    ver = (int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 0)
+                elif m.group(5) is not None:
+                    ver = (int(m.group(5)), int(m.group(6)) if m.group(6) is not None else 0)
+                else:
+                    ver = (0, 0)
+                if ver > (13, 0):
                     if kind == "#" and in_guard_cond:
-                        pending_guard_avail_depth = brace_depth
+                        prev_ver = pending_guard_avail[1] if pending_guard_avail is not None else (0, 0)
+                        pending_guard_avail = (brace_depth, max(prev_ver, ver))
                     elif kind == "@":
-                        pending_attr_avail = True
+                        pending_attr_avail = max(pending_attr_avail or (0, 0), ver)
                         attr_saw_equals = False
                     else:
-                        pending_if_avail = True
+                        pending_if_avail = max(pending_if_avail or (0, 0), ver)
                 lineno += m.group(0).count("\n")
                 i = m.end()
                 continue
@@ -1279,7 +1377,7 @@ def check_file(rel, source):
             i = j
             continue
 
-        if ch == "=" and pending_attr_avail and paren_depth == 0:
+        if ch == "=" and pending_attr_avail is not None and paren_depth == 0:
             attr_saw_equals = True
             i += 1
             continue
@@ -1289,31 +1387,31 @@ def check_file(rel, source):
             if paren_depth == 0:
                 if in_guard_cond and last_kw == "else":
                     in_guard_cond = False
-                    if pending_guard_avail_depth is not None:
-                        in_guard_else_depth = brace_depth
-                        pending_guard_avail_depth = None
-                elif pending_if_avail:
-                    avail_block_depths.append(brace_depth)
-                    pending_if_avail = False
-                elif pending_attr_avail:
-                    avail_block_depths.append(brace_depth)
-                    pending_attr_avail = False
+                    if pending_guard_avail is not None:
+                        in_guard_else = (brace_depth, pending_guard_avail[1])
+                        pending_guard_avail = None
+                elif pending_if_avail is not None:
+                    avail_block_depths.append((brace_depth, pending_if_avail))
+                    pending_if_avail = None
+                elif pending_attr_avail is not None:
+                    avail_block_depths.append((brace_depth, pending_attr_avail))
+                    pending_attr_avail = None
                     attr_saw_equals = False
             i += 1
             continue
 
         if ch == "}":
-            if avail_block_depths and avail_block_depths[-1] == brace_depth:
+            if avail_block_depths and avail_block_depths[-1][0] == brace_depth:
                 avail_block_depths.pop()
-            if in_guard_else_depth is not None and brace_depth == in_guard_else_depth:
-                in_guard_else_depth = None
-                guard_avail_depths.append(brace_depth - 1)
+            if in_guard_else is not None and brace_depth == in_guard_else[0]:
+                guard_avail_depths.append((brace_depth - 1, in_guard_else[1]))
+                in_guard_else = None
             brace_depth = max(0, brace_depth - 1)
-            while guard_avail_depths and guard_avail_depths[-1] > brace_depth:
+            while guard_avail_depths and guard_avail_depths[-1][0] > brace_depth:
                 guard_avail_depths.pop()
             if paren_depth == 0:
-                pending_if_avail = False
-                pending_attr_avail = False
+                pending_if_avail = None
+                pending_attr_avail = None
                 attr_saw_equals = False
                 in_guard_cond = False
             i += 1
@@ -1321,11 +1419,11 @@ def check_file(rel, source):
 
         if ch == ";":
             if paren_depth == 0:
-                pending_if_avail = False
-                pending_attr_avail = False
+                pending_if_avail = None
+                pending_attr_avail = None
                 attr_saw_equals = False
                 in_guard_cond = False
-                pending_guard_avail_depth = None
+                pending_guard_avail = None
             i += 1
             continue
 
@@ -1344,12 +1442,12 @@ if violations:
         print(v, file=sys.stderr)
     sys.exit(1)
 
-print(f"checked {checked} Swift files for unguarded macOS 14+ SF Symbols ({', '.join(sorted(MACOS14_SYMBOLS))}; 0 violations)")
+print(f"checked {checked} Swift files for unguarded post-macOS 13.0 SF Symbols ({len(POST_MACOS13_SYMBOLS)} symbols from {SYMBOL_SOURCE}; 0 violations)")
 PY
 then
-    pass "macOS 14+ SF Symbol guard"
+    pass "Post-macOS 13.0 SF Symbol guard"
 else
-    fail "macOS 14+ SF Symbol guard failed"
+    fail "Post-macOS 13.0 SF Symbol guard failed"
 fi
 
 if [ "$FAILED" -ne 0 ]; then

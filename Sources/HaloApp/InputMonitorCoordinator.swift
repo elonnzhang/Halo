@@ -182,11 +182,11 @@ final class InputMonitorCoordinator {
             return nil
         }
         // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
-        // across the capsules; ←/→ drop that focus and keep cycling slots.
+        // across the capsules; ←/→ fall through to `advanceSelection`, which
+        // clears both `arcSelectedWindowIndex` and `arcHoverChip`.
         if state.activeArc != nil {
             if keyCode == 126, state.stepArcWindowSelection(by: -1) { return nil }
             if keyCode == 125, state.stepArcWindowSelection(by: 1) { return nil }
-            if keyCode == 123 || keyCode == 124 { state.arcSelectedWindowIndex = nil }
         }
         // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
         // the keyboard path honours `scrollAnchor` (frontmost slot) on the
@@ -486,7 +486,7 @@ final class InputMonitorCoordinator {
                 // local taps are handled by the grid view's own gesture.
                 // Skip the cancel-on-outside-click path entirely.
                 if self.state.isGridMode { return }
-                if !self.wheel.panel.frame.contains(mouse) {
+                if !RadialPanelFrame.containsInclusive(self.wheel.panel.frame, point: mouse) {
                     self.handlers.cancel()
                 }
             }

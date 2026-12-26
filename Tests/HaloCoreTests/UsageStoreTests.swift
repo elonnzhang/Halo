@@ -465,4 +465,46 @@ final class UsageStoreTests: XCTestCase {
             XCTAssertEqual(reloaded.first?.activations, 2)
         }
     }
+
+    func test_filterRecentFiniteAndMergeRecords_dropNonFiniteTimestampsAndGuardNonFiniteNow() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let recent = now.addingTimeInterval(-120)
+        let stale = now.addingTimeInterval(-(UsageStore.windowSeconds + 60))
+        let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
+        let posInf = Date(timeIntervalSinceReferenceDate: .infinity)
+        let negInf = Date(timeIntervalSinceReferenceDate: -.infinity)
+
+        // +infinity must be filtered out even though `+infinity >= cutoff` evaluates true.
+        let filtered = UsageStore.filterRecentFinite([nanDate, posInf, negInf, stale, recent], now: now)
+        XCTAssertEqual(filtered, [recent])
+
+        let onlyBadApp = AppRef(bundleID: "com.example.bad", name: "Bad")
+        let mixedApp = AppRef(bundleID: "com.example.mixed", name: "Mixed")
+        let merged = UsageStore.mergeRecords(
+            timestamps: [
+                onlyBadApp: [nanDate, posInf, negInf],
+                mixedApp: [posInf, recent, nanDate, stale],
+            ],
+            names: [:],
+            now: now
+        )
+        XCTAssertEqual(merged.count, 1)
+        let rec = try XCTUnwrap(merged.first)
+        XCTAssertEqual(rec.app, mixedApp)
+        XCTAssertEqual(rec.activations, 1)
+        XCTAssertEqual(rec.lastUsed, recent)
+
+        // Non-finite `now` falls back to current finite `Date()` so current timestamps survive.
+        let liveNow = Date()
+        for badNow in [nanDate, posInf, negInf] {
+            let kept = UsageStore.filterRecentFinite([liveNow, nanDate, posInf, negInf], now: badNow)
+            XCTAssertEqual(kept, [liveNow])
+        }
+    }
+
+    func test_saturatingAdd_clampsAtIntMaxWithoutTrapping() {
+        XCTAssertEqual(UsageStore.saturatingAdd(3, 4), 7)
+        XCTAssertEqual(UsageStore.saturatingAdd(Int.max, 1), Int.max)
+        XCTAssertEqual(UsageStore.saturatingAdd(Int.max - 5, 100), Int.max)
+    }
 }

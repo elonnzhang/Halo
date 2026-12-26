@@ -426,6 +426,8 @@ public struct StudioWidgets: View {
     let onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)?
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
+    @State private var draggingProfileID: UUID?
+    @GestureState private var activeDrag: Kind? = nil
     @FocusState private var focus: Kind?
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
@@ -445,39 +447,67 @@ public struct StudioWidgets: View {
     public var body: some View {
         GeometryReader { proxy in
             let area = CGRect(origin: .zero, size: proxy.size)
+            let clockBlocked = [blocked]
             let clockSize = CGSize(width: 166 * unit * theme.clock.scale, height: 72 * unit * theme.clock.scale)
             let clockFrame = theme.clock.visible ? resolvedFrame(theme.clock, kind: .clock, size: clockSize,
-                                                                 in: area, avoiding: [blocked]) : nil
-            if let clockFrame {
-                TimelineView(.everyMinute) { context in
-                    widget(.clock, theme.clock, frame: clockFrame, area: area, clockDate: context.date) {
-                        Text(context.date, style: .time)
-                            .monospacedDigit()
-                            .font(.system(size: 46, weight: .light))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                            .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                                                                 in: area, avoiding: clockBlocked) : nil
+            let agentSize = CGSize(width: 214 * unit * theme.agents.scale, height: 54 * unit * theme.agents.scale)
+            let agentBlocked = [blocked] + [clockFrame].compactMap { $0 }
+
+            ZStack(alignment: .topLeading) {
+                Color.clear.allowsHitTesting(false)
+                if let clockFrame {
+                    TimelineView(.everyMinute) { context in
+                        widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: context.date) {
+                            Text(context.date, style: .time)
+                                .monospacedDigit()
+                                .font(.system(size: 46, weight: .light))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                        }
+                    }
+                }
+                if theme.agents.visible,
+                   !theme.waitingOnly || currentEntry?.status == .needsInput || onMove != nil,
+                   let rect = resolvedFrame(theme.agents, kind: .agents, size: agentSize,
+                                            in: area, avoiding: agentBlocked) {
+                    widget(.agents, theme.agents, frame: rect, area: area, avoiding: agentBlocked) {
+                        agentPill
                     }
                 }
             }
-            let agentSize = CGSize(width: 214 * unit * theme.agents.scale, height: 54 * unit * theme.agents.scale)
-            if theme.agents.visible,
-               !theme.waitingOnly || currentEntry?.status == .needsInput || onMove != nil,
-               let rect = resolvedFrame(theme.agents, kind: .agents, size: agentSize,
-                                        in: area, avoiding: [blocked] + [clockFrame].compactMap { $0 }) {
-                widget(.agents, theme.agents, frame: rect, area: area) {
-                    agentPill
+            .compatOnChange(of: activeDrag) { current in
+                guard current == nil, let cancelled = dragging else { return }
+                guard onMove != nil, draggingProfileID == profileID else {
+                    origin = nil
+                    dragging = nil
+                    draggingProfileID = nil
+                    return
                 }
+                let cancelledItem = cancelled == .clock ? theme.clock : theme.agents
+                let cancelledSize = cancelled == .clock ? clockSize : agentSize
+                let cancelledBlocked = cancelled == .clock ? clockBlocked : agentBlocked
+                let settled = StudioGeometry.settledWidget(
+                    cancelledItem,
+                    size: cancelledSize,
+                    in: area,
+                    avoiding: cancelledBlocked
+                )
+                origin = nil
+                dragging = nil
+                draggingProfileID = nil
+                onMove?(cancelled, settled, true)
             }
         }
         .foregroundStyle(.white)
         .coordinateSpace(name: "studio-widgets")
-        .compatOnChange(of: profileID) { _ in focus = nil; dragging = nil; origin = nil }
+        .compatOnChange(of: profileID) { _ in focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
         .compatOnChange(of: focusReset) { _ in focus = nil }
         .compatOnChange(of: onMove == nil) { disabled in
-            if disabled { focus = nil; dragging = nil; origin = nil }
+            if disabled { focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
         }
-        .onDisappear { focus = nil; dragging = nil; origin = nil }
+        .onDisappear { focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
     }
 
     @ViewBuilder
@@ -519,19 +549,9 @@ public struct StudioWidgets: View {
         in area: CGRect,
         avoiding: [CGRect]
     ) -> CGRect? {
-        if dragging == kind {
-            // While dragging, follow the pointer smoothly inside bounds instead of jumping
-            // abruptly to a fallback corner if the pointer brushes the wheel.
-            let bounds = area.insetBy(dx: 10, dy: 10)
-            guard bounds.width >= size.width, bounds.height >= size.height else { return nil }
-            return CGRect(
-                x: bounds.minX + (bounds.width - size.width) * item.x,
-                y: bounds.minY + (bounds.height - size.height) * item.y,
-                width: size.width,
-                height: size.height
-            )
-        }
-        return StudioGeometry.widget(item, size: size, in: area, avoiding: avoiding)
+        // While dragging, follow the pointer smoothly inside bounds instead of jumping
+        // abruptly to a fallback corner if the pointer brushes the wheel.
+        StudioGeometry.widget(item, size: size, in: area, avoiding: dragging == kind ? [] : avoiding)
     }
 
     private var statusColor: Color {
@@ -565,7 +585,7 @@ public struct StudioWidgets: View {
     }
 
     private func widget<Content: View>(_ kind: Kind, _ item: StudioTheme.Widget, frame: CGRect,
-                                       area: CGRect, clockDate: Date = Date(),
+                                       area: CGRect, avoiding: [CGRect], clockDate: Date = Date(),
                                        @ViewBuilder content: () -> Content) -> some View {
         let scale = max(0.1, unit * item.scale)
         let isInteractive = onMove != nil
@@ -596,26 +616,46 @@ public struct StudioWidgets: View {
                 case .right: step = CGSize(width: 10, height: 0)
                 default: return
                 }
-                onMove?(kind, StudioGeometry.moved(item, by: step, size: frame.size, area: area.size), true)
+                let start = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
+                let moved = StudioGeometry.moved(start, by: step, size: frame.size, area: area.size)
+                let settled = StudioGeometry.settledWidget(moved, size: frame.size, in: area, avoiding: avoiding)
+                onMove?(kind, settled, true)
             }
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named("studio-widgets"))
+                    .updating($activeDrag) { _, state, _ in
+                        if isInteractive {
+                            state = kind
+                        }
+                    }
                     .onChanged { drag in
                         guard isInteractive else { return }
-                        if origin == nil {
-                            origin = item
+                        let anchor: StudioTheme.Widget
+                        if let existing = origin, dragging == kind, draggingProfileID == profileID {
+                            anchor = existing
+                        } else {
+                            anchor = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
+                            origin = anchor
                             dragging = kind
+                            draggingProfileID = profileID
                             focus = kind
                         }
-                        let next = StudioGeometry.moved(origin ?? item, by: drag.translation, size: frame.size, area: area.size)
+                        let next = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
                         onMove?(kind, next, false)
                     }
                     .onEnded { drag in
-                        guard isInteractive else { return }
-                        let value = StudioGeometry.moved(origin ?? item, by: drag.translation, size: frame.size, area: area.size)
+                        guard isInteractive, dragging == kind, draggingProfileID == profileID, let anchor = origin else {
+                            origin = nil
+                            dragging = nil
+                            draggingProfileID = nil
+                            return
+                        }
+                        let dragged = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
+                        let settled = StudioGeometry.settledWidget(dragged, size: frame.size, in: area, avoiding: avoiding)
                         origin = nil
                         dragging = nil
-                        onMove?(kind, value, true)
+                        draggingProfileID = nil
+                        onMove?(kind, settled, true)
                     }
             )
             .onTapGesture {

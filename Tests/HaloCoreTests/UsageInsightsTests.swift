@@ -611,16 +611,18 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(report.slots[1].source, .mfu)
     }
 
-    func test_analyze_saturatesTotalActivationsOverflow_andOrdersNonFiniteDatesAfterFinite() {
+    func test_analyze_saturatesTotalActivationsOverflow_andIgnoresNonFiniteLastUsed() {
         let finiteRecent = now.addingTimeInterval(-60)
         let finiteOlder = now.addingTimeInterval(-3600)
         let posInf = Date(timeIntervalSinceReferenceDate: .infinity)
+        let negInf = Date(timeIntervalSinceReferenceDate: -.infinity)
         let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
 
         let overflowRecords: [UsageRecord] = [
             UsageRecord(app: AppRef(bundleID: "com.example.a", name: "A"), activations: Int.max - 5, lastUsed: finiteRecent),
             UsageRecord(app: AppRef(bundleID: "com.example.b", name: "B"), activations: 100, lastUsed: finiteOlder),
             UsageRecord(app: AppRef(bundleID: "com.example.c", name: "C"), activations: 50, lastUsed: posInf),
+            UsageRecord(app: AppRef(bundleID: "com.example.neg", name: "NegInf"), activations: 50, lastUsed: negInf),
             UsageRecord(app: AppRef(bundleID: "com.example.d", name: "D"), activations: 50, lastUsed: finiteOlder),
             UsageRecord(app: AppRef(bundleID: "com.example.nan", name: "NaN"), activations: 50, lastUsed: nanDate),
         ]
@@ -633,15 +635,16 @@ final class UsageInsightsTests: XCTestCase {
             now: now
         )
         XCTAssertEqual(report.totalActivations7d, Int.max)
-        XCTAssertEqual(report.trackedAppCount, 4) // NaN record fails >= cutoff
-        // Equal-activation tie (50 vs 50): finite "D" must precede non-finite "+inf" "C".
+        XCTAssertEqual(report.trackedAppCount, 3) // NaN, +inf, -inf lastUsed records are ignored
         XCTAssertEqual(
             report.slots.compactMap(\.bundleID),
-            ["com.example.a", "com.example.b", "com.example.d", "com.example.c"]
+            ["com.example.a", "com.example.b", "com.example.d"]
         )
-        XCTAssertTrue(report.slots.allSatisfy { $0.normalizedScore.isFinite && $0.activationShare.isFinite })
+        XCTAssertTrue(report.slots.allSatisfy {
+            $0.normalizedScore.isFinite && (0...1).contains($0.normalizedScore)
+                && $0.activationShare.isFinite && (0...1).contains($0.activationShare)
+        })
 
-        // MRU ordering must also place finite dates ahead of +infinity.
         let mruReport = UsageInsights.analyze(
             slotCount: 4,
             frequencyProfile: .mruOnly,
@@ -649,9 +652,61 @@ final class UsageInsightsTests: XCTestCase {
             records: overflowRecords,
             now: now
         )
+        XCTAssertEqual(mruReport.trackedAppCount, 3)
         XCTAssertEqual(
             mruReport.slots.compactMap(\.bundleID),
-            ["com.example.a", "com.example.b", "com.example.d", "com.example.c"]
+            ["com.example.a", "com.example.b", "com.example.d"]
         )
+    }
+
+    func test_analyze_guardsNonFiniteNow_acrossAllModes() {
+        let liveRecent = Date().addingTimeInterval(-60)
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.example.live", name: "Live"), activations: 12, lastUsed: liveRecent),
+            UsageRecord(app: AppRef(bundleID: "com.example.posinf", name: "PosInf"), activations: 99, lastUsed: Date(timeIntervalSinceReferenceDate: .infinity)),
+            UsageRecord(app: AppRef(bundleID: "com.example.nan", name: "NaN"), activations: 99, lastUsed: Date(timeIntervalSinceReferenceDate: .nan)),
+        ]
+
+        for badNow in [
+            Date(timeIntervalSinceReferenceDate: .nan),
+            Date(timeIntervalSinceReferenceDate: .infinity),
+            Date(timeIntervalSinceReferenceDate: -.infinity),
+        ] {
+            let before = Date()
+            let standard = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: .balanced,
+                pinnedBundleIDs: [],
+                records: records,
+                now: badNow
+            )
+            let spatial = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: .balanced,
+                pinnedBundleIDs: ["com.example.live", nil, nil, nil],
+                records: records,
+                now: badNow,
+                spatialMemoryMode: true
+            )
+            let running = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: .balanced,
+                pinnedBundleIDs: [],
+                records: records,
+                now: badNow,
+                slotSource: .runningDockApps,
+                runningBundleIDs: ["com.example.live"]
+            )
+            let after = Date()
+
+            for report in [standard, spatial, running] {
+                XCTAssertTrue(report.generatedAt.timeIntervalSinceReferenceDate.isFinite)
+                XCTAssertGreaterThanOrEqual(report.generatedAt, before.addingTimeInterval(-1))
+                XCTAssertLessThanOrEqual(report.generatedAt, after.addingTimeInterval(1))
+                XCTAssertEqual(report.trackedAppCount, 1)
+                XCTAssertEqual(report.totalActivations7d, 12)
+                XCTAssertEqual(report.slots.compactMap(\.bundleID), ["com.example.live"])
+            }
+        }
     }
 }

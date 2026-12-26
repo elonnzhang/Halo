@@ -726,7 +726,12 @@ public final class HaloWindow {
     // MARK: - Screen helpers
 
     private func screenContaining(_ point: CGPoint) -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(point) }
+        let screens = NSScreen.screens
+        guard let index = RadialPanelFrame.screenIndex(
+            containing: point,
+            in: screens.map(\.frame)
+        ) else { return nil }
+        return screens[index]
     }
 
     /// Move the system cursor to the panel's geometric centre.

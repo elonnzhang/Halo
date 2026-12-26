@@ -94,6 +94,13 @@ public final class HaloHotkey {
         listener = nil
     }
 
+    /// Clear any pending held-key state without unregistering the Carbon hotkey.
+    /// Called on cancel, sleep/wake, and lock-screen transitions so a stale
+    /// release event cannot fire `.holdReleased`.
+    public func resetHoldState() {
+        holdEngaged = false
+    }
+
     // MARK: - Internal callbacks
 
     internal func handlePress() {

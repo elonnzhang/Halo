@@ -27,9 +27,72 @@ public final class UsageStore: @unchecked Sendable {
         self.clock = clock
     }
 
+    private static func isFiniteDate(_ date: Date) -> Bool {
+        date.timeIntervalSinceReferenceDate.isFinite
+    }
+
+    internal static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? Int.max : sum
+    }
+
+    internal static func filterRecentFinite(_ stamps: [Date], now: Date) -> [Date] {
+        let safeNow = isFiniteDate(now) ? now : Date()
+        let cutoff = safeNow.addingTimeInterval(-Self.windowSeconds)
+        return stamps.filter { isFiniteDate($0) && $0 >= cutoff }
+    }
+
+    internal static func mergeRecords(
+        timestamps: [AppRef: [Date]],
+        names: [String: String],
+        now: Date
+    ) -> [UsageRecord] {
+        let safeNow = isFiniteDate(now) ? now : Date()
+
+        // Merge by bundleID so an app that was renamed over the 7-day
+        // window still produces a single consolidated UsageRecord with its
+        // latest display name, summed count, and newest timestamp.
+        var merged: [String: (name: String, activations: Int, lastUsed: Date)] = [:]
+        for (app, stamps) in timestamps {
+            let recent = filterRecentFinite(stamps, now: safeNow)
+            guard !recent.isEmpty else { continue }
+            let latest = recent.max() ?? safeNow
+            if let existing = merged[app.bundleID] {
+                let resolvedName: String
+                if let canonical = names[app.bundleID] {
+                    resolvedName = canonical
+                } else if latest != existing.lastUsed {
+                    resolvedName = latest > existing.lastUsed ? app.name : existing.name
+                } else {
+                    resolvedName = max(existing.name, app.name)
+                }
+                merged[app.bundleID] = (
+                    name: resolvedName,
+                    activations: saturatingAdd(existing.activations, recent.count),
+                    lastUsed: max(existing.lastUsed, latest)
+                )
+            } else {
+                merged[app.bundleID] = (
+                    name: names[app.bundleID] ?? app.name,
+                    activations: recent.count,
+                    lastUsed: latest
+                )
+            }
+        }
+
+        return merged.keys.sorted().compactMap { bundleID in
+            guard let entry = merged[bundleID] else { return nil }
+            return UsageRecord(
+                app: AppRef(bundleID: bundleID, name: entry.name),
+                activations: entry.activations,
+                lastUsed: entry.lastUsed
+            )
+        }
+    }
+
     private func currentDate() -> Date {
         let rawNow = clock()
-        return rawNow.timeIntervalSinceReferenceDate.isFinite ? rawNow : Date()
+        return Self.isFiniteDate(rawNow) ? rawNow : Date()
     }
 
     public func recordActivation(of app: AppRef) {
@@ -51,47 +114,7 @@ public final class UsageStore: @unchecked Sendable {
         queue.sync {
             let blob = loadBlob()
             let now = currentDate()
-            let cutoff = now.addingTimeInterval(-Self.windowSeconds)
-
-            // Merge by bundleID so an app that was renamed over the 7-day
-            // window still produces a single consolidated UsageRecord with its
-            // latest display name, summed count, and newest timestamp.
-            var merged: [String: (name: String, activations: Int, lastUsed: Date)] = [:]
-            for (app, stamps) in blob.timestamps {
-                let recent = stamps.filter { $0 >= cutoff }
-                guard !recent.isEmpty else { continue }
-                let latest = recent.max() ?? now
-                if let existing = merged[app.bundleID] {
-                    let resolvedName: String
-                    if let canonical = blob.names[app.bundleID] {
-                        resolvedName = canonical
-                    } else if latest != existing.lastUsed {
-                        resolvedName = latest > existing.lastUsed ? app.name : existing.name
-                    } else {
-                        resolvedName = max(existing.name, app.name)
-                    }
-                    merged[app.bundleID] = (
-                        name: resolvedName,
-                        activations: existing.activations + recent.count,
-                        lastUsed: max(existing.lastUsed, latest)
-                    )
-                } else {
-                    merged[app.bundleID] = (
-                        name: blob.names[app.bundleID] ?? app.name,
-                        activations: recent.count,
-                        lastUsed: latest
-                    )
-                }
-            }
-
-            return merged.keys.sorted().compactMap { bundleID in
-                guard let entry = merged[bundleID] else { return nil }
-                return UsageRecord(
-                    app: AppRef(bundleID: bundleID, name: entry.name),
-                    activations: entry.activations,
-                    lastUsed: entry.lastUsed
-                )
-            }
+            return Self.mergeRecords(timestamps: blob.timestamps, names: blob.names, now: now)
         }
     }
 
@@ -106,11 +129,11 @@ public final class UsageStore: @unchecked Sendable {
     }
 
     private func pruned(_ blob: Blob, now: Date) -> Blob {
-        let cutoff = now.addingTimeInterval(-Self.windowSeconds)
+        let safeNow = Self.isFiniteDate(now) ? now : Date()
         var out = blob
         var prunedNames: [String: String] = [:]
         out.timestamps = out.timestamps.compactMapValues { stamps -> [Date]? in
-            let recent = stamps.filter { $0 >= cutoff }
+            let recent = Self.filterRecentFinite(stamps, now: safeNow)
             return recent.isEmpty ? nil : recent
         }
         for (app, _) in out.timestamps {
@@ -157,7 +180,10 @@ public final class UsageStore: @unchecked Sendable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let entries = (try? c.decode([Entry].self, forKey: .entries)) ?? []
-            self.timestamps = Dictionary(entries.map { ($0.app, $0.stamps) }, uniquingKeysWith: +)
+            self.timestamps = Dictionary(
+                entries.map { ($0.app, $0.stamps.filter { $0.timeIntervalSinceReferenceDate.isFinite }) },
+                uniquingKeysWith: +
+            )
             self.names = (try? c.decode([String: String].self, forKey: .names)) ?? [:]
         }
 

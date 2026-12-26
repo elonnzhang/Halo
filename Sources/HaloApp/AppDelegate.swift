@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var prefsObserver: AnyCancellable?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
     private var displaySwitchTask: Task<Void, Never>?
     /// Set when a display change arrives while the wheel or ALL is visible;
@@ -291,6 +292,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             workspaceCenter.removeObserver(token)
         }
         workspaceObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for token in distributedObservers {
+            distributedCenter.removeObserver(token)
+        }
+        distributedObservers.removeAll()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
@@ -853,33 +859,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         workspaceObservers.append(terminateToken)
 
-        let willSleepToken = workspaceCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.state.phase != .hidden || self.state.isGridMode {
-                    self.cancel()
+        for name in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemSuspendOrLock()
                 }
-                self.doubleTapMonitor?.resetState()
             }
+            workspaceObservers.append(token)
         }
-        workspaceObservers.append(willSleepToken)
 
-        let didWakeToken = workspaceCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
+        for name in [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemResumeOrUnlock()
+                }
+            }
+            workspaceObservers.append(token)
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.doubleTapMonitor?.resetState()
-                self.input?.syncShiftState()
+                self?.handleSystemSuspendOrLock()
             }
         }
-        workspaceObservers.append(didWakeToken)
+        distributedObservers.append(screenLockedToken)
+
+        let screenUnlockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemResumeOrUnlock()
+            }
+        }
+        distributedObservers.append(screenUnlockedToken)
+    }
+
+    private func handleSystemSuspendOrLock() {
+        if state.phase != .hidden || state.isGridMode {
+            cancel()
+        }
+        doubleTapMonitor?.resetState()
+        hotkey?.resetHoldState()
+    }
+
+    private func handleSystemResumeOrUnlock() {
+        doubleTapMonitor?.resetState()
+        hotkey?.resetHoldState()
+        input?.syncShiftState()
     }
 
     private func handleRunningAppsChanged() {
@@ -1175,6 +1224,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Hotkey handlers
 
+    private func screenContainingCursor() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        let screens = NSScreen.screens
+        return RadialPanelFrame.screenIndex(containing: mouse, in: screens.map(\.frame))
+            .map { screens[$0] }
+            ?? NSScreen.main
+            ?? screens.first
+    }
+
     private func summon() {
         HaloLog.summon.info("summon position=\(self.prefs.summonPosition.rawValue)")
         let origin: CGPoint?
@@ -1182,7 +1240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .mouse:
             origin = nil  // window picks up mouse pos
         case .center:
-            let frame = NSScreen.main?.frame ?? .zero
+            let frame = screenContainingCursor()?.visibleFrame ?? .zero
             origin = CGPoint(x: frame.midX, y: frame.midY)
         }
         summonWheel(at: origin, source: "hotkey")
@@ -1239,9 +1297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func summonFromMenu() {
         // Use the screen where the mouse currently lives so multi-display users
         // see Halo where they expect it.
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        let frame = screen?.visibleFrame ?? .zero
+        let frame = screenContainingCursor()?.visibleFrame ?? .zero
         summonWheel(at: CGPoint(x: frame.midX, y: frame.midY), source: "menu")
     }
 
@@ -1320,6 +1376,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func commitSelection() {
         cancelPendingLaunchCommit()
+        hotkey?.resetHoldState()
+        doubleTapMonitor?.resetState()
         // Tear down the first-summon onboarding chip as soon as the user
         // commits — the lesson is over, no need to keep the hint floating.
         onboarding.dismiss()
@@ -1441,6 +1499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         onboarding.dismiss()
         input.resetScrollAccumulator()
+        hotkey?.resetHoldState()
+        doubleTapMonitor?.resetState()
         state.scrollAnchor = nil
         state.hideArc()
         let wasGridMode = state.isGridMode

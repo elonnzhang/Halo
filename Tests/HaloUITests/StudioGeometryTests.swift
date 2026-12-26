@@ -645,4 +645,127 @@ final class StudioGeometryTests: XCTestCase {
             length: -2.0, innerRadius: 150, outerRadius: 100
         ).isEmpty)
     }
+
+    func testNormalizedWidgetRoundTripsAndPreservesProperties() throws {
+        let area = CGRect(x: 12, y: 24, width: 900, height: 600)
+        let size = CGSize(width: 166, height: 72)
+
+        for x in [0.0, 0.04, 0.25, 0.5, 0.75, 0.96, 1.0] {
+            for y in [0.0, 0.06, 0.35, 0.5, 0.82, 1.0] {
+                var base = StudioTheme.Widget(x: x, y: y)
+                base.visible = true
+                base.scale = 1.25
+
+                let frame = try XCTUnwrap(StudioGeometry.widget(base, size: size, in: area, avoiding: []))
+                let normalized = StudioGeometry.normalizedWidget(base, forFrame: frame, in: area)
+
+                XCTAssertEqual(normalized.x, x, accuracy: 1e-12)
+                XCTAssertEqual(normalized.y, y, accuracy: 1e-12)
+                XCTAssertTrue(normalized.visible)
+                XCTAssertEqual(normalized.scale, 1.25)
+            }
+        }
+
+        // Frames outside inset travel clamp to [0, 1].
+        var base = StudioTheme.Widget(x: 0.5, y: 0.5)
+        base.visible = true
+        base.scale = 0.8
+        let farTopLeft = StudioGeometry.normalizedWidget(
+            base,
+            forFrame: CGRect(x: -500, y: -500, width: size.width, height: size.height),
+            in: area
+        )
+        XCTAssertEqual(farTopLeft.x, 0)
+        XCTAssertEqual(farTopLeft.y, 0)
+        XCTAssertEqual(farTopLeft.scale, 0.8)
+
+        let farBottomRight = StudioGeometry.normalizedWidget(
+            base,
+            forFrame: CGRect(x: 5000, y: 5000, width: size.width, height: size.height),
+            in: area
+        )
+        XCTAssertEqual(farBottomRight.x, 1)
+        XCTAssertEqual(farBottomRight.y, 1)
+
+        // Exact-fit area (zero travel span) preserves clamped base coordinates without dividing by zero.
+        let tightArea = CGRect(x: 0, y: 0, width: size.width + 20, height: size.height + 20)
+        let tightFrame = try XCTUnwrap(StudioGeometry.widget(base, size: size, in: tightArea, avoiding: []))
+        let tightNormalized = StudioGeometry.normalizedWidget(base, forFrame: tightFrame, in: tightArea)
+        XCTAssertEqual(tightNormalized.x, 0.5)
+        XCTAssertEqual(tightNormalized.y, 0.5)
+    }
+
+    func testNormalizedWidgetReturnsBaseOnDegenerateOrNonFiniteInputs() {
+        let validArea = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let validFrame = CGRect(x: 100, y: 80, width: 166, height: 72)
+        var base = StudioTheme.Widget(x: 0.3, y: 0.4)
+        base.visible = true
+        base.scale = 1.1
+
+        let badRects: [CGRect] = [
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: -100, height: 100),
+            CGRect(x: 0, y: 0, width: 100, height: 0),
+            CGRect(x: CGFloat.nan, y: 0, width: 200, height: 200),
+            CGRect(x: 0, y: CGFloat.infinity, width: 200, height: 200),
+            CGRect(x: 0, y: 0, width: CGFloat.nan, height: 200),
+            CGRect(x: 0, y: 0, width: 200, height: -CGFloat.infinity),
+        ]
+        for bad in badRects {
+            XCTAssertEqual(StudioGeometry.normalizedWidget(base, forFrame: bad, in: validArea), base)
+            XCTAssertEqual(StudioGeometry.normalizedWidget(base, forFrame: validFrame, in: bad), base)
+        }
+
+        // Area too small to fit frame after 10pt inset returns base unchanged.
+        let tooSmallArea = CGRect(x: 0, y: 0, width: 180, height: 80)
+        XCTAssertEqual(StudioGeometry.normalizedWidget(base, forFrame: validFrame, in: tooSmallArea), base)
+    }
+
+    func testSettledWidgetRelocatesOverlappingWheelCenterAndMatchesRenderedFrame() throws {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)
+        let size = CGSize(width: 166, height: 72)
+
+        var centered = StudioTheme.Widget(x: 0.5, y: 0.5)
+        centered.visible = true
+        centered.scale = 1.2
+
+        // Visible fallback frame is a non-overlapping corner, not the occluded center.
+        let rendered = try XCTUnwrap(StudioGeometry.widget(centered, size: size, in: area, avoiding: [wheel]))
+        let settled = StudioGeometry.settledWidget(centered, size: size, in: area, avoiding: [wheel])
+
+        XCTAssertEqual(settled.visible, true)
+        XCTAssertEqual(settled.scale, 1.2)
+        XCTAssertNotEqual(settled.x, 0.5)
+        XCTAssertNotEqual(settled.y, 0.5)
+
+        // Persisting `settled` renders back to the exact same frame with no wheel overlap.
+        let persistedFrame = try XCTUnwrap(StudioGeometry.widget(settled, size: size, in: area, avoiding: [wheel]))
+        XCTAssertEqual(persistedFrame.minX, rendered.minX, accuracy: 1e-9)
+        XCTAssertEqual(persistedFrame.minY, rendered.minY, accuracy: 1e-9)
+        XCTAssertFalse(persistedFrame.intersects(wheel))
+
+        // Dragging slightly from the fallback-rendered anchor moves smoothly from that corner,
+        // never jumping back toward the occluded (0.5, 0.5) center.
+        let anchor = StudioGeometry.normalizedWidget(centered, forFrame: rendered, in: area)
+        let nudged = StudioGeometry.moved(anchor, by: CGSize(width: 10, height: 0), size: size, area: area.size)
+        let nudgedSettled = StudioGeometry.settledWidget(nudged, size: size, in: area, avoiding: [wheel])
+        XCTAssertEqual(nudgedSettled.y, anchor.y, accuracy: 1e-9)
+        XCTAssertGreaterThan(nudgedSettled.x, anchor.x)
+        XCTAssertLessThan(nudgedSettled.x, 0.1)
+
+        // A second widget overlapping both wheel and first widget settles into a distinct non-overlapping corner.
+        let secondSettled = StudioGeometry.settledWidget(centered, size: size, in: area, avoiding: [wheel, persistedFrame])
+        let secondFrame = try XCTUnwrap(StudioGeometry.widget(secondSettled, size: size, in: area, avoiding: [wheel, persistedFrame]))
+        XCTAssertFalse(secondFrame.intersects(wheel))
+        XCTAssertFalse(secondFrame.intersects(persistedFrame))
+
+        // Completely occluded area sanitizes non-finite candidate coordinates without crashing.
+        let badCandidate = StudioTheme.Widget(x: .nan, y: .infinity)
+        let fallbackSettled = StudioGeometry.settledWidget(badCandidate, size: size, in: area, avoiding: [area])
+        XCTAssertEqual(fallbackSettled.x, 0.5)
+        XCTAssertEqual(fallbackSettled.y, 0.5)
+    }
 }

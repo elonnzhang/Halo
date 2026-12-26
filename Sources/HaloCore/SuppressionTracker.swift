@@ -37,11 +37,39 @@ public struct SuppressionTracker: Equatable, Sendable {
         self.maxEvents = max(1, maxEvents)
     }
 
+    internal init(
+        maxEvents: Int = 30,
+        events: [SuppressionEvent] = [],
+        countsByBundleID: [String: Int] = [:],
+        totalCount: Int = 0
+    ) {
+        self.maxEvents = max(1, maxEvents)
+        self.events = events
+        self.countsByBundleID = countsByBundleID
+        self.totalCount = max(0, totalCount)
+    }
+
+    internal static func normalizedBundleID(_ bundleID: String) -> String? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    internal static func normalizedBundleIDs(_ bundleIDs: Set<String>) -> Set<String> {
+        Set(bundleIDs.compactMap(normalizedBundleID))
+    }
+
+    private static func saturatingSum<S: Sequence>(_ values: S) -> Int where S.Element == Int {
+        values.reduce(0) { acc, value in
+            let clamped = max(0, value)
+            let (sum, overflow) = acc.addingReportingOverflow(clamped)
+            return overflow ? Int.max : sum
+        }
+    }
+
     public var mostRecent: SuppressionEvent? { events.last }
 
     public func count(forBundleID bundleID: String) -> Int {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return 0 }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return 0 }
         return countsByBundleID[trimmed] ?? 0
     }
 
@@ -50,35 +78,38 @@ public struct SuppressionTracker: Equatable, Sendable {
         trigger: SuppressionTrigger,
         at date: Date = Date()
     ) {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
         events.append(SuppressionEvent(bundleID: trimmed, trigger: trigger, timestamp: date))
         if events.count > maxEvents {
             events.removeFirst(events.count - maxEvents)
         }
-        countsByBundleID[trimmed, default: 0] += 1
-        totalCount += 1
+        let currentBundleCount = max(0, countsByBundleID[trimmed] ?? 0)
+        countsByBundleID[trimmed] = currentBundleCount < Int.max ? currentBundleCount + 1 : Int.max
+        let currentTotal = max(0, totalCount)
+        totalCount = currentTotal < Int.max ? currentTotal + 1 : Int.max
     }
 
     /// Drop every trace of one app, e.g. after the user resumes Halo in it.
     public mutating func clear(bundleID: String) {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
         events.removeAll { $0.bundleID == trimmed }
-        if let removed = countsByBundleID.removeValue(forKey: trimmed) {
-            totalCount -= removed
+        if countsByBundleID.removeValue(forKey: trimmed) != nil {
+            totalCount = Self.saturatingSum(countsByBundleID.values)
         }
     }
 
     /// Keep only suppression traces for bundle IDs still in `allowedBundleIDs`.
     public mutating func prune(keeping allowedBundleIDs: Set<String>) {
-        events.removeAll { !allowedBundleIDs.contains($0.bundleID) }
-        var removedTotal = 0
-        for (bundleID, count) in countsByBundleID where !allowedBundleIDs.contains(bundleID) {
+        let normalizedAllowed = Self.normalizedBundleIDs(allowedBundleIDs)
+        events.removeAll { !normalizedAllowed.contains($0.bundleID) }
+        var removedAny = false
+        for bundleID in Array(countsByBundleID.keys) where !normalizedAllowed.contains(bundleID) {
             countsByBundleID.removeValue(forKey: bundleID)
-            removedTotal += count
+            removedAny = true
         }
-        totalCount -= removedTotal
+        if removedAny {
+            totalCount = Self.saturatingSum(countsByBundleID.values)
+        }
     }
 
     public mutating func clearAll() {
@@ -109,7 +140,7 @@ public final class SuppressionMonitor: ObservableObject {
         at date: Date = Date()
     ) {
         // Skip the @Published write (and a Settings redraw) for no-op input.
-        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard SuppressionTracker.normalizedBundleID(bundleID) != nil else { return }
         tracker.record(bundleID: bundleID, trigger: trigger, at: date)
     }
 
@@ -119,10 +150,11 @@ public final class SuppressionMonitor: ObservableObject {
     }
 
     public func prune(keeping allowedBundleIDs: Set<String>) {
-        guard tracker.countsByBundleID.keys.contains(where: { !allowedBundleIDs.contains($0) })
-            || tracker.events.contains(where: { !allowedBundleIDs.contains($0.bundleID) })
+        let normalizedAllowed = SuppressionTracker.normalizedBundleIDs(allowedBundleIDs)
+        guard tracker.countsByBundleID.keys.contains(where: { !normalizedAllowed.contains($0) })
+            || tracker.events.contains(where: { !normalizedAllowed.contains($0.bundleID) })
         else { return }
-        tracker.prune(keeping: allowedBundleIDs)
+        tracker.prune(keeping: normalizedAllowed)
     }
 
     public func clearAll() {

@@ -247,6 +247,7 @@ public final class HaloState: ObservableObject {
             scrollAnchor = nil
         }
         let previous = currentHoverSlot
+        arcHoverChip = nil
         arcSelectedWindowIndex = nil
         phase = .hovering(next)
         inputOwnsSelection = true
@@ -370,13 +371,15 @@ public final class HaloState: ObservableObject {
     }
 
     /// Updates `arcHoverChip` from the pointer while respecting keyboard
-    /// window-capsule focus: a parked cursor (`pointerMoved == false`) leaves
-    /// `arcSelectedWindowIndex` untouched, whereas real pointer movement
-    /// releases keyboard focus even when the cursor isn't over a chip.
+    /// window-capsule focus and keyboard/scroll slot selection: a parked cursor
+    /// (`pointerMoved == false`) leaves keyboard/scroll ownership untouched,
+    /// whereas real pointer movement releases keyboard/scroll focus even when
+    /// the cursor isn't over a chip.
     public func updateArcPointer(chip: Int?, pointerMoved: Bool) {
-        if arcSelectedWindowIndex != nil {
+        if arcSelectedWindowIndex != nil || inputOwnsSelection {
             guard pointerMoved else { return }
             arcSelectedWindowIndex = nil
+            inputOwnsSelection = false
         }
         if arcHoverChip != chip {
             arcHoverChip = chip

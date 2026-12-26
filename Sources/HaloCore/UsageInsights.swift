@@ -143,11 +143,16 @@ public enum UsageInsights {
         displayName: (String) -> String? = { _ in nil }
     ) -> UsageInsightsReport {
         let clampedCount = max(4, min(12, slotCount))
-        let cutoff = now.addingTimeInterval(-UsageStore.windowSeconds)
+        let safeNow = now.timeIntervalSinceReferenceDate.isFinite ? now : Date()
+        let cutoff = safeNow.addingTimeInterval(-UsageStore.windowSeconds)
 
-        // Keep only active records inside the rolling 7-day window and collapse
-        // duplicate bundleIDs via `HaloEngine.canonicalise`.
-        let windowRecords = records.filter { $0.activations > 0 && $0.lastUsed >= cutoff }
+        // Keep only active records with finite timestamps inside the rolling 7-day
+        // window and collapse duplicate bundleIDs via `HaloEngine.canonicalise`.
+        let windowRecords = records.filter {
+            $0.activations > 0
+                && $0.lastUsed.timeIntervalSinceReferenceDate.isFinite
+                && $0.lastUsed >= cutoff
+        }
         let canonicalRecords = HaloEngine.canonicalise(windowRecords)
         let recordByID = Dictionary(uniqueKeysWithValues: canonicalRecords.map { ($0.app.bundleID, $0) })
 
@@ -159,13 +164,13 @@ public enum UsageInsights {
         let maxActivations = canonicalRecords.map(\.activations).max() ?? 0
 
         func score(for activations: Int) -> Double {
-            guard maxActivations > 0 else { return 0 }
-            return Double(activations) / Double(maxActivations)
+            guard maxActivations > 0, activations > 0 else { return 0 }
+            return max(0, min(1, Double(activations) / Double(maxActivations)))
         }
 
         func share(for activations: Int) -> Double {
-            guard totalActivations7d > 0 else { return 0 }
-            return Double(activations) / Double(totalActivations7d)
+            guard totalActivations7d > 0, activations > 0 else { return 0 }
+            return max(0, min(1, Double(activations) / Double(totalActivations7d)))
         }
 
         let mfuSorted = canonicalRecords.sorted { lhs, rhs in
@@ -281,7 +286,7 @@ public enum UsageInsights {
             return UsageInsightsReport(
                 slotCount: openSlots.count,
                 frequencyProfile: frequencyProfile,
-                generatedAt: now,
+                generatedAt: safeNow,
                 slots: openSlots,
                 runnerUps: runnerUps,
                 totalActivations7d: totalActivations7d,
@@ -335,7 +340,7 @@ public enum UsageInsights {
             return UsageInsightsReport(
                 slotCount: clampedCount,
                 frequencyProfile: frequencyProfile,
-                generatedAt: now,
+                generatedAt: safeNow,
                 slots: spatialSlots,
                 runnerUps: runnerUps,
                 totalActivations7d: totalActivations7d,
@@ -450,7 +455,7 @@ public enum UsageInsights {
         return UsageInsightsReport(
             slotCount: clampedCount,
             frequencyProfile: frequencyProfile,
-            generatedAt: now,
+            generatedAt: safeNow,
             slots: slots,
             runnerUps: runnerUps,
             totalActivations7d: totalActivations7d,

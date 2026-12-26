@@ -675,15 +675,8 @@ public final class GridState: ObservableObject {
         panelFrame frame: CGRect,
         topSafeInset: CGFloat
     ) -> CGSize {
-        guard mouse.x.isFinite, mouse.y.isFinite,
-              topSafeInset.isFinite,
-              !frame.isNull, !frame.isInfinite, !frame.isEmpty,
-              frame.origin.x.isFinite, frame.origin.y.isFinite,
-              frame.size.width.isFinite, frame.size.height.isFinite,
-              frame.size.width > 0, frame.size.height > 0,
-              frame.minX.isFinite, frame.minY.isFinite,
-              frame.maxX.isFinite, frame.maxY.isFinite,
-              frame.contains(mouse)
+        guard topSafeInset.isFinite,
+              RadialPanelFrame.containsInclusive(frame, point: mouse)
         else { return .zero }
 
         let safeInset = max(0, topSafeInset)

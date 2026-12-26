@@ -952,6 +952,134 @@ final class RadialGeometryHitTestTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Inclusive multi-display screen routing
+
+    func test_containsInclusive_acceptsAllEdgesAndRejectsOutsideOrDegenerateInputs() {
+        let screen = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+
+        // Interior and all four edges + corners (including maxX / maxY where CGRect.contains is false).
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: 2400, y: 540)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.minX, y: screen.minY)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.maxX, y: screen.minY)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.minX, y: screen.maxY)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.maxX, y: screen.maxY)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: 2400, y: screen.maxY)))
+        XCTAssertTrue(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.maxX, y: 540)))
+
+        // Outside by a fraction of a point.
+        XCTAssertFalse(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.minX - 0.1, y: 540)))
+        XCTAssertFalse(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: screen.maxX + 0.1, y: 540)))
+        XCTAssertFalse(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: 2400, y: screen.minY - 0.1)))
+        XCTAssertFalse(RadialPanelFrame.containsInclusive(screen, point: CGPoint(x: 2400, y: screen.maxY + 0.1)))
+
+        // Non-finite points.
+        for badPoint in [
+            CGPoint(x: CGFloat.nan, y: 540),
+            CGPoint(x: 2400, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 540),
+            CGPoint(x: 2400, y: -CGFloat.infinity),
+        ] {
+            XCTAssertFalse(RadialPanelFrame.containsInclusive(screen, point: badPoint))
+        }
+
+        // Degenerate / non-finite / overflow rects.
+        let validPoint = CGPoint(x: 100, y: 100)
+        let badRects: [CGRect] = [
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 1080),
+            CGRect(x: 0, y: 0, width: 1920, height: 0),
+            CGRect(x: 200, y: 200, width: -150, height: -150),
+            CGRect(x: CGFloat.nan, y: 0, width: 1920, height: 1080),
+            CGRect(x: 0, y: CGFloat.infinity, width: 1920, height: 1080),
+            CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 1080),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 1080),
+        ]
+        for badRect in badRects {
+            XCTAssertFalse(RadialPanelFrame.containsInclusive(badRect, point: validPoint), "rect=\(badRect)")
+        }
+    }
+
+    func test_screenIndex_handlesEdgesSharedBordersNearestFallbackAndDegenerateInputs() {
+        let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let secondaryRight = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let sideBySide = [primary, secondaryRight]
+
+        // Top and right edges on primary and secondary displays (Tier 2 inclusive).
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: primary.maxY), in: [primary]), 0)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: primary.maxX, y: 450), in: [primary]), 0)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: primary.maxX, y: primary.maxY), in: [primary]), 0)
+
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: primary.maxY), in: sideBySide), 0)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 2400, y: secondaryRight.maxY), in: sideBySide), 1)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: secondaryRight.maxX, y: 540), in: sideBySide), 1)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: secondaryRight.maxX, y: secondaryRight.maxY), in: sideBySide), 1)
+
+        // Shared vertical border between side-by-side displays: Tier 1 half-open gives ownership to secondaryRight.
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 1440, y: 450), in: sideBySide), 1)
+
+        // Vertically stacked displays: shared horizontal border y == 900 belongs to the upper display (Tier 1).
+        let upper = CGRect(x: 0, y: 900, width: 1440, height: 900)
+        let stacked = [primary, upper]
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: 900), in: stacked), 1)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: 1800), in: stacked), 1)
+
+        // Slightly out-of-bounds points fall back to nearest screen (Tier 3 clamped squared distance).
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: -5, y: 450), in: sideBySide), 0)
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 3365, y: 540), in: sideBySide), 1)
+        // Above primary's top edge (y=900) and left of secondaryRight (x=1440):
+        // (1430, 1000) is 10pt from secondaryRight vs 100pt from primary → secondaryRight wins.
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 1430, y: 1000), in: sideBySide), 1)
+        // (1300, 920) is 20pt from primary vs 140pt from secondaryRight → primary wins.
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 1300, y: 920), in: sideBySide), 0)
+
+        // Equidistant out-of-bounds tie-break: lower screen index wins deterministically.
+        let leftGapScreen = CGRect(x: -1000, y: 0, width: 900, height: 900)  // maxX = -100
+        let rightGapScreen = CGRect(x: 100, y: 0, width: 900, height: 900)   // minX = +100
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: 0, y: 450), in: [leftGapScreen, rightGapScreen]),
+            0
+        )
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: 0, y: 450), in: [rightGapScreen, leftGapScreen]),
+            0
+        )
+
+        // Extreme finite coordinates must not overflow distance computation to .infinity.
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: 1e200, y: 0), in: [primary]),
+            0
+        )
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: -1e200, y: 0), in: [primary]),
+            0
+        )
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: CGFloat.greatestFiniteMagnitude, y: 0), in: [primary]),
+            0
+        )
+        let farRight = CGRect(x: 5e199, y: 0, width: 1e199, height: 900)
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: 1e200, y: 0), in: [primary, farRight]),
+            1
+        )
+        XCTAssertEqual(
+            RadialPanelFrame.screenIndex(containing: CGPoint(x: -1e200, y: 0), in: [farRight, primary]),
+            1
+        )
+
+        // Skips invalid rects while preserving original indices.
+        XCTAssertEqual(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: 450), in: [.null, .zero, primary]), 2)
+
+        // Empty / all-invalid / non-finite points return nil.
+        XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: 450), in: []))
+        XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: 450), in: [.zero, .null, .infinite]))
+        XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: CGFloat.nan, y: 450), in: sideBySide))
+        XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: CGFloat.infinity, y: 450), in: sideBySide))
+        XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: -CGFloat.infinity), in: sideBySide))
+    }
 }
 
 // MARK: - Action Arc click hit-test & window shelf vs. screen edges

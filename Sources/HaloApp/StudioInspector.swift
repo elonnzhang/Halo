@@ -507,14 +507,25 @@ struct StudioInspector: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         Button("Reset positions") {
+            let defaults = StudioTheme()
             model.edit {
-                $0.clock.x = 0.04
-                $0.clock.y = 0.06
-                $0.agents.x = 0.96
-                $0.agents.y = 0.06
+                $0.clock.x = defaults.clock.x
+                $0.clock.y = defaults.clock.y
+                $0.agents.x = defaults.agents.x
+                $0.agents.y = defaults.agents.y
             }
         }
         .compatGlassButtonStyle()
+        .disabled(widgetsAtDefaultPositions)
+    }
+
+    private var widgetsAtDefaultPositions: Bool {
+        let defaults = StudioTheme()
+        let epsilon = 1e-5
+        return abs(theme.clock.x - defaults.clock.x) <= epsilon
+            && abs(theme.clock.y - defaults.clock.y) <= epsilon
+            && abs(theme.agents.x - defaults.agents.x) <= epsilon
+            && abs(theme.agents.y - defaults.agents.y) <= epsilon
     }
 
     /// Two-row compact slider prevents label truncation in both English and Chinese

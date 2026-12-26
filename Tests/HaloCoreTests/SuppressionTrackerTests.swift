@@ -158,4 +158,80 @@ final class SuppressionTrackerTests: XCTestCase {
         XCTAssertEqual(monitor.tracker.totalCount, 0)
         XCTAssertNil(monitor.tracker.mostRecent)
     }
+
+    func test_pruneKeeping_normalizesWhitespaceAndDropsBlankEntries() {
+        var tracker = SuppressionTracker()
+        tracker.record(bundleID: "com.apple.dt.Xcode", trigger: .hotkey, at: t0)
+        tracker.record(bundleID: "com.microsoft.VSCode", trigger: .doubleTap, at: t0.addingTimeInterval(1))
+        tracker.record(bundleID: "com.figma.Desktop", trigger: .hotkey, at: t0.addingTimeInterval(2))
+
+        tracker.prune(keeping: ["  com.apple.dt.Xcode\n", "   ", "\t\n"])
+        XCTAssertEqual(tracker.totalCount, 1)
+        XCTAssertEqual(tracker.count(forBundleID: "com.apple.dt.Xcode"), 1)
+        XCTAssertEqual(tracker.count(forBundleID: "com.microsoft.VSCode"), 0)
+        XCTAssertEqual(tracker.count(forBundleID: "com.figma.Desktop"), 0)
+        XCTAssertEqual(tracker.events.map(\.bundleID), ["com.apple.dt.Xcode"])
+    }
+
+    @MainActor
+    func test_monitorPrune_normalizesAllowedIDsAndSkipsNoOpPublish() {
+        let monitor = SuppressionMonitor()
+        monitor.record(bundleID: "com.apple.dt.Xcode", trigger: .hotkey, at: t0)
+        monitor.record(bundleID: "com.microsoft.VSCode", trigger: .doubleTap, at: t0.addingTimeInterval(1))
+
+        var publishes = 0
+        let sub = monitor.objectWillChange.sink { publishes += 1 }
+        defer { sub.cancel() }
+
+        // Whitespace-padded allowed IDs match both stored apps: must be a no-op with 0 publishes.
+        monitor.prune(keeping: ["  com.apple.dt.Xcode\n", "\tcom.microsoft.VSCode ", "   "])
+        XCTAssertEqual(publishes, 0)
+        XCTAssertEqual(monitor.tracker.totalCount, 2)
+
+        // Pruning down to whitespace-padded Xcode keeps Xcode and emits one change.
+        monitor.prune(keeping: [" \tcom.apple.dt.Xcode\n "])
+        XCTAssertEqual(publishes, 1)
+        XCTAssertEqual(monitor.tracker.totalCount, 1)
+        XCTAssertEqual(monitor.tracker.count(forBundleID: "com.apple.dt.Xcode"), 1)
+        XCTAssertEqual(monitor.tracker.count(forBundleID: "com.microsoft.VSCode"), 0)
+    }
+
+    func test_record_saturatesCountsAtIntMax_andClearPruneRecomputeSafely() {
+        var tracker = SuppressionTracker(
+            maxEvents: 30,
+            events: [
+                SuppressionEvent(bundleID: "com.apple.dt.Xcode", trigger: .hotkey, timestamp: t0),
+                SuppressionEvent(bundleID: "com.microsoft.VSCode", trigger: .doubleTap, timestamp: t0),
+            ],
+            countsByBundleID: [
+                "com.apple.dt.Xcode": Int.max,
+                "com.microsoft.VSCode": 4,
+            ],
+            totalCount: Int.max
+        )
+
+        // Recording on an already-saturated app and totalCount must saturate at Int.max without trapping.
+        tracker.record(bundleID: "com.apple.dt.Xcode", trigger: .hotkey, at: t0.addingTimeInterval(1))
+        XCTAssertEqual(tracker.count(forBundleID: "com.apple.dt.Xcode"), Int.max)
+        XCTAssertEqual(tracker.totalCount, Int.max)
+
+        // Clearing the saturated app recomputes totalCount accurately from remaining apps.
+        tracker.clear(bundleID: "com.apple.dt.Xcode")
+        XCTAssertEqual(tracker.count(forBundleID: "com.apple.dt.Xcode"), 0)
+        XCTAssertEqual(tracker.count(forBundleID: "com.microsoft.VSCode"), 4)
+        XCTAssertEqual(tracker.totalCount, 4)
+
+        // Same invariant holds for prune(keeping:) after saturation.
+        var saturatedForPrune = SuppressionTracker(
+            maxEvents: 30,
+            countsByBundleID: [
+                "com.apple.dt.Xcode": Int.max,
+                "com.microsoft.VSCode": 7,
+            ],
+            totalCount: Int.max
+        )
+        saturatedForPrune.prune(keeping: ["  com.microsoft.VSCode\n"])
+        XCTAssertEqual(saturatedForPrune.count(forBundleID: "com.microsoft.VSCode"), 7)
+        XCTAssertEqual(saturatedForPrune.totalCount, 7)
+    }
 }

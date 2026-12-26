@@ -412,6 +412,72 @@ public enum StudioGeometry {
         }
     }
 
+    /// Converts a visible widget frame back to clamped `[0, 1]` normalized
+    /// coordinates inside `area` (exact inverse of `widget(_:size:in:avoiding:)`),
+    /// preserving non-position properties on `base`.
+    public static func normalizedWidget(
+        _ base: StudioTheme.Widget,
+        forFrame frame: CGRect,
+        in area: CGRect
+    ) -> StudioTheme.Widget {
+        guard !frame.isNull, !frame.isInfinite,
+              frame.origin.x.isFinite, frame.origin.y.isFinite,
+              frame.size.width.isFinite, frame.size.height.isFinite,
+              frame.maxX.isFinite, frame.maxY.isFinite,
+              frame.size.width > 0, frame.size.height > 0,
+              !area.isNull, !area.isInfinite,
+              area.origin.x.isFinite, area.origin.y.isFinite,
+              area.size.width.isFinite, area.size.height.isFinite,
+              area.maxX.isFinite, area.maxY.isFinite,
+              area.size.width > 0, area.size.height > 0 else {
+            return base
+        }
+        let bounds = area.insetBy(dx: 10, dy: 10)
+        guard !bounds.isNull,
+              bounds.minX.isFinite, bounds.minY.isFinite,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width >= frame.width, bounds.height >= frame.height else {
+            return base
+        }
+
+        let fallbackX = base.x.isFinite ? max(0, min(1, base.x)) : 0.5
+        let fallbackY = base.y.isFinite ? max(0, min(1, base.y)) : 0.5
+        let spanX = bounds.width - frame.width
+        let spanY = bounds.height - frame.height
+
+        var next = base
+        if spanX > 0 {
+            let rawX = Double((frame.minX - bounds.minX) / spanX)
+            next.x = rawX.isFinite ? max(0, min(1, rawX)) : fallbackX
+        } else {
+            next.x = fallbackX
+        }
+        if spanY > 0 {
+            let rawY = Double((frame.minY - bounds.minY) / spanY)
+            next.y = rawY.isFinite ? max(0, min(1, rawY)) : fallbackY
+        } else {
+            next.y = fallbackY
+        }
+        return next
+    }
+
+    /// Resolves `candidate` against `blocked` obstacles via `widget(_:size:in:avoiding:)`
+    /// and returns normalized `[0, 1]` coordinates matching the settled visible frame.
+    public static func settledWidget(
+        _ candidate: StudioTheme.Widget,
+        size: CGSize,
+        in area: CGRect,
+        avoiding blocked: [CGRect]
+    ) -> StudioTheme.Widget {
+        guard let settled = widget(candidate, size: size, in: area, avoiding: blocked) else {
+            var fallback = candidate
+            fallback.x = candidate.x.isFinite ? max(0, min(1, candidate.x)) : 0.5
+            fallback.y = candidate.y.isFinite ? max(0, min(1, candidate.y)) : 0.5
+            return fallback
+        }
+        return normalizedWidget(candidate, forFrame: settled, in: area)
+    }
+
     public static func moved(_ start: StudioTheme.Widget, by distance: CGSize, size: CGSize, area: CGSize) -> StudioTheme.Widget {
         var next = start
         let startX = start.x.isFinite ? start.x : 0.5

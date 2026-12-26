@@ -822,7 +822,8 @@ final class StudioModel: ObservableObject {
     func exportTheme(includeImages: Bool) {
         guard !loading, !saving else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Halo.halotheme"
+        let activeProfileName = prefs.profiles.first(where: { $0.id == profileID })?.name ?? ""
+        panel.nameFieldStringValue = ProfileTransfer.sanitizedExportBasename(activeProfileName, fallback: "Halo") + ".halotheme"
         panel.allowedContentTypes = [UTType(filenameExtension: "halotheme") ?? .json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let targetProfile = profileID

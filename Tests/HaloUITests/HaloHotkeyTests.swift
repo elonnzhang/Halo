@@ -104,6 +104,35 @@ final class HaloHotkeyTests: XCTestCase {
         XCTAssertFalse(hotkey.holdEngaged)
     }
 
+    func test_resetHoldState_clearsPendingHoldWithoutDroppingListener() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        hotkey.listener = { events.append($0) }
+
+        // Idempotent when no hold is active.
+        hotkey.resetHoldState()
+        XCTAssertFalse(hotkey.holdEngaged)
+
+        // Engage hold, then reset (e.g. Esc cancel, sleep, or lock screen).
+        hotkey.handlePress()
+        XCTAssertEqual(events, [.holdEngaged])
+        XCTAssertTrue(hotkey.holdEngaged)
+
+        hotkey.resetHoldState()
+        XCTAssertFalse(hotkey.holdEngaged)
+        XCTAssertNotNil(hotkey.listener)
+
+        // A delayed release after reset must not emit a stale `.holdReleased`.
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged])
+
+        // The hotkey stays armed: a subsequent press/release works normally.
+        hotkey.handlePress()
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged, .holdEngaged, .holdReleased])
+        XCTAssertFalse(hotkey.holdEngaged)
+    }
+
     func test_dispatch_ignoresForeignSignatureAndUnregisteredIDs() {
         // Unregistered ID with Halo signature and foreign signature both no-op safely.
         HaloHotkey.dispatch(

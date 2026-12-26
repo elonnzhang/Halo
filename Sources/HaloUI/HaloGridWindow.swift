@@ -104,9 +104,11 @@ public final class HaloGridWindow {
     /// motion.
     public func summon() {
         let cursor = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(cursor) }
+        let screens = NSScreen.screens
+        let screen = RadialPanelFrame.screenIndex(containing: cursor, in: screens.map(\.frame))
+            .map { screens[$0] }
             ?? NSScreen.main
-            ?? NSScreen.screens.first
+            ?? screens.first
         let frame: NSRect
         if let screen {
             frame = screen.frame
@@ -177,7 +179,7 @@ public final class HaloGridWindow {
         guard mouse != lastHoverLocation else { return }
         lastHoverLocation = mouse
         let f = panel.frame
-        guard f.contains(mouse) else {
+        guard RadialPanelFrame.containsInclusive(f, point: mouse) else {
             // Same pause as `hoverSelect`: while the lens glides to a keyboard
             // or search pick, a cursor leaving the panel must not replace it.
             guard !state.gridState.isPointerSelectionPaused else { return }

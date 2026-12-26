@@ -209,6 +209,57 @@ final class HaloStateArcTests: XCTestCase {
         withCallback.windows = twoWindows
         XCTAssertNotEqual(withCallback, makeArc())
     }
+
+    // MARK: - Action Arc vs. keyboard/scroll slot advance arbitration
+
+    func test_advanceSelection_clearsArcHoverChip_andParkedPointerDoesNotRestoreIt() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(3)
+        state.showArc(makeArc(slot: 3))
+        state.arcHoverChip = 0
+
+        // Keyboard/scroll slot advance must clear the hovered arc chip so
+        // Return switches to the new slot instead of executing the old chip.
+        state.advanceSelection(by: 1)
+        XCTAssertEqual(state.currentHoverSlot, 4)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Parked cursor still resting on chip 0 must not restore arcHoverChip.
+        state.updateArcPointer(chip: 0, pointerMoved: false)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Real pointer movement reclaims ownership and selects chip 0.
+        state.updateArcPointer(chip: 0, pointerMoved: true)
+        XCTAssertEqual(state.arcHoverChip, 0)
+        XCTAssertFalse(state.inputOwnsSelection)
+
+        // Once pointer owns selection again, subsequent samples apply normally.
+        state.updateArcPointer(chip: 2, pointerMoved: false)
+        XCTAssertEqual(state.arcHoverChip, 2)
+    }
+
+    func test_updateArcPointer_movedOffChip_releasesInputOwnership() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(1)
+        state.showArc(makeArc(slot: 1))
+        state.arcHoverChip = 1
+
+        state.advanceSelection(by: 1)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Real pointer movement off any chip still hands ownership back to pointer.
+        state.updateArcPointer(chip: nil, pointerMoved: true)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertFalse(state.inputOwnsSelection)
+
+        state.updateArcPointer(chip: 3, pointerMoved: false)
+        XCTAssertEqual(state.arcHoverChip, 3)
+    }
 }
 
 @MainActor

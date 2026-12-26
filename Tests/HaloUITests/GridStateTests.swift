@@ -718,6 +718,57 @@ final class GridStateTests: XCTestCase {
         XCTAssertTrue(oversized.width.isFinite && oversized.height.isFinite)
     }
 
+    func test_cursorOffsetFromViewportCenter_acceptsTopAndRightEdgesInclusively() {
+        let panel = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let inset: CGFloat = 86
+        let expectedCentreY = inset + (panel.height - inset) / 2
+
+        // Top edge (y == maxY -> localY == 0).
+        let topEdge = GridState.cursorOffsetFromViewportCenter(
+            mouse: CGPoint(x: panel.midX, y: panel.maxY),
+            panelFrame: panel,
+            topSafeInset: inset
+        )
+        XCTAssertEqual(topEdge.width, 0, accuracy: 0.001)
+        XCTAssertEqual(topEdge.height, -expectedCentreY, accuracy: 0.001)
+
+        // Right edge (x == maxX -> localX == width).
+        let rightEdge = GridState.cursorOffsetFromViewportCenter(
+            mouse: CGPoint(x: panel.maxX, y: panel.maxY - expectedCentreY),
+            panelFrame: panel,
+            topSafeInset: inset
+        )
+        XCTAssertEqual(rightEdge.width, panel.width / 2, accuracy: 0.001)
+        XCTAssertEqual(rightEdge.height, 0, accuracy: 0.001)
+
+        // Top-right corner.
+        let topRight = GridState.cursorOffsetFromViewportCenter(
+            mouse: CGPoint(x: panel.maxX, y: panel.maxY),
+            panelFrame: panel,
+            topSafeInset: inset
+        )
+        XCTAssertEqual(topRight.width, panel.width / 2, accuracy: 0.001)
+        XCTAssertEqual(topRight.height, -expectedCentreY, accuracy: 0.001)
+
+        // Strictly outside maxX / maxY still falls back to .zero.
+        XCTAssertEqual(
+            GridState.cursorOffsetFromViewportCenter(
+                mouse: CGPoint(x: panel.maxX + 0.5, y: panel.midY),
+                panelFrame: panel,
+                topSafeInset: inset
+            ),
+            .zero
+        )
+        XCTAssertEqual(
+            GridState.cursorOffsetFromViewportCenter(
+                mouse: CGPoint(x: panel.midX, y: panel.maxY + 0.5),
+                panelFrame: panel,
+                topSafeInset: inset
+            ),
+            .zero
+        )
+    }
+
     func test_neighbourBundleID_handlesEmptySingleZeroAndExtremeDeltaOrColumns() {
         let state = GridState()
 
