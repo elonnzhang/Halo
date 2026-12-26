@@ -7,6 +7,8 @@ import HaloUI
 struct KeyboardShortcutsSheet: View {
     @ObservedObject var prefs: AppPreferences
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private struct ShortcutSection: Identifiable {
         let id: String
@@ -310,15 +312,30 @@ struct KeyboardShortcutsSheet: View {
                 .padding(.vertical, 3.5)
                 .modifier(KeyCapChip(active: false))
         } else {
+            let isIncreasedContrast = colorSchemeContrast == .increased
+            let isDark = colorScheme == .dark
             let shape = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+            let borderColor: Color = isIncreasedContrast
+                ? (isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.48))
+                : SettingsLayout.groupStroke
             Text(verbatim: label)
                 .font(HaloFont.monoCaption)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(shape.fill(SettingsLayout.controlFill))
-                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
+                .background {
+                    if isIncreasedContrast {
+                        shape.fill(isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.94))
+                    } else {
+                        shape.fill(SettingsLayout.controlFill)
+                    }
+                }
+                .overlay(
+                    shape
+                        .strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.25 : 0.75)
+                        .allowsHitTesting(false)
+                )
                 .shadow(color: SettingsLayout.cardShadow, radius: 1, y: 0.5)
         }
     }

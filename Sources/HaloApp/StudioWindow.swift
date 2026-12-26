@@ -108,6 +108,7 @@ private struct StudioEditor: View {
     let isWindowOpen: @MainActor () -> Bool
     let togglePreview: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var composerExpanded = false
     @FocusState private var composerFocused: Bool
@@ -300,13 +301,7 @@ private struct StudioEditor: View {
             .frame(maxWidth: 230, alignment: .leading).disabled(model.saving)
             // Keep reserved capsule space in the toolbar so toggling modified
             // state never shifts adjacent controls.
-            Text("Edited")
-                .font(HaloFont.microSemibold)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .compatGlassBackground(SettingsLayout.controlFill, in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
+            editedPill
                 .fixedSize()
                 .opacity(model.draft.modified ? 1 : 0)
                 .scaleEffect(model.draft.modified || reduceMotion ? 1 : 0.94)
@@ -342,6 +337,62 @@ private struct StudioEditor: View {
             .compatGlassButtonStyle()
             .disabled(model.saving || model.loading)
             .compatGlassEffectContainer(spacing: 8)
+        }
+    }
+
+    @ViewBuilder
+    private var editedPill: some View {
+        let shape = Capsule(style: .circular)
+        let isHighContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let label = Text("Edited")
+            .font(HaloFont.microSemibold)
+            .foregroundStyle(isHighContrast ? .primary : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+
+        if isHighContrast {
+            let backingColor: Color = isDark ? .black : .white
+            let borderColor: Color = isDark ? .white.opacity(0.60) : .black.opacity(0.48)
+            if #available(macOS 26.0, *) {
+                label
+                    .background {
+                        ZStack {
+                            shape
+                                .fill(.clear)
+                                .glassEffect(.regular, in: shape)
+                                .allowsHitTesting(false)
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(
+                        shape
+                            .strokeBorder(borderColor, lineWidth: 1.25)
+                            .allowsHitTesting(false)
+                    )
+            } else {
+                label
+                    .background(
+                        shape
+                            .fill(backingColor.opacity(isDark ? 0.78 : 0.90))
+                            .allowsHitTesting(false)
+                    )
+                    .overlay(
+                        shape
+                            .strokeBorder(borderColor, lineWidth: 1.25)
+                            .allowsHitTesting(false)
+                    )
+            }
+        } else {
+            label
+                .compatGlassBackground(SettingsLayout.controlFill, in: shape)
+                .overlay(
+                    shape
+                        .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
         }
     }
 }
@@ -394,24 +445,31 @@ private struct StudioComposer: View {
     }
 
     private var toolButtons: some View {
-        HStack {
-            Button { model.toolSheet = true } label: {
-                Label(model.target == .theme ? tools.provider.title : "sd-cli", systemImage: "terminal")
-                Image(systemName: "chevron.down").font(.caption)
-            }
-            .help("Local generation tools")
+        HStack(spacing: 8) {
             if model.generating {
                 ProgressView().controlSize(.small)
-                Button("Cancel") { model.cancel() }
-            } else if canRunSelectedTarget {
-                Button("Generate preview") { model.generate() }
-                    .disabled(model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.importing)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .compatGlassProminentButtonStyle()
-            } else {
-                Button("Set up local tools…") { model.toolSheet = true }
-                    .compatGlassProminentButtonStyle()
             }
+            HStack(spacing: 8) {
+                Button { model.toolSheet = true } label: {
+                    Label(model.target == .theme ? tools.provider.title : "sd-cli", systemImage: "terminal")
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .compatGlassButtonStyle()
+                .help("Local generation tools")
+                if model.generating {
+                    Button("Cancel") { model.cancel() }
+                        .compatGlassButtonStyle()
+                } else if canRunSelectedTarget {
+                    Button("Generate preview") { model.generate() }
+                        .disabled(model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.importing)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .compatGlassProminentButtonStyle()
+                } else {
+                    Button("Set up local tools…") { model.toolSheet = true }
+                        .compatGlassProminentButtonStyle()
+                }
+            }
+            .compatGlassEffectContainer(spacing: 8)
         }
     }
 }

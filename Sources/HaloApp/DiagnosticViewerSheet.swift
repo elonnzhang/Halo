@@ -59,6 +59,8 @@ struct DiagnosticViewerSheet: View {
     @State private var runnerUpsExpanded = false
     @State private var confirmingClearUsage = false
     @State private var appNameCache: [String: CachedAppName] = [:]
+    @State private var probedIconBundleIDs: Set<String> = []
+    @State private var iconCacheVersion: UInt64 = 0
     @State private var cachedRunningDockBundleIDs: [String] = []
     @State private var insightsGeneration: UInt64 = 0
     @State private var insightsTask: Task<Void, Never>?
@@ -87,6 +89,8 @@ struct DiagnosticViewerSheet: View {
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var exportLogTask: Task<Void, Never>?
+    @State private var isExportingSnapshot = false
+    @State private var isSheetVisible = true
 
     private static let tailLimit = 500
 
@@ -154,10 +158,12 @@ struct DiagnosticViewerSheet: View {
             }
         }
         .onAppear {
+            isSheetVisible = true
             refreshInsights()
             refreshLogs()
         }
         .onDisappear {
+            isSheetVisible = false
             pendingLogSearchFocus = false
             insightsTask?.cancel()
             insightsTask = nil
@@ -220,6 +226,7 @@ struct DiagnosticViewerSheet: View {
                             .labelStyle(.iconOnly)
                     }
                     .compatGlassButtonStyle()
+                    .disabled(isExportingSnapshot)
                     .help(Text("Export Debug Snapshot…"))
                     .accessibilityLabel(Text("Export Debug Snapshot…"))
 
@@ -565,8 +572,9 @@ struct DiagnosticViewerSheet: View {
 
     @ViewBuilder
     private func appIconView(bundleID: String?, size: CGFloat) -> some View {
+        let _ = iconCacheVersion
         Group {
-            if let bundleID, let icon = AppIconResolver.icon(for: bundleID) {
+            if let bundleID, let icon = AppIconResolver.cachedIcon(for: bundleID) {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
@@ -1035,10 +1043,14 @@ struct DiagnosticViewerSheet: View {
                 .filter { !$0.isEmpty }
         )
         let knownCachedKeys: Set<String> = resetNameCache ? [] : Set(appNameCache.keys)
+        let knownProbedIconIDs: Set<String> = resetNameCache ? [] : probedIconBundleIDs
         let uncachedBundleIDs = bundleIDs.filter { !knownCachedKeys.contains($0) }
+        let coldIconBundleIDs = bundleIDs.filter {
+            !knownProbedIconIDs.contains($0) && AppIconResolver.cachedIcon(for: $0) == nil
+        }
         let needsRunningDockFetch = slotSource == .runningDockApps
 
-        guard needsRunningDockFetch || !uncachedBundleIDs.isEmpty else { return }
+        guard needsRunningDockFetch || !uncachedBundleIDs.isEmpty || !coldIconBundleIDs.isEmpty else { return }
 
         insightsTask = Task.detached(priority: .userInitiated) {
             let fetchedRunningBundleIDs: [String]
@@ -1050,27 +1062,53 @@ struct DiagnosticViewerSheet: View {
             guard !Task.isCancelled else { return }
 
             var toResolve = uncachedBundleIDs
+            var iconsToPrefetch = coldIconBundleIDs
             if needsRunningDockFetch {
                 for rawID in fetchedRunningBundleIDs {
                     let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty, !knownCachedKeys.contains(trimmed) {
+                    guard !trimmed.isEmpty else { continue }
+                    if !knownCachedKeys.contains(trimmed) {
                         toResolve.insert(trimmed)
+                    }
+                    if !knownProbedIconIDs.contains(trimmed), AppIconResolver.cachedIcon(for: trimmed) == nil {
+                        iconsToPrefetch.insert(trimmed)
                     }
                 }
             }
 
             var newlyResolved: [String: CachedAppName] = [:]
+            var resolvedURLs: [String: URL] = [:]
             for bundleID in toResolve {
                 guard !Task.isCancelled else { return }
-                if let resolved = Self.resolveDisplayNameOffMain(for: bundleID) {
-                    newlyResolved[bundleID] = .resolved(resolved)
+                if let resolved = Self.resolveAppInfoOffMain(for: bundleID) {
+                    newlyResolved[bundleID] = .resolved(resolved.name)
+                    resolvedURLs[bundleID] = resolved.url
                 } else {
                     newlyResolved[bundleID] = .missing
+                }
+            }
+
+            var probedIcons = Set<String>()
+            var warmedAnyIcon = false
+            for bundleID in iconsToPrefetch {
+                guard !Task.isCancelled else { return }
+                probedIcons.insert(bundleID)
+                if let url = resolvedURLs[bundleID] {
+                    AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
+                } else if newlyResolved[bundleID] == .missing {
+                    continue
+                } else {
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                }
+                if AppIconResolver.cachedIcon(for: bundleID) != nil {
+                    warmedAnyIcon = true
                 }
             }
             guard !Task.isCancelled else { return }
 
             let resolvedNames = newlyResolved
+            let resolvedProbedIcons = probedIcons
+            let didWarmAnyIcon = warmedAnyIcon
             await MainActor.run {
                 guard !Task.isCancelled, insightsGeneration == generation else { return }
                 insightsTask = nil
@@ -1078,10 +1116,16 @@ struct DiagnosticViewerSheet: View {
                 let previousCache = appNameCache
                 if resetNameCache {
                     appNameCache = resolvedNames
+                    probedIconBundleIDs = resolvedProbedIcons
                 } else {
                     for (bundleID, entry) in resolvedNames {
                         appNameCache[bundleID] = entry
                     }
+                    probedIconBundleIDs.formUnion(resolvedProbedIcons)
+                }
+
+                if didWarmAnyIcon {
+                    iconCacheVersion &+= 1
                 }
 
                 var anyDisplayNameChanged = false
@@ -1200,20 +1244,49 @@ struct DiagnosticViewerSheet: View {
         }
 
         let missing = nodes.map(\.id).filter { overrides[$0] == nil && extractedColorCache[$0] == nil }
-        guard !missing.isEmpty else { return }
+        let coldIcons = nodes.map(\.id).filter {
+            !probedIconBundleIDs.contains($0) && AppIconResolver.cachedIcon(for: $0) == nil
+        }
+        guard !missing.isEmpty || !coldIcons.isEmpty else { return }
         let generation = constellationGeneration
         constellationColorTask = Task.detached(priority: .utility) {
             var extracted: [String: IdentityColor] = [:]
+            var probed = Set<String>()
+            var warmedAnyIcon = false
             let extractor = DominantColorExtractor()
             for bundleID in missing {
                 guard !Task.isCancelled else { return }
-                let icon = AppIconResolver.cachedCGIcon(for: bundleID) ?? AppIconResolver.cgIcon(for: bundleID)
+                let hadCachedIcon = AppIconResolver.cachedIcon(for: bundleID) != nil
+                let cachedCG = AppIconResolver.cachedCGIcon(for: bundleID)
+                let icon = cachedCG ?? AppIconResolver.cgIcon(for: bundleID)
+                if cachedCG == nil {
+                    probed.insert(bundleID)
+                }
+                if !hadCachedIcon, AppIconResolver.cachedIcon(for: bundleID) != nil {
+                    warmedAnyIcon = true
+                }
                 extracted[bundleID] = icon.flatMap { extractor.extract(from: $0) } ?? neutral
+            }
+            for bundleID in coldIcons {
+                guard !Task.isCancelled else { return }
+                if probed.insert(bundleID).inserted {
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    if AppIconResolver.cachedIcon(for: bundleID) != nil {
+                        warmedAnyIcon = true
+                    }
+                }
             }
             guard !Task.isCancelled else { return }
             let resolved = extracted
+            let resolvedProbed = probed
+            let didWarmAnyIcon = warmedAnyIcon
             await MainActor.run {
                 guard constellationGeneration == generation else { return }
+                probedIconBundleIDs.formUnion(resolvedProbed)
+                if didWarmAnyIcon {
+                    iconCacheVersion &+= 1
+                }
+                guard !resolved.isEmpty else { return }
                 extractedColorCache.merge(resolved) { _, new in new }
                 constellationNodes = constellationNodes.map { node in
                     guard overrides[node.id] == nil, let newColor = resolved[node.id] else { return node }
@@ -1295,20 +1368,11 @@ struct DiagnosticViewerSheet: View {
         }
     }
 
-    /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file.
+    /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file
+    /// without blocking `@MainActor` on JSON encoding or atomic disk I/O.
     private func exportDebugSnapshot() {
-        let data: Data
-        do {
-            let snapshot = DebugSessionSnapshot.make(
-                preferences: prefs,
-                usageRecords: resolvedUsageStore.allRecords(),
-                anonymize: true
-            )
-            data = try snapshot.encodedJSON()
-        } catch {
-            presentDebugSnapshotError(error)
-            return
-        }
+        guard !isExportingSnapshot else { return }
+        isExportingSnapshot = true
 
         let panel = NSSavePanel()
         panel.title = NSLocalizedString("Export Debug Snapshot", comment: "Save panel title")
@@ -1320,14 +1384,50 @@ struct DiagnosticViewerSheet: View {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = DebugSessionSnapshot.defaultFileName
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            isExportingSnapshot = false
+            return
+        }
 
-        do {
-            try data.write(to: url, options: .atomic)
-            HaloLog.lifecycle.info("Debug snapshot exported")
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            presentDebugSnapshotError(error)
+        let profiles = prefs.profiles
+        let activeProfileID = prefs.activeProfileID
+        let actions = prefs.allActionBindings
+        let settings = SnapshotSettings(preferences: prefs)
+        let usageRecords = resolvedUsageStore.allRecords()
+        let now = Date()
+
+        Task { @MainActor in
+            let exportError: Error? = await Task.detached(priority: .userInitiated) {
+                do {
+                    let snapshot = DebugSessionSnapshot.make(
+                        profiles: profiles,
+                        activeProfileID: activeProfileID,
+                        actions: actions,
+                        usageRecords: usageRecords,
+                        settings: settings,
+                        anonymize: true,
+                        now: now
+                    )
+                    let data = try snapshot.encodedJSON()
+                    try data.write(to: url, options: .atomic)
+                    return nil
+                } catch {
+                    return error
+                }
+            }.value
+            isExportingSnapshot = false
+            if let exportError {
+                let nsError = exportError as NSError
+                HaloLog.lifecycle.error(
+                    "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                presentDebugSnapshotError(exportError)
+            } else {
+                HaloLog.lifecycle.info("Debug snapshot exported")
+                if isSheetVisible {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
         }
     }
 
@@ -1343,11 +1443,11 @@ struct DiagnosticViewerSheet: View {
         alert.runModal()
     }
 
-    private nonisolated static func resolveDisplayNameOffMain(for bundleID: String) -> String? {
+    private nonisolated static func resolveAppInfoOffMain(for bundleID: String) -> (name: String, url: URL)? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             return nil
         }
-        return (url.lastPathComponent as NSString).deletingPathExtension
+        return ((url.lastPathComponent as NSString).deletingPathExtension, url)
     }
 
     private nonisolated static func fetchRunningDockBundleIDsOffMain() -> [String] {

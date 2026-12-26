@@ -454,6 +454,72 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertTrue(cached === AppIconResolver.icon(for: syntheticID))
     }
 
+    func test_cachedIcon_zeroResolverCallsNoNegativeCachePollution_andPrefetchRecoversAfterInvalidate() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(400.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.resolvedURL
+                }
+            }
+        )
+
+        let probeExplicit = "com.halo.tests.cachedIcon.zeroResolver.explicit.\(UUID().uuidString)"
+        let probeDiscovered = "com.halo.tests.cachedIcon.zeroResolver.discovered.\(UUID().uuidString)"
+
+        // Non-blocking cachedIcon lookup invokes urlResolver 0 times and does not pollute negative cache.
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probeExplicit))
+        XCTAssertNil(AppIconResolver.cachedIcon(for: "  \(probeExplicit)\n"))
+        XCTAssertEqual(state.withLock { $0.calls }, 0)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeExplicit))
+
+        // Missing probe populates the negative cache with 1 resolver call; cachedIcon still skips resolver.
+        XCTAssertNil(AppIconResolver.icon(for: probeExplicit))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probeExplicit))
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probeExplicit))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // After invalidateMissing, prefetchIcon(bundleID:url:) cleanly restores a warm cache hit.
+        AppIconResolver.invalidateMissing(for: probeExplicit)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeExplicit))
+        AppIconResolver.prefetchIcon(bundleID: probeExplicit, url: finderURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeExplicit))
+        let warmedExplicit = AppIconResolver.cachedIcon(for: probeExplicit)
+        XCTAssertNotNil(warmedExplicit)
+        XCTAssertTrue(warmedExplicit === AppIconResolver.icon(for: probeExplicit))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // Same recovery path when prefetchIcon discovers the URL via urlResolver after invalidateMissing.
+        XCTAssertNil(AppIconResolver.icon(for: probeDiscovered))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probeDiscovered))
+
+        state.withLock { $0.resolvedURL = finderURL }
+        AppIconResolver.invalidateMissing(for: probeDiscovered)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeDiscovered))
+        AppIconResolver.prefetchIcon(bundleID: probeDiscovered, url: nil)
+        XCTAssertEqual(state.withLock { $0.calls }, 3)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeDiscovered))
+        let warmedDiscovered = AppIconResolver.cachedIcon(for: probeDiscovered)
+        XCTAssertNotNil(warmedDiscovered)
+        XCTAssertTrue(warmedDiscovered === AppIconResolver.icon(for: probeDiscovered))
+        XCTAssertEqual(state.withLock { $0.calls }, 3)
+    }
+
     // MARK: - Blank / whitespace bundleID rejection
 
     func test_blankAndWhitespaceBundleIDs_areRejectedEarly() throws {

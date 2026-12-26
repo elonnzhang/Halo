@@ -249,6 +249,49 @@ final class HighContrastGlassChromeTests: XCTestCase {
         }
     }
 
+    func test_appConstellationView_chromeStyle_highContrastDifferentiatesDarkAndLightPolarity() {
+        let hcDark = AppConstellationView.chromeStyle(highContrast: true, isDark: true)
+        let hcLight = AppConstellationView.chromeStyle(highContrast: true, isDark: false)
+
+        XCTAssertNotEqual(hcDark, hcLight)
+        XCTAssertTrue(hcDark.stageBorderBottomUsesLightInk)
+        XCTAssertFalse(hcLight.stageBorderBottomUsesLightInk)
+
+        XCTAssertEqual(hcDark.innerOrbitOpacity, 0.34, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.innerOrbitOpacity, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.outerOrbitOpacity, 0.30, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.outerOrbitOpacity, 0.34, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.orbitLineWidth, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.orbitLineWidth, 1.25, accuracy: 0.0001)
+
+        XCTAssertEqual(hcDark.stageBorderTopOpacity, 0.62, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.stageBorderTopOpacity, 0.54, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.stageBorderMidOpacity, 0.44, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.stageBorderMidOpacity, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.stageBorderBottomOpacity, 0.40, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.stageBorderBottomOpacity, 0.48, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.stageBorderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.stageBorderWidth, 1.5, accuracy: 0.0001)
+
+        XCTAssertEqual(hcDark.footerBackgroundOpacity, 0.34, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.footerBackgroundOpacity, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.footerDividerOpacity, 0.34, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.footerDividerOpacity, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.footerDividerHeight, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.footerDividerHeight, 1.0, accuracy: 0.0001)
+
+        XCTAssertEqual(hcDark.selectionHaloWidth, 2.25, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.selectionHaloWidth, 2.25, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.secondaryTextOpacity, 0.88, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.secondaryTextOpacity, 0.90, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.legendInnerRingOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.legendInnerRingOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.legendOuterRingOpacity, 0.80, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.legendOuterRingOpacity, 0.80, accuracy: 0.0001)
+        XCTAssertEqual(hcDark.legendRingWidth, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(hcLight.legendRingWidth, 1.25, accuracy: 0.0001)
+    }
+
     // MARK: - ArcWindowCapsule.chromeStyle
 
     func test_arcWindowCapsule_chromeStyle_preservesDefaultsWhenHighContrastOff() {

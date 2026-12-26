@@ -367,6 +367,8 @@ struct AppsTab: View {
     @State private var runningAppsRevision = 0
     @State private var cachedWheelSnapshot: WheelSlotSnapshot? = nil
     @State private var overflowDisplayNames: [String: String] = [:]
+    @State private var missingOverflowIconBundleIDs: Set<String> = []
+    @State private var overflowIconCacheVersion: UInt64 = 0
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var cacheFingerprint: CacheFingerprint {
@@ -405,6 +407,9 @@ struct AppsTab: View {
         }
         .onAppear {
             refreshAppsTabCaches()
+        }
+        .task(id: prefs.overflowPinnedBundleIDs) {
+            await loadOverflowPinMetadata(for: prefs.overflowPinnedBundleIDs)
         }
         .compatOnChange(of: cacheFingerprint) { _ in
             refreshAppsTabCaches()
@@ -591,7 +596,8 @@ struct AppsTab: View {
     /// Hidden-pin overflow, shown as its own grouped card when slot count is
     /// too low to surface every pin.
     private var hiddenPinsCard: some View {
-        SettingsGroupedCard {
+        let _ = overflowIconCacheVersion
+        return SettingsGroupedCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Hidden pins (slot count too low)")
                     .font(HaloFont.microSemibold)
@@ -599,13 +605,19 @@ struct AppsTab: View {
                     .foregroundStyle(.secondary)
                 ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
                     HStack(spacing: 8) {
-                        if let icon = AppIconResolver.icon(for: id) {
+                        if let icon = AppIconResolver.cachedIcon(for: id) {
                             Image(nsImage: icon)
                                 .resizable()
                                 .frame(width: 18, height: 18)
                                 .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "app.dashed")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                                .accessibilityHidden(true)
                         }
-                        Text(overflowDisplayNames[id] ?? (cachedWheelSnapshot == nil ? resolveDisplayName(for: id) : id))
+                        Text(overflowDisplayNames[id] ?? id)
                             .font(HaloFont.body)
                         Spacer()
                         Text(id)
@@ -735,13 +747,95 @@ struct AppsTab: View {
 
     private func refreshAppsTabCaches() {
         cachedWheelSnapshot = computeWheelSnapshot()
-        let overflowIDs = prefs.overflowPinnedBundleIDs
-        var updatedNames: [String: String] = [:]
-        updatedNames.reserveCapacity(overflowIDs.count)
-        for id in overflowIDs {
-            updatedNames[id] = overflowDisplayNames[id] ?? resolveDisplayName(for: id)
+    }
+
+    private func loadOverflowPinMetadata(for overflowIDs: [String]) async {
+        var seen = Set<String>()
+        var uniqueIDs: [String] = []
+        uniqueIDs.reserveCapacity(overflowIDs.count)
+        for id in overflowIDs where seen.insert(id).inserted {
+            uniqueIDs.append(id)
         }
-        overflowDisplayNames = updatedNames
+
+        let activeSet = Set(uniqueIDs)
+        guard !uniqueIDs.isEmpty else {
+            if !overflowDisplayNames.isEmpty {
+                overflowDisplayNames = [:]
+            }
+            if !missingOverflowIconBundleIDs.isEmpty {
+                missingOverflowIconBundleIDs = []
+            }
+            return
+        }
+
+        let existingNames = overflowDisplayNames
+        let existingMissing = missingOverflowIconBundleIDs
+        let pending = uniqueIDs.compactMap { id -> (id: String, needsName: Bool, needsIcon: Bool)? in
+            let needsName = existingNames[id] == nil
+            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissing.contains(id)
+            guard needsName || needsIcon else { return nil }
+            return (id, needsName, needsIcon)
+        }
+
+        guard !pending.isEmpty else {
+            if overflowDisplayNames.keys.contains(where: { !activeSet.contains($0) }) {
+                overflowDisplayNames = overflowDisplayNames.filter { activeSet.contains($0.key) }
+            }
+            let prunedMissing = missingOverflowIconBundleIDs.intersection(activeSet)
+            if prunedMissing != missingOverflowIconBundleIDs {
+                missingOverflowIconBundleIDs = prunedMissing
+            }
+            return
+        }
+
+        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
+            var resolvedNames: [String: String] = [:]
+            var missingIDs: Set<String> = []
+            var foundIDs: Set<String> = []
+            var prefetchedIcon = false
+            for item in pending {
+                if Task.isCancelled { return ([:], [], [], false) }
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.id) {
+                    foundIDs.insert(item.id)
+                    if item.needsName {
+                        resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
+                    }
+                    if item.needsIcon {
+                        AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
+                        prefetchedIcon = true
+                    }
+                } else {
+                    missingIDs.insert(item.id)
+                    if item.needsName {
+                        resolvedNames[item.id] = item.id
+                    }
+                }
+            }
+            return (resolvedNames, missingIDs, foundIDs, prefetchedIcon)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+
+        var updated = overflowDisplayNames.filter { activeSet.contains($0.key) }
+        for (id, name) in result.names {
+            updated[id] = name
+        }
+        if updated != overflowDisplayNames {
+            overflowDisplayNames = updated
+        }
+        var updatedMissing = missingOverflowIconBundleIDs.intersection(activeSet)
+        updatedMissing.subtract(result.foundIDs)
+        updatedMissing.formUnion(result.missingIDs)
+        if updatedMissing != missingOverflowIconBundleIDs {
+            missingOverflowIconBundleIDs = updatedMissing
+        }
+        if result.prefetchedIcon {
+            overflowIconCacheVersion &+= 1
+        }
     }
 
     private func computeWheelSnapshot() -> WheelSlotSnapshot {

@@ -14,8 +14,14 @@ struct ProfileCardSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private struct CardWarmupKey: Equatable {
+        let profileID: UUID
+        let slotBundleIDs: [Int: String]
+    }
+
     @State private var theme: ProfileCardTheme
     @State private var cardModel: ProfileCardModel?
+    @State private var slotBundleIDs: [Int: String] = [:]
     @State private var slotIcons: [Int: NSImage] = [:]
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
@@ -50,6 +56,10 @@ struct ProfileCardSheet: View {
 
     private var currentProfile: BindingProfile {
         prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+    }
+
+    private var cardWarmupKey: CardWarmupKey {
+        CardWarmupKey(profileID: currentProfile.id, slotBundleIDs: slotBundleIDs)
     }
 
     var body: some View {
@@ -132,6 +142,9 @@ struct ProfileCardSheet: View {
             isSheetVisible = true
             rebuildCardSnapshot()
         }
+        .task(id: cardWarmupKey) {
+            await warmupMissingSlotIcons(for: cardWarmupKey.slotBundleIDs)
+        }
         .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
         .onDisappear {
             isSheetVisible = false
@@ -177,14 +190,15 @@ struct ProfileCardSheet: View {
         if let delegate = NSApp.delegate as? AppDelegate {
             let snapshot = delegate.wheelSnapshot(profile: source)
             var iconsBySlot: [Int: NSImage] = [:]
-            var iconByBundleID: [String: NSImage] = [:]
+            var bundleIDsBySlot: [Int: String] = [:]
             for (position, slot) in snapshot.slots.enumerated() {
                 guard let bundleID = slot.app?.bundleID else { continue }
-                if let icon = iconByBundleID[bundleID] ?? AppIconResolver.icon(for: bundleID) {
-                    iconByBundleID[bundleID] = icon
+                bundleIDsBySlot[position] = bundleID
+                if let icon = AppIconResolver.cachedIcon(for: bundleID) {
                     iconsBySlot[position] = icon
                 }
             }
+            slotBundleIDs = bundleIDsBySlot
             slotIcons = iconsBySlot
             cardModel = ProfileCardModel.build(
                 profile: source,
@@ -197,6 +211,7 @@ struct ProfileCardSheet: View {
         let extractor = DominantColorExtractor()
         var iconsBySlot: [Int: NSImage] = [:]
         var iconByBundleID: [String: NSImage] = [:]
+        var bundleIDsBySlot: [Int: String] = [:]
 
         let clampedCount = max(4, min(12, source.slotCount))
         for index in 0..<clampedCount {
@@ -205,7 +220,8 @@ struct ProfileCardSheet: View {
             else { continue }
             let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty else { continue }
-            if let icon = iconByBundleID[bundleID] ?? AppIconResolver.icon(for: bundleID) {
+            bundleIDsBySlot[index] = bundleID
+            if let icon = iconByBundleID[bundleID] ?? AppIconResolver.cachedIcon(for: bundleID) {
                 iconByBundleID[bundleID] = icon
                 iconsBySlot[index] = icon
             }
@@ -226,8 +242,46 @@ struct ProfileCardSheet: View {
             footerTagline: tagline
         )
 
+        slotBundleIDs = bundleIDsBySlot
         slotIcons = iconsBySlot
         cardModel = built
+    }
+
+    private func warmupMissingSlotIcons(for bundleIDsBySlot: [Int: String]) async {
+        var seen = Set<String>()
+        var coldBundleIDs: [String] = []
+        for (_, bundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            if AppIconResolver.cachedIcon(for: bundleID) == nil,
+               seen.insert(bundleID).inserted {
+                coldBundleIDs.append(bundleID)
+            }
+        }
+        guard !coldBundleIDs.isEmpty else { return }
+
+        let worker = Task.detached(priority: .userInitiated) {
+            for bundleID in coldBundleIDs {
+                if Task.isCancelled { return }
+                AppIconResolver.prefetchIcon(bundleID: bundleID)
+            }
+        }
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+
+        var updatedIcons = slotIcons
+        var changed = false
+        for (position, bundleID) in slotBundleIDs where updatedIcons[position] == nil {
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                updatedIcons[position] = icon
+                changed = true
+            }
+        }
+        if changed {
+            slotIcons = updatedIcons
+        }
     }
 
     private func makeFallbackModel() -> ProfileCardModel {
@@ -241,10 +295,22 @@ struct ProfileCardSheet: View {
     }
 
     private func renderRetinaCard() -> (image: NSImage, pngData: Data)? {
+        if cardModel == nil {
+            rebuildCardSnapshot()
+        }
         let model = cardModel ?? makeFallbackModel()
+        var resolvedIcons = slotIcons
+        for (position, bundleID) in slotBundleIDs where resolvedIcons[position] == nil {
+            if let icon = AppIconResolver.icon(for: bundleID) {
+                resolvedIcons[position] = icon
+            }
+        }
+        if resolvedIcons.count > slotIcons.count {
+            slotIcons = resolvedIcons
+        }
         let canvas = ProfileCardCanvas(
             model: model,
-            slotIcons: slotIcons,
+            slotIcons: resolvedIcons,
             theme: theme
         )
         let renderer = ImageRenderer(content: canvas)

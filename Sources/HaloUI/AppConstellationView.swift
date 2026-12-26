@@ -44,6 +44,7 @@ public struct AppConstellationView: View {
     @Environment(\.colorScheme) private var hostColorScheme
     @State private var hoveredID: String?
     @State private var selectedID: String?
+    @State private var iconCacheVersion: UInt64 = 0
 
     private var activeID: String? { hoveredID ?? selectedID }
 
@@ -147,6 +148,35 @@ public struct AppConstellationView: View {
         }
         .onDisappear {
             onSelectionChange?(nil)
+        }
+        .task(id: nodes.map(\.id)) {
+            var seen = Set<String>()
+            let coldIDs = nodes.compactMap { node -> String? in
+                let id = node.id
+                guard seen.insert(id).inserted,
+                      AppIconResolver.cachedIcon(for: id) == nil
+                else { return nil }
+                return id
+            }
+            guard !coldIDs.isEmpty else { return }
+            let worker = Task.detached(priority: .userInitiated) { () -> Bool in
+                var warmedAny = false
+                for bundleID in coldIDs {
+                    guard !Task.isCancelled else { return false }
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    if AppIconResolver.cachedIcon(for: bundleID) != nil {
+                        warmedAny = true
+                    }
+                }
+                return warmedAny
+            }
+            let warmedAny = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, warmedAny else { return }
+            iconCacheVersion &+= 1
         }
     }
 
@@ -305,8 +335,9 @@ public struct AppConstellationView: View {
 
     @ViewBuilder
     private func starCore(_ node: ConstellationNodeLayout, color: Color) -> some View {
+        let _ = iconCacheVersion
         let side = node.radius * 1.5
-        if let icon = AppIconResolver.icon(for: node.input.id) {
+        if let icon = AppIconResolver.cachedIcon(for: node.input.id) {
             Image(nsImage: icon)
                 .resizable()
                 .interpolation(.high)

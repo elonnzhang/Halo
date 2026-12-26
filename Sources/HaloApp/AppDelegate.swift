@@ -89,6 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var summonGeneration = 0
     private var launchCommitGeneration: UInt = 0
     private var launchCommitTask: Task<Void, Never>?
+    private var slotIconWarmupTask: Task<Void, Never>?
+    private var inFlightIconWarmups: Set<String> = []
     private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
 
@@ -319,6 +321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
         cancelPendingLaunchCommit()
+        slotIconWarmupTask?.cancel()
+        slotIconWarmupTask = nil
         artworkLoad?.cancel()
         artworkLoad = nil
         prefsObserver?.cancel()
@@ -837,6 +841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // notifications during lock/unlock and lockscreen transitions; if
             // we count them they trend high enough to land in the MFU top-N.
             guard app.activationPolicy == .regular else { return }
+            let bundleURL = app.bundleURL
             // The notification fires on the queue we passed (.main), so
             // we're already on the main runloop. Sendable hop is the
             // Swift 6 idiom — extract primitives before crossing the
@@ -844,6 +849,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // are not Sendable).
             Task { @MainActor in
                 guard let self = self, bid != Bundle.main.bundleIdentifier else { return }
+                self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 PerfSignpost.measure("activation") { self.handleActivation(bundleID: bid, name: name) }
             }
         }
@@ -861,10 +867,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let isRegular = app.activationPolicy == .regular
             let localizedName = app.localizedName
             let isAlive = !app.isTerminated
+            let bundleURL = app.bundleURL
             Task { @MainActor in
                 guard let self, bid != Bundle.main.bundleIdentifier else { return }
                 AppIconResolver.invalidateMissing(for: bid)
                 guard isRegular else { return }
+                self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 if let localizedName {
                     self.nameCache[bid] = localizedName
                 }
@@ -1265,6 +1273,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if state.slots != nextSlots {
             state.slots = nextSlots
+        }
+
+        // Pre-warm any cold wheel slot icons off-main (for example slots with
+        // manual `identityOverride` that skipped `icon(for:)` during color
+        // extraction) so the next summon renders from warm cache.
+        var seenCold: Set<String> = []
+        var coldSlotBundleIDs: [String] = []
+        for slot in state.slots {
+            guard let bid = slot.app?.bundleID,
+                  AppIconResolver.cachedIcon(for: bid) == nil,
+                  !inFlightIconWarmups.contains(bid),
+                  seenCold.insert(bid).inserted
+            else { continue }
+            coldSlotBundleIDs.append(bid)
+        }
+        slotIconWarmupTask?.cancel()
+        if coldSlotBundleIDs.isEmpty {
+            slotIconWarmupTask = nil
+        } else {
+            slotIconWarmupTask = Task.detached(priority: .utility) {
+                for bid in coldSlotBundleIDs {
+                    if Task.isCancelled { return }
+                    AppIconResolver.prefetchIcon(bundleID: bid)
+                }
+            }
+        }
+    }
+
+    /// Deduplicate concurrent background `NSImage` warmups (for example when
+    /// `didLaunch` and `didActivate` fire back-to-back for the same app).
+    private func enqueueIconWarmup(bundleID: String, url: URL?) {
+        let bid = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bid.isEmpty,
+              AppIconResolver.cachedIcon(for: bid) == nil,
+              inFlightIconWarmups.insert(bid).inserted
+        else { return }
+        Task { @MainActor [weak self] in
+            defer { self?.inFlightIconWarmups.remove(bid) }
+            await Task.detached(priority: .utility) {
+                AppIconResolver.prefetchIcon(bundleID: bid, url: url)
+            }.value
         }
     }
 

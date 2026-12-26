@@ -118,6 +118,7 @@ struct StudioStage: View {
 struct StudioHandles: View {
     @ObservedObject var model: StudioModel
     var escapeEnabled: Bool = true
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @GestureState private var activeHandle: StudioHandleGeometry.Handle? = nil
     @State private var draggingHandle: StudioHandleGeometry.Handle? = nil
 
@@ -165,9 +166,25 @@ struct StudioHandles: View {
     private func handle(_ kind: StudioHandleGeometry.Handle, geometry: StudioHandleGeometry) -> some View {
         let value = kind == .edge ? model.theme.curve : model.theme.shoulder
         let gestureKey = kind == .edge ? "petal-shape-edge" : "petal-shape-shoulder"
+        let isIncreasedContrast = colorSchemeContrast == .increased
         return Circle()
             .fill(.white)
-            .overlay(Circle().strokeBorder(.black.opacity(0.4), lineWidth: 2))
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        isIncreasedContrast ? Color.black.opacity(0.85) : Color.black.opacity(0.4),
+                        lineWidth: isIncreasedContrast ? 1.5 : 2
+                    )
+                    .allowsHitTesting(false)
+            )
+            .overlay {
+                if isIncreasedContrast {
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.92), lineWidth: 1)
+                        .padding(-1)
+                        .allowsHitTesting(false)
+                }
+            }
             .frame(width: 16, height: 16)
             .padding(5)
             .contentShape(Rectangle())

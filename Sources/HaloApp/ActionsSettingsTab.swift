@@ -18,6 +18,8 @@ struct ActionsTab: View {
     @State private var draftBundleID: String?
     @State private var sheet: Destination?
     @State private var appNameCache: [String: String] = [:]
+    @State private var missingIconBundleIDs: Set<String> = []
+    @State private var iconCacheVersion: UInt64 = 0
 
     private enum Destination: Identifiable {
         case picker
@@ -79,7 +81,6 @@ struct ActionsTab: View {
         }
         .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .onAppear {
-            prepopulateAppNameCache(for: allRelevantBundleIDs, forceRefresh: true)
             let refreshedApps = sortedBundleIDs
             if let id = focusBundleID {
                 applyFocusBundleID(id)
@@ -89,12 +90,12 @@ struct ActionsTab: View {
                 selectedBundleID = refreshedApps.first
             }
         }
+        .task(id: allRelevantBundleIDs) {
+            await loadAppMetadata(for: allRelevantBundleIDs)
+        }
         .compatOnChange(of: focusBundleID) { id in
             guard let id else { return }
             applyFocusBundleID(id)
-        }
-        .compatOnChange(of: allRelevantBundleIDs) { newIDs in
-            prepopulateAppNameCache(for: newIDs)
         }
         .compatOnChange(of: apps) { newIDs in
             if let selectedBundleID, !newIDs.contains(selectedBundleID) {
@@ -104,9 +105,6 @@ struct ActionsTab: View {
             }
         }
         .compatOnChange(of: selectedBundleID) { newSelection in
-            if let newSelection {
-                prepopulateAppNameCache(for: [newSelection])
-            }
             if let draftBundleID, newSelection != draftBundleID {
                 self.draftBundleID = nil
             }
@@ -144,7 +142,6 @@ struct ActionsTab: View {
     }
 
     private func applyFocusBundleID(_ id: String) {
-        prepopulateAppNameCache(for: [id])
         draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
         selectedBundleID = id
         focusBundleID = nil
@@ -153,7 +150,6 @@ struct ActionsTab: View {
     /// Picker / empty-chip entry: add a new action while below the cap,
     /// otherwise just select the app so its list is shown.
     private func editAction(for id: String) {
-        prepopulateAppNameCache(for: [id])
         let count = prefs.actions(forBundleID: id).count
         if count > 0 {
             selectedBundleID = id
@@ -166,7 +162,6 @@ struct ActionsTab: View {
     }
 
     private func addAction(for id: String) {
-        prepopulateAppNameCache(for: [id])
         sheet = .editor(ActionEditorTarget(bundleID: id, index: nil, existing: nil))
     }
 
@@ -231,7 +226,7 @@ struct ActionsTab: View {
     private func removeAllActions(for id: String) {
         let removed = prefs.actions(forBundleID: id)
         guard !removed.isEmpty else { return }
-        let appName = appNameCache[id] ?? ProfileTransferUI.displayName(for: id)
+        let appName = appNameCache[id] ?? id
         if draftBundleID == id {
             draftBundleID = nil
         }
@@ -291,10 +286,12 @@ struct ActionsTab: View {
     }
 
     private func appList(_ apps: [String]) -> some View {
-        List(apps, id: \.self, selection: $selectedBundleID) { id in
+        let _ = iconCacheVersion
+        return List(apps, id: \.self, selection: $selectedBundleID) { id in
+            let _ = iconCacheVersion
             let actionCount = prefs.actions(forBundleID: id).count
             HStack(spacing: 8) {
-                if let icon = AppIconResolver.icon(for: id) {
+                if let icon = AppIconResolver.cachedIcon(for: id) {
                     Image(nsImage: icon)
                         .resizable()
                         .frame(width: 24, height: 24)
@@ -378,8 +375,9 @@ struct ActionsTab: View {
     }
 
     private func detailHeader(for id: String) -> some View {
-        HStack(spacing: 10) {
-            if let icon = AppIconResolver.icon(for: id) {
+        let _ = iconCacheVersion
+        return HStack(spacing: 10) {
+            if let icon = AppIconResolver.cachedIcon(for: id) {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 28, height: 28)
@@ -628,15 +626,92 @@ struct ActionsTab: View {
         return ids
     }
 
-    private func prepopulateAppNameCache(for bundleIDs: [String], forceRefresh: Bool = false) {
-        var updated = forceRefresh ? [:] : appNameCache
-        var changed = forceRefresh && !appNameCache.isEmpty
-        for bundleID in bundleIDs where updated[bundleID] == nil {
-            updated[bundleID] = ProfileTransferUI.displayName(for: bundleID)
-            changed = true
+    private func loadAppMetadata(for bundleIDs: [String]) async {
+        var seen = Set<String>()
+        var uniqueIDs: [String] = []
+        uniqueIDs.reserveCapacity(bundleIDs.count)
+        for id in bundleIDs where seen.insert(id).inserted {
+            uniqueIDs.append(id)
         }
-        if changed || forceRefresh {
+
+        let activeSet = Set(uniqueIDs)
+        guard !uniqueIDs.isEmpty else {
+            if !appNameCache.isEmpty {
+                appNameCache = [:]
+            }
+            if !missingIconBundleIDs.isEmpty {
+                missingIconBundleIDs = []
+            }
+            return
+        }
+
+        let existingNames = appNameCache
+        let existingMissing = missingIconBundleIDs
+        let pending = uniqueIDs.compactMap { id -> (id: String, needsName: Bool, needsIcon: Bool)? in
+            let needsName = existingNames[id] == nil
+            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissing.contains(id)
+            guard needsName || needsIcon else { return nil }
+            return (id, needsName, needsIcon)
+        }
+
+        guard !pending.isEmpty else {
+            if appNameCache.keys.contains(where: { !activeSet.contains($0) }) {
+                appNameCache = appNameCache.filter { activeSet.contains($0.key) }
+            }
+            let prunedMissing = missingIconBundleIDs.intersection(activeSet)
+            if prunedMissing != missingIconBundleIDs {
+                missingIconBundleIDs = prunedMissing
+            }
+            return
+        }
+
+        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
+            var resolvedNames: [String: String] = [:]
+            var missingIDs: Set<String> = []
+            var foundIDs: Set<String> = []
+            var prefetchedIcon = false
+            for item in pending {
+                if Task.isCancelled { return ([:], [], [], false) }
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.id) {
+                    foundIDs.insert(item.id)
+                    if item.needsName {
+                        resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
+                    }
+                    if item.needsIcon {
+                        AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
+                        prefetchedIcon = true
+                    }
+                } else {
+                    missingIDs.insert(item.id)
+                    if item.needsName {
+                        resolvedNames[item.id] = item.id
+                    }
+                }
+            }
+            return (resolvedNames, missingIDs, foundIDs, prefetchedIcon)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+
+        var updated = appNameCache.filter { activeSet.contains($0.key) }
+        for (id, name) in result.names {
+            updated[id] = name
+        }
+        if updated != appNameCache {
             appNameCache = updated
+        }
+        var updatedMissing = missingIconBundleIDs.intersection(activeSet)
+        updatedMissing.subtract(result.foundIDs)
+        updatedMissing.formUnion(result.missingIDs)
+        if updatedMissing != missingIconBundleIDs {
+            missingIconBundleIDs = updatedMissing
+        }
+        if result.prefetchedIcon {
+            iconCacheVersion &+= 1
         }
     }
 
@@ -747,6 +822,7 @@ struct ActionEditorSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var resolvedAppDisplayName: String?
+    @State private var iconCacheVersion: UInt64 = 0
     @State private var label: String
     @State private var kind: HaloActionKind
     @State private var payload: String
@@ -831,9 +907,15 @@ struct ActionEditorSheet: View {
                     : LocalizedStringKey("Edit custom action"),
                 subtitle: resolvedAppDisplayName ?? initialAppDisplayName ?? target.bundleID
             ) {
-                if let icon = AppIconResolver.icon(for: target.bundleID) {
+                let _ = iconCacheVersion
+                if let icon = AppIconResolver.cachedIcon(for: target.bundleID) {
                     Image(nsImage: icon)
                         .resizable()
+                        .frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "app.dashed")
+                        .foregroundStyle(.secondary)
                         .frame(width: 32, height: 32)
                         .accessibilityHidden(true)
                 }
@@ -916,13 +998,16 @@ struct ActionEditorSheet: View {
         .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
-            if resolvedAppDisplayName == nil {
-                resolvedAppDisplayName = initialAppDisplayName ?? ProfileTransferUI.displayName(for: target.bundleID)
+            if resolvedAppDisplayName == nil, let initialAppDisplayName {
+                resolvedAppDisplayName = initialAppDisplayName
             }
             updateSymbolValidity()
             DispatchQueue.main.async {
                 labelFocused = true
             }
+        }
+        .task(id: target.bundleID) {
+            await loadTargetAppMetadata()
         }
         .compatOnChange(of: symbol) { _ in updateSymbolValidity() }
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
@@ -934,6 +1019,41 @@ struct ActionEditorSheet: View {
             testRunTask = nil
             testFeedbackResetTask?.cancel()
             testFeedbackResetTask = nil
+        }
+    }
+
+    private func loadTargetAppMetadata() async {
+        let bundleID = target.bundleID
+        let needsName = resolvedAppDisplayName == nil && initialAppDisplayName == nil
+        let needsIcon = AppIconResolver.cachedIcon(for: bundleID) == nil
+        guard needsName || needsIcon else { return }
+
+        let worker = Task.detached(priority: .userInitiated) { () -> (displayName: String?, prefetchedIcon: Bool) in
+            if Task.isCancelled { return (nil, false) }
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                return (needsName ? bundleID : nil, false)
+            }
+            let displayName = needsName
+                ? (url.lastPathComponent as NSString).deletingPathExtension
+                : nil
+            var prefetchedIcon = false
+            if needsIcon {
+                AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
+                prefetchedIcon = true
+            }
+            return (displayName, prefetchedIcon)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        if let displayName = result.displayName, resolvedAppDisplayName == nil {
+            resolvedAppDisplayName = displayName
+        }
+        if result.prefetchedIcon {
+            iconCacheVersion &+= 1
         }
     }
 

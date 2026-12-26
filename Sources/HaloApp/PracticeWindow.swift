@@ -399,10 +399,13 @@ final class PracticeArenaModel: ObservableObject {
 
     private let studioStorage = StudioStorage()
     private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
+    private nonisolated(unsafe) var iconWarmupTask: Task<Void, Never>?
+    private var iconWarmupGeneration: UInt64 = 0
 
     deinit {
         feedbackTask?.cancel()
         artworkTask?.cancel()
+        iconWarmupTask?.cancel()
     }
 
     /// Profile currently being practiced in this window (local to Practice
@@ -485,16 +488,64 @@ final class PracticeArenaModel: ObservableObject {
     /// real wheel. Within the run the snapshot stays stable.
     func start(mode: PracticeMode, announce shouldAnnounce: Bool = true) {
         cancelFeedback()
+        iconWarmupTask?.cancel()
+        iconWarmupTask = nil
+        iconWarmupGeneration &+= 1
+        let warmupGeneration = iconWarmupGeneration
         self.mode = mode
         let (name, tint, wheel) = resolveCurrentWheelSnapshot()
         let appliedProfile = practicedProfile
         lastAppliedProfile = appliedProfile
         profileName = name
-        let (targets, slotVisuals, haloSlots) = Self.buildVisuals(from: wheel)
+        let (targets, slotVisuals, haloSlots) = Self.buildVisuals(from: wheel, synchronousIcons: false)
         visuals = slotVisuals
         directionLabels = Dictionary(
             uniqueKeysWithValues: slotVisuals.map { ($0.target.slotIndex, $0.directionLabel) }
         )
+        var seenCold = Set<String>()
+        let coldBundleIDs = slotVisuals.compactMap { visual -> String? in
+            guard visual.icon == nil,
+                  let bundleID = visual.target.bundleID,
+                  seenCold.insert(bundleID).inserted
+            else { return nil }
+            return bundleID
+        }
+        if !coldBundleIDs.isEmpty {
+            iconWarmupTask = Task { @MainActor [weak self] in
+                let worker = Task.detached(priority: .userInitiated) {
+                    for bundleID in coldBundleIDs {
+                        guard !Task.isCancelled else { return }
+                        AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    }
+                }
+                await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.iconWarmupGeneration == warmupGeneration
+                else { return }
+                self.iconWarmupTask = nil
+                var updatedAny = false
+                let refreshed = self.visuals.map { visual -> PracticeSlotVisual in
+                    guard visual.icon == nil,
+                          let bundleID = visual.target.bundleID,
+                          let icon = AppIconResolver.cachedIcon(for: bundleID)
+                    else { return visual }
+                    updatedAny = true
+                    return PracticeSlotVisual(
+                        target: visual.target,
+                        icon: icon,
+                        directionLabel: visual.directionLabel
+                    )
+                }
+                if updatedAny {
+                    self.visuals = refreshed
+                }
+            }
+        }
         session = PracticeSession(mode: mode, slots: targets, seed: Self.randomSeed())
         didSubmitCurrentRun = false
         lastRunDelta = nil
@@ -605,6 +656,9 @@ final class PracticeArenaModel: ObservableObject {
         cancelFeedback()
         artworkTask?.cancel()
         artworkTask = nil
+        iconWarmupTask?.cancel()
+        iconWarmupTask = nil
+        iconWarmupGeneration &+= 1
     }
 
     /// Clear the personal bests for the active mode only.
@@ -851,16 +905,31 @@ final class PracticeArenaModel: ObservableObject {
     /// without mutating preferences or usage records. Also used by the
     /// onboarding's interactive wheel step.
     static func buildVisuals(
-        from snapshot: WheelSlotSnapshot
+        from snapshot: WheelSlotSnapshot,
+        synchronousIcons: Bool = true
     ) -> (targets: [PracticeTarget], visuals: [PracticeSlotVisual], haloSlots: [HaloSlot]) {
         let n = snapshot.displaySlotCount
         let emptySlotTitle = NSLocalizedString("Empty slot", comment: "Practice hub label for an empty wheel slot")
         let targets = snapshot.practiceTargets { _ in emptySlotTitle }
-        let runningIDs = Set(
-            NSWorkspace.shared.runningApplications
-                .filter { !$0.isTerminated }
-                .compactMap(\.bundleIdentifier)
-        )
+        let isRunning: (String) -> Bool
+        if snapshot.slots.count <= 12 {
+            var runningCache: [String: Bool] = [:]
+            isRunning = { bundleID in
+                if let cached = runningCache[bundleID] { return cached }
+                let active = NSRunningApplication
+                    .runningApplications(withBundleIdentifier: bundleID)
+                    .contains { !$0.isTerminated }
+                runningCache[bundleID] = active
+                return active
+            }
+        } else {
+            let runningIDs = Set(
+                NSWorkspace.shared.runningApplications
+                    .filter { !$0.isTerminated }
+                    .compactMap(\.bundleIdentifier)
+            )
+            isRunning = { runningIDs.contains($0) }
+        }
         let isMultiRing = n > 12
 
         let visuals = targets.map { target in
@@ -871,7 +940,9 @@ final class PracticeArenaModel: ObservableObject {
                 direction = PracticeSession.compassLabel(slot: target.slotIndex, slotCount: n)
                     ?? "\(target.slotIndex + 1)"
             }
-            let icon = target.bundleID.flatMap { AppIconResolver.icon(for: $0) }
+            let icon = target.bundleID.flatMap {
+                synchronousIcons ? AppIconResolver.icon(for: $0) : AppIconResolver.cachedIcon(for: $0)
+            }
             return PracticeSlotVisual(
                 target: target,
                 icon: icon,
@@ -881,7 +952,7 @@ final class PracticeArenaModel: ObservableObject {
 
         let haloSlots = snapshot.slots.map { slot -> HaloSlot in
             if let app = slot.app {
-                let runState: HaloSlot.RunState = runningIDs.contains(app.bundleID) ? .running : .launchable
+                let runState: HaloSlot.RunState = isRunning(app.bundleID) ? .running : .launchable
                 return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
@@ -1397,8 +1468,22 @@ private struct PracticeTargetCard: View {
 }
 
 private enum PracticePalette {
-    static let hit = Color(red: 0.20, green: 0.80, blue: 0.45)
-    static let miss = Color(red: 0.95, green: 0.38, blue: 0.32)
+    /// WCAG-AA adaptive green for hit feedback across Light, Dark, and
+    /// Increased Contrast appearances.
+    static let hit = adaptive(
+        light: NSColor(srgbRed: 0.05, green: 0.45, blue: 0.20, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.22, green: 0.82, blue: 0.46, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.03, green: 0.36, blue: 0.15, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 0.34, green: 0.90, blue: 0.55, alpha: 1.0)
+    )
+    /// WCAG-AA adaptive crimson/coral for miss feedback across Light, Dark,
+    /// and Increased Contrast appearances.
+    static let miss = adaptive(
+        light: NSColor(srgbRed: 0.73, green: 0.13, blue: 0.13, alpha: 1.0),
+        dark: NSColor(srgbRed: 1.0, green: 0.50, blue: 0.45, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.60, green: 0.07, blue: 0.07, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 1.0, green: 0.62, blue: 0.58, alpha: 1.0)
+    )
     /// Restrained champagne gold for personal-best accents; adapts so the
     /// label keeps contrast on Light and Dark appearances alike.
     static let record = Color(nsColor: NSColor(name: nil) { appearance in
@@ -1413,6 +1498,38 @@ private enum PracticePalette {
             ? NSColor(calibratedRed: 0.26, green: 0.84, blue: 0.50, alpha: 1)
             : NSColor(calibratedRed: 0.09, green: 0.52, blue: 0.27, alpha: 1)
     })
+
+    private static func adaptive(
+        light: NSColor,
+        dark: NSColor,
+        highContrastLight: NSColor,
+        highContrastDark: NSColor
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastVibrantDark,
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastVibrantLight,
+                .accessibilityHighContrastAqua,
+                .darkAqua,
+                .vibrantDark,
+                .aqua,
+                .vibrantLight,
+            ])
+            switch match {
+            case .accessibilityHighContrastVibrantDark,
+                 .accessibilityHighContrastDarkAqua:
+                return highContrastDark
+            case .accessibilityHighContrastVibrantLight,
+                 .accessibilityHighContrastAqua:
+                return highContrastLight
+            case .darkAqua, .vibrantDark:
+                return dark
+            default:
+                return light
+            }
+        })
+    }
 }
 
 // MARK: - Personal best strip
@@ -1508,6 +1625,7 @@ private struct PracticeNewBestBadge: View {
         HStack(spacing: 6) {
             Image(systemName: "trophy.fill")
                 .font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
             Text("New Personal Best")
                 .font(HaloFont.microSemibold)
         }
@@ -1555,6 +1673,7 @@ private struct PracticeRecordComparison: View {
             HStack(spacing: 6) {
                 Image(systemName: "trophy")
                     .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
                 Text("Personal best")
                     .font(HaloFont.microSemibold)
                 Spacer(minLength: 0)
@@ -1629,6 +1748,7 @@ private struct PracticeRecordComparison: View {
                 Image(systemName: "arrow.right")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             Text(verbatim: value)
                 .font(HaloFont.captionMedium)

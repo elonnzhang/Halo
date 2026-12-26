@@ -6,6 +6,7 @@ import HaloUI
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
     var escapeEnabled: Bool = true
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var forgeHue: Double = 0
     @State private var forgeMood: StudioForgeMood = .vibrant
@@ -165,6 +166,10 @@ struct StudioInspector: View {
         let sample = StudioThemeForge.theme(for: preset)
         let selected = theme == sample
         let badge = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let borderColor: Color = isIncreasedContrast
+            ? (colorScheme == .dark ? Color.white.opacity(0.75) : Color.black.opacity(0.65))
+            : Color.white.opacity(0.32)
         return Button { model.set(sample) } label: {
             badge
                 .fill(LinearGradient(
@@ -173,10 +178,17 @@ struct StudioInspector: View {
                     endPoint: .bottomTrailing
                 ))
                 .frame(width: 26, height: 26)
-                .overlay(badge.strokeBorder(.white.opacity(0.32), lineWidth: 0.75))
+                .overlay(
+                    badge
+                        .strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.25 : 0.75)
+                        .allowsHitTesting(false)
+                )
                 .overlay {
                     if selected {
-                        badge.strokeBorder(Color.accentColor, lineWidth: 2).padding(-2.5)
+                        badge
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .padding(-2.5)
+                            .allowsHitTesting(false)
                     }
                 }
                 .contentShape(badge)
@@ -326,6 +338,10 @@ struct StudioInspector: View {
     private func tile<Content: View>(_ title: LocalizedStringKey, selected: Bool, height: CGFloat,
                                      action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
         let border = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let unselectedStroke: Color = isIncreasedContrast
+            ? (colorScheme == .dark ? Color.white.opacity(0.60) : Color.black.opacity(0.48))
+            : SettingsLayout.groupStroke
         let preview = content()
         return Button(action: action) {
             VStack(spacing: 5) {
@@ -334,7 +350,14 @@ struct StudioInspector: View {
                     .frame(height: height)
                     .background(.black.opacity(0.12))
                     .clipShape(border)
-                    .overlay(border.strokeBorder(selected ? Color.accentColor : SettingsLayout.groupStroke, lineWidth: selected ? 2 : 0.75))
+                    .overlay(
+                        border
+                            .strokeBorder(
+                                selected ? Color.accentColor : unselectedStroke,
+                                lineWidth: selected ? 2 : (isIncreasedContrast ? 1.25 : 0.75)
+                            )
+                            .allowsHitTesting(false)
+                    )
                 Text(title)
                     .font(selected ? HaloFont.microSemibold : HaloFont.micro)
                     .lineLimit(1)

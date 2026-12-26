@@ -10,20 +10,33 @@ struct WhitelistTab: View {
     @ObservedObject var prefs: AppPreferences
     @ObservedObject private var suppression = SuppressionMonitor.shared
 
-    private struct CachedAppInfo {
+    private struct CachedAppInfo: Sendable {
         let displayName: String
         let url: URL?
+    }
+
+    private struct MetadataKey: Equatable {
+        let whitelistedBundleIDs: [String]
+        let recentSuppressedBundleID: String?
     }
 
     @State private var selectedBundleID: String?
     @State private var pickerVisible = false
     @State private var confirmingRecommended = false
     @State private var pendingRecommended: [String]?
-    // Cache for Launch Services app metadata — `NSWorkspace.urlForApplication`
-    // is a Launch Services hop that's free per-call but running it per row per
-    // SwiftUI redraw adds up on a 20-row whitelist that re-renders on every
-    // selection change.
+    @State private var recommendedScanTask: Task<Void, Never>?
+    @State private var recommendedScanID = UUID()
+    @State private var isScanningRecommended = false
+    // Off-main cache for Launch Services app metadata and icon warmup trigger.
     @State private var appInfoCache: [String: CachedAppInfo] = [:]
+    @State private var iconCacheVersion: UInt64 = 0
+
+    private var whitelistMetadataKey: MetadataKey {
+        MetadataKey(
+            whitelistedBundleIDs: prefs.whitelistedBundleIDs,
+            recentSuppressedBundleID: suppression.tracker.mostRecent?.bundleID
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -150,11 +163,10 @@ struct WhitelistTab: View {
                 Text("Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.")
             }
         }
-        .onAppear {
-            prepopulateAppInfoCache(for: prefs.whitelistedBundleIDs)
+        .task(id: whitelistMetadataKey) {
+            await loadAppMetadata(for: whitelistMetadataKey)
         }
         .compatOnChange(of: prefs.whitelistedBundleIDs) { newList in
-            prepopulateAppInfoCache(for: newList)
             if let selectedBundleID, !newList.contains(selectedBundleID) {
                 self.selectedBundleID = nil
             }
@@ -164,27 +176,58 @@ struct WhitelistTab: View {
                 pendingRecommended = nil
             }
         }
+        .onDisappear {
+            recommendedScanID = UUID()
+            recommendedScanTask?.cancel()
+            recommendedScanTask = nil
+            isScanningRecommended = false
+        }
     }
 
     private var recommendedButton: some View {
         Button("Apply recommended") {
-            let recommended = WhitelistSuggestions.installedSubset()
-            guard !recommended.isEmpty else {
-                SettingsToastCenter.shared.show(
-                    NSLocalizedString(
-                        "No recommended apps are installed on this Mac.",
-                        comment: "Toast when no curated recommended apps are installed"
-                    ),
-                    systemImage: "info.circle",
-                    tone: .neutral,
-                    duration: 3.5
-                )
-                return
+            guard !isScanningRecommended else { return }
+            let scanID = UUID()
+            recommendedScanID = scanID
+            isScanningRecommended = true
+            recommendedScanTask?.cancel()
+            recommendedScanTask = Task { @MainActor in
+                defer {
+                    if recommendedScanID == scanID {
+                        isScanningRecommended = false
+                        recommendedScanTask = nil
+                    }
+                }
+                let worker = Task.detached(priority: .userInitiated) { () -> [String] in
+                    WhitelistSuggestions.filtered { bundleID in
+                        guard !Task.isCancelled else { return false }
+                        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+                    }
+                }
+                let recommended = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled, recommendedScanID == scanID else { return }
+                guard !recommended.isEmpty else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString(
+                            "No recommended apps are installed on this Mac.",
+                            comment: "Toast when no curated recommended apps are installed"
+                        ),
+                        systemImage: "info.circle",
+                        tone: .neutral,
+                        duration: 3.5
+                    )
+                    return
+                }
+                pendingRecommended = recommended
+                confirmingRecommended = true
             }
-            pendingRecommended = recommended
-            confirmingRecommended = true
         }
         .compatGlassButtonStyle()
+        .disabled(isScanningRecommended)
     }
 
     private var emptyState: some View {
@@ -198,16 +241,19 @@ struct WhitelistTab: View {
     }
 
     private var appList: some View {
-        List(prefs.whitelistedBundleIDs, id: \.self, selection: $selectedBundleID) { id in
+        let _ = iconCacheVersion
+        return List(prefs.whitelistedBundleIDs, id: \.self, selection: $selectedBundleID) { id in
+            let _ = iconCacheVersion
             let info = appInfo(for: id)
             HStack(spacing: 10) {
-                if let icon = AppIconResolver.icon(for: id) {
+                if let icon = AppIconResolver.cachedIcon(for: id) {
                     Image(nsImage: icon)
                         .resizable()
                         .frame(width: 28, height: 28)
                         .accessibilityHidden(true)
                 } else {
                     Image(systemName: "app.dashed")
+                        .foregroundStyle(.secondary)
                         .frame(width: 28, height: 28)
                         .accessibilityHidden(true)
                 }
@@ -377,19 +423,78 @@ struct WhitelistTab: View {
         appInfo(for: bundleID).displayName
     }
 
-    private func resolveAppInfo(for bundleID: String) -> CachedAppInfo {
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-        let name = url.map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
-        return CachedAppInfo(displayName: name, url: url)
-    }
-
-    private func prepopulateAppInfoCache(for bundleIDs: [String]) {
-        for bundleID in bundleIDs where appInfoCache[bundleID] == nil {
-            appInfoCache[bundleID] = resolveAppInfo(for: bundleID)
-        }
-    }
-
     private func appInfo(for bundleID: String) -> CachedAppInfo {
-        appInfoCache[bundleID] ?? resolveAppInfo(for: bundleID)
+        appInfoCache[bundleID] ?? CachedAppInfo(displayName: bundleID, url: nil)
+    }
+
+    private func loadAppMetadata(for key: MetadataKey) async {
+        var seen = Set<String>()
+        var uniqueIDs: [String] = []
+        uniqueIDs.reserveCapacity(key.whitelistedBundleIDs.count + 1)
+        for id in key.whitelistedBundleIDs where seen.insert(id).inserted {
+            uniqueIDs.append(id)
+        }
+        if let recentID = key.recentSuppressedBundleID, seen.insert(recentID).inserted {
+            uniqueIDs.append(recentID)
+        }
+
+        let activeSet = Set(uniqueIDs)
+        guard !uniqueIDs.isEmpty else {
+            if !appInfoCache.isEmpty {
+                appInfoCache = [:]
+            }
+            return
+        }
+
+        let existing = appInfoCache
+        let toResolve = uniqueIDs.filter { id in
+            guard let cached = existing[id] else { return true }
+            return cached.url != nil && AppIconResolver.cachedIcon(for: id) == nil
+        }
+
+        guard !toResolve.isEmpty else {
+            if appInfoCache.keys.contains(where: { !activeSet.contains($0) }) {
+                appInfoCache = appInfoCache.filter { activeSet.contains($0.key) }
+            }
+            return
+        }
+
+        let worker = Task.detached(priority: .userInitiated) { () -> (info: [String: CachedAppInfo], prefetchedIcon: Bool) in
+            var resolved: [String: CachedAppInfo] = [:]
+            resolved.reserveCapacity(toResolve.count)
+            var prefetchedIcon = false
+            for id in toResolve {
+                if Task.isCancelled { return ([:], false) }
+                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                let name: String
+                if let url {
+                    let localized = FileManager.default.displayName(atPath: url.path)
+                    let trimmed = localized.hasSuffix(".app") ? String(localized.dropLast(4)) : localized
+                    let stripped = (url.lastPathComponent as NSString).deletingPathExtension
+                    name = trimmed.isEmpty ? stripped : trimmed
+                    AppIconResolver.prefetchIcon(bundleID: id, url: url)
+                    prefetchedIcon = true
+                } else {
+                    name = id
+                }
+                resolved[id] = CachedAppInfo(displayName: name, url: url)
+            }
+            return (resolved, prefetchedIcon)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+
+        var updated = appInfoCache.filter { activeSet.contains($0.key) }
+        for (id, info) in result.info {
+            updated[id] = info
+        }
+        appInfoCache = updated
+        if result.prefetchedIcon {
+            iconCacheVersion &+= 1
+        }
     }
 }
