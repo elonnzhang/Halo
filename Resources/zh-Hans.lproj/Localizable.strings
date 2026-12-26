@@ -976,3 +976,10 @@
 /* 快捷键速查表同步：星图快捷固定与练习场场景切换 */
 "Pin or unpin selected Constellation app" = "固定或取消固定所选星图应用";
 "Switch practiced profile in Practice Arena" = "在练习场中切换练习场景";
+
+/* 日常交互体验打磨：快捷键冲突失败提示、引导重置反馈、演示模式覆盖提示、应用选择器与排除列表反馈 */
+"This shortcut couldn't be registered — it's already in use by another app or macOS. Choose a different combination." = "此快捷键无法注册，可能已被其他应用或 macOS 占用，请换一个组合键。";
+"Onboarding hint will show on your next summon." = "下次召唤 Halo 时将再次显示首次引导提示。";
+"Temporarily overridden by Presenter mode." = "当前由演示模式临时覆盖。";
+"Top search match. Press Return to select." = "最佳搜索匹配。按 Return 键即可选择。";
+"%@ is already excluded." = "「%@」已在排除列表中。";

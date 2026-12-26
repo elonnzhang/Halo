@@ -8,6 +8,9 @@
 # Output lives at dist/thin-<arch>/Halo.app so the .app is always named
 # "Halo.app" (the zip in scripts/build-app.sh / release.yml repackages
 # this so the user sees "Halo.app" after extraction regardless of slice).
+#
+# Environment overrides:
+#   HALO_SIGNING_IDENTITY   Optional Developer ID Application identity (defaults to ad-hoc `-`)
 set -euo pipefail
 
 ARCH="${1:?usage: thin-app.sh <arm64|x86_64>}"
@@ -31,10 +34,16 @@ mkdir -p "$DST_DIR"
 cp -R "$SRC" "$DST"
 lipo "$SRC/Contents/MacOS/Halo" -thin "$ARCH" -output "$DST/Contents/MacOS/Halo"
 
-echo "==> re-codesign (ad-hoc)"
-codesign --force --deep --sign - "$DST" >/dev/null
+SIGN_ID="${HALO_SIGNING_IDENTITY:-}"
+if [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
+    echo "==> re-codesign (Developer ID, hardened runtime): $SIGN_ID"
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$DST"
+else
+    echo "==> re-codesign (ad-hoc)"
+    codesign --force --deep --sign - "$DST" >/dev/null
+fi
 
 echo "==> verify"
 lipo -info "$DST/Contents/MacOS/Halo" | sed 's/^/    /'
-codesign --verify "$DST" 2>&1 | sed 's/^/    /'
+codesign --verify --verbose=2 "$DST" 2>&1 | sed 's/^/    /'
 du -sh "$DST" | awk '{print "==> done: " $0}'

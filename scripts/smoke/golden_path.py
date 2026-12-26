@@ -10,6 +10,7 @@ Seeded wheel: 8 slots, slot 3 (4:30, down-right) is Calculator, slot 0 Finder.
 Action Arc chips: 1 Quit, 2 Fullscreen, 3 Hide, 4 custom / + Add.
 """
 import os
+import statistics
 import subprocess
 import sys
 import time
@@ -28,14 +29,16 @@ latency = {"summon → wheel on screen": [], "Tab → ALL on screen": [], "commi
 
 def send(command, timeout=2.0):
     out = os.path.join(DIR, "out")
-    seen = len(open(out).read().splitlines())
+    with open(out) as f:
+        seen = len(f.read().splitlines())
     tmp = os.path.join(DIR, "cmd.tmp")
     with open(tmp, "w") as f:
         f.write(command + "\n")
     os.rename(tmp, os.path.join(DIR, "cmd"))
     deadline = time.time() + timeout
     while time.time() < deadline:
-        lines = open(out).read().splitlines()
+        with open(out) as f:
+            lines = f.read().splitlines()
         if len(lines) > seen:
             return lines[-1]
         time.sleep(0.003)
@@ -283,8 +286,12 @@ def step_digit():
 
 
 def step_hover():
-    if not wait_front(FINDER, 0.1):
-        check(False, "hover needs Finder frontmost (run after digit)")
+    if front() != FINDER:
+        res = subprocess.run([PROBE, "activate", FINDER], check=False)
+        if res.returncode != 0:
+            subprocess.run(["open", "-b", FINDER], check=False)
+    if not wait_front(FINDER):
+        check(False, f"Finder is frontmost before hover (front={front()})")
         return
     if not summon():
         return
@@ -297,16 +304,33 @@ def step_hover():
     check(ok, f"Calculator comes to the front (front={front()})")
 
 
+DEFAULT_STEPS = ["hotkey", "arc", "grid", "digit", "hover"]
+VALID_STEPS = {
+    "hotkey": step_hotkey,
+    "arc": step_arc,
+    "grid": step_grid,
+    "digit": step_digit,
+    "hover": step_hover,
+    "arc_digit": step_arc_digit,
+}
+
+
 def main():
     global baseline
+    steps = sys.argv[1:] or list(DEFAULT_STEPS)
+    unknown = [name for name in steps if name not in VALID_STEPS]
+    if unknown:
+        valid = ", ".join(VALID_STEPS)
+        bad = ", ".join(unknown)
+        print(f"error: unknown smoke step(s): {bad} (valid steps: {valid})", file=sys.stderr)
+        sys.exit(2)
     baseline = set(int(l.split()[0]) for l in
                    subprocess.check_output([PROBE, "windows", PID], text=True).splitlines() if l.strip())
     pointer = send("where").split()[1:3]
-    steps = sys.argv[1:] or ["hotkey", "arc", "grid", "digit", "hover"]
     try:
         for name in steps:
             print(f"{name}:", flush=True)
-            globals()[f"step_{name}"]()
+            VALID_STEPS[name]()
             time.sleep(0.6)
     finally:
         send("hk release")
@@ -315,7 +339,7 @@ def main():
     for label, values in latency.items():
         if values:
             ordered = sorted(values)
-            print(f"{label}: median {ordered[len(ordered) // 2]:.0f} ms, max {ordered[-1]:.0f} ms "
+            print(f"{label}: median {statistics.median(ordered):.0f} ms, max {ordered[-1]:.0f} ms "
                   f"({len(values)} samples)")
             if os.environ.get("HALO_SMOKE_RAW"):
                 print(f"  raw {label}: " + " ".join(f"{v:.1f}" for v in values))

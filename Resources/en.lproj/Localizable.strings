@@ -976,3 +976,10 @@
 /* Keyboard Shortcuts sheet sync for Constellation & Practice Arena */
 "Pin or unpin selected Constellation app" = "Pin or unpin selected Constellation app";
 "Switch practiced profile in Practice Arena" = "Switch practiced profile in Practice Arena";
+
+/* Daily workflow UX polish: hotkey failure, onboarding reset, presenter override, picker & whitelist feedback */
+"This shortcut couldn't be registered — it's already in use by another app or macOS. Choose a different combination." = "This shortcut couldn't be registered — it's already in use by another app or macOS. Choose a different combination.";
+"Onboarding hint will show on your next summon." = "Onboarding hint will show on your next summon.";
+"Temporarily overridden by Presenter mode." = "Temporarily overridden by Presenter mode.";
+"Top search match. Press Return to select." = "Top search match. Press Return to select.";
+"%@ is already excluded." = "%@ is already excluded.";

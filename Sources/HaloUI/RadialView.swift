@@ -292,7 +292,8 @@ public struct RadialView: View {
             pills: state.profilePills,
             activeID: state.activeProfileID,
             onSwitch: { id in state.onSwitchProfile?(id) },
-            onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) }
+            onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) },
+            maxWidth: max(0, canvasDiameter - 16)
         )
         .padding(.top, placeBelow ? 0 : 38)
         .padding(.bottom, placeBelow ? 38 : 0)

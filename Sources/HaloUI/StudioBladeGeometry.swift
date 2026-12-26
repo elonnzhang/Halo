@@ -7,9 +7,19 @@ struct StudioBladeGeometry {
     let sector: StudioSector
     let radius: CGFloat
 
+    private var safeRadius: CGFloat {
+        (radius.isFinite && radius > 0) ? radius : 0
+    }
+
     var angle: Double { 2 * halfAngle * Double(sector.index) }
-    var base: CGFloat { radius * sector.innerRadiusFraction }
-    var tip: CGFloat { radius * sector.outerFraction(at: 0) }
+    var base: CGFloat {
+        let value = safeRadius * sector.innerRadiusFraction
+        return value.isFinite ? value : 0
+    }
+    var tip: CGFloat {
+        let value = safeRadius * sector.outerFraction(at: 0)
+        return value.isFinite ? value : 0
+    }
     private var halfAngle: Double { .pi / Double(sector.count) }
 
     // On the painted layer, neighboring petals tuck underneath each other.
@@ -21,16 +31,22 @@ struct StudioBladeGeometry {
     }
 
     func point(_ side: Double, at distance: CGFloat) -> CGPoint {
+        guard side.isFinite, distance.isFinite else { return .zero }
         let bearing = side * spread
-        return CGPoint(x: sin(bearing) * distance, y: -cos(bearing) * distance)
+        guard bearing.isFinite else { return .zero }
+        let x = sin(bearing) * distance
+        let y = -cos(bearing) * distance
+        guard x.isFinite, y.isFinite else { return .zero }
+        return CGPoint(x: x, y: y)
     }
 
     func rim(_ side: Double) -> CGPoint {
-        point(side, at: radius * sector.outerFraction(at: side))
+        guard side.isFinite else { return .zero }
+        return point(side, at: safeRadius * sector.outerFraction(at: side))
     }
 
     func margin(underlapping: Bool) -> Path {
-        guard radius.isFinite, radius > 0 else { return Path() }
+        guard safeRadius > 0 else { return Path() }
         let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008
         let width = underlapping ? spread : halfAngle - min(gap, halfAngle * 0.25)
         guard width.isFinite else { return Path() }
@@ -38,7 +54,7 @@ struct StudioBladeGeometry {
         // Cluster samples near the returning edges where curvature is greatest.
         for sample in -32...32 {
             let side = sin(Double(sample) * .pi / 64)
-            let distance = radius * sector.outerFraction(at: side)
+            let distance = safeRadius * sector.outerFraction(at: side)
             guard distance.isFinite else { return Path() }
             let edge = CGPoint(x: sin(width * side) * distance, y: -cos(width * side) * distance)
             guard edge.x.isFinite, edge.y.isFinite else { return Path() }
@@ -66,6 +82,7 @@ struct StudioBladeGeometry {
     /// Longitudinal folds start close together at the base, bow away from the
     /// centerline and converge toward the free end of the petal.
     func filament(side: Double) -> Path {
+        guard safeRadius > 0, side.isFinite else { return Path() }
         var path = Path()
         path.move(to: point(side * 0.18, at: base * 0.72))
         path.addCurve(to: rim(side * 0.48),
@@ -76,6 +93,7 @@ struct StudioBladeGeometry {
 
     /// Lotus veins fan out from the petiole and bifurcate towards the margin.
     func veins() -> (primary: Path, branches: Path) {
+        guard safeRadius > 0 else { return (Path(), Path()) }
         var primary = Path()
         var branches = Path()
         for rib in [-0.66, 0, 0.66] {

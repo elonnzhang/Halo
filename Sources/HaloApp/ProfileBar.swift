@@ -30,6 +30,7 @@ struct ProfileBar<Page: View>: View {
 
     @State private var renamingID: UUID?
     @State private var renameDraft: String = ""
+    @State private var didSelectRenameText = false
     @FocusState private var renameFieldFocused: Bool
 
     @State private var showingNewSheet = false
@@ -304,15 +305,25 @@ struct ProfileBar<Page: View>: View {
             .background(Capsule(style: .circular).fill(Color(nsColor: .textBackgroundColor)))
             .overlay(Capsule(style: .circular).strokeBorder(Color.accentColor, lineWidth: 1.5))
             .onAppear {
-                DispatchQueue.main.async {
-                    renameFieldFocused = true
-                    NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
-                }
+                didSelectRenameText = false
+                renameFieldFocused = true
             }
             .onSubmit { commitRename(for: profile.id) }
             .onExitCommand { cancelRename() }
             .compatOnChange(of: renameFieldFocused) { focused in
-                if !focused, renamingID == profile.id { commitRename(for: profile.id) }
+                if focused {
+                    guard !didSelectRenameText else { return }
+                    didSelectRenameText = true
+                    DispatchQueue.main.async {
+                        guard renameFieldFocused,
+                              renamingID == profile.id,
+                              NSApp.keyWindow?.firstResponder is NSTextView
+                        else { return }
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    }
+                } else if renamingID == profile.id {
+                    commitRename(for: profile.id)
+                }
             }
     }
 
@@ -376,6 +387,7 @@ struct ProfileBar<Page: View>: View {
 
     private func startRename(_ profile: BindingProfile) {
         if let id = renamingID, id != profile.id { commitRename(for: id) }
+        didSelectRenameText = false
         renameDraft = profile.name
         renamingID = profile.id
     }
@@ -385,11 +397,13 @@ struct ProfileBar<Page: View>: View {
         if !trimmed.isEmpty { prefs.renameProfile(id, to: trimmed) }
         renamingID = nil
         renameFieldFocused = false
+        didSelectRenameText = false
     }
 
     private func cancelRename() {
         renamingID = nil
         renameFieldFocused = false
+        didSelectRenameText = false
     }
 
     private func duplicate(_ profile: BindingProfile) {

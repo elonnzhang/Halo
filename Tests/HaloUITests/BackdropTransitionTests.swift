@@ -147,9 +147,14 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertTrue(backdrop.isWindowVisible)
         XCTAssertEqual(backdrop.model.artwork.theme.backdrop, .night)
 
-        // Wait past the 0.16s hide duration (and 0.22s enter duration) so the
-        // stale hide completion handler has definitely fired.
+        // Wait past the 0.16s hide duration (and 0.22s cancelled deadline) so the
+        // stale hide completion handler has definitely fired, then poll until
+        // re-entry enterScale settles cleanly under host load.
         try await Task.sleep(for: .milliseconds(260))
+        let settled = try await waitUntil {
+            abs(backdrop.model.enterScale - 1.0) < 0.0001
+        }
+        XCTAssertTrue(settled, "re-entry enterScale should settle to 1.0 before timeout")
 
         XCTAssertTrue(backdrop.isWindowVisible, "stale hide completion must not orderOut newly presented backdrop")
         XCTAssertFalse(backdrop.isHiding)
@@ -288,8 +293,12 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertNotNil(backdrop.model.state)
 
         // Wait past both the cancelled hide deadline (0.16s + 0.06s) and the
-        // 0.22s re-entry fade to ensure the backdrop stays cleanly visible.
+        // 0.22s re-entry fade, then poll until enterScale settles cleanly under load.
         try await Task.sleep(for: .milliseconds(260))
+        let settled = try await waitUntil {
+            abs(backdrop.model.enterScale - 1.0) < 0.0001
+        }
+        XCTAssertTrue(settled, "re-entry enterScale should settle to 1.0 before timeout")
         XCTAssertFalse(backdrop.hasActiveHideDeadlineTask)
         XCTAssertFalse(backdrop.isHiding)
         XCTAssertTrue(backdrop.isWindowVisible)

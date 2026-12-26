@@ -4,6 +4,17 @@ import Combine
 import HaloCore
 import HaloUI
 
+/// Observable hotkey registration state shared between `AppDelegate` and
+/// `ControlsSettings` so registration failures surface immediately inline.
+@MainActor
+final class HotkeyRegistrationStatus: ObservableObject {
+    static let shared = HotkeyRegistrationStatus()
+
+    @Published var failed = false
+
+    private init() {}
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let prefs = AppPreferences.shared
@@ -80,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var whitelistSet: Set<String> = []
     private var lastRegisteredHotkeyKeyCode: UInt32?
     private var lastRegisteredHotkeyMods: HotkeyModifiers?
+    private var pausedForOnboarding = false
+    private var pausedForHotkeyCapture = false
+    private var triggersPaused: Bool { pausedForOnboarding || pausedForHotkeyCapture }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         PerfSignpost.measure("applicationDidFinishLaunching") {
@@ -242,7 +256,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HaloLog.summon.debug("suppressed trigger=doubleTap frontmost=\(frontmost)")
             return true
         }
-        monitor.start()
+        if !triggersPaused {
+            monitor.start()
+        }
         doubleTapMonitor = monitor
 
         // First-launch welcome card. Deferred one runloop tick so the menu
@@ -306,12 +322,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// and steals focus from the welcome window. Called by `WelcomeView`'s
     /// `onAppear` / `onDisappear`.
     func pauseHotkeyForOnboarding() {
-        hotkey.unregister()
-        doubleTapMonitor?.stop()
+        guard !pausedForOnboarding else { return }
+        let wasPaused = triggersPaused
+        pausedForOnboarding = true
+        if !wasPaused {
+            suspendTriggers()
+        }
     }
 
     func resumeHotkey() {
-        registerHotkey()
+        guard pausedForOnboarding else { return }
+        pausedForOnboarding = false
+        if !triggersPaused {
+            restoreTriggers()
+        }
+    }
+
+    /// Suspend global hotkey + double-tap processing while Settings → Controls
+    /// is recording a new summon chord, so pressing the existing shortcut or
+    /// double-tap trigger never summons Halo over the capture field. Composes
+    /// with `pauseHotkeyForOnboarding()` so neither caller prematurely resumes
+    /// triggers while the other pause is still active.
+    func pauseTriggersForHotkeyCapture() {
+        guard !pausedForHotkeyCapture else { return }
+        let wasPaused = triggersPaused
+        pausedForHotkeyCapture = true
+        if !wasPaused {
+            suspendTriggers()
+        }
+    }
+
+    func resumeTriggersAfterHotkeyCapture() {
+        guard pausedForHotkeyCapture else { return }
+        pausedForHotkeyCapture = false
+        if !triggersPaused {
+            restoreTriggers()
+        }
+    }
+
+    private func suspendTriggers() {
+        hotkey?.unregister()
+        doubleTapMonitor?.stop()
+    }
+
+    private func restoreTriggers() {
+        if hotkey != nil {
+            registerHotkey()
+        }
         doubleTapMonitor?.start()
     }
 
@@ -384,14 +441,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.isGridMode && !prefs.showAllProfile {
             leaveGridMode()
         }
-        // Re-register the Carbon hotkey ONLY when the chord changed.
+        // Re-register the Carbon hotkey ONLY when the chord changed and
+        // global triggers are not paused (onboarding or hotkey capture).
         // Pre-fix this fired on every prefs mutation (slider drag → 10
         // re-registrations per second), each one a short race where the
         // chord wasn't claimed and could leak to other apps.
         let currentKeyCode = prefs.hotkeyKeyCode
         let currentMods = prefs.hotkeyModifiers
-        if currentKeyCode != lastRegisteredHotkeyKeyCode
-            || currentMods != lastRegisteredHotkeyMods {
+        if !triggersPaused,
+           (currentKeyCode != lastRegisteredHotkeyKeyCode
+            || currentMods != lastRegisteredHotkeyMods) {
             registerHotkey()
         }
         doubleTapMonitor?.gap = prefs.cmdDoubleTapGap
@@ -680,6 +739,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return modifiers.isEmpty ? key : "\(modifiers) \(key)"
     }
 
+    func retryHotkeyRegistrationIfFailed() {
+        guard HotkeyRegistrationStatus.shared.failed, !triggersPaused else { return }
+        registerHotkey()
+    }
+
     private func registerHotkey() {
         let modifiers = prefs.hotkeyModifiers.carbonMask
         let keyCode = prefs.hotkeyKeyCode
@@ -709,6 +773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HaloLog.summon.debug("suppressed trigger=hotkey frontmost=\(frontmost)")
             return true
         }
+        HotkeyRegistrationStatus.shared.failed = !ok
         let chord = "\(self.prefs.hotkeyModifiers.symbols)key:\(self.prefs.hotkeyKeyCode)"
         if ok {
             HaloLog.hotkey.info("Registered hotkey \(chord)")

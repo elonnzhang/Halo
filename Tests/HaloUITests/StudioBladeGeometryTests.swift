@@ -1,0 +1,251 @@
+import SwiftUI
+import XCTest
+import HaloCore
+@testable import HaloUI
+
+final class StudioBladeGeometryTests: XCTestCase {
+    private func assertFiniteRect(_ rect: CGRect, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(rect.isNull, "\(label): rect should not be null", file: file, line: line)
+        XCTAssertFalse(rect.isInfinite, "\(label): rect should not be infinite", file: file, line: line)
+        XCTAssertTrue(rect.origin.x.isFinite && rect.origin.y.isFinite, "\(label): origin must be finite", file: file, line: line)
+        XCTAssertTrue(rect.size.width.isFinite && rect.size.height.isFinite, "\(label): size must be finite", file: file, line: line)
+    }
+
+    private func assertNonEmptyFinitePath(_ path: Path, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(path.isEmpty, "\(label): path should be non-empty", file: file, line: line)
+        let bounds = path.boundingRect
+        assertFiniteRect(bounds, label, file: file, line: line)
+        XCTAssertGreaterThan(bounds.width, 0, "\(label): bounding width should be > 0", file: file, line: line)
+        XCTAssertGreaterThan(bounds.height, 0, "\(label): bounding height should be > 0", file: file, line: line)
+    }
+
+    private func makeTheme(shape: StudioTheme.Shape, curve: Double = 0.54, shoulder: Double = 0.75) -> StudioTheme {
+        var theme = StudioTheme()
+        theme.shape = shape
+        theme.curve = curve
+        theme.shoulder = shoulder
+        return theme
+    }
+
+    // MARK: - Single-ring and multi-ring outlines & margins
+
+    func test_outlineAndMargin_singleRing_nonEmptyFiniteForLeafAndPetal() {
+        let counts = [1, 4, 8, 12]
+        let radius: CGFloat = 190
+
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+            for count in counts {
+                for index in [0, max(0, count - 1)] {
+                    let sector = StudioSector(index: index, count: count, theme: theme)
+                    let blade = StudioBladeGeometry(sector: sector, radius: radius)
+                    let tag = "\(shape) single-ring count=\(count) index=\(index)"
+
+                    XCTAssertTrue(blade.angle.isFinite, tag)
+                    XCTAssertEqual(blade.angle, (2 * .pi / Double(count)) * Double(index), accuracy: 1e-9, tag)
+                    XCTAssertEqual(blade.base, 0, accuracy: 1e-9, tag)
+                    XCTAssertTrue(blade.tip.isFinite && blade.tip > 0 && blade.tip <= radius, tag)
+
+                    for underlapping in [false, true] {
+                        assertNonEmptyFinitePath(blade.margin(underlapping: underlapping), "\(tag) margin(underlapping: \(underlapping))")
+                        assertNonEmptyFinitePath(blade.outline(underlapping: underlapping), "\(tag) outline(underlapping: \(underlapping))")
+                    }
+
+                    // Underlapping petals spread wider than non-underlapping petals when count > 1.
+                    if shape == .petal && count > 1 {
+                        let normalBounds = blade.outline(underlapping: false).boundingRect
+                        let underBounds = blade.outline(underlapping: true).boundingRect
+                        XCTAssertGreaterThanOrEqual(underBounds.width, normalBounds.width, tag)
+                    }
+                }
+            }
+        }
+    }
+
+    func test_outlineAndMargin_multiRing_nonEmptyFiniteForLeafAndPetal() {
+        for slotCount in [20, 36] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: slotCount,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 660,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            XCTAssertTrue(layout.isMultiRing)
+            let discRadius = layout.discDiameter / 2
+
+            for shape in [StudioTheme.Shape.leaf, .petal] {
+                let theme = makeTheme(shape: shape)
+                for ring in layout.rings {
+                    let sector = StudioSector(
+                        slot: ring.startIndex,
+                        ring: ring,
+                        layout: layout,
+                        theme: theme,
+                        length: 1.0
+                    )
+                    let blade = StudioBladeGeometry(sector: sector, radius: discRadius)
+                    let tag = "\(shape) multi-ring slots=\(slotCount) ringCount=\(ring.count)"
+
+                    XCTAssertTrue(blade.angle.isFinite, tag)
+                    XCTAssertTrue(blade.base.isFinite && blade.base > 0, tag)
+                    XCTAssertTrue(blade.tip.isFinite && blade.tip > blade.base, tag)
+
+                    for underlapping in [false, true] {
+                        assertNonEmptyFinitePath(blade.margin(underlapping: underlapping), "\(tag) margin(underlapping: \(underlapping))")
+                        assertNonEmptyFinitePath(blade.outline(underlapping: underlapping), "\(tag) outline(underlapping: \(underlapping))")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Filaments, veins & point symmetry
+
+    func test_filamentAndVeins_nonEmptyAndFiniteAcrossSides() {
+        let sides: [Double] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0]
+
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+            for count in [1, 4, 8, 12] {
+                let sector = StudioSector(index: 0, count: count, theme: theme)
+                let blade = StudioBladeGeometry(sector: sector, radius: 190)
+                let tag = "\(shape) count=\(count)"
+
+                for side in sides {
+                    let filament = blade.filament(side: side)
+                    XCTAssertFalse(filament.isEmpty, "\(tag) filament(side: \(side))")
+                    let bounds = filament.boundingRect
+                    assertFiniteRect(bounds, "\(tag) filament(side: \(side))")
+                    XCTAssertGreaterThan(bounds.height, 0, "\(tag) filament(side: \(side))")
+                    if abs(side) > 0.001 {
+                        XCTAssertGreaterThan(bounds.width, 0, "\(tag) filament(side: \(side))")
+                    }
+                }
+
+                let (primary, branches) = blade.veins()
+                assertNonEmptyFinitePath(primary, "\(tag) veins.primary")
+                assertNonEmptyFinitePath(branches, "\(tag) veins.branches")
+            }
+        }
+    }
+
+    func test_point_symmetryCenterlineAndDistanceInvariants() {
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+            for count in [1, 4, 8, 12] {
+                let sector = StudioSector(index: 0, count: count, theme: theme)
+                let blade = StudioBladeGeometry(sector: sector, radius: 190)
+                let dist: CGFloat = 120
+
+                // side == 0 always points straight up along -y.
+                let center = blade.point(0, at: dist)
+                XCTAssertEqual(center.x, 0, accuracy: 1e-9)
+                XCTAssertEqual(center.y, -dist, accuracy: 1e-9)
+
+                // ±side are mirror-symmetric across the vertical centerline and preserve radial distance.
+                for side in [0.15, 0.5, 0.85, 1.0] {
+                    let pos = blade.point(side, at: dist)
+                    let neg = blade.point(-side, at: dist)
+                    XCTAssertTrue(pos.x.isFinite && pos.y.isFinite)
+                    XCTAssertTrue(neg.x.isFinite && neg.y.isFinite)
+                    XCTAssertEqual(pos.x, -neg.x, accuracy: 1e-9)
+                    XCTAssertEqual(pos.y, neg.y, accuracy: 1e-9)
+                    XCTAssertEqual(hypot(pos.x, pos.y), dist, accuracy: 1e-6)
+                }
+
+                // rim(0) reaches blade.tip straight up along -y.
+                let rimTip = blade.rim(0)
+                XCTAssertEqual(rimTip.x, 0, accuracy: 1e-9)
+                XCTAssertEqual(rimTip.y, -blade.tip, accuracy: 1e-6)
+            }
+        }
+    }
+
+    // MARK: - Degenerate & non-finite guards
+
+    func test_degenerateAndNonFiniteInputs_guardedCleanlyWithoutCrash() {
+        // Non-finite sector parameters (length, curve, shoulder, inner/outer fractions, gap, count <= 0)
+        // are sanitized by StudioSector so every blade query stays finite and valid.
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            var badTheme = StudioTheme()
+            badTheme.shape = shape
+            badTheme.curve = .nan
+            badTheme.shoulder = .infinity
+
+            for rawCount in [-4, 0, 1] {
+                let sector = StudioSector(
+                    index: 0,
+                    count: rawCount,
+                    theme: badTheme,
+                    length: .nan,
+                    iconRadius: .nan,
+                    innerRadiusFraction: .nan,
+                    outerRadiusFraction: .infinity,
+                    gapDegrees: .nan
+                )
+                let blade = StudioBladeGeometry(sector: sector, radius: 160)
+                XCTAssertTrue(blade.angle.isFinite)
+                XCTAssertTrue(blade.base.isFinite)
+                XCTAssertTrue(blade.tip.isFinite && blade.tip > 0)
+
+                assertNonEmptyFinitePath(blade.margin(underlapping: false), "\(shape) sanitized count=\(rawCount) margin(false)")
+                assertNonEmptyFinitePath(blade.margin(underlapping: true), "\(shape) sanitized count=\(rawCount) margin(true)")
+                assertNonEmptyFinitePath(blade.outline(underlapping: false), "\(shape) sanitized count=\(rawCount) outline(false)")
+                assertNonEmptyFinitePath(blade.outline(underlapping: true), "\(shape) sanitized count=\(rawCount) outline(true)")
+
+                let filament = blade.filament(side: 0.5)
+                assertFiniteRect(filament.boundingRect, "\(shape) sanitized filament")
+                let (primary, branches) = blade.veins()
+                assertNonEmptyFinitePath(primary, "\(shape) sanitized veins.primary")
+                assertNonEmptyFinitePath(branches, "\(shape) sanitized veins.branches")
+            }
+        }
+
+        // Zero and negative finite radii: margin/outline return empty paths; properties stay finite.
+        let theme = makeTheme(shape: .petal)
+        let sector = StudioSector(index: 1, count: 6, theme: theme, innerRadiusFraction: 0.3, outerRadiusFraction: 0.9)
+        for badRadius: CGFloat in [0, -1, -200] {
+            let blade = StudioBladeGeometry(sector: sector, radius: badRadius)
+            XCTAssertTrue(blade.angle.isFinite)
+            XCTAssertTrue(blade.base.isFinite)
+            XCTAssertTrue(blade.tip.isFinite)
+            XCTAssertTrue(blade.margin(underlapping: false).isEmpty)
+            XCTAssertTrue(blade.margin(underlapping: true).isEmpty)
+            XCTAssertTrue(blade.outline(underlapping: false).isEmpty)
+            XCTAssertTrue(blade.outline(underlapping: true).isEmpty)
+            XCTAssertTrue(blade.filament(side: 0.5).isEmpty)
+            let (primary, branches) = blade.veins()
+            XCTAssertTrue(primary.isEmpty)
+            XCTAssertTrue(branches.isEmpty)
+        }
+
+        // Non-finite radii (.nan, ±.infinity): angle, base, tip stay finite and all paths return empty Path().
+        for nonFiniteRadius: CGFloat in [.nan, .infinity, -.infinity] {
+            let blade = StudioBladeGeometry(sector: sector, radius: nonFiniteRadius)
+            XCTAssertTrue(blade.angle.isFinite)
+            XCTAssertEqual(blade.base, 0)
+            XCTAssertEqual(blade.tip, 0)
+            XCTAssertTrue(blade.margin(underlapping: false).isEmpty)
+            XCTAssertTrue(blade.margin(underlapping: true).isEmpty)
+            XCTAssertTrue(blade.outline(underlapping: false).isEmpty)
+            XCTAssertTrue(blade.outline(underlapping: true).isEmpty)
+            XCTAssertTrue(blade.filament(side: 0.5).isEmpty)
+            let (primary, branches) = blade.veins()
+            XCTAssertTrue(primary.isEmpty)
+            XCTAssertTrue(branches.isEmpty)
+        }
+
+        // Non-finite inputs to point(_:at:), rim(_:), and filament(side:) sanitize cleanly to .zero / empty Path().
+        let normalBlade = StudioBladeGeometry(sector: StudioSector(index: 0, count: 6, theme: theme), radius: 190)
+        for badSide in [Double.nan, .infinity, -.infinity] {
+            XCTAssertEqual(normalBlade.point(badSide, at: 100), .zero)
+            XCTAssertEqual(normalBlade.rim(badSide), .zero)
+            XCTAssertTrue(normalBlade.filament(side: badSide).isEmpty)
+        }
+        for badDistance in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertEqual(normalBlade.point(0.5, at: badDistance), .zero)
+        }
+    }
+}

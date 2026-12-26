@@ -66,9 +66,23 @@ struct WhitelistTab: View {
                 pickerVisible = false
                 guard let bid = picked else { return }
                 var updated = prefs.whitelistedBundleIDs
-                if !updated.contains(bid) { updated.append(bid) }
-                prefs.whitelistedBundleIDs = updated
-                selectedBundleID = bid
+                if updated.contains(bid) {
+                    selectedBundleID = bid
+                    let format = NSLocalizedString(
+                        "%@ is already excluded.",
+                        comment: "Toast when picking an app that is already in the excluded list"
+                    )
+                    SettingsToastCenter.shared.show(
+                        String(format: format, displayName(for: bid)),
+                        systemImage: "info.circle",
+                        tone: .neutral,
+                        duration: 3.5
+                    )
+                } else {
+                    updated.append(bid)
+                    prefs.whitelistedBundleIDs = updated
+                    selectedBundleID = bid
+                }
             }
         }
         .alert(

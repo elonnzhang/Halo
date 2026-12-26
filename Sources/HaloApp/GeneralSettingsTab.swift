@@ -20,6 +20,7 @@ struct SettingsForm<Content: View>: View {
 
 struct ControlsSettings: View {
     @ObservedObject var prefs: AppPreferences
+    @ObservedObject private var hotkeyStatus = HotkeyRegistrationStatus.shared
     @Environment(\.controlActiveState) private var controlState
     @State private var capturing = false
 
@@ -89,10 +90,24 @@ struct ControlsSettings: View {
                     .frame(width: 1, height: 1)
             }
         }
-        .compatOnChange(of: controlState) { state in
-            if state == .inactive { capturing = false }
+        .compatOnChange(of: capturing) { isCapturing in
+            guard let delegate = NSApp.delegate as? AppDelegate else { return }
+            if isCapturing {
+                delegate.pauseTriggersForHotkeyCapture()
+            } else {
+                delegate.resumeTriggersAfterHotkeyCapture()
+            }
         }
-        .onDisappear { capturing = false }
+        .compatOnChange(of: controlState) { state in
+            if state == .inactive {
+                capturing = false
+                (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+            }
+        }
+        .onDisappear {
+            capturing = false
+            (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+        }
     }
 
     private var hotkeyRow: some View {
@@ -148,21 +163,50 @@ struct ControlsSettings: View {
                     capturing = false
                     prefs.hotkeyKeyCode = 49
                     prefs.hotkeyModifiers = [.command, .option]
+                    (NSApp.delegate as? AppDelegate)?.retryHotkeyRegistrationIfFailed()
                 }
                 .buttonStyle(.borderless)
                 .help("Reset to ⌘⌥Space")
             }
 
-            if !capturing,
-               let keyCode = UInt16(exactly: prefs.hotkeyKeyCode),
-               let conflict = KeyboardShortcut.summonConflict(
-                   keyCode: keyCode,
-                   modifiers: prefs.hotkeyModifiers
-               ) {
-                summonConflictAdvisory(conflict)
+            if !capturing {
+                if hotkeyStatus.failed {
+                    hotkeyRegistrationFailedBanner
+                } else if let keyCode = UInt16(exactly: prefs.hotkeyKeyCode),
+                          let conflict = KeyboardShortcut.summonConflict(
+                              keyCode: keyCode,
+                              modifiers: prefs.hotkeyModifiers
+                          ) {
+                    summonConflictAdvisory(conflict)
+                }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var hotkeyRegistrationFailedBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(SettingsLayout.warningInk)
+                .accessibilityHidden(true)
+            Text("This shortcut couldn't be registered — it's already in use by another app or macOS. Choose a different combination.")
+                .font(.caption)
+                .foregroundStyle(SettingsLayout.warningInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .fill(SettingsLayout.warningInk.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .strokeBorder(SettingsLayout.warningInk.opacity(0.28), lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .combine)
     }
 
     private func summonConflictAdvisory(_ conflict: SummonHotkeyConflict) -> some View {
@@ -227,21 +271,24 @@ struct AppearanceSettings: View {
                     Text("Haptic feedback")
                     Text("Subtle trackpad ticks when sliding across slots, toggling the Action Arc, and committing. Needs a Force Touch trackpad.")
                 }
-                Toggle(isOn: $prefs.directionalBeamEnabled) {
-                    Text("Directional light beam")
-                    Text("Projects a soft identity-colour beam from the hub toward the hovered slot.")
-                }
+                presenterOverridableToggle(
+                    "Directional light beam",
+                    subtitle: "Projects a soft identity-colour beam from the hub toward the hovered slot.",
+                    isOn: $prefs.directionalBeamEnabled
+                )
             }
 
             Section("Readability") {
-                Toggle(isOn: $prefs.alwaysShowSlotLabels) {
-                    Text("Always show app names")
-                    Text("Display compact app labels around the wheel without hovering.")
-                }
-                Toggle(isOn: $prefs.largeSlotNumbers) {
-                    Text("Large slot numbers")
-                    Text("Enlarge 1–9 shortcut numbers on the rim for faster scanning.")
-                }
+                presenterOverridableToggle(
+                    "Always show app names",
+                    subtitle: "Display compact app labels around the wheel without hovering.",
+                    isOn: $prefs.alwaysShowSlotLabels
+                )
+                presenterOverridableToggle(
+                    "Large slot numbers",
+                    subtitle: "Enlarge 1–9 shortcut numbers on the rim for faster scanning.",
+                    isOn: $prefs.largeSlotNumbers
+                )
                 Toggle(isOn: $prefs.highContrastWheel) {
                     Text("High contrast mode")
                     Text("Stronger disc contrast, borders, and labels. Automatically enabled with macOS Increase Contrast.")
@@ -296,6 +343,24 @@ struct AppearanceSettings: View {
             }
         }
     }
+
+    private func presenterOverridableToggle(
+        _ title: LocalizedStringKey,
+        subtitle: LocalizedStringKey,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+                .opacity(prefs.presenterModeEnabled ? 0.65 : 1.0)
+            Text(subtitle)
+                .opacity(prefs.presenterModeEnabled ? 0.65 : 1.0)
+            if prefs.presenterModeEnabled {
+                Text("Temporarily overridden by Presenter mode.")
+                    .font(.caption)
+                    .foregroundStyle(SettingsLayout.warningInk)
+            }
+        }
+    }
 }
 
 @MainActor
@@ -323,6 +388,7 @@ private func sliderRow<Value: BinaryFloatingPoint>(
 struct SystemSettings: View {
     @ObservedObject var prefs: AppPreferences
     @State private var showingConfigDoctor = false
+    @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 
     var body: some View {
         SettingsForm(section: .system) {
@@ -357,8 +423,21 @@ struct SystemSettings: View {
                         .compatGlassButtonStyle()
                 }
                 LabeledContent("Onboarding overlay") {
-                    Button("Reset") { prefs.resetOnboarding() }
-                        .compatGlassButtonStyle()
+                    Button("Reset") {
+                        prefs.resetOnboarding()
+                        onboardingShown = false
+                        SettingsToastCenter.shared.show(
+                            NSLocalizedString(
+                                "Onboarding hint will show on your next summon.",
+                                comment: "Toast after resetting the first-summon onboarding overlay"
+                            ),
+                            systemImage: "checkmark.circle.fill",
+                            tone: .success,
+                            duration: 3.5
+                        )
+                    }
+                    .compatGlassButtonStyle()
+                    .disabled(!onboardingShown)
                 }
                 LabeledContent("Gesture practice") {
                     Button("Open Practice…") { PracticeWindowController.shared.show(prefs: prefs) }
@@ -409,11 +488,40 @@ final class KeyCaptureView: NSView {
     var onCancel: (() -> Void)?
 
     private var didFinish = false
+    nonisolated(unsafe) private var windowCloseObserver: NSObjectProtocol?
 
     override var acceptsFirstResponder: Bool { true }
 
+    deinit {
+        if let observer = windowCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let observer = windowCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowCloseObserver = nil
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let window {
+            windowCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.didFinish else { return }
+                    self.didFinish = true
+                    self.onCancel?()
+                    (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+                }
+            }
+        }
         // Claim focus only when recording starts. Repeated SwiftUI updates
         // must not take focus back from the sidebar or another control.
         window?.makeFirstResponder(self)

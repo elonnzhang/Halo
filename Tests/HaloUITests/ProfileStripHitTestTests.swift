@@ -400,4 +400,136 @@ final class ProfileStripHitTestTests: XCTestCase {
         XCTAssertFalse(ProfileTabBar.activeForegroundIsLight(for: aboveCrossover, isDark: true))
         XCTAssertFalse(ProfileTabBar.activeForegroundIsLight(for: aboveCrossover, isDark: false))
     }
+
+    // MARK: - Multi-profile / long-name width clamping
+
+    func test_maxPillLabelWidth_clampsFairlyAndFallsBackWhenUnconstrained() {
+        XCTAssertEqual(
+            ProfileTabBar.maxPillLabelWidth(profileCount: 4, hasAll: true, maxBarWidth: nil),
+            140,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            ProfileTabBar.maxPillLabelWidth(profileCount: 2, hasAll: false, maxBarWidth: 644),
+            140,
+            accuracy: 0.001
+        )
+        let sevenProfilesWidth = ProfileTabBar.maxPillLabelWidth(
+            profileCount: 7,
+            hasAll: true,
+            maxBarWidth: 644
+        )
+        XCTAssertGreaterThanOrEqual(sevenProfilesWidth, 42)
+        XCTAssertLessThanOrEqual(sevenProfilesWidth, 140)
+
+        // Non-finite, non-positive, and extreme counts stay finite and safe.
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: 4, hasAll: true, maxBarWidth: .nan), 140, accuracy: 0.001)
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: 4, hasAll: true, maxBarWidth: .infinity), 140, accuracy: 0.001)
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: 4, hasAll: true, maxBarWidth: -.infinity), 140, accuracy: 0.001)
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: 4, hasAll: true, maxBarWidth: 0), 140, accuracy: 0.001)
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: 0, hasAll: true, maxBarWidth: 644), 140, accuracy: 0.001)
+        XCTAssertEqual(ProfileTabBar.maxPillLabelWidth(profileCount: -1, hasAll: true, maxBarWidth: 644), 140, accuracy: 0.001)
+        let extremeCount = ProfileTabBar.maxPillLabelWidth(profileCount: Int.max, hasAll: true, maxBarWidth: 644)
+        XCTAssertTrue(extremeCount.isFinite)
+        XCTAssertEqual(extremeCount, 20, accuracy: 0.001)
+    }
+
+    func test_profileTabBar_sevenLongProfilesAndAll_fitInsideMaxWidth() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let maxWidth: CGFloat = 644
+        let longNames = (1...7).map { String(format: "LongProfileName_%02d_Extra", $0) }
+        for name in longNames {
+            XCTAssertEqual(name.count, 24)
+        }
+        let pills = [ProfilePill(id: GridProfile.id, name: "ALL", tint: nil)]
+            + longNames.map { ProfilePill(id: UUID(), name: $0, tint: nil) }
+        let nameByID = Dictionary(uniqueKeysWithValues: pills.map { ($0.id, $0.name) })
+        let recorder = TapRecorder()
+
+        // Measure natural fittingSize under maxWidth constraint and verify zero
+        // width shift across active pill changes.
+        let hosting = NSHostingView(
+            rootView: ProfileTabBar(
+                pills: pills,
+                activeID: pills[0].id,
+                onSwitch: { _ in },
+                maxWidth: maxWidth
+            )
+        )
+        hosting.layoutSubtreeIfNeeded()
+        let baseline = hosting.fittingSize
+        XCTAssertGreaterThan(baseline.width, 0)
+        XCTAssertLessThanOrEqual(
+            baseline.width,
+            maxWidth,
+            "7 long-named profiles + ALL (\(baseline.width)pt) must fit inside maxWidth (\(maxWidth)pt)"
+        )
+        for pill in pills {
+            hosting.rootView = ProfileTabBar(
+                pills: pills,
+                activeID: pill.id,
+                onSwitch: { _ in },
+                maxWidth: maxWidth
+            )
+            hosting.layoutSubtreeIfNeeded()
+            XCTAssertEqual(
+                hosting.fittingSize.width,
+                baseline.width,
+                accuracy: 0.001,
+                "clamped ProfileTabBar width shifted when activating '\(pill.name)'"
+            )
+        }
+
+        // Verify short names remain compact instead of expanding to maxLabelWidth.
+        let shortPills = [
+            ProfilePill(id: GridProfile.id, name: "ALL", tint: nil),
+            ProfilePill(id: UUID(), name: "A", tint: nil),
+            ProfilePill(id: UUID(), name: "B", tint: nil),
+        ]
+        let shortHosting = NSHostingView(
+            rootView: ProfileTabBar(
+                pills: shortPills,
+                activeID: shortPills[1].id,
+                onSwitch: { _ in },
+                maxWidth: maxWidth
+            )
+        )
+        shortHosting.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(
+            shortHosting.fittingSize.width,
+            200,
+            "short profile names should stay compact rather than stretching to maxLabelWidth"
+        )
+
+        // Render inside a panel of width `maxWidth` and verify EVERY pill
+        // (including ALL) receives taps strictly within [0, maxWidth].
+        let bar = ProfileTabBar(
+            pills: pills,
+            activeID: pills[4].id,
+            onSwitch: { recorder.last = nameByID[$0] },
+            maxWidth: maxWidth
+        )
+        .padding(.top, 38)
+        .frame(width: maxWidth, height: maxWidth, alignment: .top)
+        let panel = host(AnyView(bar), side: maxWidth)
+
+        var extents: [String: ClosedRange<CGFloat>] = [:]
+        for x in stride(from: CGFloat(0), through: maxWidth, by: 4) {
+            recorder.last = nil
+            click(panel, x: x, side: maxWidth)
+            if let name = recorder.last {
+                extents[name] = min(extents[name]?.lowerBound ?? x, x)...max(extents[name]?.upperBound ?? x, x)
+            }
+        }
+        let expectedNames = Set(["ALL"] + longNames)
+        XCTAssertEqual(
+            Set(extents.keys),
+            expectedNames,
+            "every pill including ALL must be clickable inside [0, maxWidth]"
+        )
+        for (name, range) in extents {
+            XCTAssertGreaterThanOrEqual(range.lowerBound, 0, "pill '\(name)' overflowed left edge")
+            XCTAssertLessThanOrEqual(range.upperBound, maxWidth, "pill '\(name)' overflowed right edge")
+        }
+    }
 }

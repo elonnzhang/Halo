@@ -19,6 +19,10 @@ struct ProfileTabBar: View {
     /// Right-click / two-finger tap / ⌃-click on a named (non-ALL) pill,
     /// called with `(profileID, screenPoint)` in Cocoa screen coordinates.
     var onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil
+    /// Optional total strip width cap (e.g. `canvasDiameter - 16`) so many
+    /// profiles with long names truncate evenly instead of overflowing the
+    /// wheel panel.
+    var maxWidth: CGFloat? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -31,10 +35,17 @@ struct ProfileTabBar: View {
             EmptyView()
         } else {
             let activePill = pills.first { $0.id == activeID }
+            let hasAll = pills.contains { $0.id == GridProfile.id }
+            let namedProfileCount = pills.count - (hasAll ? 1 : 0)
+            let maxLabelWidth = Self.maxPillLabelWidth(
+                profileCount: namedProfileCount,
+                hasAll: hasAll,
+                maxBarWidth: maxWidth
+            )
 
             HStack(spacing: 4) {
                 ForEach(pills) { pill in
-                    pillView(pill)
+                    pillView(pill, maxLabelWidth: maxLabelWidth)
                 }
             }
             .background {
@@ -67,7 +78,7 @@ struct ProfileTabBar: View {
     }
 
     @ViewBuilder
-    private func pillView(_ pill: ProfilePill) -> some View {
+    private func pillView(_ pill: ProfilePill, maxLabelWidth: CGFloat) -> some View {
         let isActive = pill.id == activeID
         let isAll = pill.id == GridProfile.id
         let tintColor = pill.tint?.swiftUIColor ?? defaultTint
@@ -92,17 +103,22 @@ struct ProfileTabBar: View {
                 } else {
                     // Reserve width with a hidden `.semibold` ghost so
                     // toggling active weight (`.medium` ↔ `.semibold`)
-                    // never shifts neighboring pills sideways.
+                    // never shifts neighboring pills sideways, while
+                    // clamping each label to `maxLabelWidth` so long names
+                    // truncate cleanly instead of overflowing the panel.
                     Text(pill.name)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: maxLabelWidth)
                         .hidden()
                         .accessibilityHidden(true)
                         .overlay {
                             Text(pill.name)
                                 .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                                 .lineLimit(1)
-                                .fixedSize()
+                                .truncationMode(.tail)
+                                .frame(maxWidth: maxLabelWidth)
                         }
                 }
             }
@@ -176,6 +192,29 @@ struct ProfileTabBar: View {
         colorScheme == .dark
             ? Color.white.opacity(0.85)
             : Color.black.opacity(0.78)
+    }
+
+    /// Fair per-pill text width cap so multi-profile strips with long names
+    /// stay inside `maxBarWidth`. Falls back to `140pt` when unconstrained.
+    internal static func maxPillLabelWidth(
+        profileCount: Int,
+        hasAll: Bool,
+        maxBarWidth: CGFloat?
+    ) -> CGFloat {
+        let defaultCap: CGFloat = 140
+        guard let maxBarWidth, maxBarWidth.isFinite, maxBarWidth > 0, profileCount > 0 else {
+            return defaultCap
+        }
+        let outerPadding: CGFloat = 8               // .padding(4) horizontally
+        let allPillWidth: CGFloat = hasAll ? 42 : 0 // SF symbol + 24pt padding
+        let profileCountF = CGFloat(profileCount)
+        let totalPills = profileCountF + (hasAll ? 1 : 0)
+        let interPillSpacing = max(0, totalPills - 1) * 4
+        let namedPillChrome = profileCountF * 24 // .padding(.horizontal, 12)
+        let availableForLabels = maxBarWidth - outerPadding - allPillWidth - interPillSpacing - namedPillChrome
+        let perLabel = floor(availableForLabels / profileCountF)
+        guard perLabel.isFinite else { return defaultCap }
+        return max(20, min(defaultCap, perLabel))
     }
 
     /// Selects white (`true`) or dark (`false`, `Color(white: 0.06)`) active-pill

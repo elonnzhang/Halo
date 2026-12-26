@@ -132,6 +132,9 @@ struct AppListPicker: View {
             let filteredApps = filtered
             let running = filteredApps.filter { loader.runningBundleIDs.contains($0.bundleID) }
             let installed = filteredApps.filter { !loader.runningBundleIDs.contains($0.bundleID) }
+            let topMatchID: String? = !trimmedSearch.isEmpty
+                ? (running.first?.bundleID ?? filteredApps.first?.bundleID)
+                : nil
             if filteredApps.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -160,14 +163,16 @@ struct AppListPicker: View {
                             appSection(
                                 title: NSLocalizedString("Running now", comment: "App picker section"),
                                 apps: running,
-                                isRunning: true
+                                isRunning: true,
+                                topMatchID: topMatchID
                             )
                         }
                         if !installed.isEmpty {
                             appSection(
                                 title: NSLocalizedString("All applications", comment: "App picker section"),
                                 apps: installed,
-                                isRunning: false
+                                isRunning: false,
+                                topMatchID: topMatchID
                             )
                         }
                     }
@@ -208,7 +213,7 @@ struct AppListPicker: View {
         .accessibilityLabel(Text(NSLocalizedString("Indexing applications...", comment: "App picker loading state")))
     }
 
-    private func appSection(title: String, apps: [GridState.GridApp], isRunning: Bool) -> some View {
+    private func appSection(title: String, apps: [GridState.GridApp], isRunning: Bool, topMatchID: String?) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
@@ -224,10 +229,16 @@ struct AppListPicker: View {
                 spacing: 10
             ) {
                 ForEach(apps, id: \.bundleID) { app in
+                    let isTopMatch = app.bundleID == topMatchID
                     Button { onPick(app.bundleID) } label: {
-                        AppGridTile(bundleID: app.bundleID, name: app.name, isRunning: isRunning)
+                        AppGridTile(
+                            bundleID: app.bundleID,
+                            name: app.name,
+                            isRunning: isRunning,
+                            isTopMatch: isTopMatch
+                        )
                     }
-                    .buttonStyle(AppGridTileButtonStyle())
+                    .buttonStyle(AppGridTileButtonStyle(isTopMatch: isTopMatch))
                 }
             }
         }
@@ -303,12 +314,15 @@ private enum AppGridMetrics {
 
 /// Tactile hover lift + pressed scale feedback for `AppGridTile`.
 private struct AppGridTileButtonStyle: ButtonStyle {
+    var isTopMatch: Bool = false
+
     func makeBody(configuration: Configuration) -> some View {
-        TileSurface(configuration: configuration)
+        TileSurface(configuration: configuration, isTopMatch: isTopMatch)
     }
 
     private struct TileSurface: View {
         let configuration: Configuration
+        let isTopMatch: Bool
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var isHovering = false
 
@@ -319,12 +333,24 @@ private struct AppGridTileButtonStyle: ButtonStyle {
             let borderOpacity: Double = isPressed ? 0.18 : (isHovering ? 0.15 : 0.07)
 
             configuration.label
-                .background(shape.fill(Color.primary.opacity(fillOpacity)))
-                .overlay(shape.strokeBorder(Color.primary.opacity(borderOpacity), lineWidth: 0.6))
+                .background(
+                    shape.fill(
+                        isTopMatch
+                            ? Color.accentColor.opacity(isPressed ? 0.16 : 0.10)
+                            : Color.primary.opacity(fillOpacity)
+                    )
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isTopMatch ? Color.accentColor.opacity(0.75) : Color.primary.opacity(borderOpacity),
+                        lineWidth: isTopMatch ? 1.5 : 0.6
+                    )
+                )
                 .contentShape(shape)
                 .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
                 .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isHovering)
                 .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.10), value: isPressed)
+                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isTopMatch)
                 .onHover { hovering in
                     isHovering = hovering
                 }
@@ -399,6 +425,7 @@ private struct AppGridTile: View {
     let bundleID: String
     let name: String
     let isRunning: Bool
+    var isTopMatch: Bool = false
     @State private var icon: NSImage?
 
     var body: some View {
@@ -436,6 +463,11 @@ private struct AppGridTile: View {
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
         .accessibilityLabel(Text(isRunning ? "\(name), \(NSLocalizedString("Running", comment: "App picker status"))" : name))
+        .accessibilityHint(
+            isTopMatch
+                ? Text(NSLocalizedString("Top search match. Press Return to select.", comment: "App picker VoiceOver hint for top match"))
+                : Text(verbatim: "")
+        )
         .task(id: bundleID) {
             icon = AppIconResolver.icon(for: bundleID)
         }

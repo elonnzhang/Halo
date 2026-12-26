@@ -8,6 +8,21 @@ final class HoneycombLensGeometryTests: XCTestCase {
         HoneycombLensGeometry.Metrics.scaled(1, viewSize: view)
     }
 
+    private func waitUntil(
+        timeoutSeconds: Double = 1.0,
+        pollMs: UInt64 = 10,
+        _ condition: () -> Bool
+    ) async throws -> Bool {
+        if condition() { return true }
+        let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(pollMs))
+            if condition() { return true }
+        }
+        return condition()
+    }
+
     // MARK: - Central plateau & curved watchOS bezel
 
     func testCentralPlateauIconsStayLargeAndOpaque() {
@@ -233,7 +248,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         // Lifting fingers with no momentum settles cleanly after the brief grace window.
         lens.scroll(by: CGSize(width: -10, height: 0), phase: .changed)
         lens.scroll(by: .zero, phase: .ended)
-        try await Task.sleep(nanoseconds: 90_000_000)
+        let settled = try await waitUntil { !lens.isMoving }
+        XCTAssertTrue(settled, "scroll grace window should settle isMoving before timeout")
         XCTAssertFalse(lens.isMoving)
     }
 
@@ -638,8 +654,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
 
         // Allow pauseTask to turn off needsDisplayTick on the next main-actor turn.
-        await Task.yield()
-        try await Task.sleep(nanoseconds: 20_000_000)
+        let paused = try await waitUntil { !lens.needsDisplayTick }
+        XCTAssertTrue(paused, "pauseTask should clear needsDisplayTick before timeout")
         XCTAssertFalse(lens.needsDisplayTick)
         lens.stop()
     }
@@ -887,8 +903,8 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.hasActiveAnimation)
 
         // Allow stepDisplay's pauseTask to settle needsDisplayTick cleanly.
-        await Task.yield()
-        try await Task.sleep(nanoseconds: 25_000_000)
+        let paused = try await waitUntil { !lens.needsDisplayTick }
+        XCTAssertTrue(paused, "stepDisplay pauseTask should clear needsDisplayTick before timeout")
         XCTAssertFalse(lens.needsDisplayTick)
         lens.stop()
     }
