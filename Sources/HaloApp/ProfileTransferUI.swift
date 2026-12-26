@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import HaloCore
@@ -37,6 +38,88 @@ enum ProfileTransferUI {
         return bundleID
     }
 
+    /// Maximum size accepted for an imported `.haloprofile` / `.json` file (5 MiB).
+    nonisolated static let maxImportFileBytes = 5 * 1024 * 1024
+
+    private enum ImportFileError: LocalizedError {
+        case nonRegularFile
+        case fileTooLarge(maxBytes: Int)
+        case readFailed(Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .nonRegularFile:
+                return NSLocalizedString("The selected item is not a regular file.", comment: "")
+            case .fileTooLarge(let maxBytes):
+                let maxMB = max(1, maxBytes / (1024 * 1024))
+                return String(
+                    format: NSLocalizedString("The selected profile file exceeds the %d MB limit.", comment: ""),
+                    maxMB
+                )
+            case .readFailed(let code):
+                return POSIXErrorCode(rawValue: code).map { POSIXError($0).localizedDescription }
+                    ?? String(cString: strerror(code))
+            }
+        }
+    }
+
+    nonisolated static func readBoundedImportFile(
+        at url: URL,
+        maxBytes: Int = maxImportFileBytes
+    ) throws -> Data {
+        guard maxBytes >= 0 else {
+            throw ImportFileError.fileTooLarge(maxBytes: 0)
+        }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw ImportFileError.readFailed(errno)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw ImportFileError.readFailed(errno)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ImportFileError.nonRegularFile
+        }
+        guard st.st_size >= 0, st.st_size <= Int64(maxBytes) else {
+            throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), min(maxBytes, 512 * 1024)))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let remaining = maxBytes - data.count
+            let want: Int
+            if remaining == 0 {
+                want = 1
+            } else if remaining == Int.max {
+                want = buffer.count
+            } else {
+                want = min(buffer.count, remaining + 1)
+            }
+            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, want)
+            }
+            if count > 0 {
+                if count > remaining {
+                    throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
+                }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw ImportFileError.readFailed(errno)
+            }
+        }
+        return data
+    }
+
     /// Open a native `NSSavePanel` and write one or more profiles as a `.haloprofile` JSON file.
     /// Each profile carries its pinned apps' privacy-safe custom actions
     /// (`actions` defaults to the live bindings in `AppPreferences.shared`).
@@ -72,7 +155,7 @@ enum ProfileTransferUI {
 
         do {
             try data.write(to: url, options: .atomic)
-            HaloLog.settings.info("Exported \(profiles.count) profile(s) to \(url.lastPathComponent)")
+            HaloLog.settings.info("Exported \(profiles.count) profile(s)")
         } catch {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
@@ -97,7 +180,7 @@ enum ProfileTransferUI {
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
 
         do {
-            let data = try Data(contentsOf: url)
+            let data = try readBoundedImportFile(at: url)
             let document = try ProfileTransfer.decode(data)
             let resolvedExistingActionBundleIDs = existingActionBundleIDs ?? Set(
                 AppPreferences.shared.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key }
@@ -582,6 +665,7 @@ struct ConfigDoctorSheet: View {
             }
         }
         .frame(width: 520, height: 470)
+        .onExitCommand { dismiss() }
         .onAppear { rescan() }
         .alert(
             pendingCleanup?.title ?? "",

@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import HaloCore
 
@@ -175,5 +176,222 @@ final class LogFileTests: XCTestCase {
         if home != "/" && !home.isEmpty {
             XCTAssertFalse(header.contains(home), header)
         }
+    }
+
+    // MARK: - DiagnosticLog.readBoundedLogChunk & export safety
+
+    func test_readBoundedLogChunk_failsClosedOnNonRegularAndMissingFiles() throws {
+        let regularURL = dir.appendingPathComponent("regular.log")
+        try "hello world\n".write(to: regularURL, atomically: true, encoding: .utf8)
+
+        let symlinkURL = dir.appendingPathComponent("symlink.log")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: regularURL)
+
+        let danglingURL = dir.appendingPathComponent("dangling.log")
+        try FileManager.default.createSymbolicLink(
+            at: danglingURL,
+            withDestinationURL: dir.appendingPathComponent("does-not-exist.log")
+        )
+
+        let fifoURL = dir.appendingPathComponent("pipe.log")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        let subdirURL = dir.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+
+        XCTAssertEqual(
+            DiagnosticLog.readBoundedLogChunk(at: regularURL, maxBytes: DiagnosticLog.maxExportFileBytes),
+            Data("hello world\n".utf8)
+        )
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: symlinkURL, maxBytes: DiagnosticLog.maxExportFileBytes))
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: danglingURL, maxBytes: DiagnosticLog.maxExportFileBytes))
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: fifoURL, maxBytes: DiagnosticLog.maxExportFileBytes))
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: subdirURL, maxBytes: DiagnosticLog.maxExportFileBytes))
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: dir.appendingPathComponent("missing.log"), maxBytes: DiagnosticLog.maxExportFileBytes))
+    }
+
+    func test_export_combinesRotatedAndCurrentAndCallsFlush() throws {
+        let rotatedURL = dir.appendingPathComponent("halo.log.1")
+        let currentURL = dir.appendingPathComponent("halo.log")
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        try "2026-06-15T08:00:00.000Z [INFO ] [test] rotated entry\n".write(to: rotatedURL, atomically: true, encoding: .utf8)
+        try "2026-06-15T08:01:00.000Z [INFO ] [test] current entry\n".write(to: currentURL, atomically: true, encoding: .utf8)
+
+        var flushed = false
+        let dest = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: rotatedURL,
+            destinationDirectory: outDir,
+            flush: { flushed = true }
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(dest.deletingLastPathComponent().standardizedFileURL, outDir.standardizedFileURL)
+        let content = try String(contentsOf: dest, encoding: .utf8)
+        let rotatedRange = try XCTUnwrap(content.range(of: "rotated entry"))
+        let currentRange = try XCTUnwrap(content.range(of: "current entry"))
+        XCTAssertLessThan(rotatedRange.lowerBound, currentRange.lowerBound)
+    }
+
+    func test_export_skipsSymlinksAndFIFOsSafely() throws {
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let secretURL = dir.appendingPathComponent("secret.txt")
+        try "TOP_SECRET_DO_NOT_EXPORT\n".write(to: secretURL, atomically: true, encoding: .utf8)
+
+        let symlinkRotatedURL = dir.appendingPathComponent("halo.log.1")
+        try FileManager.default.createSymbolicLink(at: symlinkRotatedURL, withDestinationURL: secretURL)
+
+        let currentURL = dir.appendingPathComponent("halo.log")
+        try "2026-06-15T08:02:00.000Z [INFO ] [test] safe current line\n".write(to: currentURL, atomically: true, encoding: .utf8)
+
+        let dest1 = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: symlinkRotatedURL,
+            destinationDirectory: outDir,
+            flush: {}
+        )
+        let exported1 = try String(contentsOf: dest1, encoding: .utf8)
+        XCTAssertFalse(exported1.contains("TOP_SECRET_DO_NOT_EXPORT"))
+        XCTAssertTrue(exported1.contains("safe current line"))
+
+        // FIFO as rotated log must not hang and must be skipped cleanly.
+        let fifoURL = dir.appendingPathComponent("fifo.log.1")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        let dest2 = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: fifoURL,
+            destinationDirectory: outDir,
+            flush: {}
+        )
+        let exported2 = try String(contentsOf: dest2, encoding: .utf8)
+        XCTAssertTrue(exported2.contains("safe current line"))
+        XCTAssertFalse(exported2.contains("halo.log.1 (rotated)"))
+
+        // When current is a symlink and rotated is a FIFO, no regular log exists -> .noLogYet.
+        let symlinkCurrentURL = dir.appendingPathComponent("symlink-current.log")
+        try FileManager.default.createSymbolicLink(at: symlinkCurrentURL, withDestinationURL: secretURL)
+
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: symlinkCurrentURL,
+                rotatedLogURL: fifoURL,
+                destinationDirectory: outDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.noLogYet = error else {
+                XCTFail("Expected ExportError.noLogYet, got \(error)")
+                return
+            }
+        }
+    }
+
+    func test_export_throwsNoLogYetWhenMissingOrDangling() throws {
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let missingCurrent = dir.appendingPathComponent("missing.log")
+        let missingRotated = dir.appendingPathComponent("missing.log.1")
+
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: missingCurrent,
+                rotatedLogURL: missingRotated,
+                destinationDirectory: outDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.noLogYet = error else {
+                XCTFail("Expected ExportError.noLogYet, got \(error)")
+                return
+            }
+        }
+
+        let danglingCurrent = dir.appendingPathComponent("dangling.log")
+        try FileManager.default.createSymbolicLink(at: danglingCurrent, withDestinationURL: missingCurrent)
+
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: danglingCurrent,
+                rotatedLogURL: missingRotated,
+                destinationDirectory: outDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.noLogYet = error else {
+                XCTFail("Expected ExportError.noLogYet, got \(error)")
+                return
+            }
+        }
+    }
+
+    func test_export_boundsOversizedLogChunkToMaxExportFileBytes() throws {
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let currentURL = dir.appendingPathComponent("oversized.log")
+        let missingRotated = dir.appendingPathComponent("missing.log.1")
+
+        let leadingSentinel = Data("LEADING_OLD_SENTINEL\n".utf8)
+        let trailingSentinel = Data("TRAILING_RECENT_SENTINEL\n".utf8)
+        let fillerLength = DiagnosticLog.maxExportFileBytes + 64 * 1024
+        var oversized = Data()
+        oversized.reserveCapacity(leadingSentinel.count + fillerLength + 1 + trailingSentinel.count)
+        oversized.append(leadingSentinel)
+        oversized.append(Data(repeating: UInt8(ascii: "A"), count: fillerLength))
+        oversized.append(UInt8(ascii: "\n"))
+        oversized.append(trailingSentinel)
+        try oversized.write(to: currentURL, options: .atomic)
+
+        let chunk = try XCTUnwrap(
+            DiagnosticLog.readBoundedLogChunk(at: currentURL, maxBytes: DiagnosticLog.maxExportFileBytes)
+        )
+        XCTAssertLessThanOrEqual(chunk.count, DiagnosticLog.maxExportFileBytes)
+        XCTAssertNil(chunk.range(of: leadingSentinel))
+        XCTAssertNotNil(chunk.range(of: trailingSentinel))
+
+        let dest = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {}
+        )
+        let exportedData = try Data(contentsOf: dest)
+        // Header + section marker is small (< 4 KiB); chunk itself is capped at maxExportFileBytes.
+        XCTAssertLessThanOrEqual(exportedData.count, DiagnosticLog.maxExportFileBytes + 4096)
+        XCTAssertNil(exportedData.range(of: leadingSentinel))
+        XCTAssertNotNil(exportedData.range(of: trailingSentinel))
+        XCTAssertNotNil(String(data: exportedData, encoding: .utf8))
+    }
+
+    func test_readBoundedLogChunk_truncationPreservesValidUTF8Boundary() throws {
+        let logURL = dir.appendingPathComponent("utf8-boundary.log")
+        // Repeat a 3-byte Chinese line so slicing at arbitrary byte offsets lands mid-codepoint.
+        let line = "2026-12-26T10:00:00Z INFO [wheel] 切换到微信应用\n"
+        let repeated = String(repeating: line, count: 60)
+        try Data(repeated.utf8).write(to: logURL, options: .atomic)
+
+        // Offset lands strictly inside a 3-byte UTF-8 sequence.
+        let lineBytes = Data(line.utf8).count
+        let cap = lineBytes * 3 + 10
+        let chunk = try XCTUnwrap(DiagnosticLog.readBoundedLogChunk(at: logURL, maxBytes: cap))
+        XCTAssertLessThanOrEqual(chunk.count, cap)
+        let decoded = try XCTUnwrap(String(data: chunk, encoding: .utf8))
+        XCTAssertTrue(decoded.hasPrefix("2026-12-26T10:00:00Z INFO [wheel] 切换到微信应用\n"))
+
+        // Also verify single-line (no newline) multi-byte UTF-8 truncation drops orphaned continuation bytes.
+        let singleLineURL = dir.appendingPathComponent("utf8-singleline.log")
+        let noNewline = String(repeating: "测", count: 40) // 120 bytes (3 bytes each)
+        try Data(noNewline.utf8).write(to: singleLineURL, options: .atomic)
+        let singleChunk = try XCTUnwrap(DiagnosticLog.readBoundedLogChunk(at: singleLineURL, maxBytes: 17))
+        XCTAssertLessThanOrEqual(singleChunk.count, 17)
+        let decodedSingle = try XCTUnwrap(String(data: singleChunk, encoding: .utf8))
+        XCTAssertFalse(decodedSingle.isEmpty)
+        XCTAssertTrue(decodedSingle.allSatisfy { $0 == "测" })
     }
 }

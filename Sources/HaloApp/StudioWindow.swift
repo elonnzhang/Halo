@@ -31,8 +31,10 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
-        if !window.isVisible { model.open(activeProfileID: model.prefs.activeProfileID) }
+        let wasOpen = window.isVisible || window.isMiniaturized
+        if !wasOpen { model.open(activeProfileID: model.prefs.activeProfileID) }
         NSApp.setActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
     }

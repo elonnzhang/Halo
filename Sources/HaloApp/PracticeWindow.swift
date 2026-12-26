@@ -23,6 +23,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             // Reopening picks up latest wheel state unless a run is mid-way.
             model?.refreshIfNotMidRound()
             NSApp.setActivationPolicy(.regular)
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             activateApp()
             return
@@ -183,7 +186,16 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             let stepDelta = event.hasPreciseScrollingDeltas
                 ? event.scrollingDeltaY
                 : event.scrollingDeltaY * 12
-            self.scrollAccumDelta += stepDelta
+            guard stepDelta.isFinite else {
+                self.scrollAccumDelta = 0
+                return nil
+            }
+            let nextAccum = self.scrollAccumDelta + stepDelta
+            guard nextAccum.isFinite else {
+                self.scrollAccumDelta = 0
+                return nil
+            }
+            self.scrollAccumDelta = nextAccum
             let threshold: Double = 32
             if self.scrollAccumDelta <= -threshold {
                 self.scrollAccumDelta = 0

@@ -481,12 +481,10 @@ struct KeyCapChip: ViewModifier {
         if #available(macOS 26.0, *) {
             content
                 .foregroundStyle(.primary)
-                .background {
-                    Color.clear.glassEffect(
-                        active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
-                        in: shape
-                    )
-                }
+                .glassEffect(
+                    active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
+                    in: shape
+                )
                 .overlay(
                     shape.strokeBorder(
                         active ? Color.accentColor.opacity(0.45) : SettingsLayout.groupStroke,

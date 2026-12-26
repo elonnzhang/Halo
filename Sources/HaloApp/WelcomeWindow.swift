@@ -21,7 +21,10 @@ final class WelcomeWindowController {
 
     private var window: NSPanel?
     private var model: OnboardingModel?
-    private var isDismissing = false
+    private var dismissGeneration: UInt = 0
+    private var pendingDismissGeneration: UInt?
+
+    private var isDismissing: Bool { pendingDismissGeneration != nil }
 
     static var hasBeenShown: Bool {
         UserDefaults.standard.bool(forKey: defaultsKey)
@@ -42,9 +45,12 @@ final class WelcomeWindowController {
     }
 
     private func present() {
+        dismissGeneration &+= 1
+        let wasDismissing = pendingDismissGeneration != nil
+        pendingDismissGeneration = nil
+
         if let existing = window {
-            if isDismissing {
-                isDismissing = false
+            if wasDismissing {
                 // Replayed mid-fade: the model was stopped in `dismiss()`,
                 // so re-arm its monitors (start/stop are idempotent).
                 model?.start()
@@ -54,10 +60,15 @@ final class WelcomeWindowController {
                     existing.animator().alphaValue = 1
                 }
             }
+            NSApp.setActivationPolicy(.regular)
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
             // The permission step may have dropped it to `.normal` for
             // System Settings; a replay must come back on top.
             existing.level = .modalPanel
             existing.makeKeyAndOrderFront(nil)
+            activateApp()
             return
         }
 
@@ -95,13 +106,13 @@ final class WelcomeWindowController {
             panel?.orderBack(nil)
         }
         model.onRestoreLevel = { [weak self, weak panel] in
-            guard let panel, panel.level != .modalPanel else { return }
+            guard let self, let panel, panel.level != .modalPanel else { return }
             panel.level = .modalPanel
             // Skip bringing the panel forward / stealing focus when Esc or
             // Skip already initiated dismissal from the permission step.
-            guard self?.isDismissing != true else { return }
+            guard !self.isDismissing else { return }
             panel.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            self.activateApp()
         }
 
         let host = NSHostingView(rootView: OnboardingRootView(model: model))
@@ -111,7 +122,7 @@ final class WelcomeWindowController {
 
         NSApp.setActivationPolicy(.regular)
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        activateApp()
         self.window = panel
         self.model = model
         model.start()
@@ -119,9 +130,11 @@ final class WelcomeWindowController {
 
     private func dismiss() {
         guard !isDismissing, let closing = window else { return }
-        isDismissing = true
+        dismissGeneration &+= 1
+        let generation = dismissGeneration
+        pendingDismissGeneration = generation
         // Give hotkeys back right away; the fade is cosmetic. The model
-        // itself is released in `finishDismiss()` so a mid-fade replay
+        // itself is released in `finishDismiss(generation:)` so a mid-fade replay
         // can restart it.
         model?.stop()
         let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.14
@@ -131,24 +144,32 @@ final class WelcomeWindowController {
             closing.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.finishDismiss()
+                self?.finishDismiss(generation: generation)
             }
         })
     }
 
-    private func finishDismiss() {
-        guard isDismissing else { return }
+    private func finishDismiss(generation: UInt) {
+        guard pendingDismissGeneration == generation, dismissGeneration == generation else { return }
         let closing = window
         closing?.orderOut(nil)
         closing?.alphaValue = 1
         window = nil
         model = nil
-        isDismissing = false
+        pendingDismissGeneration = nil
         let otherWindowVisible = NSApp.windows.contains {
             $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
         }
         if !otherWindowVisible {
             NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    private func activateApp() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 }

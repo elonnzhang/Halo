@@ -202,6 +202,8 @@
 "Could not export profile" = "Could not export profile";
 "Could not import profile" = "Could not import profile";
 "Invalid profile file: %@" = "Invalid profile file: %@";
+"The selected item is not a regular file." = "The selected item is not a regular file.";
+"The selected profile file exceeds the %d MB limit." = "The selected profile file exceeds the %d MB limit.";
 "Unsupported profile schema version %d. Update Halo to import this file." = "Unsupported profile schema version %d. Update Halo to import this file.";
 "The profile file does not contain any profiles." = "The profile file does not contain any profiles.";
 "%d slots" = "%d slots";
@@ -641,6 +643,7 @@
 "Direction is the shortcut" = "Direction is the shortcut";
 "Each app keeps its spot, so your hand learns where it lives. Hit the glowing one." = "Each app keeps its spot, so your hand learns where it lives. Hit the glowing one.";
 "Click, drag from the centre, press its number, or hold your trigger and release on it." = "Click, drag from the centre, press its number, or hold your trigger and release on it.";
+"%d of %d hits" = "%1$d of %2$d hits";
 "Muscle memory unlocked" = "Muscle memory unlocked";
 "Your wheel fills up as you switch apps." = "Your wheel fills up as you switch apps.";
 "Step 4 · Beyond the wheel" = "Step 4 · Beyond the wheel";

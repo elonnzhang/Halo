@@ -461,36 +461,64 @@ struct SettingsEmptyState<Actions: View>: View {
 
 @MainActor
 enum SettingsDiagnostics {
-    /// Pulls the last hour of unified-log entries under the Halo subsystem
-    /// into `~/Downloads/Halo-diagnostic-<ts>.log`, reveals it in Finder,
-    /// and posts non-blocking inline toast feedback.
+    private static var isExporting = false
+
+    /// Runs `DiagnosticLog.export()` off the main actor under a shared
+    /// re-entrancy guard so Settings and Diagnostics sheet exports never race
+    /// on the same timestamped destination file. Returns `nil` if an export is
+    /// already in flight; cancelling the returned task suppresses `completion`
+    /// while still releasing the shared lock.
+    @discardableResult
+    static func runExport(
+        completion: @escaping @MainActor (Result<URL, Error>) -> Void
+    ) -> Task<Void, Never>? {
+        guard !isExporting else { return nil }
+        isExporting = true
+
+        return Task { @MainActor in
+            defer { isExporting = false }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result<URL, Error> {
+                    try DiagnosticLog.export()
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            completion(result)
+        }
+    }
+
+    /// Pulls Halo's rolling log files into `~/Downloads/Halo-diagnostic-<ts>.log`
+    /// off the main actor, reveals the file in Finder, and posts non-blocking
+    /// inline toast feedback.
     static func export(toastCenter: SettingsToastCenter = .shared) {
-        do {
-            let url = try DiagnosticLog.export()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            toastCenter.show(
-                NSLocalizedString(
-                    "Diagnostic log exported",
-                    comment: "Toast message shown after exporting diagnostic log"
-                ),
-                systemImage: "checkmark.circle.fill",
-                tone: .success,
-                duration: 3.5
-            )
-        } catch {
-            let message = String(
-                format: NSLocalizedString(
-                    "Could not export diagnostic log: %@",
-                    comment: "Toast message shown when diagnostic log export fails"
-                ),
-                error.localizedDescription
-            )
-            toastCenter.show(
-                message,
-                systemImage: "exclamationmark.triangle.fill",
-                tone: .warning,
-                duration: 5.0
-            )
+        _ = runExport { result in
+            switch result {
+            case .success(let url):
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                toastCenter.show(
+                    NSLocalizedString(
+                        "Diagnostic log exported",
+                        comment: "Toast message shown after exporting diagnostic log"
+                    ),
+                    systemImage: "checkmark.circle.fill",
+                    tone: .success,
+                    duration: 3.5
+                )
+            case .failure(let error):
+                let message = String(
+                    format: NSLocalizedString(
+                        "Could not export diagnostic log: %@",
+                        comment: "Toast message shown when diagnostic log export fails"
+                    ),
+                    error.localizedDescription
+                )
+                toastCenter.show(
+                    message,
+                    systemImage: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    duration: 5.0
+                )
+            }
         }
     }
 }

@@ -136,7 +136,11 @@ struct WhitelistTab: View {
                 Text("Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.")
             }
         }
+        .onAppear {
+            prepopulateAppInfoCache(for: prefs.whitelistedBundleIDs)
+        }
         .compatOnChange(of: prefs.whitelistedBundleIDs) { newList in
+            prepopulateAppInfoCache(for: newList)
             if let selectedBundleID, !newList.contains(selectedBundleID) {
                 self.selectedBundleID = nil
             }
@@ -352,14 +356,19 @@ struct WhitelistTab: View {
         appInfo(for: bundleID).displayName
     }
 
-    private func appInfo(for bundleID: String) -> CachedAppInfo {
-        if let cached = appInfoCache[bundleID] { return cached }
+    private func resolveAppInfo(for bundleID: String) -> CachedAppInfo {
         let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         let name = url.map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
-        let info = CachedAppInfo(displayName: name, url: url)
-        // @State writes inside view body trigger an immediate re-render
-        // loop, so defer the cache update one runloop tick.
-        DispatchQueue.main.async { appInfoCache[bundleID] = info }
-        return info
+        return CachedAppInfo(displayName: name, url: url)
+    }
+
+    private func prepopulateAppInfoCache(for bundleIDs: [String]) {
+        for bundleID in bundleIDs where appInfoCache[bundleID] == nil {
+            appInfoCache[bundleID] = resolveAppInfo(for: bundleID)
+        }
+    }
+
+    private func appInfo(for bundleID: String) -> CachedAppInfo {
+        appInfoCache[bundleID] ?? resolveAppInfo(for: bundleID)
     }
 }

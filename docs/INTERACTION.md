@@ -229,7 +229,7 @@
 | 提交时瓣放大 | 100ms | ease-out + 1.0 → 1.06 scale |
 | 提交时 vignette ripple | ~320ms | 半径扩散 + 透明度 0→峰值→0 |
 | Halo 淡出（提交 / 取消） | 120ms | ease-in |
-| Failed 抖动 | 40ms × 4 帧 | linear |
+| Failed 抖动 | 40ms × 4 帧（±3pt，结束后归位；Reduce Motion 下跳过抖动直接淡出，中途取消/切场景即时归位） | linear |
 | Action Arc chip pop-in | spring（response 0.30 / damping 0.72） | 22ms × index stagger |
 | 空槽 dashed 呼吸 | 2.4s ease-in-out（仅 wheel hover 时） | autoreverses |
 | ALL 蜂窝展开 | spring（response 0.38 / damping 0.86） | 整体 0.94 → 1 并淡入 |
@@ -247,7 +247,7 @@ ALL 使用 watchOS Launchpad 风格曲面蜂窝：中央视口平台保持大片
 | --- | --- |
 | Top-N 不满 N 个 app（首次运行） | 不满槽位渲染为虚线轮廓 + "+"，提交时弹出 Pin 选择面板 |
 | 目标 app 未运行 | 渲染半透明 icon + 灰色状态点；提交时 `NSWorkspace.launchApplication(_:)` 启动 + 瓣内 spinner |
-| 目标 app 启动失败 / bundle 已删除 | 瓣状态点变红、Halo 整体抖动 2 次（80ms × 2），频率不增加 |
+| 目标 app 启动失败 / bundle 已删除 | 瓣状态点变红、Halo 整体水平抖动 4 帧（40ms × 4，±3pt 后归位；Reduce Motion 下跳过抖动直接淡出，中途取消/切场景即时归位），频率不增加 |
 | 同一 app 多个实例 | v1 只切到 frontmost；v0.2 通过次级弧选窗口 |
 | 当前 frontmost 就是要切的目标 | 不切换；Halo 直接淡出（no-op 无额外提示） |
 | hotkey 在系统级被占用 | Settings 红色警告 + 引导改键 |

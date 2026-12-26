@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import HaloCore
 
@@ -546,6 +547,45 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(multiTail.count, 200)
         XCTAssertTrue(multiTail.first?.message.hasPrefix("multi-60\n") == true)
         XCTAssertTrue(multiTail.last?.message.hasPrefix("multi-259\n") == true)
+    }
+
+    func test_parser_readTail_failsClosedOnSymlinksDanglingSymlinksAndFIFOs() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-safety-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetURL = dir.appendingPathComponent("target.log")
+        let content = """
+        2026-06-15T08:30:00.000Z [INFO ] [usage] line-0
+        2026-06-15T08:30:01.000Z [INFO ] [usage] line-1
+        2026-06-15T08:30:02.000Z [INFO ] [usage] line-2
+        """
+        try (content + "\n").write(to: targetURL, atomically: true, encoding: .utf8)
+
+        let symlinkURL = dir.appendingPathComponent("symlink.log")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
+
+        let danglingURL = dir.appendingPathComponent("dangling.log")
+        try FileManager.default.createSymbolicLink(
+            at: danglingURL,
+            withDestinationURL: dir.appendingPathComponent("nonexistent.log")
+        )
+
+        let fifoURL = dir.appendingPathComponent("pipe.log")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        let subdirURL = dir.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: symlinkURL, limit: 10, flush: false).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: danglingURL, limit: 10, flush: false).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: fifoURL, limit: 10, flush: false).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: subdirURL, limit: 10, flush: false).isEmpty)
+
+        // Regular file preserves exact tail behavior.
+        let regularTail = DiagnosticLogParser.readTail(from: targetURL, limit: 2, flush: false)
+        XCTAssertEqual(regularTail.map(\.message), ["line-1", "line-2"])
     }
 
     func test_parser_categoriesAndDuplicatePinsDeduped() {

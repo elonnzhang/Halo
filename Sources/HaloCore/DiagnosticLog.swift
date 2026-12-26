@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Bundles Halo's rolling log file (and the previous-rotation copy, if
@@ -45,6 +46,79 @@ public enum DiagnosticLog {
         return path
     }
 
+    /// Maximum number of bytes read from any single log file during export
+    /// (6 MiB, leaving headroom above HaloLog's 5 MiB rotation cap while
+    /// preventing unbounded memory allocation).
+    public static let maxExportFileBytes = 6 * 1024 * 1024
+
+    /// Atomically opens `url` without following symlinks or blocking on FIFOs,
+    /// verifies the open descriptor is a regular file, and reads at most
+    /// `maxBytes` bytes (reading the trailing `maxBytes` when the file exceeds
+    /// the cap so the most recent log entries are preserved). Returns `nil` on
+    /// missing files, symlinks, FIFOs, directories, or read errors.
+    internal static func readBoundedLogChunk(
+        at url: URL,
+        maxBytes: Int = maxExportFileBytes
+    ) -> Data? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0
+        else { return nil }
+
+        let limit = max(0, maxBytes)
+        if limit == 0 { return Data() }
+
+        let truncated = st.st_size > Int64(limit)
+        if truncated {
+            let startOffset = st.st_size - Int64(limit)
+            guard Darwin.lseek(fd, off_t(startOffset), SEEK_SET) >= 0 else { return nil }
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), limit))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count < limit {
+            let want = min(buffer.count, limit - data.count)
+            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, want)
+            }
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+
+        if truncated, !data.isEmpty {
+            // Drop any leading partial line (or orphaned UTF-8 continuation
+            // bytes if there is no newline) so strict UTF-8 readers never
+            // fail on a mid-codepoint truncation boundary.
+            if let newlineIdx = data.firstIndex(of: 0x0A) {
+                let nextIdx = data.index(after: newlineIdx)
+                data = nextIdx < data.endIndex ? Data(data[nextIdx...]) : Data()
+            } else {
+                var idx = data.startIndex
+                while idx < data.endIndex, (data[idx] & 0xC0) == 0x80 {
+                    idx = data.index(after: idx)
+                }
+                if idx > data.startIndex {
+                    data = Data(data[idx...])
+                }
+            }
+        }
+        return data
+    }
+
     /// Concatenate the current log file (and the rotated previous one, if
     /// any) into `~/Downloads/Halo-diagnostic-<timestamp>.log`. Returns
     /// the destination URL.
@@ -54,36 +128,52 @@ public enum DiagnosticLog {
         ).first else {
             throw ExportError.noDownloads
         }
+        return try export(
+            currentLogURL: HaloLog.logFileURL,
+            rotatedLogURL: HaloLog.rotatedLogFileURL,
+            destinationDirectory: downloads,
+            flush: HaloLog.flush
+        )
+    }
+
+    internal static func export(
+        currentLogURL: URL,
+        rotatedLogURL: URL,
+        destinationDirectory: URL,
+        flush: () -> Void
+    ) throws -> URL {
+        flush()
+
+        let rotatedChunk = readBoundedLogChunk(at: rotatedLogURL, maxBytes: maxExportFileBytes)
+        let currentChunk = readBoundedLogChunk(at: currentLogURL, maxBytes: maxExportFileBytes)
+        guard rotatedChunk != nil || currentChunk != nil else {
+            throw ExportError.noLogYet
+        }
 
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = formatter.string(from: Date())
-        let dest = downloads.appendingPathComponent("Halo-diagnostic-\(stamp).log")
+        let dest = destinationDirectory.appendingPathComponent("Halo-diagnostic-\(stamp).log")
 
-        HaloLog.flush()
         var body = Data()
-        if let header = makeHeader().data(using: .utf8) {
+        if let header = makeHeader(logPath: currentLogURL.path).data(using: .utf8) {
             body.append(header)
         }
 
         // Older rotated chunk first so the file reads chronologically.
-        let rotated = HaloLog.rotatedLogFileURL
-        if FileManager.default.fileExists(atPath: rotated.path),
-           let chunk = try? Data(contentsOf: rotated) {
+        if let rotatedChunk {
             body.append("\n===== halo.log.1 (rotated) =====\n".data(using: .utf8) ?? Data())
-            body.append(chunk)
+            body.append(rotatedChunk)
         }
 
-        if FileManager.default.fileExists(atPath: HaloLog.logFileURL.path),
-           let chunk = try? Data(contentsOf: HaloLog.logFileURL) {
+        if let currentChunk {
             body.append("\n===== halo.log (current) =====\n".data(using: .utf8) ?? Data())
-            body.append(chunk)
-        } else if !FileManager.default.fileExists(atPath: rotated.path) {
-            throw ExportError.noLogYet
+            body.append(currentChunk)
         }
 
         do {
-            try body.write(to: dest)
+            try body.write(to: dest, options: .atomic)
         } catch {
             throw ExportError.writeFailed(error.localizedDescription)
         }

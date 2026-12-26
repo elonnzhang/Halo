@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Ranking Insights
@@ -633,7 +634,8 @@ public enum DiagnosticLogParser {
 
     /// Read and parse the most recent `limit` entries from `url` (defaults to
     /// `HaloLog.logFileURL`). Flushes `HaloLog`'s background write queue first
-    /// when reading the live log file.
+    /// when reading the live log file. Opens atomically without following
+    /// symlinks or blocking on FIFOs, failing closed (`[]`) for non-regular files.
     public static func readTail(
         from url: URL = HaloLog.logFileURL,
         limit: Int = 500,
@@ -643,47 +645,75 @@ public enum DiagnosticLogParser {
         if flush && url.standardizedFileURL == HaloLog.logFileURL.standardizedFileURL {
             HaloLog.flush()
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
 
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let fileSize = (attrs?[.size] as? UInt64) ?? 0
-        guard fileSize > 0 else { return [] }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return [] }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0
+        else { return [] }
+
+        let fileSize = UInt64(st.st_size)
 
         // Expand the tail read window backward in chunks until we have enough
         // complete entries (strictly > `limit` when not at offset 0, so any
         // truncated leading continuation line cannot crowd out real records)
         // or reach the start of the file (capped at 5 MB, HaloLog's rotation cap).
         let maxWindowBytes: UInt64 = 5 * 1024 * 1024
-        var windowBytes = min(fileSize, UInt64(max(256 * 1024, limit * 512)))
-
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
-        defer { try? handle.close() }
+        let estimatedBytes = UInt64(min(limit, Int(maxWindowBytes / 512))) * 512
+        var windowBytes = min(fileSize, max(256 * 1024, estimatedBytes))
 
         var lastParsed: [DiagnosticLogEntry] = []
         while true {
             let offset = fileSize > windowBytes ? (fileSize - windowBytes) : 0
-            do {
-                try handle.seek(toOffset: offset)
-                let data = (try handle.readToEnd()) ?? Data()
-                var chunk = String(decoding: data, as: UTF8.self)
-                if offset > 0, let nl = chunk.firstIndex(of: "\n") {
-                    chunk = String(chunk[chunk.index(after: nl)...])
-                }
-                let parsed = parse(chunk)
-                lastParsed = parsed
-                if offset == 0 || parsed.count > limit || windowBytes >= maxWindowBytes {
-                    break
-                }
-                windowBytes = min(fileSize, min(maxWindowBytes, windowBytes * 2))
-            } catch {
-                return []
+            guard Darwin.lseek(fd, off_t(offset), SEEK_SET) >= 0 else { return [] }
+            let readCap = Int(min(windowBytes, maxWindowBytes))
+            guard let data = readBoundedBytes(from: fd, maxBytes: readCap) else { return [] }
+
+            var chunk = String(decoding: data, as: UTF8.self)
+            if offset > 0, let nl = chunk.firstIndex(of: "\n") {
+                chunk = String(chunk[chunk.index(after: nl)...])
             }
+            let parsed = parse(chunk)
+            lastParsed = parsed
+            if offset == 0 || parsed.count > limit || windowBytes >= maxWindowBytes {
+                break
+            }
+            windowBytes = min(fileSize, min(maxWindowBytes, windowBytes * 2))
         }
 
         if lastParsed.count > limit {
             return Array(lastParsed.suffix(limit))
         }
         return lastParsed
+    }
+
+    private static func readBoundedBytes(from fd: Int32, maxBytes: Int) -> Data? {
+        guard maxBytes >= 0 else { return nil }
+        if maxBytes == 0 { return Data() }
+        var data = Data()
+        data.reserveCapacity(min(maxBytes, 512 * 1024))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count < maxBytes {
+            let want = min(buffer.count, maxBytes - data.count)
+            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, want)
+            }
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return data
     }
 
     /// Filter parsed entries by optional category, minimum severity level, and

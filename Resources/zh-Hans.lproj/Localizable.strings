@@ -202,6 +202,8 @@
 "Could not export profile" = "无法导出场景";
 "Could not import profile" = "无法导入场景";
 "Invalid profile file: %@" = "场景文件无效：%@";
+"The selected item is not a regular file." = "所选项目不是常规文件。";
+"The selected profile file exceeds the %d MB limit." = "所选场景文件超过 %d MB 大小限制。";
 "Unsupported profile schema version %d. Update Halo to import this file." = "不支持的场景文件版本 %d，请更新 Halo 后再导入。";
 "The profile file does not contain any profiles." = "该场景文件不包含任何场景配置。";
 "%d slots" = "%d 个槽位";
@@ -641,6 +643,7 @@
 "Direction is the shortcut" = "方向就是快捷键";
 "Each app keeps its spot, so your hand learns where it lives. Hit the glowing one." = "每个 App 位置固定，手会记住它在哪。点中发光的那个。";
 "Click, drag from the centre, press its number, or hold your trigger and release on it." = "点击、从中心拖过去、按它的数字键，或按住触发键在它上面松开。";
+"%d of %d hits" = "已命中 %1$d/%2$d 次";
 "Muscle memory unlocked" = "肌肉记忆已解锁";
 "Your wheel fills up as you switch apps." = "切换 App 时，轮盘会自动填满。";
 "Step 4 · Beyond the wheel" = "第 4 步 · 轮盘之外";

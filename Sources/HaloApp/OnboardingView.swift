@@ -62,8 +62,7 @@ struct OnboardingRootView: View {
             footer
         }
         .frame(width: 600)
-        .background(OnboardingCardBackground(isDark: isDark))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .modifier(OnboardingCardBackground(isDark: isDark))
         .shadow(color: .black.opacity(0.38), radius: 42, x: 0, y: 20)
         .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 4)
         .animation(OnboardingMotion.page(reduceMotion: reduceMotion), value: model.step)
@@ -167,37 +166,48 @@ struct OnboardingRootView: View {
 
 // MARK: - Shared chrome
 
-private struct OnboardingCardBackground: View {
+private struct OnboardingCardBackground: ViewModifier {
     let isDark: Bool
 
-    var body: some View {
+    func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        ZStack {
-            if #available(macOS 26.0, *) {
-                Rectangle().fill(.clear).glassEffect(in: shape)
-                (isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.46))
-            } else {
-                // `.behindWindow` blending samples the wallpaper, not the
-                // aurora scrim; lay a theme plate under the material so
-                // text keeps its contrast on any wallpaper.
-                isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.88)
-                VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow, state: .active)
-                    .opacity(0.5)
-            }
-            // Subtle top meniscus highlight.
+        let stroke = shape.strokeBorder(
             LinearGradient(
-                colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
-                startPoint: .top, endPoint: .center
-            )
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: isDark
-                        ? [.white.opacity(0.22), .white.opacity(0.06)]
-                        : [.black.opacity(0.12), .black.opacity(0.05)],
-                    startPoint: .top, endPoint: .bottom
-                ),
-                lineWidth: 0.9
-            )
+                colors: isDark
+                    ? [.white.opacity(0.22), .white.opacity(0.06)]
+                    : [.black.opacity(0.12), .black.opacity(0.05)],
+                startPoint: .top, endPoint: .bottom
+            ),
+            lineWidth: 0.9
+        )
+        let meniscus = LinearGradient(
+            colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
+            startPoint: .top, endPoint: .center
+        )
+        if #available(macOS 26.0, *) {
+            content
+                .background(meniscus.clipShape(shape))
+                .glassEffect(
+                    .regular.tint(isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.46)),
+                    in: shape
+                )
+                .overlay(stroke.allowsHitTesting(false))
+        } else {
+            content
+                .background {
+                    ZStack {
+                        // `.behindWindow` blending samples the wallpaper, not the
+                        // aurora scrim; lay a theme plate under the material so
+                        // text keeps its contrast on any wallpaper.
+                        isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.88)
+                        VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow, state: .active)
+                            .opacity(0.5)
+                        // Subtle top meniscus highlight.
+                        meniscus
+                    }
+                }
+                .overlay(stroke.allowsHitTesting(false))
+                .clipShape(shape)
         }
     }
 }
@@ -683,13 +693,19 @@ private struct AimStep: View {
             .frame(width: Self.wheelArea.width, height: Self.wheelArea.height)
 
             HStack(spacing: 8) {
-                ForEach(0..<OnboardingFlow.aimHitsRequired, id: \.self) { i in
-                    Image(systemName: i < model.flow.aimHits ? "star.fill" : "star")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(i < model.flow.aimHits ? Color.yellow : Color.secondary.opacity(0.5))
-                        .scaleEffect(i < model.flow.aimHits && !reduceMotion ? 1.15 : 1)
-                        .accessibilityHidden(true)
+                HStack(spacing: 8) {
+                    ForEach(0..<OnboardingFlow.aimHitsRequired, id: \.self) { i in
+                        Image(systemName: i < model.flow.aimHits ? "star.fill" : "star")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(i < model.flow.aimHits ? Color.yellow : Color.secondary.opacity(0.5))
+                            .scaleEffect(i < model.flow.aimHits && !reduceMotion ? 1.15 : 1)
+                    }
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(String(
+                    format: NSLocalizedString("%d of %d hits", comment: "Onboarding aim hit progress"),
+                    model.flow.aimHits, OnboardingFlow.aimHitsRequired
+                )))
                 Text("Click, drag from the centre, press its number, or hold your trigger and release on it.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)

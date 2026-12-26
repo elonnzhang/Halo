@@ -872,7 +872,7 @@ struct ActionEditorSheet: View {
         .padding(.vertical, 3)
         .background(Capsule(style: .continuous).fill(feedback.tint.opacity(0.12)))
         .overlay(Capsule(style: .continuous).strokeBorder(feedback.tint.opacity(0.28), lineWidth: 0.75))
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
     }
 
     private func runTest() {

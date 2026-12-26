@@ -8,8 +8,8 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 | Key | Type | What it holds |
 |---|---|---|
-| `halo.prefs.slotCount` | Int | Active profile's slot count (4 / 6 / 8 / 10 / 12); mirrored from the active profile for backwards compatibility / cold-path fallback (source of truth is `halo.prefs.profiles.v1`) |
-| `halo.prefs.frequencyProfile` | String | Active profile's ranking strategy (`mfuOnly` / `balanced` / `mruOnly`); mirrored from the active profile for backwards compatibility / cold-path fallback (source of truth is `halo.prefs.profiles.v1`) |
+| `halo.prefs.slotCount` | Int | Active profile's slot count (4 / 6 / 8 / 10 / 12); mirrored from the active profile for backwards compatibility (source of truth is always `halo.prefs.profiles.v1`) |
+| `halo.prefs.frequencyProfile` | String | Active profile's ranking strategy (`mfuOnly` / `balanced` / `mruOnly`); mirrored from the active profile for backwards compatibility (source of truth is always `halo.prefs.profiles.v1`) |
 | `halo.prefs.summonPosition` | String | `mouse` or `center` |
 | `halo.prefs.hotkey.keyCode` | Int | Primary hotkey key code (default `49` = Space) |
 | `halo.prefs.hotkey.mods` | Int | Primary hotkey modifier bitmask (default `⌘⌥`) |
@@ -57,11 +57,11 @@ Where Halo writes on disk and how to wipe it. All paths assume the current user.
 
 ## Halo Studio
 
-Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory, and both deleted-profile `<UUID>.json` files and orphaned PNGs not referenced by any live saved profile theme or active Studio draft/undo history are pruned automatically after saving or deleting a profile (fail-closed if any live theme file cannot be read). PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
+Applied themes live in `~/Library/Application Support/com.halo.launcher/Studio/themes/` under the profile UUID. Sanitized images live in the sibling `assets/` directory, and both deleted-profile `<UUID>.json` files and orphaned PNGs not referenced by any live saved profile theme or active Studio draft/undo history are pruned automatically after saving or deleting a profile (fail-closed if any live theme file cannot be read). Stored theme and image disk reads open atomically with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` and bounded byte caps, re-verifying decoded pixel dimensions (`<= 64` million pixels) before rasterization and promoting hits in the bounded LRU image cache. PNG, JPEG and WebP imports are limited to 20 MiB and 64 million pixels, with the stored image scaled to at most 2048 px on its longest side. A shared `.halotheme` uses slot references and only includes embedded images when explicitly selected.
 
 ## `.haloprofile` transfers
 
-Exporting a profile writes a local, versioned JSON file containing profile pins, overflow pins, slot count, `slotSource`, ambient tint, frequency profile, identity overrides, trigger bundle IDs, `displayTrigger`, `spatialMemoryMode`, and privacy-sanitized `customActions` (collapses `~` home prefixes, drops raw `/Users/` paths, never exports or imports AppleScript payloads, and merges non-destructively on import without overwriting existing local actions). Usage history and local paths are never included.
+Exporting a profile writes a local, versioned JSON file containing profile pins, overflow pins, slot count, `slotSource`, ambient tint, frequency profile, identity overrides, trigger bundle IDs, `displayTrigger`, `spatialMemoryMode`, and privacy-sanitized `customActions` (collapses `~` home prefixes, drops raw `/Users/` paths, never exports or imports AppleScript payloads, and merges non-destructively on import without overwriting existing local actions). Usage history and local paths are never included. Importing a `.haloprofile` reads regular files non-blockingly with a 5 MiB size limit before decoding.
 
 The `halo.studio.` defaults keys hold the chosen tool, executable paths and local model selections. Prompts, raw model output and undo history stay out of Halo preferences and logs. Codex uses local Ollama over loopback. Tool detection and image generation run without network access. Older sd-cli builds may receive the image prompt in their process arguments.
 
@@ -74,7 +74,7 @@ The `halo.studio.` defaults keys hold the chosen tool, executable paths and loca
 | `halo.log` | Plain-text activity log. ISO-8601 timestamp + category + message — hotkey registrations, summon / commit / cancel, switcher results, identity-colour extraction, settings mutations. Includes bundle identifiers of the apps you switch to. No app contents, keystrokes, window titles, or screenshots. |
 | `halo.log.1` | Rotated previous file (rolls over at 5 MB). |
 
-`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log.
+`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log. Both log export (`DiagnosticLog.export`, capped at 6 MiB per log file and run off the main actor) and in-app tail reading (`DiagnosticLogParser.readTail`) open files atomically with `O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` so symlinks and non-regular files fail closed.
 
 ### Anonymous debug snapshot (`DebugSessionSnapshot`)
 

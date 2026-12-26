@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import HaloCore
@@ -13,10 +14,42 @@ extension StudioStorage {
 
     func readImport(_ url: URL, isTheme: Bool) throws -> Data {
         let limit = (isTheme ? 60 : 20) * 1024 * 1024
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard let data = try handle.read(upToCount: limit + 1), data.count <= limit else {
-            throw isTheme ? StudioError.invalidTheme : StudioError.invalidImage
+        let error: StudioError = isTheme ? .invalidTheme : .invalidImage
+
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw error }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(limit)
+        else {
+            throw error
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), limit))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let remainingWithSentinel = (limit + 1) - data.count
+            guard remainingWithSentinel > 0 else { throw error }
+            let want = min(buffer.count, remainingWithSentinel)
+            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, want)
+            }
+            if count > 0 {
+                if data.count + count > limit { throw error }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw error
+            }
         }
         return data
     }

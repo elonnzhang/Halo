@@ -289,7 +289,7 @@ struct ProfileCardSheet: View {
 
         do {
             try rendered.pngData.write(to: url, options: .atomic)
-            HaloLog.settings.info("Saved profile card PNG to \(url.lastPathComponent)")
+            HaloLog.settings.info("Saved profile card PNG")
         } catch {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile card", comment: ""),

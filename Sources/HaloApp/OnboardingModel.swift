@@ -59,11 +59,11 @@ final class OnboardingModel: ObservableObject {
     weak var hostWindow: NSWindow?
 
     private var targets: [PracticeTarget] = []
-    private var tapMonitor: DoubleTapMonitor?
-    private var keyMonitor: Any?
-    private var axPoll: Timer?
+    nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var axPoll: Timer?
     private var burstCounter = 0
-    private var aimResetTask: Task<Void, Never>?
+    nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
     private var isRunning = false
 
@@ -77,6 +77,29 @@ final class OnboardingModel: ObservableObject {
             self.choose(slot: slot)
         }
         loadWheel()
+    }
+
+    private struct TeardownHandles: @unchecked Sendable {
+        let axPoll: Timer?
+        let keyMonitor: Any?
+        let tapMonitor: DoubleTapMonitor?
+    }
+
+    deinit {
+        aimResetTask?.cancel()
+        let handles = TeardownHandles(axPoll: axPoll, keyMonitor: keyMonitor, tapMonitor: tapMonitor)
+        let cleanup: @MainActor () -> Void = {
+            handles.axPoll?.invalidate()
+            if let keyMonitor = handles.keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            handles.tapMonitor?.stop()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
+        }
     }
 
     var step: OnboardingStep { flow.step }

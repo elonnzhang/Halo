@@ -63,6 +63,8 @@ struct DiagnosticViewerSheet: View {
     @State private var levelFilter: LevelFilter = .all
     @State private var searchText = ""
     @State private var justCopied = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var exportLogTask: Task<Void, Never>?
 
     private static let tailLimit = 500
 
@@ -102,6 +104,10 @@ struct DiagnosticViewerSheet: View {
             logLoadTask = nil
             constellationColorTask?.cancel()
             constellationColorTask = nil
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
+            exportLogTask?.cancel()
+            exportLogTask = nil
         }
         .compatOnChange(of: selectedTab) { if $0 == .log { refreshLogs() } }
         .compatOnChange(of: prefs.activeProfileID) { _ in refreshInsights() }
@@ -241,6 +247,7 @@ struct DiagnosticViewerSheet: View {
                 .compatGlassButtonStyle()
                 .controlSize(.small)
                 .help("Refresh")
+                .accessibilityLabel(Text("Refresh"))
 
                 if report.trackedAppCount > 0 {
                     Button {
@@ -625,6 +632,8 @@ struct DiagnosticViewerSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .help("Clear search")
+                    .accessibilityLabel(Text("Clear search"))
                 }
             }
             .padding(.horizontal, 8)
@@ -820,6 +829,7 @@ struct DiagnosticViewerSheet: View {
                 exportFullLog()
             }
             .controlSize(.small)
+            .disabled(exportLogTask != nil)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -835,6 +845,16 @@ struct DiagnosticViewerSheet: View {
         let now = Date()
         let rawRecords = resolvedUsageStore.allRecords().filter {
             !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
+        }
+        var bundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
+        bundleIDs.formUnion(rawRecords.map(\.app.bundleID))
+        if prefs.slotSource == .runningDockApps {
+            bundleIDs.formUnion(AppDelegate.orderedRunningDockBundleIDs())
+        }
+        for bundleID in bundleIDs where appNameCache[bundleID] == nil {
+            if let resolved = resolvedDisplayName(for: bundleID) {
+                appNameCache[bundleID] = resolved
+            }
         }
         report = buildInsightsReport(rawRecords: rawRecords, now: now)
         refreshConstellation()
@@ -977,26 +997,34 @@ struct DiagnosticViewerSheet: View {
         let payload = entries.map(\.rawLine).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(payload, forType: .string)
+        copyFeedbackTask?.cancel()
         justCopied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        copyFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
             justCopied = false
+            copyFeedbackTask = nil
         }
     }
 
     private func exportFullLog() {
-        do {
-            let url = try DiagnosticLog.export()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = NSLocalizedString(
-                "Could not export diagnostic log",
-                comment: "Alert title shown when log export fails"
-            )
-            alert.informativeText = error.localizedDescription
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-            alert.runModal()
+        guard exportLogTask == nil else { return }
+        exportLogTask = SettingsDiagnostics.runExport { result in
+            exportLogTask = nil
+            switch result {
+            case .success(let url):
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            case .failure(let error):
+                let alert = NSAlert()
+                alert.messageText = NSLocalizedString(
+                    "Could not export diagnostic log",
+                    comment: "Alert title shown when log export fails"
+                )
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+                alert.runModal()
+            }
         }
     }
 
@@ -1029,7 +1057,7 @@ struct DiagnosticViewerSheet: View {
 
         do {
             try data.write(to: url, options: .atomic)
-            HaloLog.lifecycle.info("Debug snapshot exported to \(url.lastPathComponent)")
+            HaloLog.lifecycle.info("Debug snapshot exported")
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch {
             presentDebugSnapshotError(error)
@@ -1048,13 +1076,16 @@ struct DiagnosticViewerSheet: View {
         alert.runModal()
     }
 
+    private func resolvedDisplayName(for bundleID: String) -> String? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            return nil
+        }
+        return (url.lastPathComponent as NSString).deletingPathExtension
+    }
+
     private func displayName(for bundleID: String, fallback: String?) -> String {
         if let cached = appNameCache[bundleID] { return cached }
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            let resolved = (url.lastPathComponent as NSString).deletingPathExtension
-            DispatchQueue.main.async { appNameCache[bundleID] = resolved }
-            return resolved
-        }
+        if let resolved = resolvedDisplayName(for: bundleID) { return resolved }
         if let fallback, !fallback.isEmpty { return fallback }
         return bundleID
     }
