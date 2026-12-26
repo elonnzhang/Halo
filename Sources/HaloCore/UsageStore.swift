@@ -158,7 +158,14 @@ public final class UsageStore: @unchecked Sendable {
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
-            let entries = timestamps.map { Entry(app: $0.key, stamps: $0.value) }
+            let entries = timestamps
+                .sorted { lhs, rhs in
+                    if lhs.key.bundleID != rhs.key.bundleID {
+                        return lhs.key.bundleID < rhs.key.bundleID
+                    }
+                    return lhs.key.name < rhs.key.name
+                }
+                .map { Entry(app: $0.key, stamps: $0.value.sorted()) }
             try c.encode(entries, forKey: .entries)
             try c.encode(names, forKey: .names)
         }
@@ -188,7 +195,9 @@ public final class UsageStore: @unchecked Sendable {
     private func writePending() {
         guard let blob = pendingBlob else { return }
         pendingBlob = nil
-        guard let data = try? JSONEncoder().encode(blob) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(blob) else { return }
         defaults.set(data, forKey: Self.storageKey)
     }
 }

@@ -7,9 +7,16 @@ public enum SnapshotRecencyBucket: String, Codable, Sendable, CaseIterable {
     case underOneWeek = "<7d"
     case weekOrOlder = ">=7d"
 
-    /// Future timestamps (clock skew) count as `<1h`.
+    /// Future timestamps (clock skew) count as `<1h`. Non-finite dates or
+    /// intervals fall back to `>=7d`.
     public static func bucket(lastUsed: Date, now: Date) -> SnapshotRecencyBucket {
+        guard lastUsed.timeIntervalSinceReferenceDate.isFinite,
+              now.timeIntervalSinceReferenceDate.isFinite
+        else {
+            return .weekOrOlder
+        }
         let age = now.timeIntervalSince(lastUsed)
+        guard age.isFinite else { return .weekOrOlder }
         if age < 3_600 { return .underOneHour }
         if age < 86_400 { return .underOneDay }
         if age < UsageStore.windowSeconds { return .underOneWeek }
@@ -101,8 +108,15 @@ public struct SnapshotUsageEntry: Codable, Equatable, Sendable {
 
 /// Non-sensitive global settings that affect summon, layout, and switching.
 public struct SnapshotSettings: Codable, Equatable, Sendable {
+    public static let defaultPanelScale: Double = 1.0
+    public static let defaultIconSize: Double = 48
+    public static let defaultHudDiameter: Double = 380
     /// Mirrors `AppPreferences.backdropOpacityDefault` for nonisolated decoding/defaults.
     public static let defaultBackdropOpacity: Double = 0.78
+
+    private static func sanitizedFinite(_ value: Double, fallback: Double) -> Double {
+        value.isFinite ? value : fallback
+    }
 
     public let summonPosition: SummonPosition
     public let doubleTapTrigger: DoubleTapTrigger
@@ -166,16 +180,16 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
     ) {
         self.summonPosition = summonPosition
         self.doubleTapTrigger = doubleTapTrigger
-        self.panelScale = panelScale
-        self.iconSize = iconSize
-        self.hudDiameter = hudDiameter
+        self.panelScale = Self.sanitizedFinite(panelScale, fallback: Self.defaultPanelScale)
+        self.iconSize = Self.sanitizedFinite(iconSize, fallback: Self.defaultIconSize)
+        self.hudDiameter = Self.sanitizedFinite(hudDiameter, fallback: Self.defaultHudDiameter)
         self.showAllProfile = showAllProfile
         self.autoSwitchEnabled = autoSwitchEnabled
         self.hapticFeedbackEnabled = hapticFeedbackEnabled
         self.directionalBeamEnabled = directionalBeamEnabled
         self.presenterModeEnabled = presenterModeEnabled
         self.appearanceMode = appearanceMode
-        self.backdropOpacity = backdropOpacity
+        self.backdropOpacity = Self.sanitizedFinite(backdropOpacity, fallback: Self.defaultBackdropOpacity)
         self.alwaysShowSlotLabels = alwaysShowSlotLabels
         self.largeSlotNumbers = largeSlotNumbers
         self.highContrastWheel = highContrastWheel
@@ -188,16 +202,28 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.summonPosition = try c.decode(SummonPosition.self, forKey: .summonPosition)
         self.doubleTapTrigger = try c.decode(DoubleTapTrigger.self, forKey: .doubleTapTrigger)
-        self.panelScale = try c.decode(Double.self, forKey: .panelScale)
-        self.iconSize = try c.decode(Double.self, forKey: .iconSize)
-        self.hudDiameter = try c.decode(Double.self, forKey: .hudDiameter)
+        self.panelScale = Self.sanitizedFinite(
+            try c.decode(Double.self, forKey: .panelScale),
+            fallback: Self.defaultPanelScale
+        )
+        self.iconSize = Self.sanitizedFinite(
+            try c.decode(Double.self, forKey: .iconSize),
+            fallback: Self.defaultIconSize
+        )
+        self.hudDiameter = Self.sanitizedFinite(
+            try c.decode(Double.self, forKey: .hudDiameter),
+            fallback: Self.defaultHudDiameter
+        )
         self.showAllProfile = try c.decode(Bool.self, forKey: .showAllProfile)
         self.autoSwitchEnabled = try c.decode(Bool.self, forKey: .autoSwitchEnabled)
         self.hapticFeedbackEnabled = try c.decode(Bool.self, forKey: .hapticFeedbackEnabled)
         self.directionalBeamEnabled = try c.decode(Bool.self, forKey: .directionalBeamEnabled)
         self.presenterModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .presenterModeEnabled) ?? false
         self.appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
-        self.backdropOpacity = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? Self.defaultBackdropOpacity
+        self.backdropOpacity = Self.sanitizedFinite(
+            try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? Self.defaultBackdropOpacity,
+            fallback: Self.defaultBackdropOpacity
+        )
         self.alwaysShowSlotLabels = try c.decodeIfPresent(Bool.self, forKey: .alwaysShowSlotLabels) ?? false
         self.largeSlotNumbers = try c.decodeIfPresent(Bool.self, forKey: .largeSlotNumbers) ?? false
         self.highContrastWheel = try c.decodeIfPresent(Bool.self, forKey: .highContrastWheel) ?? false
@@ -320,10 +346,15 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
             )
         }
 
+        let rawTimestamp = now.timeIntervalSince1970
+        let safeGeneratedAt = rawTimestamp.isFinite
+            ? Date(timeIntervalSince1970: rawTimestamp.rounded(.down))
+            : Date(timeIntervalSince1970: 0)
+
         return DebugSessionSnapshot(
             haloVersion: haloVersion,
             macOSVersion: macOSVersion,
-            generatedAt: Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down)),
+            generatedAt: safeGeneratedAt,
             anonymized: anonymize,
             activeProfileIndex: sourceProfiles.firstIndex { $0.id == activeProfileID } ?? 0,
             profiles: profiles,
@@ -381,21 +412,32 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         var byBundleID: [String: AggregatedUsage] = [:]
         for record in records {
             let bundleID = record.app.bundleID
+            let activations = max(0, record.activations)
             if var existing = byBundleID[bundleID] {
-                existing.activations += record.activations
-                existing.lastUsed = max(existing.lastUsed, record.lastUsed)
+                let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
+                existing.activations = overflow ? Int.max : sum
+                if record.lastUsed.timeIntervalSinceReferenceDate.isFinite {
+                    if existing.lastUsed.timeIntervalSinceReferenceDate.isFinite {
+                        existing.lastUsed = max(existing.lastUsed, record.lastUsed)
+                    } else {
+                        existing.lastUsed = record.lastUsed
+                    }
+                }
                 byBundleID[bundleID] = existing
             } else {
                 byBundleID[bundleID] = AggregatedUsage(
                     bundleID: bundleID,
-                    activations: record.activations,
+                    activations: activations,
                     lastUsed: record.lastUsed
                 )
             }
         }
         let sorted = byBundleID.values.sorted { lhs, rhs in
             if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
+            let lhsFinite = lhs.lastUsed.timeIntervalSinceReferenceDate.isFinite
+            let rhsFinite = rhs.lastUsed.timeIntervalSinceReferenceDate.isFinite
+            if lhsFinite != rhsFinite { return lhsFinite }
+            if lhsFinite, lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
             return lhs.bundleID < rhs.bundleID
         }
         return Array(sorted.prefix(usageEntryLimit))

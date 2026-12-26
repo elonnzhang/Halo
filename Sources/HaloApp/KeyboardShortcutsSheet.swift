@@ -60,10 +60,11 @@ struct KeyboardShortcutsSheet: View {
             } trailing: {
                 Button("Done") { dismiss() }
                     .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .frame(width: 540, height: 520)
+        .onExitCommand { dismiss() }
     }
 
     // MARK: - Sections

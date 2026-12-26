@@ -631,4 +631,257 @@ final class GridStateTests: XCTestCase {
         )
         XCTAssertEqual(midLigature, 640 - 4)
     }
+
+    // MARK: - Hardened geometry, navigation, and search edge cases
+
+    func test_viewportTopSafeInset_guardsNonFiniteNegativeAndExtremeInputs() {
+        let nonFiniteInsets: [CGFloat] = [.nan, .infinity, -.infinity]
+        for inset in nonFiniteInsets {
+            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: inset), 52)
+            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 3, menuBarInset: inset), 86)
+        }
+
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.min, menuBarInset: -100), 52)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 0, menuBarInset: -0.5), 52)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 0), 52)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 24), 110)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.max, menuBarInset: 38), 124)
+    }
+
+    func test_cursorOffsetFromViewportCenter_guardsNonFiniteAndDegenerateInputs() {
+        let validPanel = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let validMouse = CGPoint(x: 720, y: 450)
+
+        // Non-finite mouse coordinates
+        for badMouse in [
+            CGPoint(x: CGFloat.nan, y: 450),
+            CGPoint(x: 720, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 450),
+            CGPoint(x: 720, y: -CGFloat.infinity),
+        ] {
+            XCTAssertEqual(
+                GridState.cursorOffsetFromViewportCenter(mouse: badMouse, panelFrame: validPanel, topSafeInset: 52),
+                .zero
+            )
+        }
+
+        // Null, infinite, empty, negative-size, non-finite, and maxX/maxY-overflow panel frames
+        let badFrames: [CGRect] = [
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 900),
+            CGRect(x: 0, y: 0, width: 1440, height: 0),
+            CGRect(x: 0, y: 0, width: -100, height: 900),
+            CGRect(x: 0, y: 0, width: 1440, height: -100),
+            CGRect(x: CGFloat.nan, y: 0, width: 1440, height: 900),
+            CGRect(x: 0, y: CGFloat.infinity, width: 1440, height: 900),
+            CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 900),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 900),
+            CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 1440, height: CGFloat.greatestFiniteMagnitude),
+        ]
+        for badFrame in badFrames {
+            XCTAssertEqual(
+                GridState.cursorOffsetFromViewportCenter(mouse: validMouse, panelFrame: badFrame, topSafeInset: 52),
+                .zero
+            )
+        }
+
+        // Non-finite topSafeInset returns .zero
+        for badInset in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                GridState.cursorOffsetFromViewportCenter(mouse: validMouse, panelFrame: validPanel, topSafeInset: badInset),
+                .zero
+            )
+        }
+
+        // Negative topSafeInset clamps to 0
+        let withNegative = GridState.cursorOffsetFromViewportCenter(
+            mouse: validMouse,
+            panelFrame: validPanel,
+            topSafeInset: -40
+        )
+        let withZero = GridState.cursorOffsetFromViewportCenter(
+            mouse: validMouse,
+            panelFrame: validPanel,
+            topSafeInset: 0
+        )
+        XCTAssertEqual(withNegative.width, withZero.width, accuracy: 0.001)
+        XCTAssertEqual(withNegative.height, withZero.height, accuracy: 0.001)
+
+        // Oversized topSafeInset (> frame.height) still produces a finite offset
+        let oversized = GridState.cursorOffsetFromViewportCenter(
+            mouse: validMouse,
+            panelFrame: validPanel,
+            topSafeInset: 1200
+        )
+        XCTAssertTrue(oversized.width.isFinite && oversized.height.isFinite)
+    }
+
+    func test_neighbourBundleID_handlesEmptySingleZeroAndExtremeDeltaOrColumns() {
+        let state = GridState()
+
+        // Empty list always returns nil
+        XCTAssertNil(state.neighbourBundleID(of: nil, delta: 1, columns: 0))
+        XCTAssertNil(state.neighbourBundleID(of: "com.example.a", delta: Int.min, columns: -5))
+
+        // Single app always resolves to that app without trapping
+        state.apps = [app("com.example.only", "Only")]
+        for delta in [Int.min, -10, -1, 0, 1, 10, Int.max] {
+            for columns in [Int.min, -3, 0, 1, 5, Int.max] {
+                XCTAssertEqual(
+                    state.neighbourBundleID(of: "com.example.only", delta: delta, columns: columns),
+                    "com.example.only"
+                )
+            }
+        }
+
+        // Multi-app honeycomb: nil/unknown seeds first for delta >= 0 and last for delta < 0
+        let ids = (0..<19).map { "com.example.app\($0)" }
+        state.apps = ids.map { app($0, $0) }
+        let idSet = Set(ids)
+
+        XCTAssertEqual(state.neighbourBundleID(of: nil, delta: 0, columns: 0), ids.first)
+        XCTAssertEqual(state.neighbourBundleID(of: nil, delta: 1, columns: -2), ids.first)
+        XCTAssertEqual(state.neighbourBundleID(of: nil, delta: Int.max, columns: 0), ids.first)
+        XCTAssertEqual(state.neighbourBundleID(of: nil, delta: -1, columns: 0), ids.last)
+        XCTAssertEqual(state.neighbourBundleID(of: "com.example.missing", delta: Int.min, columns: -1), ids.last)
+
+        // delta == 0 keeps current selection unchanged
+        XCTAssertEqual(state.neighbourBundleID(of: "com.example.app0", delta: 0, columns: 5), "com.example.app0")
+
+        // Extreme deltas (including Int.min which would trap abs()) and columns <= 0 stay safe & valid
+        for delta in [Int.min, -100, -5, -1, 1, 5, 100, Int.max] {
+            for columns in [Int.min, -4, 0, 1, 5, Int.max] {
+                let next = state.neighbourBundleID(of: "com.example.app0", delta: delta, columns: columns)
+                XCTAssertNotNil(next)
+                if let next {
+                    XCTAssertTrue(idSet.contains(next), "unexpected bundleID \(next) for delta=\(delta) columns=\(columns)")
+                }
+            }
+        }
+
+        // Stepping horizontally and vertically from center (app0) moves to distinct neighbours
+        let right = state.neighbourBundleID(of: "com.example.app0", delta: 1, columns: 5)
+        let left = state.neighbourBundleID(of: "com.example.app0", delta: -1, columns: 5)
+        let down = state.neighbourBundleID(of: "com.example.app0", delta: 5, columns: 5)
+        let up = state.neighbourBundleID(of: "com.example.app0", delta: -5, columns: 5)
+        XCTAssertNotEqual(right, "com.example.app0")
+        XCTAssertNotEqual(left, "com.example.app0")
+        XCTAssertNotEqual(down, "com.example.app0")
+        XCTAssertNotEqual(up, "com.example.app0")
+        XCTAssertEqual(Set([right, left, down, up].compactMap { $0 }).count, 4)
+    }
+
+    func test_fuzzyScore_edgeCases_emptyWhitespaceCombiningCJKAndLongStrings() throws {
+        // Empty / whitespace / tabs / newlines / ideographic spaces return 0
+        for blank in ["", "   ", "\t\n\r ", "\u{3000}"] {
+            XCTAssertEqual(GridState.fuzzyScore(query: blank, name: "Finder", bundleID: "com.apple.finder"), 0)
+            XCTAssertEqual(GridState.fuzzyScore(query: blank, name: "", bundleID: ""), 0)
+        }
+
+        // Lone combining mark folds to empty string and must not spuriously match everything
+        XCTAssertNil(GridState.fuzzyScore(query: "\u{0301}", name: "Finder", bundleID: "com.apple.finder"))
+
+        // Empty name and bundleID return nil for non-empty query
+        XCTAssertNil(GridState.fuzzyScore(query: "finder", name: "", bundleID: ""))
+
+        // Non-ASCII / CJK / emoji matching is deterministic across tiers
+        XCTAssertEqual(GridState.fuzzyScore(query: "微信", name: "微信", bundleID: "com.tencent.xinWeChat"), 1200)
+        let cjkPrefix = try XCTUnwrap(GridState.fuzzyScore(query: "微信", name: "微信开发者工具", bundleID: "com.tencent.dev"))
+        let cjkSubstr = try XCTUnwrap(GridState.fuzzyScore(query: "开发", name: "微信开发者工具", bundleID: "com.tencent.dev"))
+        let cjkSubseq = try XCTUnwrap(GridState.fuzzyScore(query: "微具", name: "微信开发者工具", bundleID: "com.tencent.dev"))
+        XCTAssertGreaterThan(cjkPrefix, cjkSubstr)
+        XCTAssertGreaterThan(cjkSubstr, cjkSubseq)
+        XCTAssertGreaterThan(cjkSubseq, 340)
+
+        // Very long repetitive strings stay fast, deterministic, and tier-bounded
+        let longPrefix = String(repeating: "a", count: 4000)
+        let longName = longPrefix + "Beta"
+        let longSubstrQuery = String(repeating: "a", count: 1500) + "Beta"
+        let tier4First = try XCTUnwrap(
+            GridState.fuzzyScore(query: longSubstrQuery, name: longName, bundleID: "com.example.long")
+        )
+        let tier4Second = try XCTUnwrap(
+            GridState.fuzzyScore(query: longSubstrQuery, name: longName, bundleID: "com.example.long")
+        )
+        XCTAssertEqual(tier4First, tier4Second)
+        XCTAssertGreaterThanOrEqual(tier4First, 520)
+        XCTAssertLessThanOrEqual(tier4First, 720)
+
+        // High-bonus subsequence match hits the Tier 5 cap (519) and stays strictly below Tier 4's floor (520)
+        let highBonusSubseqName = "Abx Cdx Efx Ghx Ijx Klx Mnx Opx"
+        let highBonusSubseqQuery = "ab cd ef gh ij kl mn op"
+        let tier5CappedScore = try XCTUnwrap(
+            GridState.fuzzyScore(query: highBonusSubseqQuery, name: highBonusSubseqName, bundleID: "com.example.subseq")
+        )
+        XCTAssertEqual(tier5CappedScore, 519)
+        XCTAssertLessThan(tier5CappedScore, 520)
+
+        // Very long subsequence match also stays fast and bounded inside Tier 5 (< 520)
+        let longSubseqName = String(repeating: "ab", count: 1000)
+        let longSubseqQuery = String(repeating: "a", count: 1000)
+        let tier5Score = try XCTUnwrap(
+            GridState.fuzzyScore(query: longSubseqQuery, name: longSubseqName, bundleID: "com.example.subseq")
+        )
+        XCTAssertGreaterThan(tier5Score, 340)
+        XCTAssertLessThan(tier5Score, 520)
+
+        // Very long bundleID Tier 6 fallback stays bounded
+        let longBundle = String(repeating: "x.", count: 2000) + "target"
+        let tier6Score = try XCTUnwrap(
+            GridState.fuzzyScore(query: "target", name: "Unrelated", bundleID: longBundle)
+        )
+        XCTAssertEqual(tier6Score, 120)
+    }
+
+    func test_hoverSelect_ignoresNonFinitePointsViewsAndFrames() {
+        let state = GridState()
+        state.apps = [app("com.example.a", "Alpha"), app("com.example.b", "Beta")]
+        state.selectedBundleID = "com.example.a"
+        state.hoveredBundleID = "com.example.a"
+
+        // Geometry overload ignores non-finite point, zero/negative/non-finite size, non-finite inset
+        state.hoverSelect(at: CGPoint(x: CGFloat.nan, y: 10), viewSize: CGSize(width: 800, height: 600), topSafeInset: 52)
+        state.hoverSelect(at: CGPoint(x: 10, y: 10), viewSize: .zero, topSafeInset: 52)
+        state.hoverSelect(at: CGPoint(x: 10, y: 10), viewSize: CGSize(width: -100, height: 600), topSafeInset: 52)
+        state.hoverSelect(at: CGPoint(x: 10, y: 10), viewSize: CGSize(width: 800, height: 600), topSafeInset: .infinity)
+        XCTAssertEqual(state.selectedBundleID, "com.example.a")
+        XCTAssertEqual(state.hoveredBundleID, "com.example.a")
+
+        // Cell-frame overload ignores non-finite point and skips degenerate cell frames
+        state.cellFrames = [
+            "com.example.a": .null,
+            "com.example.b": CGRect(x: 100, y: 100, width: 60, height: 60),
+        ]
+        state.hoverSelect(at: CGPoint(x: CGFloat.infinity, y: 120), iconSize: 60)
+        XCTAssertEqual(state.selectedBundleID, "com.example.a")
+
+        state.hoverSelect(at: CGPoint(x: 130, y: 130), iconSize: 60)
+        XCTAssertEqual(state.hoveredBundleID, "com.example.b")
+        XCTAssertEqual(state.selectedBundleID, "com.example.b")
+    }
+
+    func test_searchMutationHelpers_handleEmptyAndNewlineWhitespaceQueries() {
+        let state = GridState()
+        state.apps = [app("com.example.a", "Alpha"), app("com.example.b", "Beta")]
+
+        // Idempotent on empty query
+        state.backspaceSearch()
+        state.clearSearch()
+        XCTAssertEqual(state.searchQuery, "")
+        XCTAssertNil(state.searchMatchSummary)
+
+        // Newline/tab-only query behaves as blank
+        state.searchQuery = "\n\t  \r"
+        XCTAssertNil(state.searchMatchSummary)
+        XCTAssertEqual(state.filteredApps.count, 2)
+
+        // appendSearch + backspaceSearch updates selection cleanly
+        state.appendSearch("b")
+        XCTAssertEqual(state.selectedBundleID, "com.example.b")
+        state.backspaceSearch()
+        XCTAssertEqual(state.searchQuery, "\n\t  \r")
+        XCTAssertEqual(state.filteredApps.count, 2)
+    }
 }

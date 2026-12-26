@@ -16,8 +16,13 @@ private final class AppCatalogLoader: ObservableObject {
     @Published var runningBundleIDs: Set<String> = []
     @Published var isLoading = true
 
-    private var loadTask: Task<Void, Never>?
-    private var prefetchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var loadTask: Task<Void, Never>?
+    nonisolated(unsafe) private var prefetchTask: Task<Void, Never>?
+
+    deinit {
+        loadTask?.cancel()
+        prefetchTask?.cancel()
+    }
 
     func load() {
         guard isLoading, loadTask == nil else { return }   // one scan per picker instance
@@ -352,6 +357,7 @@ private struct AppGridSkeletonTile: View {
             .padding(.top, 2)
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
         }
+        .id(reduceMotion)
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
@@ -364,7 +370,21 @@ private struct AppGridSkeletonTile: View {
                 .strokeBorder(Color.primary.opacity(0.055), lineWidth: 0.6)
         )
         .onAppear {
-            guard !reduceMotion else { return }
+            syncPulse(reduceMotion: reduceMotion)
+        }
+        .compatOnChange(of: reduceMotion) { newValue in
+            syncPulse(reduceMotion: newValue)
+        }
+    }
+
+    private func syncPulse(reduceMotion: Bool) {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                pulsing = false
+            }
+        } else {
             withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
                 pulsing = true
             }

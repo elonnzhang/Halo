@@ -360,4 +360,77 @@ final class UsageStoreTests: XCTestCase {
             XCTAssertEqual(reloaded.allRecords().map(\.app.bundleID), expected)
         }
     }
+
+    func test_encodedJSON_isDeterministicAcrossRepeatedRunsAndDistinctInsertionOrders() throws {
+        struct DecodedEntry: Decodable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct DecodedBlob: Decodable {
+            let entries: [DecodedEntry]
+            let names: [String: String]
+        }
+
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let alpha = AppRef(bundleID: "com.example.a", name: "Alpha")
+        let beta = AppRef(bundleID: "com.example.b", name: "Beta")
+        let mu = AppRef(bundleID: "com.example.m", name: "Mu")
+        let zeta = AppRef(bundleID: "com.example.z", name: "Zeta")
+
+        let orderings: [[AppRef]] = [
+            [alpha, beta, mu, zeta],
+            [zeta, mu, beta, alpha],
+            [mu, alpha, zeta, beta],
+            [beta, zeta, alpha, mu],
+        ]
+
+        var baselineData: Data?
+        for order in orderings {
+            for _ in 0..<5 {
+                let defaults = makeIsolatedDefaults()
+                let store = UsageStore(defaults: defaults, clock: { now })
+                for app in order {
+                    store.recordActivation(of: app)
+                }
+                store.flush()
+                let encoded = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+                if let baselineData {
+                    XCTAssertEqual(encoded, baselineData)
+                } else {
+                    baselineData = encoded
+                }
+            }
+        }
+
+        // Also verify same-bundleID entries with distinct names sort deterministically by (bundleID, name).
+        let renamedOlder = AppRef(bundleID: "com.example.dup", name: "Alpha Name")
+        let renamedNewer = AppRef(bundleID: "com.example.dup", name: "Zeta Name")
+        let defaults = makeIsolatedDefaults()
+        let store = UsageStore(defaults: defaults, clock: { now })
+        store.recordActivation(of: zeta)
+        store.recordActivation(of: renamedNewer)
+        store.recordActivation(of: alpha)
+        store.recordActivation(of: renamedOlder)
+        store.flush()
+
+        let firstPayload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(DecodedBlob.self, from: firstPayload)
+        XCTAssertEqual(
+            decoded.entries.map { "\($0.app.bundleID)|\($0.app.name)" },
+            [
+                "com.example.a|Alpha",
+                "com.example.dup|Alpha Name",
+                "com.example.dup|Zeta Name",
+                "com.example.z|Zeta",
+            ]
+        )
+
+        // Repeated reload + compact cycles must produce byte-identical JSON.
+        for _ in 0..<10 {
+            let reloaded = UsageStore(defaults: defaults, clock: { now })
+            reloaded.compact()
+            reloaded.flush()
+            XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), firstPayload)
+        }
+    }
 }

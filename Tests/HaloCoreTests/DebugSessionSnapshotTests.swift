@@ -453,4 +453,140 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertTrue(decoded.numberKeyCommit)
         XCTAssertEqual(decoded.whitelistCount, 0)
     }
+
+    func test_nonFiniteSnapshotSettings_sanitizeToFiniteDefaults_andEncodeDecodeCleanly() throws {
+        let badSettings = SnapshotSettings(
+            summonPosition: .mouse,
+            doubleTapTrigger: .command,
+            panelScale: .nan,
+            iconSize: .infinity,
+            hudDiameter: -.infinity,
+            showAllProfile: true,
+            autoSwitchEnabled: false,
+            hapticFeedbackEnabled: true,
+            directionalBeamEnabled: false,
+            backdropOpacity: .signalingNaN
+        )
+
+        XCTAssertEqual(badSettings.panelScale, 1.0)
+        XCTAssertEqual(badSettings.iconSize, 48)
+        XCTAssertEqual(badSettings.hudDiameter, 380)
+        XCTAssertEqual(badSettings.backdropOpacity, SnapshotSettings.defaultBackdropOpacity)
+
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: [],
+            settings: badSettings,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.settings.panelScale, 1.0)
+        XCTAssertEqual(decoded.settings.iconSize, 48)
+        XCTAssertEqual(decoded.settings.hudDiameter, 380)
+        XCTAssertEqual(decoded.settings.backdropOpacity, SnapshotSettings.defaultBackdropOpacity)
+
+        // Decoding non-conforming non-finite floats must also sanitize to finite defaults.
+        let nonConformingJSON = """
+        {
+          "autoSwitchEnabled" : false,
+          "backdropOpacity" : "-Inf",
+          "directionalBeamEnabled" : false,
+          "doubleTapTrigger" : "command",
+          "hapticFeedbackEnabled" : true,
+          "hudDiameter" : "Inf",
+          "iconSize" : "NaN",
+          "panelScale" : "-Inf",
+          "showAllProfile" : true,
+          "summonPosition" : "mouse"
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Inf",
+            negativeInfinity: "-Inf",
+            nan: "NaN"
+        )
+        let decodedSettings = try decoder.decode(SnapshotSettings.self, from: Data(nonConformingJSON.utf8))
+        XCTAssertEqual(decodedSettings.panelScale, 1.0)
+        XCTAssertEqual(decodedSettings.iconSize, 48)
+        XCTAssertEqual(decodedSettings.hudDiameter, 380)
+        XCTAssertEqual(decodedSettings.backdropOpacity, SnapshotSettings.defaultBackdropOpacity)
+    }
+
+    func test_topUsage_clampsNegativeActivations_andGuardsNonFiniteDates() throws {
+        let records = [
+            record("com.acme.Alpha", name: "Alpha", activations: 10, ageSeconds: 120),
+            record("com.acme.Alpha", name: "Alpha Corrupt", activations: -4, ageSeconds: 60),
+            record("com.acme.Beta", name: "Beta Corrupt", activations: -9, ageSeconds: 300),
+            record("com.acme.Beta", name: "Beta", activations: 5, ageSeconds: 200),
+            record("com.acme.OnlyNegative", name: "Neg", activations: -12, ageSeconds: 30),
+            UsageRecord(
+                app: AppRef(bundleID: "com.acme.NaNDate", name: "NaNDate"),
+                activations: 2,
+                lastUsed: Date(timeIntervalSinceReferenceDate: .nan)
+            ),
+            UsageRecord(
+                app: AppRef(bundleID: "com.acme.InfDate", name: "InfDate"),
+                activations: 2,
+                lastUsed: Date(timeIntervalSinceReferenceDate: .infinity)
+            ),
+        ]
+
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: records,
+            settings: settings,
+            anonymize: false,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        let byToken = Dictionary(uniqueKeysWithValues: snapshot.usageSummary.map { ($0.appToken, $0) })
+        XCTAssertEqual(byToken["com.acme.Alpha"]?.activations7d, 10)
+        XCTAssertEqual(byToken["com.acme.Beta"]?.activations7d, 5)
+        XCTAssertEqual(byToken["com.acme.OnlyNegative"]?.activations7d, 0)
+        XCTAssertEqual(byToken["com.acme.NaNDate"]?.lastUsedBucket, .weekOrOlder)
+        XCTAssertEqual(byToken["com.acme.InfDate"]?.lastUsedBucket, .weekOrOlder)
+
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(lastUsed: Date(timeIntervalSinceReferenceDate: .nan), now: now),
+            .weekOrOlder
+        )
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(lastUsed: Date(timeIntervalSinceReferenceDate: .infinity), now: now),
+            .weekOrOlder
+        )
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(lastUsed: Date(timeIntervalSinceReferenceDate: -.infinity), now: now),
+            .weekOrOlder
+        )
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(lastUsed: now, now: Date(timeIntervalSinceReferenceDate: .nan)),
+            .weekOrOlder
+        )
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(lastUsed: now, now: Date(timeIntervalSinceReferenceDate: -.infinity)),
+            .weekOrOlder
+        )
+        XCTAssertEqual(
+            SnapshotRecencyBucket.bucket(
+                lastUsed: Date(timeIntervalSinceReferenceDate: -1e308),
+                now: Date(timeIntervalSinceReferenceDate: 1e308)
+            ),
+            .weekOrOlder
+        )
+
+        let data = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+        XCTAssertEqual(decoded, snapshot)
+    }
 }

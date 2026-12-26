@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os.log
 
@@ -97,24 +98,51 @@ final class LogFile: @unchecked Sendable {
         self.maxBytes = maxBytes
     }
 
+    /// Collapses ASCII & Unicode line breaks (`\r`, `\n`, VT, FF, NEL, LS, PS)
+    /// into single spaces so multi-line inputs cannot forge fake log entries or
+    /// break `DiagnosticLogParser` framing or viewer line layout.
+    static func sanitizeLineComponent(_ text: String) -> String {
+        let isLineBreak: (UnicodeScalar) -> Bool = { scalar in
+            switch scalar.value {
+            case 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029:
+                return true
+            default:
+                return false
+            }
+        }
+        guard text.unicodeScalars.contains(where: isLineBreak) else {
+            return text
+        }
+        var out = String()
+        out.reserveCapacity(text.utf8.count)
+        var previousWasLineBreak = false
+        for scalar in text.unicodeScalars {
+            if isLineBreak(scalar) {
+                if !previousWasLineBreak {
+                    out.append(" ")
+                    previousWasLineBreak = true
+                }
+            } else {
+                out.unicodeScalars.append(scalar)
+                previousWasLineBreak = false
+            }
+        }
+        return out
+    }
+
     func append(level: String, category: String, message: String) {
         let now = Date()
         queue.async { [self] in
             rotateIfNeeded()
             let stamp = timestamp.string(from: now)
-            let levelPad = level.padding(toLength: 5, withPad: " ", startingAt: 0)
-            let line = "\(stamp) [\(levelPad)] [\(category)] \(message)\n"
+            let cleanLevel = Self.sanitizeLineComponent(level)
+            let cleanCategory = Self.sanitizeLineComponent(category)
+            let cleanMessage = Self.sanitizeLineComponent(message)
+            let levelPad = cleanLevel.padding(toLength: 5, withPad: " ", startingAt: 0)
+            let line = "\(stamp) [\(levelPad)] [\(cleanCategory)] \(cleanMessage)\n"
             guard let data = line.data(using: .utf8) else { return }
 
-            if FileManager.default.fileExists(atPath: url.path) {
-                if let handle = try? FileHandle(forWritingTo: url) {
-                    _ = try? handle.seekToEnd()
-                    try? handle.write(contentsOf: data)
-                    try? handle.close()
-                }
-            } else {
-                try? data.write(to: url)
-            }
+            writeAtomicAppend(data)
         }
     }
 
@@ -122,13 +150,56 @@ final class LogFile: @unchecked Sendable {
         queue.sync {}
     }
 
-    private func rotateIfNeeded() {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? UInt64,
-              size > maxBytes
+    private func writeAtomicAppend(_ data: Data) {
+        let fd = Darwin.open(
+            url.path,
+            O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+            mode_t(0o600)
+        )
+        guard fd >= 0 else { return }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG
         else { return }
-        try? FileManager.default.removeItem(at: rotatedURL)
-        try? FileManager.default.moveItem(at: url, to: rotatedURL)
+
+        data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            let total = rawBuffer.count
+            while offset < total {
+                let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0, errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    private func rotateIfNeeded() {
+        var currentStat = stat()
+        guard Darwin.lstat(url.path, &currentStat) == 0,
+              (currentStat.st_mode & S_IFMT) == S_IFREG,
+              currentStat.st_size >= 0,
+              UInt64(currentStat.st_size) > maxBytes
+        else { return }
+
+        var rotatedStat = stat()
+        if Darwin.lstat(rotatedURL.path, &rotatedStat) == 0 {
+            guard (rotatedStat.st_mode & S_IFMT) == S_IFREG else { return }
+        } else if errno != ENOENT {
+            return
+        }
+
+        // POSIX `rename` atomically replaces an existing regular file (zero
+        // log-loss window on failure or concurrent rotation) and refuses to
+        // overwrite a directory (`EISDIR`, zero recursive-delete hazard).
+        _ = Darwin.rename(url.path, rotatedURL.path)
     }
 }
 

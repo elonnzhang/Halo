@@ -235,7 +235,12 @@ public final class GridState: ObservableObject {
     /// (zero per-frame dictionary rebuilds).
     public func hoverSelect(at point: CGPoint, viewSize: CGSize, topSafeInset: CGFloat) {
         guard !isPointerSelectionPaused else { return }
-        let hitID = lens.hitTest(viewPoint: point, viewSize: viewSize, topSafeInset: topSafeInset)
+        guard point.x.isFinite, point.y.isFinite,
+              viewSize.width.isFinite, viewSize.height.isFinite,
+              viewSize.width > 0, viewSize.height > 0,
+              topSafeInset.isFinite
+        else { return }
+        let hitID = lens.hitTest(viewPoint: point, viewSize: viewSize, topSafeInset: max(0, topSafeInset))
         if hoveredBundleID != hitID {
             hoveredBundleID = hitID
         }
@@ -251,13 +256,18 @@ public final class GridState: ObservableObject {
     /// back to the centered app so Return remains predictable.
     public func hoverSelect(at point: CGPoint, iconSize: CGFloat) {
         guard !isPointerSelectionPaused else { return }
+        guard point.x.isFinite, point.y.isFinite else { return }
         var best: (id: String, d: CGFloat)?
         for app in filteredApps {
             let id = app.bundleID
-            guard let frame = cellFrames[id] else { continue }
+            guard let frame = cellFrames[id],
+                  !frame.isNull, !frame.isInfinite, !frame.isEmpty,
+                  frame.midX.isFinite, frame.midY.isFinite, frame.width.isFinite
+            else { continue }
             let dx = frame.midX - point.x
             let dy = frame.midY - point.y
             let d = hypot(dx, dy)
+            guard d.isFinite else { continue }
             if (frame.contains(point) || d < frame.width * 0.56), best == nil || d < best!.d {
                 best = (id, d)
             }
@@ -290,7 +300,7 @@ public final class GridState: ObservableObject {
     /// quality (exact → prefix → word/CamelCase acronym → substring → fuzzy
     /// subsequence → bundleID) with existing usage order breaking ties.
     public var filteredApps: [GridApp] {
-        let query = searchQuery.trimmingCharacters(in: .whitespaces)
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if filteredAppsCacheQuery == query,
            filteredAppsCacheRunningOnly == runningOnlyFilter,
            let cached = filteredAppsCache {
@@ -326,7 +336,7 @@ public final class GridState: ObservableObject {
     /// Search / filter hit count for the search pill: `(filteredApps.count, apps.count)`
     /// whenever a non-blank query or `runningOnlyFilter` is active, otherwise `nil`.
     public var searchMatchSummary: (matched: Int, total: Int)? {
-        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard hasQuery || runningOnlyFilter else { return nil }
         return (filteredApps.count, apps.count)
     }
@@ -336,13 +346,22 @@ public final class GridState: ObservableObject {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
+    nonisolated private static func foldedASCII(_ ch: Character) -> Character? {
+        guard let ascii = ch.asciiValue else { return nil }
+        if ascii >= 65 && ascii <= 90 {
+            return Character(UnicodeScalar(ascii + 32))
+        }
+        return ch
+    }
+
     /// Returns `nil` when there is no match. Higher scores rank closer to the
     /// honeycomb center.
     nonisolated public static func fuzzyScore(query: String, name: String, bundleID: String) -> Int? {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return 0 }
 
         let q = foldForSearch(trimmed)
+        guard !q.isEmpty else { return nil }
         let lowerName = foldForSearch(name)
         let lowerID = foldForSearch(bundleID)
 
@@ -351,7 +370,7 @@ public final class GridState: ObservableObject {
 
         // Tier 2: prefix match on name (shorter excess ranks higher)
         if lowerName.hasPrefix(q) {
-            return 950 - min(lowerName.count - q.count, 100)
+            return 950 - min(max(0, lowerName.count - q.count), 100)
         }
 
         // Tier 3: acronym / word-start & CamelCase initials match
@@ -360,7 +379,7 @@ public final class GridState: ObservableObject {
         if !initials.isEmpty {
             if initials == q { return 860 }
             if initials.hasPrefix(q) {
-                return 800 - min(initials.count - q.count, 50)
+                return 800 - min(max(0, initials.count - q.count), 50)
             }
         }
 
@@ -370,7 +389,7 @@ public final class GridState: ObservableObject {
             let foldedName = foldedCharacters(from: name)
             let boundaryOffset = firstContiguousMatchOffset(of: Array(q), in: foldedName) ?? offset
             let wordStartBonus = isWordBoundary(in: foldedName, atOffset: boundaryOffset) ? 80 : 0
-            return 640 + wordStartBonus - min(offset * 4, 120)
+            return 640 + wordStartBonus - min(offset, 30) * 4
         }
 
         // Tier 5: ordered fuzzy subsequence in app name (compact + boundary-aware)
@@ -382,7 +401,7 @@ public final class GridState: ObservableObject {
         // Tier 6: substring match in bundleID (e.g. "com.apple.dt.xcode")
         if let range = lowerID.range(of: q) {
             let offset = lowerID.distance(from: lowerID.startIndex, to: range.lowerBound)
-            return 220 - min(offset * 2, 100)
+            return 220 - min(offset, 50) * 2
         }
 
         return nil
@@ -395,13 +414,19 @@ public final class GridState: ObservableObject {
         for i in scalars.indices {
             let ch = scalars[i]
             guard ch.isLetter || ch.isNumber else { continue }
+            let isInitial: Bool
             if i == 0 {
-                out.append(foldForSearch(String(ch)))
+                isInitial = true
             } else {
                 let prev = scalars[i - 1]
                 let afterSeparator = !prev.isLetter && !prev.isNumber
                 let camelBoundary = prev.isLowercase && ch.isUppercase
-                if afterSeparator || camelBoundary {
+                isInitial = afterSeparator || camelBoundary
+            }
+            if isInitial {
+                if let ascii = foldedASCII(ch) {
+                    out.append(ascii)
+                } else {
                     out.append(foldForSearch(String(ch)))
                 }
             }
@@ -433,12 +458,16 @@ public final class GridState: ObservableObject {
                 isBoundary = (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && ch.isUppercase)
             }
 
-            let folded = foldForSearch(String(ch))
-            for (subIndex, foldedChar) in folded.enumerated() {
-                result.append(FoldedCharacter(
-                    char: foldedChar,
-                    isWordBoundary: subIndex == 0 && isBoundary
-                ))
+            if let ascii = foldedASCII(ch) {
+                result.append(FoldedCharacter(char: ascii, isWordBoundary: isBoundary))
+            } else {
+                let folded = foldForSearch(String(ch))
+                for (subIndex, foldedChar) in folded.enumerated() {
+                    result.append(FoldedCharacter(
+                        char: foldedChar,
+                        isWordBoundary: subIndex == 0 && isBoundary
+                    ))
+                }
             }
         }
         return result
@@ -450,19 +479,46 @@ public final class GridState: ObservableObject {
         return foldedChars[offset].isWordBoundary
     }
 
+    /// Linear-time O(N + M) KMP search so very long names and repetitive
+    /// queries stay fast and deterministic.
     nonisolated private static func firstContiguousMatchOffset(
         of needle: [Character],
         in foldedChars: [FoldedCharacter]
     ) -> Int? {
-        guard !needle.isEmpty, needle.count <= foldedChars.count else { return nil }
-        let limit = foldedChars.count - needle.count
-        for start in 0...limit {
-            var matched = true
-            for j in needle.indices where foldedChars[start + j].char != needle[j] {
-                matched = false
-                break
+        let m = needle.count
+        let n = foldedChars.count
+        guard m > 0, m <= n else { return nil }
+
+        var lps = Array(repeating: 0, count: m)
+        var len = 0
+        var i = 1
+        while i < m {
+            if needle[i] == needle[len] {
+                len += 1
+                lps[i] = len
+                i += 1
+            } else if len > 0 {
+                len = lps[len - 1]
+            } else {
+                lps[i] = 0
+                i += 1
             }
-            if matched { return start }
+        }
+
+        var hi = 0
+        var ni = 0
+        while hi < n {
+            if foldedChars[hi].char == needle[ni] {
+                hi += 1
+                ni += 1
+                if ni == m {
+                    return hi - m
+                }
+            } else if ni > 0 {
+                ni = lps[ni - 1]
+            } else {
+                hi += 1
+            }
         }
         return nil
     }
@@ -500,7 +556,9 @@ public final class GridState: ObservableObject {
         guard qi == qChars.count, firstMatch >= 0 else { return nil }
         let span = lastMatch - firstMatch + 1
         let gaps = max(0, span - qChars.count)
-        return max(1, bonus - gaps * 6 - firstMatch * 2)
+        // Tier 4's floor is 640 - 30 * 4 = 520, so cap Tier 5 (340 + subScore)
+        // strictly below 520 (`340 + 179 = 519`).
+        return min(179, max(1, bonus - gaps * 6 - firstMatch * 2))
     }
 
     private func invalidateFilteredAppsCache() {
@@ -516,24 +574,39 @@ public final class GridState: ObservableObject {
     /// bar band the full-screen ALL panel covers. Matches the inset used by
     /// `HoneycombGridView` and `HaloGridWindow` hover hit-testing.
     nonisolated public static func viewportTopSafeInset(profilePillCount: Int, menuBarInset: CGFloat) -> CGFloat {
-        (profilePillCount > 1 ? 86 : 52) + max(0, menuBarInset)
+        let safeMenuBarInset: CGFloat = menuBarInset.isFinite ? max(0, menuBarInset) : 0
+        return (profilePillCount > 1 ? 86 : 52) + safeMenuBarInset
     }
 
     /// Cursor offset from the honeycomb viewport centre in SwiftUI view
     /// coordinates (y-down), used as the zoom anchor. `mouse` and
     /// `panelFrame` are Cocoa screen coordinates (y-up). Returns `.zero` when
-    /// the cursor is outside the panel.
+    /// the cursor is outside the panel or any input is non-finite / degenerate.
     nonisolated public static func cursorOffsetFromViewportCenter(
         mouse: CGPoint,
         panelFrame frame: CGRect,
         topSafeInset: CGFloat
     ) -> CGSize {
-        guard frame.contains(mouse) else { return .zero }
+        guard mouse.x.isFinite, mouse.y.isFinite,
+              topSafeInset.isFinite,
+              !frame.isNull, !frame.isInfinite, !frame.isEmpty,
+              frame.origin.x.isFinite, frame.origin.y.isFinite,
+              frame.size.width.isFinite, frame.size.height.isFinite,
+              frame.size.width > 0, frame.size.height > 0,
+              frame.minX.isFinite, frame.minY.isFinite,
+              frame.maxX.isFinite, frame.maxY.isFinite,
+              frame.contains(mouse)
+        else { return .zero }
+
+        let safeInset = max(0, topSafeInset)
         let localX = mouse.x - frame.minX
         let localY = frame.maxY - mouse.y
         let centreX = frame.width / 2
-        let centreY = topSafeInset + max(1, frame.height - topSafeInset) / 2
-        return CGSize(width: localX - centreX, height: localY - centreY)
+        let centreY = safeInset + max(1, frame.height - safeInset) / 2
+        let dx = localX - centreX
+        let dy = localY - centreY
+        guard dx.isFinite, dy.isFinite else { return .zero }
+        return CGSize(width: dx, height: dy)
     }
 
     public init() {}
@@ -627,14 +700,20 @@ public final class GridState: ObservableObject {
         var usageByID: [String: UsageRecord] = [:]
         for record in usageRecords {
             let id = record.app.bundleID
+            let safeActivations = max(0, record.activations)
             if let existing = usageByID[id] {
+                let (sum, overflow) = existing.activations.addingReportingOverflow(safeActivations)
                 usageByID[id] = UsageRecord(
                     app: record.lastUsed >= existing.lastUsed ? record.app : existing.app,
-                    activations: existing.activations + record.activations,
+                    activations: overflow ? Int.max : sum,
                     lastUsed: max(existing.lastUsed, record.lastUsed)
                 )
             } else {
-                usageByID[id] = record
+                usageByID[id] = UsageRecord(
+                    app: record.app,
+                    activations: safeActivations,
+                    lastUsed: record.lastUsed
+                )
             }
         }
         let now = Date()
@@ -643,7 +722,7 @@ public final class GridState: ObservableObject {
             guard let usage = usageByID[app.bundleID] else { return (app, runningBonus) }
             let ageHours = max(0, now.timeIntervalSince(usage.lastUsed) / 3600)
             let recency = 1 / (1 + ageHours / 24)
-            let frequency = log(Double(usage.activations) + 1)
+            let frequency = log(Double(max(0, usage.activations)) + 1)
             return (app, recency * 3 + frequency + runningBonus)
         }
         let sorted = scored.sorted { lhs, rhs in
@@ -731,24 +810,42 @@ public final class GridState: ObservableObject {
         else {
             return delta >= 0 ? list.first?.bundleID : list.last?.bundleID
         }
+        guard delta != 0 else { return list[idx].bundleID }
+
+        let safeColumns = max(1, columns)
         let points = lens.cells.count == list.count
             ? lens.cells
             : HoneycombLensGeometry.cells(count: list.count, spacing: 1)
         guard idx < points.count else { return list[idx].bundleID }
         let currentPoint = points[idx]
-        let axis: CGPoint = abs(delta) == 1
+        guard currentPoint.x.isFinite, currentPoint.y.isFinite else {
+            let step: Int = (delta == 1 || delta == -1) ? delta : (delta > 0 ? safeColumns : -safeColumns)
+            let target: Int
+            if step > 0 {
+                target = step >= (list.count - 1 - idx) ? list.count - 1 : idx + step
+            } else {
+                let magnitude = step == Int.min ? Int.max : -step
+                target = magnitude >= idx ? 0 : idx - magnitude
+            }
+            return list[target].bundleID
+        }
+
+        let isHorizontal = (delta == 1 || delta == -1)
+        let axis: CGPoint = isHorizontal
             ? CGPoint(x: delta > 0 ? 1 : -1, y: 0)
             : CGPoint(x: 0, y: delta > 0 ? 1 : -1)
 
         var best: (index: Int, score: CGFloat)?
-        for candidateIndex in list.indices where candidateIndex != idx {
+        for candidateIndex in list.indices where candidateIndex != idx && candidateIndex < points.count {
             let point = points[candidateIndex]
+            guard point.x.isFinite, point.y.isFinite else { continue }
             let vx = point.x - currentPoint.x
             let vy = point.y - currentPoint.y
             let directional = vx * axis.x + vy * axis.y
-            guard directional > 0.001 else { continue }
+            guard directional.isFinite, directional > 0.001 else { continue }
             let lateral = abs(vx * axis.y - vy * axis.x)
             let score = lateral * 3 + directional
+            guard score.isFinite else { continue }
             if best == nil || score < best!.score {
                 best = (candidateIndex, score)
             }
@@ -808,7 +905,7 @@ public final class GridState: ObservableObject {
         let filtered = filteredApps
         // When a search query is active, always prefer the highest-scoring
         // match (index 0) unless the current selection is already #0.
-        if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selectedBundleID = filtered.first?.bundleID
             return
         }

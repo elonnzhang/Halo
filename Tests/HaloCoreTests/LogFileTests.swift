@@ -62,6 +62,143 @@ final class LogFileTests: XCTestCase {
                        ["one", "two", "three"])
     }
 
+    func test_append_failsClosedOnSymlinkWithoutModifyingTarget() throws {
+        let secretURL = dir.appendingPathComponent("secret.txt")
+        let originalContent = "ORIGINAL_SECRET_CONTENT\n"
+        try originalContent.write(to: secretURL, atomically: true, encoding: .utf8)
+
+        let symlinkURL = dir.appendingPathComponent("halo.log")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: secretURL)
+
+        let file = LogFile(url: symlinkURL, maxBytes: 1_000_000)
+        file.append(level: "INFO", category: "test", message: "must not follow symlink")
+        file.flush()
+
+        XCTAssertEqual(try String(contentsOf: secretURL, encoding: .utf8), originalContent)
+
+        // Dangling symlink must also fail closed without creating the target file.
+        let missingTarget = dir.appendingPathComponent("should-not-be-created.txt")
+        let danglingURL = dir.appendingPathComponent("dangling.log")
+        try FileManager.default.createSymbolicLink(at: danglingURL, withDestinationURL: missingTarget)
+
+        let danglingFile = LogFile(url: danglingURL, maxBytes: 1_000_000)
+        danglingFile.append(level: "INFO", category: "test", message: "must not create target")
+        danglingFile.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTarget.path))
+    }
+
+    func test_append_failsClosedOnFIFOWithoutHanging() throws {
+        let fifoURL = dir.appendingPathComponent("pipe.log")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        // Without any reader, O_NONBLOCK fails open immediately instead of blocking.
+        let file = LogFile(url: fifoURL, maxBytes: 1_000_000)
+        file.append(level: "INFO", category: "test", message: "no reader fifo")
+        file.flush()
+
+        // Even with an open reader (so open() succeeds), fstat rejects S_IFIFO and writes nothing.
+        let readFD = Darwin.open(fifoURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(readFD, 0)
+        defer { if readFD >= 0 { _ = Darwin.close(readFD) } }
+
+        file.append(level: "INFO", category: "test", message: "active reader fifo")
+        file.flush()
+
+        var buf = [UInt8](repeating: 0, count: 64)
+        let bytesRead = Darwin.read(readFD, &buf, buf.count)
+        XCTAssertLessThanOrEqual(bytesRead, 0, "LogFile must not write bytes into a FIFO")
+    }
+
+    func test_append_sanitizesNewlinesAndCarriageReturnsToSingleLine() throws {
+        let file = LogFile(url: dir.appendingPathComponent("sanitized.log"), maxBytes: 1_000_000)
+        file.append(
+            level: "INFO\nFAKE",
+            category: "test\r\ncat",
+            message: "first line\n2026-04-12T10:00:00.000Z [ERROR] [switcher] forged\r\nsecond\rthird\n\nfourth"
+        )
+        file.append(level: "DEBUG", category: "test", message: "normal line")
+        file.flush()
+
+        let raw = try String(contentsOf: file.url, encoding: .utf8)
+        XCTAssertFalse(raw.contains("\r"), "Raw carriage returns must be sanitized")
+
+        let writtenLines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+        // Two log lines + trailing empty component after final '\n'.
+        XCTAssertEqual(writtenLines.count, 3)
+        XCTAssertEqual(writtenLines.last, "")
+        XCTAssertTrue(writtenLines[0].contains("[test cat]"))
+        XCTAssertTrue(writtenLines[0].contains("first line 2026-04-12T10:00:00.000Z [ERROR] [switcher] forged second third fourth"))
+
+        let parsed = DiagnosticLogParser.parse(raw)
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(DiagnosticLogParser.summarize(parsed).errorCount, 0)
+    }
+
+    func test_append_createsLogFileWith0600Permissions() throws {
+        let url = dir.appendingPathComponent("private.log")
+        let file = LogFile(url: url, maxBytes: 1_000_000)
+        file.append(level: "INFO", category: "test", message: "private entry")
+        file.flush()
+
+        var st = stat()
+        XCTAssertEqual(Darwin.lstat(url.path, &st), 0)
+        XCTAssertEqual(st.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(st.st_mode & 0o777, 0o600)
+    }
+
+    func test_rotateIfNeeded_refusesToRotateSymlinkAndPreservesNonRegularRotatedTarget() throws {
+        // 1. A symlink at halo.log pointing to an oversized file must never be rotated over halo.log.1.
+        let targetURL = dir.appendingPathComponent("oversized-target.log")
+        let targetPayload = String(repeating: "A", count: 512) + "\n"
+        try targetPayload.write(to: targetURL, atomically: true, encoding: .utf8)
+
+        let symlinkLogURL = dir.appendingPathComponent("symlink-rotate.log")
+        try FileManager.default.createSymbolicLink(at: symlinkLogURL, withDestinationURL: targetURL)
+
+        let symlinkFile = LogFile(url: symlinkLogURL, maxBytes: 64)
+        symlinkFile.append(level: "INFO", category: "test", message: "trigger rotation check")
+        symlinkFile.flush()
+
+        var logStat = stat()
+        XCTAssertEqual(Darwin.lstat(symlinkLogURL.path, &logStat), 0)
+        XCTAssertEqual(logStat.st_mode & S_IFMT, S_IFLNK)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: symlinkFile.rotatedURL.path))
+        XCTAssertEqual(try String(contentsOf: targetURL, encoding: .utf8), targetPayload)
+
+        // 2. A directory at halo.log.1 must never be removed or overwritten during rotation.
+        let dirCaseLogURL = dir.appendingPathComponent("dir-rotated.log")
+        let dirCaseFile = LogFile(url: dirCaseLogURL, maxBytes: 64)
+        try String(repeating: "B", count: 256).write(to: dirCaseLogURL, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: dirCaseFile.rotatedURL, withIntermediateDirectories: true)
+        let sentinelInDir = dirCaseFile.rotatedURL.appendingPathComponent("keep.txt")
+        try "keep".write(to: sentinelInDir, atomically: true, encoding: .utf8)
+
+        dirCaseFile.append(level: "INFO", category: "test", message: "must not remove dir")
+        dirCaseFile.flush()
+
+        var rotatedDirStat = stat()
+        XCTAssertEqual(Darwin.lstat(dirCaseFile.rotatedURL.path, &rotatedDirStat), 0)
+        XCTAssertEqual(rotatedDirStat.st_mode & S_IFMT, S_IFDIR)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sentinelInDir.path))
+
+        // 3. A symlink at halo.log.1 must never be unlinked or replaced during rotation.
+        let linkCaseLogURL = dir.appendingPathComponent("link-rotated.log")
+        let linkCaseFile = LogFile(url: linkCaseLogURL, maxBytes: 64)
+        try String(repeating: "C", count: 256).write(to: linkCaseLogURL, atomically: true, encoding: .utf8)
+        let victimURL = dir.appendingPathComponent("victim.txt")
+        try "VICTIM".write(to: victimURL, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: linkCaseFile.rotatedURL, withDestinationURL: victimURL)
+
+        linkCaseFile.append(level: "INFO", category: "test", message: "must not replace rotated symlink")
+        linkCaseFile.flush()
+
+        var rotatedLinkStat = stat()
+        XCTAssertEqual(Darwin.lstat(linkCaseFile.rotatedURL.path, &rotatedLinkStat), 0)
+        XCTAssertEqual(rotatedLinkStat.st_mode & S_IFMT, S_IFLNK)
+        XCTAssertEqual(try String(contentsOf: victimURL, encoding: .utf8), "VICTIM")
+    }
+
     func test_logDirectory_prefersHaloLogDirOverride() {
         let dir = HaloLog.logDirectory(environment: ["HALO_LOG_DIR": "/tmp/halo-smoke/logs"],
                                        runningTests: true)
