@@ -783,4 +783,44 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         switcher.noteManualSwitch(whileFrontmost: "  \n ")
         XCTAssertNil(switcher.manualOverrideAppBundleID)
     }
+
+    func test_targetProfile_matchesTriggerBundleIDsWithSurroundingWhitespace() {
+        let defaultProfile = BindingProfile(name: "Default")
+        let webProfile = BindingProfile(
+            name: "Web",
+            triggerBundleIDs: ["  com.apple.Safari \n", "   ", "\tcom.apple.dt.Xcode "]
+        )
+        let profiles = [defaultProfile, webProfile]
+        var switcher = ProfileAutoSwitcher()
+
+        let matchedSafari = switcher.targetProfile(
+            forFrontmostBundleID: "com.apple.Safari",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(matchedSafari, webProfile.id)
+
+        let matchedPaddedXcode = switcher.targetProfile(
+            forFrontmostBundleID: " com.apple.dt.Xcode ",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(matchedPaddedXcode, webProfile.id)
+
+        // Blank trigger entries never match empty or whitespace frontmost IDs.
+        XCTAssertNil(switcher.targetProfile(
+            forFrontmostBundleID: "",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        ))
+        XCTAssertNil(switcher.targetProfile(
+            forFrontmostBundleID: "   ",
+            profiles: profiles,
+            activeProfileID: defaultProfile.id,
+            isEnabled: true
+        ))
+    }
 }

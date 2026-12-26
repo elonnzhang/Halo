@@ -109,16 +109,19 @@ public final class HaloWindow {
         }
     }
 
-    /// Internal `HaloUI` atomic drain helper for the macOS 13 `hiddenForSummon`
-    /// list, returning the tracked windows and clearing storage so each window
-    /// is restored at most once.
-    internal func takeHiddenForSummon() -> [NSWindow] {
+    /// Atomically drains the macOS 13 `hiddenForSummon` list and clears storage
+    /// so `GridModeController` can transfer ownership across Wheel ↔ ALL
+    /// transitions without restoring any window twice.
+    public func takeHiddenForSummon() -> [NSWindow] {
         let taken = hiddenForSummon
         hiddenForSummon.removeAll()
         return taken
     }
 
-    internal func mergeHiddenForSummon(_ windows: [NSWindow]) {
+    /// Merges windows into the macOS 13 `hiddenForSummon` list without wiping
+    /// existing entries or duplicating windows by object identity (`===`). Used
+    /// both on summon and during Wheel ↔ ALL handoffs in `GridModeController`.
+    public func mergeHiddenForSummon(_ windows: [NSWindow]) {
         hiddenForSummon = HaloGridWindow.mergeHiddenWindows(
             existing: hiddenForSummon,
             newlyVisible: windows

@@ -77,7 +77,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
 
         let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
-        let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let chrome = SecondaryWindowPlacement.chromeSize(for: styleMask)
         let fittedFrame: CGRect? = screen.map { targetScreen in
             SecondaryWindowPlacement.fittedFrame(
@@ -118,6 +118,13 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         )
         w.title = NSLocalizedString("Practice Arena — Halo", comment: "Practice window title")
         w.contentViewController = host
+        w.contentMinSize = fittedFrame.map {
+            SecondaryWindowPlacement.clampedContentMinSize(
+                defaultMinContentSize: Self.minimumContentSize,
+                clampedFrameSize: $0.size,
+                chromeSize: chrome
+            )
+        } ?? Self.minimumContentSize
         w.setContentSize(initialContentSize)
         w.isReleasedWhenClosed = false
         w.isRestorable = false

@@ -38,7 +38,7 @@ struct StudioStage: View {
             ZStack {
                 LinearGradient(colors: [Color(studioHex: "#334052"), Color(studioHex: "#161F23")],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                StudioBackground(artwork: model.artwork)
+                StudioBackground(artwork: model.artwork, prefs: prefs)
                 if let pulse = model.pulse, model.theme.ripple, !reduceMotion {
                     RippleView(color: pulse.color)
                         .id(model.pulseID)

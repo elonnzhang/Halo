@@ -571,4 +571,71 @@ final class HighContrastGlassChromeTests: XCTestCase {
             XCTAssertGreaterThan(hcTextActive.a, stdTextActive.a)
         }
     }
+
+    // MARK: - WheelChrome.failedLabelText WCAG contrast
+
+    func test_wheelChrome_failedLabelText_meetsWCAGContrastAcrossAllFourQuadrants() throws {
+        let lightHCBacking = GlassChipBackground.chromeStyle(highContrast: true, isDark: false).glassBackingOpacity
+        let darkHCBacking = GlassChipBackground.chromeStyle(highContrast: true, isDark: true).glassBackingOpacity
+
+        // Worst-case effective backing surfaces for the floating label chip:
+        // - Light standard: translucent light HUD plate with 0.05 black legacy tint (~0.88) & pure white (1.0).
+        // - Light HC: white plate at glassBackingOpacity (0.92) over black -> 0.92.
+        // - Dark standard: translucent dark HUD plate with 0.06 white legacy tint (~0.21) & pure black (0.0).
+        // - Dark HC: black plate at glassBackingOpacity (0.82) over pure white -> 1.0 - 0.82 = 0.18.
+        let lightStdPlate = IdentityColor.relativeLuminance(srgbR: 0.88, srgbG: 0.88, srgbB: 0.88)
+        let lightWhite = IdentityColor.relativeLuminance(srgbR: 1.0, srgbG: 1.0, srgbB: 1.0)
+        let lightHCPlate = IdentityColor.relativeLuminance(srgbR: lightHCBacking, srgbG: lightHCBacking, srgbB: lightHCBacking)
+        let darkStdPlate = IdentityColor.relativeLuminance(srgbR: 0.21, srgbG: 0.21, srgbB: 0.21)
+        let darkBlack = IdentityColor.relativeLuminance(srgbR: 0.0, srgbG: 0.0, srgbB: 0.0)
+        let darkHCWorst = 1.0 - darkHCBacking
+        let darkHCPlate = IdentityColor.relativeLuminance(srgbR: darkHCWorst, srgbG: darkHCWorst, srgbB: darkHCWorst)
+
+        let cases: [(isDark: Bool, highContrast: Bool, minRatio: Double, plates: [(String, Double)])] = [
+            (false, false, 4.5, [("white", lightWhite), ("light HUD 0.88", lightStdPlate)]),
+            (false, true,  7.0, [("white", lightWhite), ("light HC 0.92", lightHCPlate)]),
+            (true,  false, 4.5, [("black", darkBlack),  ("dark HUD 0.21", darkStdPlate)]),
+            (true,  true,  7.0, [("black", darkBlack),  ("dark HC 0.18", darkHCPlate)]),
+        ]
+
+        for entry in cases {
+            let chrome = WheelChrome(isDark: entry.isDark, highContrast: entry.highContrast)
+            let rgb = chrome.failedLabelTextRGB
+            let staticRGB = WheelChrome.failedLabelTextRGB(isDark: entry.isDark, highContrast: entry.highContrast)
+            XCTAssertEqual(rgb.r, staticRGB.r, accuracy: 0.0001)
+            XCTAssertEqual(rgb.g, staticRGB.g, accuracy: 0.0001)
+            XCTAssertEqual(rgb.b, staticRGB.b, accuracy: 0.0001)
+
+            let resolved = try XCTUnwrap(NSColor(chrome.failedLabelText).usingColorSpace(.sRGB))
+            XCTAssertEqual(Double(resolved.redComponent), rgb.r, accuracy: 0.01)
+            XCTAssertEqual(Double(resolved.greenComponent), rgb.g, accuracy: 0.01)
+            XCTAssertEqual(Double(resolved.blueComponent), rgb.b, accuracy: 0.01)
+            XCTAssertEqual(Double(resolved.alphaComponent), 1.0, accuracy: 0.01)
+
+            let fgLum = IdentityColor.relativeLuminance(srgbR: rgb.r, srgbG: rgb.g, srgbB: rgb.b)
+            for (plateName, bgLum) in entry.plates {
+                let ratio = IdentityColor.wcagContrastRatio(fgLum, bgLum)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    entry.minRatio,
+                    "failedLabelText (isDark=\(entry.isDark), hc=\(entry.highContrast)) vs \(plateName) must be >= \(entry.minRatio):1 (got \(ratio))"
+                )
+            }
+        }
+
+        // High Contrast must push luminance further from its backing than Standard.
+        let lightStdRGB = WheelChrome.failedLabelTextRGB(isDark: false, highContrast: false)
+        let lightHCRGB = WheelChrome.failedLabelTextRGB(isDark: false, highContrast: true)
+        XCTAssertLessThan(
+            IdentityColor.relativeLuminance(srgbR: lightHCRGB.r, srgbG: lightHCRGB.g, srgbB: lightHCRGB.b),
+            IdentityColor.relativeLuminance(srgbR: lightStdRGB.r, srgbG: lightStdRGB.g, srgbB: lightStdRGB.b)
+        )
+
+        let darkStdRGB = WheelChrome.failedLabelTextRGB(isDark: true, highContrast: false)
+        let darkHCRGB = WheelChrome.failedLabelTextRGB(isDark: true, highContrast: true)
+        XCTAssertGreaterThan(
+            IdentityColor.relativeLuminance(srgbR: darkHCRGB.r, srgbG: darkHCRGB.g, srgbB: darkHCRGB.b),
+            IdentityColor.relativeLuminance(srgbR: darkStdRGB.r, srgbG: darkStdRGB.g, srgbB: darkStdRGB.b)
+        )
+    }
 }

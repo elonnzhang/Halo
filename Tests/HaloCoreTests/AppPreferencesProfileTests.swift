@@ -1312,4 +1312,60 @@ final class AppPreferencesProfileTests: XCTestCase {
         prefs.clearAllBindings()
         XCTAssertEqual(changes, 1)
     }
+
+    // MARK: - Blank / padded profile name trimming & load-time self-healing
+
+    func test_addProfile_trimsPaddedNameAndRepairsBlankNameToUniqueNonEmpty() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let defaultID = prefs.activeProfileID
+
+        let padded = prefs.addProfile(name: "  Coding \n\t ", cloning: nil)
+        XCTAssertEqual(padded.name, "Coding")
+
+        let blank1 = prefs.addProfile(name: "", cloning: nil)
+        XCTAssertEqual(blank1.name, "Profile")
+
+        let blank2 = prefs.addProfile(name: "   \t\n ", cloning: nil)
+        XCTAssertEqual(blank2.name, "Profile (2)")
+
+        let blankClone = prefs.addProfile(name: "   ", cloning: defaultID)
+        XCTAssertEqual(blankClone.name, "Profile (3)")
+
+        let paddedClone = prefs.addProfile(name: "\tDesign  ", cloning: defaultID)
+        XCTAssertEqual(paddedClone.name, "Design")
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(
+            reloaded.profiles.map(\.name),
+            ["Default", "Coding", "Profile", "Profile (2)", "Profile (3)", "Design"]
+        )
+    }
+
+    func test_loadProfiles_trimsPaddedAndRepairsBlankNamesWithoutCollisionAndPersists() throws {
+        let defaults = freshDefaults()
+        let p0 = BindingProfile(name: "  Default \n", slotCount: 4, slotSource: .usageAndPins)
+        let p1 = BindingProfile(name: "   ", slotCount: 4, slotSource: .usageAndPins)
+        let p2 = BindingProfile(name: "Profile", slotCount: 4, slotSource: .usageAndPins)
+        let p3 = BindingProfile(name: "\t\n", slotCount: 4, slotSource: .usageAndPins)
+
+        let raw = try JSONEncoder().encode([p0, p1, p2, p3])
+        defaults.set(raw, forKey: "halo.prefs.profiles.v1")
+        defaults.set(p0.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        let expectedNames = ["Default", "Profile (2)", "Profile", "Profile (3)"]
+        XCTAssertEqual(prefs.profiles.map(\.name), expectedNames)
+
+        // Verify the repaired names were persisted back to UserDefaults.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedProfiles = try JSONDecoder().decode([BindingProfile].self, from: persistedData)
+        XCTAssertEqual(persistedProfiles.map(\.name), expectedNames)
+
+        // Reloading again stays stable and idempotent.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles.map(\.name), expectedNames)
+    }
 }

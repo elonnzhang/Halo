@@ -336,6 +336,42 @@ final class LauncherInputRoutingTests: XCTestCase {
 
     // MARK: - WheelKeyRouting
 
+    func test_wheelKeyRouting_profileCycleTabExhaustive8ModifierTruthTable() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, expected: Bool)] = [
+            // Bare Tab (and ⇧Tab, since Shift is handled independently for direction) allowed.
+            (false, false, false, true),
+            // ⌥Tab, ⌃Tab, ⌘Tab, and all combined chords must pass through.
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.cmd ? 4 : 0) | (c.ctrl ? 2 : 0) | (c.opt ? 1 : 0)
+            seen.insert(mask)
+            // Shift is independent (Tab vs ⇧Tab) and never changes the guard outcome.
+            for hasShift in [false, true] {
+                let allowed = WheelKeyRouting.allowsProfileCycleTab(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt
+                )
+                XCTAssertEqual(
+                    allowed,
+                    c.expected,
+                    "Mismatch for cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt) shift=\(hasShift)"
+                )
+            }
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 modifier combinations")
+    }
+
     func test_wheelKeyRouting_commitKeysRejectControlCommandOption() {
         for keyCode: UInt16 in [36, 49, 76] {
             XCTAssertTrue(

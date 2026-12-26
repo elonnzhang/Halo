@@ -631,6 +631,125 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
     }
 
+    func test_practiceAndPinPicker_fittedFrameAndClampedContentMinSizeRoundTripAcrossDisplays() {
+        let titledChrome = CGSize(width: 0, height: 28)
+        let compactVisible = CGRect(x: 0, y: 40, width: 1280, height: 700)
+        let tightVisible = CGRect(x: 0, y: 40, width: 380, height: 340)
+        let desktopVisible = CGRect(x: 0, y: 60, width: 2560, height: 1355)
+
+        // Practice Arena: preferred 640×780, min 480×360, margin 12
+        let practicePreferred = CGSize(width: 640, height: 780)
+        let practiceMin = CGSize(width: 480, height: 360)
+
+        let practiceCompact = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: practicePreferred,
+            minContentSize: practiceMin,
+            chromeSize: titledChrome,
+            in: compactVisible,
+            margin: 12
+        )
+        let practiceCompactMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: practiceMin,
+            clampedFrameSize: practiceCompact.size,
+            chromeSize: titledChrome
+        )
+        assertContained(practiceCompact, in: compactVisible)
+        XCTAssertEqual(practiceCompact.size, CGSize(width: 640, height: 676)) // 700 - 24
+        XCTAssertEqual(practiceCompactMin, practiceMin)
+        XCTAssertLessThanOrEqual(practiceCompactMin.width + titledChrome.width, practiceCompact.width)
+        XCTAssertLessThanOrEqual(practiceCompactMin.height + titledChrome.height, practiceCompact.height)
+
+        let practiceTight = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: practicePreferred,
+            minContentSize: practiceMin,
+            chromeSize: titledChrome,
+            in: tightVisible,
+            margin: 12
+        )
+        let practiceTightMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: practiceMin,
+            clampedFrameSize: practiceTight.size,
+            chromeSize: titledChrome
+        )
+        assertContained(practiceTight, in: tightVisible)
+        XCTAssertEqual(practiceTight.size, CGSize(width: 380, height: 340))
+        XCTAssertEqual(practiceTightMin, CGSize(width: 380, height: 312))
+        XCTAssertLessThanOrEqual(practiceTightMin.width + titledChrome.width, practiceTight.width)
+        XCTAssertLessThanOrEqual(practiceTightMin.height + titledChrome.height, practiceTight.height)
+
+        let practiceDesktop = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: practicePreferred,
+            minContentSize: practiceMin,
+            chromeSize: titledChrome,
+            in: desktopVisible,
+            margin: 12
+        )
+        let practiceDesktopMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: practiceMin,
+            clampedFrameSize: practiceDesktop.size,
+            chromeSize: titledChrome
+        )
+        assertContained(practiceDesktop, in: desktopVisible)
+        XCTAssertEqual(practiceDesktop.size, CGSize(width: 640, height: 808)) // 780 + 28
+        XCTAssertEqual(practiceDesktopMin, practiceMin)
+
+        // Pin Picker: preferred 560×640, min 420×420, margin 16
+        let pinPreferred = CGSize(width: 560, height: 640)
+        let pinMin = CGSize(width: 420, height: 420)
+
+        let pinCompact = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: pinPreferred,
+            minContentSize: pinMin,
+            chromeSize: titledChrome,
+            in: compactVisible,
+            margin: 16
+        )
+        let pinCompactMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: pinMin,
+            clampedFrameSize: pinCompact.size,
+            chromeSize: titledChrome
+        )
+        assertContained(pinCompact, in: compactVisible)
+        XCTAssertEqual(pinCompact.size, CGSize(width: 560, height: 668)) // 640 + 28 fits inside 700 - 32
+        XCTAssertEqual(pinCompactMin, pinMin)
+        XCTAssertLessThanOrEqual(pinCompactMin.width + titledChrome.width, pinCompact.width)
+        XCTAssertLessThanOrEqual(pinCompactMin.height + titledChrome.height, pinCompact.height)
+
+        let pinTight = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: pinPreferred,
+            minContentSize: pinMin,
+            chromeSize: titledChrome,
+            in: tightVisible,
+            margin: 16
+        )
+        let pinTightMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: pinMin,
+            clampedFrameSize: pinTight.size,
+            chromeSize: titledChrome
+        )
+        assertContained(pinTight, in: tightVisible)
+        XCTAssertEqual(pinTight.size, CGSize(width: 380, height: 340))
+        XCTAssertEqual(pinTightMin, CGSize(width: 380, height: 312))
+        XCTAssertLessThanOrEqual(pinTightMin.width + titledChrome.width, pinTight.width)
+        XCTAssertLessThanOrEqual(pinTightMin.height + titledChrome.height, pinTight.height)
+
+        let pinDesktop = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: pinPreferred,
+            minContentSize: pinMin,
+            chromeSize: titledChrome,
+            in: desktopVisible,
+            margin: 16
+        )
+        let pinDesktopMin = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: pinMin,
+            clampedFrameSize: pinDesktop.size,
+            chromeSize: titledChrome
+        )
+        assertContained(pinDesktop, in: desktopVisible)
+        XCTAssertEqual(pinDesktop.size, CGSize(width: 560, height: 668))
+        XCTAssertEqual(pinDesktopMin, pinMin)
+    }
+
     // MARK: - clampWindowToVisibleScreen
 
     private final class StubClampWindow: NSWindow {

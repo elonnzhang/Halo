@@ -216,11 +216,24 @@ final class InputMonitorCoordinator {
             handlers.cancel()
             return nil
         }
+        let flags = event.modifierFlags
+        let hasCommand = flags.contains(.command)
+        let hasControl = flags.contains(.control)
+        let hasOption = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
         // Tab / ⇧Tab → next / previous Profile. Routes through
         // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
-        // between the wheel and the grid (ALL profile).
+        // between the wheel and the grid (ALL profile). Modifier chords
+        // (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched.
         if keyCode == 48 { // Tab
-            let delta = event.modifierFlags.contains(.shift) ? -1 : 1
+            guard WheelKeyRouting.allowsProfileCycleTab(
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption
+            ) else {
+                return event
+            }
+            let delta = hasShift ? -1 : 1
             handlers.cycleProfile(delta)
             return nil
         }
@@ -250,11 +263,6 @@ final class InputMonitorCoordinator {
             togglePinUnderCursor()
             return nil
         }
-        let flags = event.modifierFlags
-        let hasCommand = flags.contains(.command)
-        let hasControl = flags.contains(.control)
-        let hasOption = flags.contains(.option)
-        let hasShift = flags.contains(.shift)
         if WheelKeyRouting.allowsArrowKey(hasControl: hasControl, hasOption: hasOption) {
             // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
             // across the capsules; ←/→ fall through to `advanceSelection`, which

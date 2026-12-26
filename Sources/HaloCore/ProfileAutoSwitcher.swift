@@ -101,7 +101,9 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
 
         guard isEnabled else { return nil }
 
-        guard let match = profiles.first(where: { $0.triggerBundleIDs.contains(normalized) }),
+        guard let match = profiles.first(where: { profile in
+            profile.triggerBundleIDs.contains { Self.normalizedBundleID($0) == normalized }
+        }),
               match.id != activeProfileID
         else {
             return nil

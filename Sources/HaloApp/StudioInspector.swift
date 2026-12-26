@@ -331,7 +331,7 @@ struct StudioInspector: View {
             colorPicker("Gradient end", hex: model.binding(\.color, gesture: "color-wheel"))
         }
         if theme.backdrop != .transparent {
-            BackdropOpacitySlider()
+            BackdropOpacitySlider(prefs: model.prefs)
             slider("Dimming", \.dim, 0...0.85)
         }
         if theme.backdrop == .image {
@@ -607,7 +607,7 @@ struct StudioInspector: View {
 }
 
 private struct BackdropOpacitySlider: View {
-    @ObservedObject private var prefs = AppPreferences.shared
+    @ObservedObject var prefs: AppPreferences
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {

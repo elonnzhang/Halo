@@ -70,7 +70,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             self?.finish(with: picked, token: token)
         })
         host.sizingOptions = []
-        let styleMask: NSWindow.StyleMask = [.titled, .closable]
+        let styleMask: NSWindow.StyleMask = [.titled, .closable, .resizable]
         let w = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.preferredContentSize),
             styleMask: styleMask,
@@ -106,7 +106,14 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
                 in: visible,
                 margin: 16
             )
+            w.contentMinSize = SecondaryWindowPlacement.clampedContentMinSize(
+                defaultMinContentSize: Self.minContentSize,
+                clampedFrameSize: fitted.size,
+                chromeSize: chrome
+            )
             w.setFrame(fitted, display: false)
+        } else {
+            w.contentMinSize = Self.minContentSize
         }
 
         self.window = w

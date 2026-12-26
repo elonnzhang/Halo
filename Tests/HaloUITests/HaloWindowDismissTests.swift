@@ -152,6 +152,118 @@ final class HaloWindowDismissTests: XCTestCase {
         XCTAssertEqual(studioWin.orderFrontCalls, 0)
     }
 
+    func test_bidirectionalHiddenWindowHandoff_wheelToGridToWheel_avoidsPrematureOrderBackAndRestoresOnce() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let wheel = HaloWindow(state: state)
+        let grid = HaloGridWindow(state: state)
+
+        // Cancel path after Wheel → ALL → Wheel round-trip:
+        let settingsWin = makeSpyWindow()
+        let studioWin = makeSpyWindow()
+        wheel.mergeHiddenForSummon([settingsWin])
+
+        // 1. enter() (Wheel → ALL)
+        grid.mergeHiddenForSummon(wheel.takeHiddenForSummon())
+        grid.mergeHiddenForSummon([studioWin])
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(grid.hiddenForSummon.count, 2)
+
+        // 2. leave() (ALL → Wheel): hand back before gridWindow.dismiss so zero
+        // premature orderBack fires while the Wheel stays open.
+        wheel.mergeHiddenForSummon(grid.takeHiddenForSummon())
+        grid.dismiss(animated: false, restoreHiddenWindows: false)
+        XCTAssertTrue(grid.hiddenForSummon.isEmpty)
+        XCTAssertEqual(wheel.hiddenForSummon.count, 2)
+        XCTAssertEqual(settingsWin.orderBackCalls, 0)
+        XCTAssertEqual(settingsWin.orderFrontCalls, 0)
+        XCTAssertEqual(studioWin.orderBackCalls, 0)
+        XCTAssertEqual(studioWin.orderFrontCalls, 0)
+
+        // 3. Subsequent Esc cancel on the Wheel restores both windows to front once.
+        wheel.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(settingsWin.orderFrontCalls, 1)
+        XCTAssertEqual(settingsWin.orderBackCalls, 0)
+        XCTAssertEqual(studioWin.orderFrontCalls, 1)
+        XCTAssertEqual(studioWin.orderBackCalls, 0)
+
+        // Commit path after Wheel → ALL → Wheel round-trip:
+        let practiceWin = makeSpyWindow()
+        wheel.mergeHiddenForSummon([practiceWin])
+        grid.mergeHiddenForSummon(wheel.takeHiddenForSummon())
+        wheel.mergeHiddenForSummon(grid.takeHiddenForSummon())
+        grid.dismiss(animated: false, restoreHiddenWindows: false)
+        XCTAssertEqual(practiceWin.orderBackCalls, 0)
+        XCTAssertEqual(practiceWin.orderFrontCalls, 0)
+
+        wheel.dismiss(animated: false, restorePreviousFront: false)
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(practiceWin.orderBackCalls, 1)
+        XCTAssertEqual(practiceWin.orderFrontCalls, 0)
+    }
+
+    func test_dismissForWheelResummon_handoffPreventsFlashAndDeduplicatesOnResummon() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let wheel = HaloWindow(state: state)
+        let grid = HaloGridWindow(state: state)
+
+        let settingsWin = makeSpyWindow()
+        let practiceWin = makeSpyWindow()
+        wheel.mergeHiddenForSummon([settingsWin])
+
+        // Wheel → ALL
+        grid.mergeHiddenForSummon(wheel.takeHiddenForSummon())
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+
+        // dismissForWheelResummon(): hand back to Wheel before dismissing ALL.
+        wheel.mergeHiddenForSummon(grid.takeHiddenForSummon())
+        grid.dismiss(animated: false, restoreHiddenWindows: false)
+        XCTAssertTrue(grid.hiddenForSummon.isEmpty)
+        XCTAssertEqual(settingsWin.orderBackCalls, 0)
+        XCTAssertEqual(settingsWin.orderFrontCalls, 0)
+
+        // Simulated wheel.summon() merging another newly visible window + duplicate.
+        wheel.mergeHiddenForSummon([settingsWin, practiceWin])
+        XCTAssertEqual(wheel.hiddenForSummon.count, 2)
+
+        // Final commit on Wheel restores each window via orderBack exactly once.
+        wheel.dismiss(animated: false, restorePreviousFront: false)
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(settingsWin.orderBackCalls, 1)
+        XCTAssertEqual(settingsWin.orderFrontCalls, 0)
+        XCTAssertEqual(practiceWin.orderBackCalls, 1)
+        XCTAssertEqual(practiceWin.orderFrontCalls, 0)
+    }
+
+    func test_gridCancelAfterWheelHandoff_restoresHiddenWindowsToFrontExactlyOnce() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let wheel = HaloWindow(state: state)
+        let grid = HaloGridWindow(state: state)
+
+        let settingsWin = makeSpyWindow()
+        let studioWin = makeSpyWindow()
+        wheel.mergeHiddenForSummon([settingsWin, studioWin])
+
+        // enter() transfers ownership to grid.
+        grid.mergeHiddenForSummon(wheel.takeHiddenForSummon())
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(grid.hiddenForSummon.count, 2)
+
+        // cancel() dismisses grid with restoreHiddenWindows: true, then dismisses wheel
+        // with restorePreviousFront: true — each window must orderFront once and never orderBack.
+        grid.dismiss(animated: false, restoreHiddenWindows: true)
+        wheel.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertTrue(grid.hiddenForSummon.isEmpty)
+        XCTAssertTrue(wheel.hiddenForSummon.isEmpty)
+        XCTAssertEqual(settingsWin.orderFrontCalls, 1)
+        XCTAssertEqual(settingsWin.orderBackCalls, 0)
+        XCTAssertEqual(studioWin.orderFrontCalls, 1)
+        XCTAssertEqual(studioWin.orderBackCalls, 0)
+    }
+
     // MARK: - Fallback previousFrontApp restoration on commit/launch failure
 
     private final class SpyRunningApplication: NSRunningApplication, @unchecked Sendable {

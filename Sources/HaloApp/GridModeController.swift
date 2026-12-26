@@ -85,6 +85,10 @@ final class GridModeController {
         state.isGridMode = true
         state.activeProfileID = GridProfile.id
         wheel.pauseCursorTracking()
+        // Transfer any macOS 13 hidden Halo windows from the Wheel before
+        // summoning ALL so grid owns them for cancel/commit and Wheel
+        // dismisses never double-restore them.
+        gridWindow.mergeHiddenForSummon(wheel.takeHiddenForSummon())
         // Bring up the grid panel first so its alpha animation can run
         // alongside the wheel's fade-out.
         PerfSignpost.measure("grid.panel") { gridWindow.summon() }
@@ -170,7 +174,11 @@ final class GridModeController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             wheelPanel.animator().alphaValue = 1
         }
-        gridWindow.dismiss(animated: true)
+        // Return ownership of any macOS 13 hidden Halo windows to the Wheel
+        // before dismissing ALL so grid dismiss neither flashes them back
+        // behind the Wheel nor drops them from a subsequent Esc cancel.
+        wheel.mergeHiddenForSummon(gridWindow.takeHiddenForSummon())
+        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
         state.gridState.endVisit()
         wheel.resumeCursorTracking()
     }
@@ -185,6 +193,9 @@ final class GridModeController {
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.gridState.endVisit()
+        // Hand hidden Halo windows back to the Wheel before dismissing ALL so
+        // they don't flash back via `orderBack` right before `wheel.summon()`.
+        wheel.mergeHiddenForSummon(gridWindow.takeHiddenForSummon())
         gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
     }
 
@@ -214,7 +225,7 @@ final class GridModeController {
         // fades; the next entry resets it. Also clear the wheel's
         // previousFrontApp / hiddenForSummon state without restoring focus.
         let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
-        gridWindow.dismiss(animated: true)
+        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
@@ -313,7 +324,7 @@ final class GridModeController {
     func dismissForExternalAction() {
         invalidateWheelFade()
         wheel.dismiss(animated: false, restorePreviousFront: false)
-        gridWindow.dismiss(animated: true)
+        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden

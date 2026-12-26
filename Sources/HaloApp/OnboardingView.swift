@@ -888,7 +888,7 @@ private struct SummonStep: View {
         let done = model.summonPhase != .waiting
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
-        let accent = done ? Color.green : tint
+        let accent = done ? SettingsLayout.successInk : tint
         let shape = Capsule(style: .circular)
         return HStack(spacing: 8) {
             Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
@@ -1052,7 +1052,7 @@ private struct AimStep: View {
         if model.flow.isCompleted(.aim) {
             Label("Muscle memory unlocked", systemImage: "sparkles")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : Color.green)
+                .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : SettingsLayout.successInk)
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background {
                     if isIncreasedContrast {
@@ -1061,12 +1061,12 @@ private struct AimStep: View {
                                 .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
                                 .allowsHitTesting(false)
                             shape
-                                .fill(Color.green.opacity(isDark ? 0.26 : 0.16))
+                                .fill(SettingsLayout.successInk.opacity(isDark ? 0.26 : 0.16))
                                 .allowsHitTesting(false)
                         }
                     } else {
                         shape
-                            .fill(Color.green.opacity(0.14))
+                            .fill(SettingsLayout.successInk.opacity(0.14))
                             .allowsHitTesting(false)
                     }
                 }
@@ -1222,20 +1222,20 @@ private struct PermissionStep: View {
 
             ZStack {
                 Circle()
-                    .fill((granted ? Color.green : model.paletteColors[0]).opacity(0.22))
+                    .fill((granted ? SettingsLayout.successInk : model.paletteColors[0]).opacity(0.22))
                     .frame(width: 150, height: 150)
                     .blur(radius: 24)
                 Image(systemName: granted ? "checkmark.shield.fill" : "hand.raised.fill")
                     .font(.system(size: 64, weight: .medium))
-                    .foregroundStyle(granted ? Color.green : model.paletteColors[0])
-                    .shadow(color: (granted ? Color.green : model.paletteColors[0]).opacity(0.6), radius: 12)
+                    .foregroundStyle(granted ? SettingsLayout.successInk : model.paletteColors[0])
+                    .shadow(color: (granted ? SettingsLayout.successInk : model.paletteColors[0]).opacity(0.6), radius: 12)
                     .contentTransition(.opacity)
             }
             .frame(height: 170)
             .accessibilityHidden(true)
 
             SettingsGroupedCard {
-                row(icon: "checkmark.circle.fill", color: .green, text: "Wheel, ALL, Tab, digits, menu bar: no permission")
+                row(icon: "checkmark.circle.fill", color: SettingsLayout.successInk, text: "Wheel, ALL, Tab, digits, menu bar: no permission")
                 SettingsRowDivider(inset: 38)
                 row(icon: "arrow.up.left.and.arrow.down.right", color: model.paletteColors[0], text: "Fullscreen chip: Accessibility")
                 SettingsRowDivider(inset: 38)

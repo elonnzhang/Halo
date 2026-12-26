@@ -136,7 +136,7 @@ struct ProfileCardSheet: View {
                         HStack(spacing: 5) {
                             Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
+                                .foregroundStyle(copiedFeedback ? SettingsLayout.successInk : Color.primary)
                                 .accessibilityHidden(true)
                             Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
                         }

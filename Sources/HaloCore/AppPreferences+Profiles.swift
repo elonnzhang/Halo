@@ -202,11 +202,27 @@ extension AppPreferences {
            let decoded = try? JSONDecoder().decode([BindingProfile].self, from: data),
            !decoded.isEmpty {
             var seenProfileIDs: Set<UUID> = []
+            var seenNames: [String] = decoded.compactMap { profile in
+                let trimmed = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
             var didRepair = false
             var normalized: [BindingProfile] = []
             normalized.reserveCapacity(decoded.count)
 
             for profile in decoded {
+                let trimmedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName: String
+                if trimmedName.isEmpty {
+                    let repaired = ProfileTransfer.uniqueProfileName(
+                        base: "Profile",
+                        existingNames: seenNames
+                    )
+                    seenNames.append(repaired)
+                    resolvedName = repaired
+                } else {
+                    resolvedName = trimmedName
+                }
                 let sanitizedTint = profile.tint?.sanitized()
                 let sanitizedPins: [String?] = profile.pinnedBundleIDs.map { raw in
                     guard let raw else { return nil }
@@ -244,6 +260,7 @@ extension AppPreferences {
                 }
 
                 if resolvedID != profile.id
+                    || resolvedName != profile.name
                     || sanitizedTint != profile.tint
                     || sanitizedPins != profile.pinnedBundleIDs
                     || sanitizedOverflow != profile.overflowPinnedBundleIDs
@@ -251,7 +268,7 @@ extension AppPreferences {
                     || sanitizedTriggers != profile.triggerBundleIDs {
                     normalized.append(BindingProfile(
                         id: resolvedID,
-                        name: profile.name,
+                        name: resolvedName,
                         pinnedBundleIDs: sanitizedPins,
                         overflowPinnedBundleIDs: sanitizedOverflow,
                         identityOverrides: sanitizedOverrides,
@@ -368,6 +385,10 @@ extension AppPreferences {
         slotSource: ProfileSlotSource = .usageAndPins
     ) -> BindingProfile {
         loadProfilesIfNeeded()
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty
+            ? ProfileTransfer.uniqueProfileName(base: "Profile", existingNames: _profiles.map(\.name))
+            : trimmedName
         let n = slotCount
         let inheritedFrequency = (_profiles.first(where: { $0.id == _activeProfileID })?.frequencyProfile) ?? .balanced
         let new: BindingProfile
@@ -380,7 +401,7 @@ extension AppPreferences {
             // duplicated profile never conflicts with its source.
             new = BindingProfile(
                 id: UUID(),
-                name: name,
+                name: resolvedName,
                 pinnedBundleIDs: source.pinnedBundleIDs,
                 overflowPinnedBundleIDs: source.overflowPinnedBundleIDs,
                 identityOverrides: source.identityOverrides,
@@ -397,7 +418,7 @@ extension AppPreferences {
             // and Top-N behaviour they were configuring on before. The
             // pin array is empty, so they start from a clean slate.
             new = BindingProfile(
-                name: name,
+                name: resolvedName,
                 pinnedBundleIDs: Array(repeating: nil, count: n),
                 slotCount: n,
                 frequencyProfile: inheritedFrequency,
@@ -407,7 +428,7 @@ extension AppPreferences {
         objectWillChange.send()
         _profiles.append(new)
         writeProfiles(_profiles, activeID: _activeProfileID)
-        HaloLog.settings.info("Added profile '\(name)' (clone of: \(sourceID?.uuidString ?? "blank"), source: \(new.slotSource.rawValue))")
+        HaloLog.settings.info("Added profile '\(resolvedName)' (clone of: \(sourceID?.uuidString ?? "blank"), source: \(new.slotSource.rawValue))")
         return new
     }
 

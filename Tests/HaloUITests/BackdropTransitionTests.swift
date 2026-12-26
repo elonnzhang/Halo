@@ -925,4 +925,59 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertGreaterThan(highContrast.borderWidth, standard.borderWidth)
         XCTAssertGreaterThan(highContrast.statusTextOpacity, standard.statusTextOpacity)
     }
+
+    // MARK: - StudioBackground .blur transition suppression & injected AppPreferences
+
+    func test_shouldAnimateBackdropTransition_suppressesEnterExitBlurAndHonorsAnimateFlag() {
+        // Entering, exiting, or staying on .blur must never animate so NSVisualEffectView
+        // never freezes opaque during a cross-fade transition.
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .blur, to: .transparent, animateTransitions: true))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .blur, to: .gradient, animateTransitions: true))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .blur, to: .pond, animateTransitions: true))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .gradient, to: .blur, animateTransitions: true))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .pond, to: .blur, animateTransitions: true))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .blur, to: .blur, animateTransitions: true))
+
+        // Non-blur transitions animate when animateTransitions is true, and never when false.
+        XCTAssertTrue(StudioBackground.shouldAnimateBackdropTransition(from: .pond, to: .night, animateTransitions: true))
+        XCTAssertTrue(StudioBackground.shouldAnimateBackdropTransition(from: .gradient, to: .pond, animateTransitions: true))
+        XCTAssertTrue(StudioBackground.shouldAnimateBackdropTransition(from: .transparent, to: .gradient, animateTransitions: true))
+        XCTAssertTrue(StudioBackground.shouldAnimateBackdropTransition(from: .image, to: .image, animateTransitions: true))
+
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .pond, to: .night, animateTransitions: false))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .gradient, to: .pond, animateTransitions: false))
+        XCTAssertFalse(StudioBackground.shouldAnimateBackdropTransition(from: .blur, to: .gradient, animateTransitions: false))
+    }
+
+    @MainActor
+    func test_studioBackground_acceptsIsolatedCustomPreferences() throws {
+        _ = NSApplication.shared
+        let suite = "com.halo.tests.studioBackground.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let customPrefs = AppPreferences(defaults: defaults)
+        customPrefs.backdropOpacity = 0.45
+
+        var theme = StudioTheme()
+        theme.backdrop = .gradient
+        let view = StudioBackground(
+            artwork: StudioArtwork(theme: theme),
+            center: .center,
+            live: false,
+            animateTransitions: true,
+            opacityOverride: nil,
+            prefs: customPrefs
+        )
+
+        XCTAssertTrue(view.prefs === customPrefs)
+        XCTAssertFalse(view.prefs === AppPreferences.shared)
+        XCTAssertTrue(view.observesSharedPreferences)
+
+        let host = NSHostingView(rootView: view.frame(width: 120, height: 80))
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 80)
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+    }
 }

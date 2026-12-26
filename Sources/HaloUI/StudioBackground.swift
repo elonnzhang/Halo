@@ -29,19 +29,22 @@ public struct StudioBackground: View {
     let live: Bool
     let animateTransitions: Bool
     let opacityOverride: Double?
+    let prefs: AppPreferences
 
     public init(
         artwork: StudioArtwork,
         center: UnitPoint = .center,
         live: Bool = false,
         animateTransitions: Bool = true,
-        opacityOverride: Double? = nil
+        opacityOverride: Double? = nil,
+        prefs: AppPreferences = .shared
     ) {
         self.artwork = artwork
         self.center = center
         self.live = live
         self.animateTransitions = animateTransitions
         self.opacityOverride = opacityOverride
+        self.prefs = prefs
     }
 
     internal var backdropTransitionKey: BackdropTransitionKey {
@@ -50,6 +53,14 @@ public struct StudioBackground: View {
 
     internal var observesSharedPreferences: Bool {
         opacityOverride == nil
+    }
+
+    nonisolated public static func shouldAnimateBackdropTransition(
+        from previous: StudioTheme.Backdrop,
+        to next: StudioTheme.Backdrop,
+        animateTransitions: Bool
+    ) -> Bool {
+        animateTransitions && previous != .blur && next != .blur
     }
 
     internal static func transitionAnimation(
@@ -73,7 +84,8 @@ public struct StudioBackground: View {
                 artwork: artwork,
                 center: center,
                 live: live,
-                animateTransitions: animateTransitions
+                animateTransitions: animateTransitions,
+                prefs: prefs
             )
         }
     }
@@ -84,7 +96,7 @@ private struct StudioBackgroundPreferencesReader: View {
     let center: UnitPoint
     let live: Bool
     let animateTransitions: Bool
-    @ObservedObject private var prefs = AppPreferences.shared
+    @ObservedObject var prefs: AppPreferences
 
     var body: some View {
         StudioBackgroundContent(
@@ -104,6 +116,22 @@ private struct StudioBackgroundContent: View {
     let animateTransitions: Bool
     let effectiveOpacity: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lastBackdrop: StudioTheme.Backdrop
+
+    init(
+        artwork: StudioArtwork,
+        center: UnitPoint,
+        live: Bool,
+        animateTransitions: Bool,
+        effectiveOpacity: Double
+    ) {
+        self.artwork = artwork
+        self.center = center
+        self.live = live
+        self.animateTransitions = animateTransitions
+        self.effectiveOpacity = effectiveOpacity
+        self._lastBackdrop = State(initialValue: artwork.theme.backdrop)
+    }
 
     var body: some View {
         let theme = artwork.theme
@@ -112,18 +140,27 @@ private struct StudioBackgroundContent: View {
             animateTransitions: animateTransitions,
             reduceMotion: reduceMotion
         )
+        let animateChange = StudioBackground.shouldAnimateBackdropTransition(
+            from: lastBackdrop,
+            to: theme.backdrop,
+            animateTransitions: animateTransitions
+        )
+        let effectiveAnimation = animateChange ? transitionAnimation : nil
 
         ZStack {
             ZStack {
                 backdropLayer(for: theme, opacity: effectiveOpacity)
                     .id(backdropKey)
-                    .transition(theme.backdrop == .blur ? .identity : .opacity)
+                    .transition(animateChange ? .opacity : .identity)
             }
-            .animation(theme.backdrop == .blur ? nil : transitionAnimation, value: backdropKey)
+            .animation(effectiveAnimation, value: backdropKey)
 
             Color.black
                 .opacity(theme.backdrop == .transparent ? 0 : theme.dim * effectiveOpacity)
-                .animation(transitionAnimation, value: theme.backdrop)
+                .animation(effectiveAnimation, value: theme.backdrop)
+        }
+        .compatOnChange(of: theme.backdrop) { next in
+            lastBackdrop = next
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

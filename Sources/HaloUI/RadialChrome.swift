@@ -614,6 +614,27 @@ struct WheelChrome {
     var labelText:       Color { ink.opacity(isDark ? 0.96 : 0.90) }
     var labelTextShadow: Color { isDark ? .black.opacity(highContrast ? 0.85 : 0.55) : .white.opacity(0.85) }
 
+    // Failed-to-open subtitle ink calibrated for WCAG-AA (>= 4.5:1) in
+    // standard mode and WCAG-AAA (>= 7.0:1) in High Contrast mode against
+    // the floating label chip backing across Light and Dark appearances.
+    static func failedLabelTextRGB(isDark: Bool, highContrast: Bool) -> (r: Double, g: Double, b: Double) {
+        switch (isDark, highContrast) {
+        case (false, false): (0.72, 0.11, 0.11)
+        case (false, true):  (0.56, 0.05, 0.05)
+        case (true, false):  (1.00, 0.52, 0.48)
+        case (true, true):   (1.00, 0.64, 0.60)
+        }
+    }
+
+    var failedLabelTextRGB: (r: Double, g: Double, b: Double) {
+        Self.failedLabelTextRGB(isDark: isDark, highContrast: highContrast)
+    }
+
+    var failedLabelText: Color {
+        let rgb = failedLabelTextRGB
+        return Color(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b, opacity: 1.0)
+    }
+
     // Empty-slot dashed placeholder.
     var emptyMarkStroke: Color { ink.opacity(highContrast ? 0.55 : (isDark ? 0.24 : 0.32)) }
     var emptyMarkStrokeActive: Color { ink.opacity(highContrast ? 0.85 : (isDark ? 0.42 : 0.50)) }

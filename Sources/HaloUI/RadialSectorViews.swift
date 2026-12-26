@@ -622,7 +622,7 @@ extension RadialView {
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(
                         slot.runState == .failed
-                            ? Color.red
+                            ? chrome.failedLabelText
                             : chrome.labelText.opacity(isHighContrast ? 0.90 : 0.75)
                     )
                     .lineLimit(1)
