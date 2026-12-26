@@ -526,7 +526,7 @@ struct WhitelistTab: View {
             var prefetchedIcon = false
             for id in toResolve {
                 if Task.isCancelled { return ([:], false) }
-                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                let url = AppIconResolver.applicationURL(for: id)
                 let name: String
                 if let url {
                     let localized = FileManager.default.displayName(atPath: url.path)

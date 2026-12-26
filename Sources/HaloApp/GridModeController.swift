@@ -427,6 +427,7 @@ final class GridModeController {
     /// - Classic discrete mouse scroll wheel: continuous Digital Crown zoom
     ///   anchored at the cursor (horizontal tilt still pans).
     func handleScroll(_ event: NSEvent) {
+        guard event.scrollingDeltaX.isFinite, event.scrollingDeltaY.isFinite else { return }
         let gs = state.gridState
         let anchor = cursorOffsetFromViewportCenter()
         let isTrackpadGesture = event.hasPreciseScrollingDeltas
@@ -461,6 +462,7 @@ final class GridModeController {
 
     /// Route trackpad pinch magnification into continuous cursor-anchored zoom.
     func handleMagnify(_ event: NSEvent) {
+        guard event.magnification.isFinite else { return }
         let anchor = cursorOffsetFromViewportCenter()
         state.gridState.lens.magnify(
             by: event.magnification,

@@ -32,7 +32,14 @@ public final class DoubleTapMonitor {
     /// trigger doesn't survive the switch.
     public var trigger: DoubleTapTrigger {
         didSet {
-            if oldValue != trigger { state = .idle }
+            if oldValue != trigger {
+                switch state {
+                case .idle, .firstReleased:
+                    state = .idle
+                case .firstDown, .secondDown, .awaitingRelease:
+                    state = .awaitingRelease
+                }
+            }
         }
     }
 
@@ -53,6 +60,7 @@ public final class DoubleTapMonitor {
         case firstDown(since: Date)
         case firstReleased(at: Date)
         case secondDown
+        case awaitingRelease
     }
     var state: State = .idle
 
@@ -104,10 +112,16 @@ public final class DoubleTapMonitor {
         state = .idle
     }
 
-    /// Resets transient double-tap state (e.g. on system sleep/wake) without
+    /// Resets transient double-tap state (e.g. on system sleep/wake or
+    /// keyboard cancel/commit while the trigger key is still held) without
     /// stopping or restarting the polling timer.
     public func resetState() {
-        state = .idle
+        switch state {
+        case .idle, .firstReleased:
+            state = .idle
+        case .firstDown, .secondDown, .awaitingRelease:
+            state = .awaitingRelease
+        }
     }
 
     private func tick() {
@@ -172,10 +186,18 @@ public final class DoubleTapMonitor {
 
         switch state {
         case .idle:
-            if onlyMatched { state = .firstDown(since: now) }
+            if onlyMatched {
+                state = .firstDown(since: now)
+            } else if matchedKeyDown {
+                state = .awaitingRelease
+            }
+        case .awaitingRelease:
+            if !matchedKeyDown {
+                state = .idle
+            }
         case .firstDown(let since):
             if otherModifiersPresent {
-                state = .idle
+                state = matchedKeyDown ? .awaitingRelease : .idle
                 return
             }
             let held = now.timeIntervalSince(since)
@@ -185,20 +207,28 @@ public final class DoubleTapMonitor {
             }
             if !matchedKeyDown {
                 state = (held <= firstTapMax) ? .firstReleased(at: now) : .idle
+            } else if held > firstTapMax {
+                state = .awaitingRelease
             }
         case .firstReleased(let at):
             let elapsed = now.timeIntervalSince(at)
             if elapsed < 0 || elapsed > gap {
-                state = onlyMatched ? .firstDown(since: now) : .idle
+                if onlyMatched {
+                    state = .firstDown(since: now)
+                } else if matchedKeyDown {
+                    state = .awaitingRelease
+                } else {
+                    state = .idle
+                }
                 return
             }
             if otherModifiersPresent {
-                state = .idle
+                state = matchedKeyDown ? .awaitingRelease : .idle
                 return
             }
             if onlyMatched {
                 if suppressionGate?() == true {
-                    state = .idle
+                    state = .awaitingRelease
                     return
                 }
                 state = .secondDown
@@ -212,8 +242,8 @@ public final class DoubleTapMonitor {
             // back to .idle, swallowing the subsequent `onReleased` and
             // forcing the user to click instead of release-to-commit.
             if !matchedKeyDown {
-                onReleased?()
                 state = .idle
+                onReleased?()
             }
         }
     }
@@ -226,6 +256,8 @@ public final class DoubleTapMonitor {
         switch state {
         case .idle:
             if pressed { state = .firstDown(since: now) }
+        case .awaitingRelease:
+            if !pressed { state = .idle }
         case .firstDown(let since):
             let held = now.timeIntervalSince(since)
             if held < 0 {
@@ -234,6 +266,8 @@ public final class DoubleTapMonitor {
             }
             if !pressed {
                 state = (held <= firstTapMax) ? .firstReleased(at: now) : .idle
+            } else if held > firstTapMax {
+                state = .awaitingRelease
             }
         case .firstReleased(let at):
             let elapsed = now.timeIntervalSince(at)
@@ -243,7 +277,7 @@ public final class DoubleTapMonitor {
             }
             if pressed {
                 if suppressionGate?() == true {
-                    state = .idle
+                    state = .awaitingRelease
                     return
                 }
                 state = .secondDown
@@ -251,8 +285,8 @@ public final class DoubleTapMonitor {
             }
         case .secondDown:
             if !pressed {
-                onReleased?()
                 state = .idle
+                onReleased?()
             }
         }
     }

@@ -705,7 +705,7 @@ struct ActionsTab: View {
             var prefetchedIcon = false
             for item in pending {
                 if Task.isCancelled { return ([:], [], [], false) }
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.id) {
+                if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
                         resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
@@ -1063,7 +1063,7 @@ struct ActionEditorSheet: View {
 
         let worker = Task.detached(priority: .userInitiated) { () -> (displayName: String?, prefetchedIcon: Bool) in
             if Task.isCancelled { return (nil, false) }
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            guard let url = AppIconResolver.applicationURL(for: bundleID) else {
                 return (needsName ? bundleID : nil, false)
             }
             let displayName = needsName

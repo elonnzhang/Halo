@@ -29,7 +29,12 @@ struct BindingWheelView: View {
     @State private var probedIconIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.controlActiveState) private var controlActiveState
+
+    private var isHighContrast: Bool {
+        colorSchemeContrast == .increased
+    }
 
     private struct MetadataCacheKey: Equatable {
         let pinnedBundleIDs: [String?]
@@ -184,21 +189,30 @@ struct BindingWheelView: View {
             Circle()
                 .strokeBorder(
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.30),
-                            Color.white.opacity(0.10),
-                            Color.white.opacity(0.03),
-                        ],
+                        colors: isHighContrast
+                            ? [
+                                Color.white.opacity(0.68),
+                                Color.white.opacity(0.44),
+                                Color.white.opacity(0.28),
+                            ]
+                            : [
+                                Color.white.opacity(0.30),
+                                Color.white.opacity(0.10),
+                                Color.white.opacity(0.03),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 1.0
+                    lineWidth: isHighContrast ? 1.5 : 1.0
                 )
             if layout.isMultiRing {
                 ForEach(0..<(layout.rings.count - 1), id: \.self) { i in
                     let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
                     Circle()
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                        .strokeBorder(
+                            Color.white.opacity(isHighContrast ? 0.38 : 0.14),
+                            lineWidth: isHighContrast ? 1.25 : 0.75
+                        )
                         .frame(width: dividerRadius * 2, height: dividerRadius * 2)
                 }
             }
@@ -221,7 +235,10 @@ struct BindingWheelView: View {
                 shape
                     .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
                     .overlay(
-                        shape.stroke(Color.white.opacity(0.10), lineWidth: 0.6)
+                        shape.stroke(
+                            Color.white.opacity(isHighContrast ? 0.32 : 0.10),
+                            lineWidth: isHighContrast ? 1.0 : 0.6
+                        )
                     )
                     .frame(width: diameter, height: diameter)
                     .allowsHitTesting(false)
@@ -235,7 +252,10 @@ struct BindingWheelView: View {
                 .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
                 .overlay(
                     SectorShape(index: slot, sectorCount: layout.slotCount, gapDegrees: gap)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 0.6)
+                        .stroke(
+                            Color.white.opacity(isHighContrast ? 0.30 : 0.09),
+                            lineWidth: isHighContrast ? 1.0 : 0.6
+                        )
                 )
                 .frame(width: diameter, height: diameter)
                 .allowsHitTesting(false)
@@ -277,14 +297,19 @@ struct BindingWheelView: View {
             Circle()
                 .strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.26), Color.white.opacity(0.08)],
+                        colors: isHighContrast
+                            ? [Color.white.opacity(0.58), Color.white.opacity(0.32)]
+                            : [Color.white.opacity(0.26), Color.white.opacity(0.08)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.9
+                    lineWidth: isHighContrast ? 1.25 : 0.9
                 )
             Circle()
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                .strokeBorder(
+                    Color.white.opacity(isHighContrast ? 0.28 : 0.10),
+                    lineWidth: isHighContrast ? 1.0 : 0.75
+                )
                 .padding(11)
         }
         .frame(width: hubDiameter, height: hubDiameter)
@@ -434,8 +459,8 @@ struct BindingWheelView: View {
                 if !isPinned {
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
                         .strokeBorder(
-                            Color.white.opacity(0.32),
-                            style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
+                            Color.white.opacity(isHighContrast ? 0.62 : 0.32),
+                            style: StrokeStyle(lineWidth: isHighContrast ? 1.25 : 0.9, dash: [3, 2.5])
                         )
                         .padding(-1.5)
                 }
@@ -475,12 +500,12 @@ struct BindingWheelView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(0.26),
-                        style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                        Color.white.opacity(isHighContrast ? 0.58 : 0.26),
+                        style: StrokeStyle(lineWidth: isHighContrast ? 1.4 : 1, dash: [3, 3])
                     )
                 Image(systemName: "plus")
                     .font(.system(size: max(10, round(visualSize * 0.36)), weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(Color.white.opacity(isHighContrast ? 0.85 : 0.55))
                     .accessibilityHidden(true)
             }
             .frame(width: visualSize, height: visualSize)
@@ -587,7 +612,7 @@ struct BindingWheelView: View {
                 func appURL() -> URL? {
                     if !didResolveURL {
                         didResolveURL = true
-                        resolvedURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                        resolvedURL = AppIconResolver.applicationURL(for: id)
                     }
                     return resolvedURL
                 }
@@ -1013,6 +1038,7 @@ private struct SlotEditorPopover: View {
                     }
                 }
                 .buttonStyle(.borderless)
+                .disabled(bundleID.flatMap { prefs.identityOverride(for: $0) } == nil)
             }
 
             if let id = bundleID {
@@ -1095,15 +1121,19 @@ private struct SlotEditorPopover: View {
                         .compatGlassProminentButtonStyle()
                         Spacer()
                         Button("Change…") { onChangeApp() }
+                            .compatGlassButtonStyle()
                     } else {
                         Button("Change…") { onChangeApp() }
+                            .compatGlassButtonStyle()
                         Spacer()
                         Button("Clear pin", role: .destructive) {
                             prefs.setPinnedBundleID(nil, at: slot)
                             onClose()
                         }
+                        .compatGlassButtonStyle()
                     }
                 }
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
         .padding(16)

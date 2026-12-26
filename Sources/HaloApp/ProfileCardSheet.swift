@@ -243,7 +243,7 @@ struct ProfileCardSheet: View {
         let built = ProfileCardModel.build(
             profile: source,
             displayNameForBundleID: { bundleID in
-                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                guard let url = AppIconResolver.applicationURL(for: bundleID) else {
                     return nil
                 }
                 return (url.lastPathComponent as NSString).deletingPathExtension

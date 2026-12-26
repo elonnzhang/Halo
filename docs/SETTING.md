@@ -57,7 +57,7 @@
 
 交互逻辑：
 - **主触发**：按住自定义 chord 召唤 Halo，移动鼠标/方向键到目标扇区，松开任一修饰键提交。
-- **辅助触发**：单独双击上面选中的键。`DoubleTapMonitor` 通过 25 Hz（40 ms，10% 合并容差）`Timer` 被动轮询硬件状态，并使用单调时钟 `ProcessInfo.processInfo.systemUptime` 计算首次点按时长与双击间隔（不受系统时钟跳变影响）；系统睡眠/唤醒时自动重置瞬态状态机。按住第二次期间可继续导航，松开即提交。
+- **辅助触发**：单独双击上面选中的键。`DoubleTapMonitor` 通过 25 Hz（40 ms，10% 合并容差）`Timer` 被动轮询硬件状态，并使用单调时钟 `ProcessInfo.processInfo.systemUptime` 计算首次点按时长与双击间隔（不受系统时钟跳变影响）；系统睡眠/唤醒时自动重置瞬态状态机。按住第二次期间可继续导航，松开即提交；修饰键组合尾键松开、长按超时、命中白名单抑制或在按住期间取消/提交后，需先完全松开触发键才会重新进入待机。
 - 左/右 Option 通过 `CGEventSource.flagsState(.combinedSessionState)` 读取设备相关位掩码（`NX_DEVICELALTKEYMASK = 0x20` / `NX_DEVICERALTKEYMASK = 0x40`）区分，不依赖 `NSEvent.modifierFlags`（后者仅暴露设备无关高位），并将对侧 Option 与其它修饰键一并视为组合键而拒绝误触。
 - 中键路径不依赖任何 modifier，因此和键盘组合键完全正交；但与浏览器/终端的"中键粘贴 / 新标签"语义冲突，UI 上需提示用户先在白名单里排除这些 App。
 - chord capture 行 chip 在采集态使用 Liquid Glass tint（系统强调色），明确"现在请按下组合键"，并支持 ANSI 标点、方向/导航键与 `F1–F20` 的完整键名显示及 VoiceOver 快捷键朗读；捕获框失去焦点时安全取消录制，不会触发「取消」按钮反弹。

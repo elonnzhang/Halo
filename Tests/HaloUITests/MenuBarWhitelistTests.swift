@@ -448,6 +448,76 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertEqual(controller.summonItem.title, "Summon Halo")
     }
 
+    func testRepeatedIdenticalSetProfilesPreservesMenuItemIdentityAndUpdatesOnChange() {
+        let work = UUID()
+        let home = UUID()
+        let initial: [(id: UUID, name: String, isActive: Bool)] = [
+            (id: work, name: "Work", isActive: true),
+            (id: home, name: "Home", isActive: false),
+        ]
+
+        controller.setProfiles(initial)
+        let firstItems = controller.profileMenu.items
+        XCTAssertEqual(firstItems.count, 2)
+
+        // Identical input is a true no-op: exact NSMenuItem instances are preserved.
+        controller.setProfiles(initial)
+        let secondItems = controller.profileMenu.items
+        XCTAssertEqual(secondItems.count, 2)
+        XCTAssertTrue(firstItems[0] === secondItems[0])
+        XCTAssertTrue(firstItems[1] === secondItems[1])
+
+        // Changing active profile rebuilds immediately.
+        controller.setProfiles([
+            (id: work, name: "Work", isActive: false),
+            (id: home, name: "Home", isActive: true),
+        ])
+        let thirdItems = controller.profileMenu.items
+        XCTAssertEqual(thirdItems.count, 2)
+        XCTAssertFalse(firstItems[0] === thirdItems[0])
+        XCTAssertEqual(thirdItems.map(\.state), [.off, .on])
+        XCTAssertEqual(controller.profileItem.title, "Profile · Home")
+    }
+
+    func testRepeatedIdenticalMenuSettersAreNoOpsAndStillUpdateOnChange() {
+        // Summon shortcut: repeated identical value skips rewrite; changed value updates.
+        controller.setSummonShortcut("⌥⌘ Space")
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo (⌥⌘ Space)")
+        controller.summonItem.title = "SENTINEL"
+        controller.setSummonShortcut("  ⌥⌘ Space  ")
+        XCTAssertEqual(controller.summonItem.title, "SENTINEL", "identical normalized shortcut should be a no-op")
+        controller.setSummonShortcut("⌃Space")
+        XCTAssertEqual(controller.summonItem.title, "Summon Halo (⌃Space)")
+
+        // Launch scene: repeated identical state skips rewrite; changed state updates.
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        XCTAssertFalse(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch “Work”")
+        controller.launchSceneItem.title = "SENTINEL"
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        XCTAssertEqual(controller.launchSceneItem.title, "SENTINEL", "identical launch scene should be a no-op")
+        controller.setLaunchScene(profileName: "Design", hasPinnedApps: true)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch “Design”")
+        controller.setLaunchScene(profileName: "Design", hasPinnedApps: false)
+        XCTAssertTrue(controller.launchSceneItem.isHidden)
+        // Repeated hidden call with a different profile name stays a no-op.
+        controller.launchSceneItem.title = "HIDDEN_SENTINEL"
+        controller.setLaunchScene(profileName: "Other", hasPinnedApps: false)
+        XCTAssertTrue(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "HIDDEN_SENTINEL")
+
+        // Presenter mode: repeated identical value skips tooltip/state rewrite; changed value updates.
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.presenterModeItem.state, .on)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo — Presenter mode")
+        controller.statusItem.button?.toolTip = "SENTINEL"
+        controller.setPresenterMode(true)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "SENTINEL", "identical presenter mode should be a no-op")
+        controller.setPresenterMode(false)
+        XCTAssertEqual(controller.presenterModeItem.state, .off)
+        XCTAssertEqual(controller.statusItem.button?.toolTip, "Halo")
+    }
+
     // MARK: - Lifecycle & deinit cleanup
 
     func testControllerDeallocatesCleanlyWithoutExplicitTeardown() {

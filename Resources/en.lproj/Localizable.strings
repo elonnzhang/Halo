@@ -991,6 +991,7 @@
 "Fix %@" = "Fix %@";
 "Will be skipped" = "Will be skipped";
 "Saved" = "Saved";
+"Clear custom executable" = "Clear custom executable";
 "Clear sd-cli" = "Clear sd-cli";
 "Clear model file" = "Clear model file";
 

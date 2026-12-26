@@ -112,8 +112,22 @@ public final class MenuBarController {
     let studioItem: NSMenuItem
     let practiceItem: NSMenuItem
     let focusToggleItem: NSMenuItem
+    private struct ProfileEntry: Equatable {
+        let id: UUID
+        let name: String
+        let isActive: Bool
+    }
+
+    private enum LaunchSceneState: Equatable {
+        case hidden
+        case visible(profileName: String)
+    }
+
     private let menuBox: MenuBox
     private var presenterModeEnabled = false
+    private var lastProfileEntries: [ProfileEntry]?
+    private var lastSummonShortcutLabel: String?
+    private var lastLaunchSceneState: LaunchSceneState = .hidden
     public private(set) var focusState: MenuBarFocusState?
 
     public init(onSummon: @escaping () -> Void,
@@ -280,6 +294,10 @@ public final class MenuBarController {
     /// If there's only one profile, the parent item is hidden — the
     /// submenu has nothing useful to switch to.
     public func setProfiles(_ entries: [(id: UUID, name: String, isActive: Bool)]) {
+        let next = entries.map { ProfileEntry(id: $0.id, name: $0.name, isActive: $0.isActive) }
+        guard next != lastProfileEntries else { return }
+        lastProfileEntries = next
+
         profileMenu.removeAllItems()
         for entry in entries {
             let item = NSMenuItem(title: entry.name,
@@ -298,11 +316,19 @@ public final class MenuBarController {
 
     /// Sync the "Summon Halo" menu item title with the active summon shortcut hint.
     public func setSummonShortcut(_ label: String?) {
-        summonItem.title = MenuBarFocusPresentation.summonItemTitle(shortcutLabel: label)
+        let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard normalized != lastSummonShortcutLabel else { return }
+        lastSummonShortcutLabel = normalized
+        summonItem.title = MenuBarFocusPresentation.summonItemTitle(shortcutLabel: normalized)
     }
 
     /// Show or hide the menu-bar "Launch Scene" action for the active profile.
     public func setLaunchScene(profileName: String, hasPinnedApps: Bool) {
+        let next: LaunchSceneState = hasPinnedApps ? .visible(profileName: profileName) : .hidden
+        guard next != lastLaunchSceneState else { return }
+        lastLaunchSceneState = next
+
         launchSceneItem.isHidden = !hasPinnedApps
         if hasPinnedApps {
             let format = NSLocalizedString("Launch “%@”", bundle: .main,
@@ -313,6 +339,7 @@ public final class MenuBarController {
 
     /// Sync the Presenter Mode item's check mark, tooltip, and VoiceOver label with preferences.
     public func setPresenterMode(_ enabled: Bool) {
+        guard enabled != presenterModeEnabled else { return }
         presenterModeEnabled = enabled
         presenterModeItem.state = enabled ? .on : .off
         syncButtonDescription()

@@ -1328,6 +1328,66 @@ final class StudioCLITests: XCTestCase {
         try assertNoWorkspaceLeak()
     }
 
+    func test_extractValidatedPNGData_validatesIHDRLengthDimensionsAndPixelBombGuard() throws {
+        func makePNGHeader(ihdrLength: UInt32 = 13, width: UInt32, height: UInt32, totalLength: Int = 33) -> Data {
+            var bytes: [UInt8] = [
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+                UInt8((ihdrLength >> 24) & 0xFF),
+                UInt8((ihdrLength >> 16) & 0xFF),
+                UInt8((ihdrLength >> 8) & 0xFF),
+                UInt8(ihdrLength & 0xFF),
+                0x49, 0x48, 0x44, 0x52, // "IHDR"
+                UInt8((width >> 24) & 0xFF),
+                UInt8((width >> 16) & 0xFF),
+                UInt8((width >> 8) & 0xFF),
+                UInt8(width & 0xFF),
+                UInt8((height >> 24) & 0xFF),
+                UInt8((height >> 16) & 0xFF),
+                UInt8((height >> 8) & 0xFF),
+                UInt8(height & 0xFF),
+                0x08, 0x02, 0x00, 0x00, 0x00, // bit depth, color type, compression, filter, interlace
+                0x00, 0x00, 0x00, 0x00,       // IHDR CRC placeholder
+            ]
+            if totalLength < bytes.count {
+                bytes = Array(bytes.prefix(totalLength))
+            } else if totalLength > bytes.count {
+                bytes.append(contentsOf: repeatElement(0, count: totalLength - bytes.count))
+            }
+            return Data(bytes)
+        }
+
+        // Valid minimal 33-byte PNG header, full minimalPNG, exact 64M pixel ceiling, and non-zero slice.
+        let minimal33 = makePNGHeader(width: 1, height: 1, totalLength: 33)
+        XCTAssertEqual(try StudioCLI.extractValidatedPNGData(from: minimal33, maxBytes: 1024), minimal33)
+        XCTAssertEqual(try StudioCLI.extractValidatedPNGData(from: Self.minimalPNG, maxBytes: 1024), Self.minimalPNG)
+        let exactCeiling = makePNGHeader(width: 8_000, height: 8_000)
+        XCTAssertEqual(try StudioCLI.extractValidatedPNGData(from: exactCeiling, maxBytes: 1024), exactCeiling)
+        let prefixed = Data([0x00, 0x01, 0x02, 0x03]) + minimal33
+        let slice = prefixed[4...]
+        XCTAssertEqual(try StudioCLI.extractValidatedPNGData(from: slice, maxBytes: 1024), slice)
+
+        // Rejects truncated PNG (< 33 bytes), wrong IHDR chunk length, zero dimensions, and pixel bombs (> 64M).
+        let invalidCases: [(label: String, data: Data)] = [
+            ("truncated-24", makePNGHeader(width: 16, height: 16, totalLength: 24)),
+            ("truncated-32", makePNGHeader(width: 16, height: 16, totalLength: 32)),
+            ("ihdr-length-12", makePNGHeader(ihdrLength: 12, width: 16, height: 16)),
+            ("ihdr-length-14", makePNGHeader(ihdrLength: 14, width: 16, height: 16)),
+            ("zero-width", makePNGHeader(width: 0, height: 10)),
+            ("zero-height", makePNGHeader(width: 10, height: 0)),
+            ("over-64m-by-1-row", makePNGHeader(width: 8_000, height: 8_001)),
+            ("pixel-bomb-100m", makePNGHeader(width: 10_000, height: 10_000)),
+            ("pixel-bomb-uint32-max", makePNGHeader(width: UInt32.max, height: UInt32.max)),
+        ]
+        for item in invalidCases {
+            XCTAssertThrowsError(
+                try StudioCLI.extractValidatedPNGData(from: item.data, maxBytes: 1024),
+                "Expected invalidImageOutput for \(item.label)"
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .invalidImageOutput, "Unexpected error for \(item.label)")
+            }
+        }
+    }
+
     // MARK: - 7. Localization Keys & Live Read-Only Host Sanity
 
     func test_allDetailAndErrorKeysAreFixedShortEnglishKeys() {

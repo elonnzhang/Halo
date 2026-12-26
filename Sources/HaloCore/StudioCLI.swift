@@ -1199,15 +1199,41 @@ public enum StudioCLI {
         return candidate
     }
 
+    /// Matches `StudioStorage.maxDecodedPixels` so pixel bombs fail closed at the
+    /// CLI boundary without importing ImageIO or AppKit into `HaloCore`.
+    internal static let maxDecodedPNGPixels: UInt64 = 64_000_000
+
     internal static func extractValidatedPNGData(from raw: Data, maxBytes: Int) throws -> Data {
         guard !raw.isEmpty else { throw StudioCLIError.emptyOutput }
         guard raw.count <= maxBytes else { throw StudioCLIError.outputLimitExceeded }
         let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        let ihdrLength: [UInt8] = [0x00, 0x00, 0x00, 0x0D] // 13 bytes
         let ihdrTag: [UInt8] = [0x49, 0x48, 0x44, 0x52] // "IHDR"
-        guard raw.count >= 24,
-              Array(raw.prefix(8)) == pngSignature,
-              Array(raw[12..<16]) == ihdrTag
+        // Minimum PNG header: 8-byte signature + 4-byte length + 4-byte "IHDR"
+        // + 13-byte IHDR data + 4-byte CRC = 33 bytes.
+        let base = raw.startIndex
+        guard raw.count >= 33,
+              Array(raw[base ..< base + 8]) == pngSignature,
+              Array(raw[base + 8 ..< base + 12]) == ihdrLength,
+              Array(raw[base + 12 ..< base + 16]) == ihdrTag
         else {
+            throw StudioCLIError.invalidImageOutput
+        }
+        let width: UInt32 =
+            (UInt32(raw[base + 16]) << 24)
+            | (UInt32(raw[base + 17]) << 16)
+            | (UInt32(raw[base + 18]) << 8)
+            | UInt32(raw[base + 19])
+        let height: UInt32 =
+            (UInt32(raw[base + 20]) << 24)
+            | (UInt32(raw[base + 21]) << 16)
+            | (UInt32(raw[base + 22]) << 8)
+            | UInt32(raw[base + 23])
+        guard width > 0, height > 0 else {
+            throw StudioCLIError.invalidImageOutput
+        }
+        let (pixels, overflow) = UInt64(width).multipliedReportingOverflow(by: UInt64(height))
+        guard !overflow, pixels <= maxDecodedPNGPixels else {
             throw StudioCLIError.invalidImageOutput
         }
         return raw

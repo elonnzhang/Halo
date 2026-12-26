@@ -287,7 +287,7 @@ private struct TriggerAppChip: View {
             let needsIconPrefetch = cachedIcon == nil
             let fetchTask = Task.detached(priority: .userInitiated) { () -> String in
                 guard !Task.isCancelled else { return target }
-                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target)
+                let url = AppIconResolver.applicationURL(for: target)
                 let name: String
                 if let url {
                     name = (url.lastPathComponent as NSString).deletingPathExtension

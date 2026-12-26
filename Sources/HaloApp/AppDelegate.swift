@@ -95,12 +95,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
 
+    private struct ProfileEnvelopeFingerprint: Equatable {
+        let slotCount: Int
+        let slotSource: ProfileSlotSource
+        let runningPinnedBundleIDs: [String?]
+
+        init(profile: BindingProfile) {
+            self.slotCount = profile.slotCount
+            self.slotSource = profile.slotSource
+            self.runningPinnedBundleIDs = profile.slotSource == .runningDockApps
+                ? profile.pinnedBundleIDs
+                : []
+        }
+    }
+
+    private struct SlotsPrefsFingerprint: Equatable {
+        let activeProfileID: UUID
+        let slotCount: Int
+        let slotSource: ProfileSlotSource
+        let frequencyProfile: FrequencyProfile
+        let pinnedBundleIDs: [String?]
+        let spatialMemoryMode: Bool
+        let identityOverrides: [String: IdentityColor]
+        let profileEnvelopes: [ProfileEnvelopeFingerprint]
+
+        @MainActor
+        init(prefs: AppPreferences) {
+            let active = prefs.activeProfile
+            self.activeProfileID = prefs.activeProfileID
+            self.slotCount = active.slotCount
+            self.slotSource = active.slotSource
+            self.frequencyProfile = active.frequencyProfile
+            self.pinnedBundleIDs = active.pinnedBundleIDs
+            self.spatialMemoryMode = active.spatialMemoryMode
+            self.identityOverrides = active.identityOverrides
+            self.profileEnvelopes = prefs.profiles.map(ProfileEnvelopeFingerprint.init)
+        }
+    }
+
     /// Snapshots of prefs the hot-path needs without going through
     /// `AppPreferences` (which decodes JSON or hits UserDefaults). Rebuilt
     /// by `applyPreferences()` and read inside event-tap closures.
     private var whitelistSet: Set<String> = []
     private var lastRegisteredHotkeyKeyCode: UInt32?
     private var lastRegisteredHotkeyMods: HotkeyModifiers?
+    private var lastAppliedAppearanceMode: AppearanceMode?
+    private var lastSlotsPrefsFingerprint: SlotsPrefsFingerprint?
     private var pausedForOnboarding = false
     private var pausedForHotkeyCapture = false
     private var triggersPaused: Bool { pausedForOnboarding || pausedForHotkeyCapture }
@@ -423,9 +463,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             StudioModel.requestAssetPrune(storage: studioStorage, prefs: prefs)
         }
         if artworkProfileID != prefs.activeProfileID { loadArtwork(for: prefs.activeProfileID) }
-        if state.slotCount != prefs.slotCount {
-            state.slotCount = prefs.slotCount
-        }
         // Push the active profile's ambient tint through to the wheel so
         // a profile switch or tint-picker edit lights the idle halo
         // immediately.
@@ -460,9 +497,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // would knock the highlight back to the real active profile.
         if state.isGridMode {
             // No-op for activeProfileID; we still want every other
-            // mirroring above (slotCount, tint) to flow through so
+            // mirroring above (tint, profile pills) to flow through so
             // the wheel is correctly configured for when the user
-            // leaves grid mode.
+            // leaves grid mode (`leaveGridMode()` refreshes slots and
+            // `state.slotCount`).
         } else if state.activeProfileID != prefs.activeProfileID {
             state.activeProfileID = prefs.activeProfileID
         }
@@ -506,7 +544,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hasPinnedApps: activeProfile.pinnedBundleIDs.contains { $0 != nil }
         )
         menuBar.setPresenterMode(prefs.presenterModeEnabled)
-        refreshSlots()
+        let slotsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
+        if slotsFingerprint != lastSlotsPrefsFingerprint {
+            refreshSlots()
+        }
         updateMenuBarFocusState()
     }
 
@@ -772,8 +813,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// wheel and Welcome overlay set their own `NSPanel.appearance` and
     /// stay dark by design.
     private func applyAppearance() {
+        let mode = prefs.appearanceMode
+        guard mode != lastAppliedAppearanceMode else { return }
+        lastAppliedAppearanceMode = mode
         let appearance: NSAppearance?
-        switch prefs.appearanceMode {
+        switch mode {
         case .system: appearance = nil
         case .light:  appearance = NSAppearance(named: .aqua)
         case .dark:   appearance = NSAppearance(named: .darkAqua)
@@ -1260,6 +1304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // identity-color extraction during a grid session.
         guard !state.isGridMode else { return }
         pendingSlotRefresh = false
+        lastSlotsPrefsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
         // Scan running apps once and share the snapshot across the active
         // wheel, the cross-profile layout envelope, and slot run-state lookup.
         let needsRunningScan = prefs.activeProfile.slotSource == .runningDockApps
@@ -1803,7 +1848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
-            prefs.cycleActiveProfile(by: delta)
+            prefs.switchToProfile(nextID)
             state.announceProfileSwitch(prefs.activeProfile.name)
         }
     }

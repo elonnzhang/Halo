@@ -242,9 +242,13 @@ extension View {
 struct HaloWheelStageSurface: View {
     var tint: Color? = nil
     var cornerRadius: CGFloat = SettingsRadius.secondaryCard
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
         ZStack {
             shape.fill(
                 LinearGradient(
@@ -289,15 +293,21 @@ struct HaloWheelStageSurface: View {
             // Crisp top-lit inner hairline rim.
             shape.strokeBorder(
                 LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.22),
-                        Color.white.opacity(0.08),
-                        Color.black.opacity(0.22),
-                    ],
+                    colors: isIncreasedContrast
+                        ? [
+                            Color.white.opacity(isDark ? 0.62 : 0.54),
+                            Color.white.opacity(isDark ? 0.44 : 0.38),
+                            isDark ? Color.white.opacity(0.40) : Color.black.opacity(0.48),
+                        ]
+                        : [
+                            Color.white.opacity(0.22),
+                            Color.white.opacity(0.08),
+                            Color.black.opacity(0.22),
+                        ],
                     startPoint: .top,
                     endPoint: .bottom
                 ),
-                lineWidth: 1
+                lineWidth: isIncreasedContrast ? 1.5 : 1
             )
         }
         .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)

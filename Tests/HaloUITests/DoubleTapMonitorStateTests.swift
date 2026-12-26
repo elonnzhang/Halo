@@ -80,16 +80,62 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(log.value.triggers, 0)
     }
 
-    func test_otherModifierJoined_duringFirstDown_resetsToIdle() {
+    func test_otherModifierJoined_duringFirstDown_waitsForRelease() {
         let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
 
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
-        // ⌘ still down, ⇧ joined → reset.
+        // ⌘ still down, ⇧ joined → must wait for physical release before re-arming.
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.05))
-        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: true,  at: t(0.10))
+        XCTAssertEqual(monitor.state, .idle)
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
 
+        XCTAssertEqual(log.value.triggers, 0)
+    }
+
+    func test_forwardChordTailRelease_doesNotArmOrTriggerSingleTap() {
+        let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
+
+        // ⌘ down → ⌘⇧ chord → release ⇧ while still holding ⌘ → release ⌘.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.04))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing ⇧ while ⌘ is still physically down must stay in .awaitingRelease.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.08))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing ⌘ returns to .idle (NOT .firstReleased).
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.12))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Immediate single tap of ⌘ within gap must NOT trigger.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.16))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.16)))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.20)))
+        XCTAssertEqual(log.value.triggers, 0)
+    }
+
+    func test_reverseChordTailRelease_doesNotArmOrTriggerSingleTap() {
+        let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
+
+        // ⇧ down → ⇧⌘ chord → release ⇧ while still holding ⌘ → release ⌘.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: true,  at: t(0.00))
+        XCTAssertEqual(monitor.state, .idle)
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.04))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing ⇧ before ⌘ must stay suppressed in .awaitingRelease.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.08))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing ⌘ returns cleanly to .idle.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.12))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Immediate single tap of ⌘ must NOT trigger.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.16))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.16)))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.20)))
         XCTAssertEqual(log.value.triggers, 0)
     }
 
@@ -111,16 +157,22 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(monitor.state, .firstDown(since: t(0.20)))
     }
 
-    func test_otherModifierJoined_onSecondPress_duringFirstReleased_cancelsToIdle() {
+    func test_otherModifierJoined_onSecondPress_duringFirstReleased_waitsForRelease() {
         let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
 
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
 
-        // Pressing Left Option + Right Option simultaneously cancels cleanly to .idle.
+        // Pressing Left Option + Right Option simultaneously enters .awaitingRelease while matched key is down.
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: true,  at: t(0.16))
-        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
         XCTAssertEqual(log.value.triggers, 0)
+        // Releasing Right Option while still holding Left Option stays suppressed.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing Left Option clears to .idle.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.24))
+        XCTAssertEqual(monitor.state, .idle)
     }
 
     func test_negativeTimeDelta_keyboard_handledSafely() {
@@ -169,16 +221,69 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(log.value.releases, 1)
     }
 
-    func test_suppressionGate_blocksTrigger_andResetsState() {
+    func test_suppressionGate_keyboard_waitsForReleaseAndDoesNotDoubleCountOrTrigger() {
         let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
-        monitor.suppressionGate = { true }
+        var suppressed = true
+        var gateCalls = 0
+        monitor.suppressionGate = {
+            gateCalls += 1
+            return suppressed
+        }
 
         monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
-        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.10))
-        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.16))
 
         XCTAssertEqual(log.value.triggers, 0, "suppression gate should swallow the trigger")
+        XCTAssertEqual(gateCalls, 1)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+
+        // Continuing to hold ⌘ on subsequent poll ticks must stay in .awaitingRelease (never re-arm .firstDown).
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        XCTAssertEqual(gateCalls, 1)
+
+        // Releasing ⌘ returns to .idle (not .firstReleased).
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.24))
         XCTAssertEqual(monitor.state, .idle)
+
+        // A single tap immediately after release must NOT trigger or invoke suppressionGate again.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.30))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.30)))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.36))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.36)))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(gateCalls, 1)
+
+        // Once unsuppressed, completing a clean double-tap works normally.
+        suppressed = false
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.44))
+        XCTAssertEqual(log.value.triggers, 1)
+        XCTAssertEqual(gateCalls, 2)
+        XCTAssertEqual(monitor.state, .secondDown)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.52))
+        XCTAssertEqual(log.value.releases, 1)
+        XCTAssertEqual(monitor.state, .idle)
+    }
+
+    func test_longHoldInFirstDown_keyboard_waitsForReleaseAndDoesNotTriggerOnSingleTap() {
+        let (monitor, log) = makeMonitor(trigger: .command, gap: 0.30)
+
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        // Still held past firstTapMax (0.20s) → transitions to .awaitingRelease instead of re-entering .firstDown.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.25))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.30))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing moves cleanly to .idle.
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.35))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Single tap immediately after release must NOT trigger.
+        monitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.40))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.40)))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.46))
+        XCTAssertEqual(log.value.triggers, 0)
     }
 
     // MARK: middle-mouse path
@@ -239,39 +344,161 @@ final class DoubleTapMonitorStateTests: XCTestCase {
     func test_resetState_clearsTransientStatesAndSuppressesRelease() {
         let (monitor, log) = makeMonitor(trigger: .leftOption, gap: 0.30)
 
-        // From .firstDown
+        // From .firstDown: waits for physical release before re-arming.
         monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.00))
         XCTAssertEqual(monitor.state, .firstDown(since: t(0.00)))
         monitor.resetState()
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.05))
         XCTAssertEqual(monitor.state, .idle)
 
-        // From .firstReleased
+        // From .firstReleased: key is already up, so returns immediately to .idle.
         monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(1.00))
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(1.08))
         XCTAssertEqual(monitor.state, .firstReleased(at: t(1.08)))
         monitor.resetState()
         XCTAssertEqual(monitor.state, .idle)
 
-        // From .secondDown: releasing after resetState must NOT fire onReleased.
+        // From .secondDown (e.g. Esc or digit commit while 2nd tap is still held):
+        // releasing after resetState must NOT fire onReleased, and a single subsequent
+        // tap must NOT re-trigger.
         monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.00))
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.08))
         monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.16))
         XCTAssertEqual(log.value.triggers, 1)
         XCTAssertEqual(monitor.state, .secondDown)
         monitor.resetState()
-        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Still held on next poll tick → stays in .awaitingRelease.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.20))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        // Releasing clears to .idle without firing onReleased.
         monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.24))
+        XCTAssertEqual(monitor.state, .idle)
         XCTAssertEqual(log.value.releases, 0)
+
+        // Single tap immediately after release does NOT trigger.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.30))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(2.30)))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.36))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(2.36)))
+        XCTAssertEqual(log.value.triggers, 1)
+
+        // Subsequent true double-tap DOES trigger and release normally.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(2.44))
+        XCTAssertEqual(log.value.triggers, 2)
+        XCTAssertEqual(monitor.state, .secondDown)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(2.52))
+        XCTAssertEqual(log.value.releases, 1)
+        XCTAssertEqual(monitor.state, .idle)
     }
 
-    func test_middleMouse_firstHeldTooLong_resetsToIdle() {
+    func test_triggerChange_whileHeld_waitsForRelease_whileReleased_returnsIdle() {
+        let (monitor, _) = makeMonitor(trigger: .command, gap: 0.30)
+
+        // Switching trigger while in .firstDown waits for release.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.00))
+        monitor.trigger = .control
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.04))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Switching trigger while in .firstReleased clears directly to .idle.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.10))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.14))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.14)))
+        monitor.trigger = .leftOption
+        XCTAssertEqual(monitor.state, .idle)
+    }
+
+    func test_reentrantResetState_insideOnReleased_keepsIdle() {
+        // Keyboard path: commitFromHold() -> resetState() inside onReleased must see .idle, not .secondDown.
+        let kbMonitor = DoubleTapMonitor(trigger: .command, gap: 0.30)
+        var kbObservedState: DoubleTapMonitor.State?
+        kbMonitor.onReleased = {
+            kbObservedState = kbMonitor.state
+            kbMonitor.resetState()
+        }
+        kbMonitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.00))
+        kbMonitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+        kbMonitor.tickKeyboard(matchedKeyDown: true,  otherModifiersPresent: false, at: t(0.16))
+        kbMonitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.24))
+        XCTAssertEqual(kbObservedState, .idle)
+        XCTAssertEqual(kbMonitor.state, .idle)
+
+        // Middle-mouse path: same reentrant guarantee.
+        let mouseMonitor = DoubleTapMonitor(trigger: .middleMouse, gap: 0.30)
+        var mouseObservedState: DoubleTapMonitor.State?
+        mouseMonitor.onReleased = {
+            mouseObservedState = mouseMonitor.state
+            mouseMonitor.resetState()
+        }
+        mouseMonitor.tickMouse(pressed: true,  at: t(0.00))
+        mouseMonitor.tickMouse(pressed: false, at: t(0.08))
+        mouseMonitor.tickMouse(pressed: true,  at: t(0.16))
+        mouseMonitor.tickMouse(pressed: false, at: t(0.24))
+        XCTAssertEqual(mouseObservedState, .idle)
+        XCTAssertEqual(mouseMonitor.state, .idle)
+    }
+
+    func test_middleMouse_suppressionGate_waitsForReleaseAndDoesNotDoubleCount() {
+        let (monitor, log) = makeMonitor(trigger: .middleMouse, gap: 0.30)
+        var suppressed = true
+        var gateCalls = 0
+        monitor.suppressionGate = {
+            gateCalls += 1
+            return suppressed
+        }
+
+        monitor.tickMouse(pressed: true,  at: t(0.00))
+        monitor.tickMouse(pressed: false, at: t(0.08))
+        monitor.tickMouse(pressed: true,  at: t(0.16))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(gateCalls, 1)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+
+        // Staying pressed does not re-enter .firstDown or re-run suppressionGate.
+        monitor.tickMouse(pressed: true,  at: t(0.20))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        XCTAssertEqual(gateCalls, 1)
+
+        // Releasing returns to .idle.
+        monitor.tickMouse(pressed: false, at: t(0.24))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // Single press immediately after release does not trigger or double-count suppression.
+        monitor.tickMouse(pressed: true,  at: t(0.30))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.30)))
+        monitor.tickMouse(pressed: false, at: t(0.36))
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.36)))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(gateCalls, 1)
+
+        // Once unsuppressed, a clean double-tap triggers normally.
+        suppressed = false
+        monitor.tickMouse(pressed: true,  at: t(0.44))
+        XCTAssertEqual(log.value.triggers, 1)
+        XCTAssertEqual(gateCalls, 2)
+        XCTAssertEqual(monitor.state, .secondDown)
+        monitor.tickMouse(pressed: false, at: t(0.52))
+        XCTAssertEqual(log.value.releases, 1)
+        XCTAssertEqual(monitor.state, .idle)
+    }
+
+    func test_middleMouse_firstHeldTooLong_waitsForRelease() {
         let (monitor, log) = makeMonitor(trigger: .middleMouse, gap: 0.30)
 
         monitor.tickMouse(pressed: true,  at: t(0.00))
-        // Hold for 0.25s → exceeds firstTapMax (0.20s).
-        monitor.tickMouse(pressed: false, at: t(0.25))
-        monitor.tickMouse(pressed: true,  at: t(0.35))
+        // Still held past firstTapMax (0.20s) → transitions to .awaitingRelease.
+        monitor.tickMouse(pressed: true,  at: t(0.25))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        monitor.tickMouse(pressed: false, at: t(0.30))
+        XCTAssertEqual(monitor.state, .idle)
 
+        // Immediate single tap does NOT trigger.
+        monitor.tickMouse(pressed: true,  at: t(0.35))
+        XCTAssertEqual(monitor.state, .firstDown(since: t(0.35)))
+        monitor.tickMouse(pressed: false, at: t(0.40))
         XCTAssertEqual(log.value.triggers, 0)
     }
 

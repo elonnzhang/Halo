@@ -963,7 +963,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     private static func appName(for bundleID: String) -> String {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+        guard let url = AppIconResolver.applicationURL(for: bundleID) else {
             return bundleID
         }
         return (url.lastPathComponent as NSString).deletingPathExtension

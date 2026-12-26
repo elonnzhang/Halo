@@ -991,6 +991,7 @@
 "Fix %@" = "修复%@";
 "Will be skipped" = "将跳过";
 "Saved" = "已存储";
+"Clear custom executable" = "清除自定义可执行文件";
 "Clear sd-cli" = "清除 sd-cli";
 "Clear model file" = "清除模型文件";
 

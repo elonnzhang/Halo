@@ -363,9 +363,54 @@ struct AppsTab: View {
         let runningAppsRevision: Int
     }
 
+    @MainActor
+    private final class SnapshotCache: ObservableObject {
+        private var storedSnapshot: WheelSlotSnapshot?
+        private var storedFingerprint: CacheFingerprint?
+
+        func current(
+            for fingerprint: CacheFingerprint,
+            compute: () -> WheelSlotSnapshot
+        ) -> WheelSlotSnapshot {
+            if let storedSnapshot, storedFingerprint == fingerprint {
+                return storedSnapshot
+            }
+            let computed = compute()
+            storedSnapshot = computed
+            storedFingerprint = fingerprint
+            return computed
+        }
+
+        func refresh(
+            for fingerprint: CacheFingerprint,
+            compute: () -> WheelSlotSnapshot
+        ) {
+            let computed = compute()
+            let changed = storedSnapshot != computed
+            if changed {
+                objectWillChange.send()
+            }
+            storedSnapshot = computed
+            storedFingerprint = fingerprint
+        }
+
+        func refreshIfStale(
+            for fingerprint: CacheFingerprint,
+            compute: () -> WheelSlotSnapshot
+        ) {
+            guard storedSnapshot == nil || storedFingerprint != fingerprint else { return }
+            refresh(for: fingerprint, compute: compute)
+        }
+
+        func invalidate() {
+            storedSnapshot = nil
+            storedFingerprint = nil
+        }
+    }
+
     @State private var confirmingClear = false
     @State private var runningAppsRevision = 0
-    @State private var cachedWheelSnapshot: WheelSlotSnapshot? = nil
+    @StateObject private var snapshotCache = SnapshotCache()
     @State private var overflowDisplayNames: [String: String] = [:]
     @State private var missingOverflowIconBundleIDs: Set<String> = []
     @State private var overflowIconCacheVersion: UInt64 = 0
@@ -386,7 +431,10 @@ struct AppsTab: View {
     }
 
     var body: some View {
-        let snapshot = cachedWheelSnapshot ?? computeWheelSnapshot()
+        let fingerprint = cacheFingerprint
+        let snapshot = snapshotCache.current(for: fingerprint) {
+            computeWheelSnapshot()
+        }
         ProfileBar(prefs: prefs) {
             wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
@@ -406,13 +454,20 @@ struct AppsTab: View {
                 .padding(.horizontal, SettingsLayout.pageInset + 4)
         }
         .onAppear {
-            refreshAppsTabCaches()
+            snapshotCache.refreshIfStale(for: cacheFingerprint) {
+                computeWheelSnapshot()
+            }
+        }
+        .onDisappear {
+            snapshotCache.invalidate()
         }
         .task(id: prefs.overflowPinnedBundleIDs) {
             await loadOverflowPinMetadata(for: prefs.overflowPinnedBundleIDs)
         }
-        .compatOnChange(of: cacheFingerprint) { _ in
-            refreshAppsTabCaches()
+        .compatOnChange(of: cacheFingerprint) { newFingerprint in
+            snapshotCache.refreshIfStale(for: newFingerprint) {
+                computeWheelSnapshot()
+            }
         }
         .compatOnChange(of: controlActiveState) { state in
             if state == .key {
@@ -746,7 +801,9 @@ struct AppsTab: View {
     private let fallbackColorExtractor = DominantColorExtractor()
 
     private func refreshAppsTabCaches() {
-        cachedWheelSnapshot = computeWheelSnapshot()
+        snapshotCache.refresh(for: cacheFingerprint) {
+            computeWheelSnapshot()
+        }
     }
 
     private func loadOverflowPinMetadata(for overflowIDs: [String]) async {
@@ -795,7 +852,7 @@ struct AppsTab: View {
             var prefetchedIcon = false
             for item in pending {
                 if Task.isCancelled { return ([:], [], [], false) }
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.id) {
+                if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
                         resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
@@ -955,7 +1012,7 @@ struct AppsTab: View {
     }
 
     private func resolveDisplayName(for bundleID: String) -> String {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = AppIconResolver.applicationURL(for: bundleID)
         else { return bundleID }
         return (url.lastPathComponent as NSString).deletingPathExtension
     }

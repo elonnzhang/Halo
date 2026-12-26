@@ -745,6 +745,7 @@ struct ProfileImportPreviewSheet: View {
 struct ConfigDoctorSheet: View {
     @ObservedObject var prefs: AppPreferences
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var report = ConfigDoctorReport(findings: [])
     @State private var hasCompletedInitialScan = false
@@ -786,6 +787,8 @@ struct ConfigDoctorSheet: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 if let fixed = lastCleanupCount, fixed > 0 {
+                    let bannerShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                    let isIncreasedContrast = colorSchemeContrast == .increased
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
@@ -797,8 +800,16 @@ struct ConfigDoctorSheet: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                            .fill(Color.green.opacity(0.10))
+                        bannerShape
+                            .fill(Color.green.opacity(isIncreasedContrast ? 0.16 : 0.10))
+                    )
+                    .overlay(
+                        bannerShape
+                            .strokeBorder(
+                                Color.green.opacity(isIncreasedContrast ? 0.60 : 0.28),
+                                lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                            )
+                            .allowsHitTesting(false)
                     )
                 }
 
@@ -897,7 +908,9 @@ struct ConfigDoctorSheet: View {
     }
 
     private var issuesSummaryBar: some View {
-        HStack(spacing: 10) {
+        let bannerShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(SettingsLayout.warningInk)
                 .accessibilityHidden(true)
@@ -917,8 +930,16 @@ struct ConfigDoctorSheet: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .fill(SettingsLayout.warningInk.opacity(0.10))
+            bannerShape
+                .fill(SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
+        )
+        .overlay(
+            bannerShape
+                .strokeBorder(
+                    SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.62 : 0.30),
+                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                )
+                .allowsHitTesting(false)
         )
     }
 

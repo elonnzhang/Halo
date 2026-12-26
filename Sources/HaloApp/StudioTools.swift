@@ -44,6 +44,7 @@ final class StudioTools: ObservableObject {
         didSet { defaults.set(modelFile, forKey: "halo.studio.sdModel") }
     }
     @Published private(set) var detected: [StudioProvider: StudioCLIInfo] = [:]
+    @Published private(set) var customPaths: [StudioProvider: String] = [:]
     nonisolated(unsafe) private var probes: [StudioProvider: Task<Void, Never>] = [:]
     private var cancelledProbes: Set<StudioProvider> = []
 
@@ -53,6 +54,15 @@ final class StudioTools: ObservableObject {
         model = defaults.string(forKey: "halo.studio.model") ?? ""
         imageTool = defaults.string(forKey: "halo.studio.sdCLI") ?? ""
         modelFile = defaults.string(forKey: "halo.studio.sdModel") ?? ""
+        var initialCustomPaths: [StudioProvider: String] = [:]
+        for tool in StudioProvider.allCases {
+            let trimmed = defaults.string(forKey: Self.pathDefaultsKey(for: tool))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                initialCustomPaths[tool] = trimmed
+            }
+        }
+        customPaths = initialCustomPaths
     }
 
     deinit {
@@ -105,10 +115,26 @@ final class StudioTools: ObservableObject {
         }
     }
 
+    private static func pathDefaultsKey(for tool: StudioProvider) -> String {
+        "halo.studio.path." + tool.rawValue
+    }
+
+    func customPath(for tool: StudioProvider) -> String {
+        customPaths[tool] ?? ""
+    }
+
     func detect(_ tool: StudioProvider, custom: String? = nil) {
-        let key = "halo.studio.path." + tool.rawValue
-        if let custom { defaults.set(custom, forKey: key) }
-        let path = defaults.string(forKey: key)
+        let key = Self.pathDefaultsKey(for: tool)
+        if let custom {
+            let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(trimmed, forKey: key)
+            if trimmed.isEmpty {
+                customPaths.removeValue(forKey: tool)
+            } else {
+                customPaths[tool] = trimmed
+            }
+        }
+        let path = customPaths[tool]
         cancelledProbes.remove(tool)
         probes[tool]?.cancel()
         detected[tool] = nil
@@ -176,12 +202,17 @@ struct StudioToolSettings: View {
                         }
                     } else { ProgressView().controlSize(.small) }
                     HStack(spacing: 8) {
-                        Button("Detect again") { tools.detect(tools.provider, custom: "") }
+                        Button("Detect again") { tools.detect(tools.provider) }
                             .compatGlassButtonStyle()
                         Button("Choose executable…") {
                             choose { tools.detect(tools.provider, custom: $0) }
                         }
                         .compatGlassButtonStyle()
+                        if !tools.customPath(for: tools.provider).isEmpty {
+                            Button("Clear") { tools.detect(tools.provider, custom: "") }
+                                .compatGlassButtonStyle()
+                                .accessibilityLabel(Text("Clear custom executable"))
+                        }
                     }
                     .compatGlassEffectContainer(spacing: 8)
                     if tools.provider == .codex {
@@ -240,7 +271,10 @@ struct StudioToolSettings: View {
                 HStack {
                     Text(model.message).font(.callout).textSelection(.enabled)
                     Spacer()
-                    if model.generating { Button("Cancel") { model.cancel() } }
+                    if model.generating {
+                        Button("Cancel") { model.cancel() }
+                            .compatGlassButtonStyle()
+                    }
                 }.padding(18)
             }
         }

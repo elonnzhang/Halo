@@ -1444,7 +1444,7 @@ struct DiagnosticViewerSheet: View {
     }
 
     private nonisolated static func resolveAppInfoOffMain(for bundleID: String) -> (name: String, url: URL)? {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+        guard let url = AppIconResolver.applicationURL(for: bundleID) else {
             return nil
         }
         return ((url.lastPathComponent as NSString).deletingPathExtension, url)
