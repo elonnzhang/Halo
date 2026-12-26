@@ -30,6 +30,22 @@ final class BackdropTransitionTests: XCTestCase {
     // MARK: - StudioBackdropPanel rapid transitions & generation guard
 
     @MainActor
+    private func waitUntil(
+        timeout: Duration = .seconds(1.5),
+        pollInterval: Duration = .milliseconds(10),
+        condition: () -> Bool
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        if condition() { return true }
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: pollInterval)
+            if condition() { return true }
+        }
+        return condition()
+    }
+
+    @MainActor
     private func makeWheelPanel(on screen: NSScreen) -> NSPanel {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
@@ -175,8 +191,12 @@ final class BackdropTransitionTests: XCTestCase {
         backdrop.hide(animated: true)
         XCTAssertTrue(backdrop.isHiding)
 
-        // Under Reduce Motion exitDuration is 0.05s; waiting 180ms lets it finish.
-        try await Task.sleep(for: .milliseconds(180))
+        // Under Reduce Motion exitDuration is 0.05s (+0.06s deadline); poll until
+        // animated hide finishes so CPU contention never flakes this assertion.
+        let hideCompleted = try await waitUntil {
+            !backdrop.isWindowVisible && !backdrop.isHiding
+        }
+        XCTAssertTrue(hideCompleted, "animated hide should complete before timeout")
         XCTAssertFalse(backdrop.isWindowVisible)
         XCTAssertFalse(backdrop.isHiding)
         XCTAssertNil(backdrop.model.state)
@@ -371,7 +391,10 @@ final class BackdropTransitionTests: XCTestCase {
         let initialFrame = window.panel.frame
 
         state.layoutEnvelopeSlotCount = 18
-        try await Task.sleep(for: .milliseconds(80))
+        let resized = try await waitUntil {
+            window.panel.frame.width > initialFrame.width + 1
+        }
+        XCTAssertTrue(resized, "envelope growth should resize the wheel panel before timeout")
 
         let grownFrame = window.panel.frame
         XCTAssertGreaterThan(grownFrame.width, initialFrame.width + 1, "envelope growth should resize the wheel panel")

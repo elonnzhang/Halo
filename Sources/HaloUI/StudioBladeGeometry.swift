@@ -30,14 +30,18 @@ struct StudioBladeGeometry {
     }
 
     func margin(underlapping: Bool) -> Path {
+        guard radius.isFinite, radius > 0 else { return Path() }
         let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008
         let width = underlapping ? spread : halfAngle - min(gap, halfAngle * 0.25)
+        guard width.isFinite else { return Path() }
         var path = Path()
         // Cluster samples near the returning edges where curvature is greatest.
         for sample in -32...32 {
             let side = sin(Double(sample) * .pi / 64)
             let distance = radius * sector.outerFraction(at: side)
+            guard distance.isFinite else { return Path() }
             let edge = CGPoint(x: sin(width * side) * distance, y: -cos(width * side) * distance)
+            guard edge.x.isFinite, edge.y.isFinite else { return Path() }
             if sample == -32 { path.move(to: edge) } else { path.addLine(to: edge) }
         }
         return path
@@ -45,7 +49,9 @@ struct StudioBladeGeometry {
 
     func outline(underlapping: Bool) -> Path {
         var path = margin(underlapping: underlapping)
+        guard !path.isEmpty else { return Path() }
         if !underlapping && base > 0 {
+            guard base.isFinite else { return Path() }
             let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008
             let width = halfAngle - min(gap, halfAngle * 0.25)
             path.addArc(center: .zero, radius: base, startAngle: .radians(width - .pi / 2),

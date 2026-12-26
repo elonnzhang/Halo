@@ -724,6 +724,234 @@ final class RadialGeometryHitTestTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Non-finite & degenerate input hardening
+
+    @MainActor
+    func test_sectorIndex_nonFiniteInputs_returnNilOnSingleAndMultiRing() {
+        let badPoints: [CGPoint] = [
+            CGPoint(x: CGFloat.infinity, y: 0),
+            CGPoint(x: -CGFloat.infinity, y: 0),
+            CGPoint(x: 0, y: CGFloat.infinity),
+            CGPoint(x: CGFloat.nan, y: 100),
+            CGPoint(x: 100, y: CGFloat.nan),
+        ]
+        for pt in badPoints {
+            XCTAssertNil(
+                RadialGeometry.sectorIndex(for: pt, sectorCount: 8, innerRadius: inner, outerRadius: outer),
+                "finite outerRadius must reject \(pt)"
+            )
+            XCTAssertNil(
+                RadialGeometry.sectorIndex(for: pt, sectorCount: 8, innerRadius: 0, outerRadius: .infinity),
+                "infinite outerRadius must reject \(pt)"
+            )
+        }
+
+        let validPoint = CGPoint(x: 0, y: 120)
+        XCTAssertNil(RadialGeometry.sectorIndex(for: validPoint, sectorCount: 8, innerRadius: .nan, outerRadius: outer))
+        XCTAssertNil(RadialGeometry.sectorIndex(for: validPoint, sectorCount: 8, innerRadius: .infinity, outerRadius: .infinity))
+        XCTAssertNil(RadialGeometry.sectorIndex(for: validPoint, sectorCount: 8, innerRadius: -.infinity, outerRadius: outer))
+        XCTAssertNil(RadialGeometry.sectorIndex(for: validPoint, sectorCount: 8, innerRadius: inner, outerRadius: .nan))
+
+        for slotCount in [8, 18] {
+            let layout = RadialGeometry.liveRingLayout(slotCount: slotCount)
+            for pt in badPoints {
+                XCTAssertNil(
+                    layout.sectorIndex(for: pt, outerReachRadius: layout.reachRadius),
+                    "slotCount=\(slotCount) must reject \(pt)"
+                )
+            }
+            for badReach in [CGFloat.nan, .infinity, -.infinity, -1] {
+                XCTAssertNil(
+                    layout.sectorIndex(for: validPoint, outerReachRadius: badReach),
+                    "slotCount=\(slotCount) must reject outerReachRadius=\(badReach)"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func test_gestureLocationAndCenteredPoint_nonFiniteGuards() {
+        let validLoc = CGPoint(x: 290, y: 156)
+        for badScale in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertNil(RadialGeometry.sectorIndex(
+                forGestureLocation: validLoc,
+                panelScale: badScale,
+                totalDiameter: totalDiameter,
+                sectorCount: 8,
+                innerRadius: inner,
+                outerRadius: outer
+            ))
+        }
+        for badLoc in [CGPoint(x: CGFloat.nan, y: 156), CGPoint(x: 290, y: CGFloat.infinity), CGPoint(x: -CGFloat.infinity, y: 156)] {
+            XCTAssertNil(RadialGeometry.sectorIndex(
+                forGestureLocation: badLoc,
+                panelScale: 1.0,
+                totalDiameter: totalDiameter,
+                sectorCount: 8,
+                innerRadius: inner,
+                outerRadius: outer
+            ))
+        }
+        for badDiameter in [CGFloat(0), -100, .nan, .infinity, -.infinity] {
+            XCTAssertNil(RadialGeometry.sectorIndex(
+                forGestureLocation: validLoc,
+                panelScale: 1.0,
+                totalDiameter: badDiameter,
+                sectorCount: 8,
+                innerRadius: inner,
+                outerRadius: outer
+            ))
+        }
+
+        let multiLayout = RadialGeometry.liveRingLayout(slotCount: 18)
+        for badScale in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertNil(multiLayout.sectorIndex(
+                forGestureLocation: validLoc,
+                panelScale: badScale,
+                outerReachRadius: multiLayout.reachRadius
+            ))
+        }
+        for badLoc in [CGPoint(x: CGFloat.nan, y: 156), CGPoint(x: CGFloat.infinity, y: 156)] {
+            XCTAssertNil(multiLayout.sectorIndex(
+                forGestureLocation: badLoc,
+                panelScale: 1.0,
+                outerReachRadius: multiLayout.reachRadius
+            ))
+        }
+        for badCanvas in [CGFloat(0), -50, .nan, .infinity] {
+            XCTAssertNil(multiLayout.sectorIndex(
+                forGestureLocation: validLoc,
+                panelScale: 1.0,
+                outerReachRadius: multiLayout.reachRadius,
+                canvasDiameter: badCanvas
+            ))
+        }
+        // Finite non-positive panelScale remains clamped without crashing.
+        _ = multiLayout.sectorIndex(forGestureLocation: validLoc, panelScale: 0, outerReachRadius: multiLayout.reachRadius)
+
+        let panel = CGRect(x: 100, y: 200, width: 400, height: 400)
+        let cursor = CGPoint(x: panel.midX + 2, y: panel.midY - 3)
+        let expected = RadialGeometry.centeredPoint(forScreenCursor: cursor, inPanelFrame: panel, wheelScale: 0.001)
+        for badScale in [CGFloat.nan, .infinity, -.infinity] {
+            let actual = RadialGeometry.centeredPoint(forScreenCursor: cursor, inPanelFrame: panel, wheelScale: badScale)
+            XCTAssertEqual(actual.x, expected.x, accuracy: 0.001)
+            XCTAssertEqual(actual.y, expected.y, accuracy: 0.001)
+        }
+    }
+
+    func test_shapes_zeroAndNonFiniteRectsOrParameters_returnEmptyPaths() {
+        let badRects: [CGRect] = [
+            .zero,
+            CGRect(x: 0, y: 0, width: 0, height: 200),
+            CGRect(x: 0, y: 0, width: 200, height: 0),
+            CGRect(x: 0, y: 0, width: -100, height: 200),
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 200, height: 200),
+            CGRect(x: 0, y: CGFloat.infinity, width: 200, height: 200),
+            CGRect(x: 0, y: 0, width: CGFloat.nan, height: 200),
+            CGRect(x: 0, y: 0, width: 200, height: CGFloat.infinity),
+        ]
+        for rect in badRects {
+            XCTAssertTrue(SectorShape(index: 0, sectorCount: 1).path(in: rect).isEmpty, "SectorShape(1) rect=\(rect)")
+            XCTAssertTrue(SectorShape(index: 0, sectorCount: 8).path(in: rect).isEmpty, "SectorShape(8) rect=\(rect)")
+            XCTAssertTrue(
+                AnnularSectorShape(index: 0, sectorCount: 1, innerRadius: 20, outerRadius: 80).path(in: rect).isEmpty,
+                "AnnularSectorShape(1) rect=\(rect)"
+            )
+            XCTAssertTrue(
+                AnnularSectorShape(index: 0, sectorCount: 8, innerRadius: 20, outerRadius: 80).path(in: rect).isEmpty,
+                "AnnularSectorShape(8) rect=\(rect)"
+            )
+            XCTAssertTrue(
+                SpecularArc(startAngleDegrees: -135, endAngleDegrees: -45).path(in: rect).isEmpty,
+                "SpecularArc rect=\(rect)"
+            )
+        }
+
+        let validRect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        XCTAssertTrue(SectorShape(index: 0, sectorCount: 8, gapDegrees: .nan).path(in: validRect).isEmpty)
+        XCTAssertTrue(SectorShape(index: 0, sectorCount: 8, gapDegrees: .infinity).path(in: validRect).isEmpty)
+        XCTAssertTrue(AnnularSectorShape(index: 0, sectorCount: 8, innerRadius: .nan, outerRadius: 80).path(in: validRect).isEmpty)
+        XCTAssertTrue(AnnularSectorShape(index: 0, sectorCount: 8, innerRadius: 20, outerRadius: .infinity).path(in: validRect).isEmpty)
+        XCTAssertTrue(AnnularSectorShape(index: 0, sectorCount: 8, innerRadius: 20, outerRadius: 80, gapDegrees: .nan).path(in: validRect).isEmpty)
+        XCTAssertTrue(AnnularSectorShape(index: 0, sectorCount: 8, innerRadius: -20, outerRadius: -5).path(in: validRect).isEmpty)
+        XCTAssertTrue(SpecularArc(startAngleDegrees: .nan, endAngleDegrees: -45).path(in: validRect).isEmpty)
+        XCTAssertTrue(SpecularArc(startAngleDegrees: -135, endAngleDegrees: .infinity).path(in: validRect).isEmpty)
+    }
+
+    func test_panelFrame_nonFiniteCursorAndSizes_fallBackCleanly() {
+        let visible = CGRect(x: 0, y: 40, width: 1440, height: 860)
+        let panelSize: CGFloat = 720
+        let discSize: CGFloat = 440
+
+        let badCursors: [CGPoint] = [
+            CGPoint(x: CGFloat.nan, y: 400),
+            CGPoint(x: 400, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 400),
+            CGPoint(x: 400, y: -CGFloat.infinity),
+        ]
+        for cursor in badCursors {
+            let rect = RadialPanelFrame.frame(forCursor: cursor, in: visible, panelSize: panelSize, discSize: discSize)
+            XCTAssertEqual(rect.midX, visible.midX, accuracy: 0.01, "cursor=\(cursor)")
+            XCTAssertEqual(rect.midY, visible.midY, accuracy: 0.01, "cursor=\(cursor)")
+            XCTAssertEqual(rect.width, panelSize, accuracy: 0.01)
+            XCTAssertEqual(rect.height, panelSize, accuracy: 0.01)
+        }
+
+        for (pSize, dSize) in [(CGFloat.nan, discSize), (panelSize, .nan), (.infinity, -10), (-100, .infinity)] {
+            let rect = RadialPanelFrame.frame(
+                forCursor: CGPoint(x: 500, y: 500),
+                in: visible,
+                panelSize: pSize,
+                discSize: dSize
+            )
+            XCTAssertTrue(rect.origin.x.isFinite && rect.origin.y.isFinite)
+            XCTAssertTrue(rect.width.isFinite && rect.height.isFinite)
+            XCTAssertGreaterThanOrEqual(rect.width, 0)
+            XCTAssertGreaterThanOrEqual(rect.height, 0)
+        }
+
+        let badVisibleFrames: [CGRect] = [
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 1440, height: 860),
+            CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 860),
+            CGRect(x: 1.2e308, y: 0, width: 1.1e308, height: 860),
+        ]
+        for badVisible in badVisibleFrames {
+            let rect = RadialPanelFrame.frame(
+                forCursor: CGPoint(x: 500, y: 500),
+                in: badVisible,
+                panelSize: panelSize,
+                discSize: discSize
+            )
+            XCTAssertEqual(rect, CGRect(x: 0, y: 0, width: panelSize, height: panelSize), "visible=\(badVisible)")
+        }
+    }
+
+    func test_isInProfileStripCorridor_nonFiniteInputs_returnFalse() {
+        let visibleOuter: CGFloat = 185
+        for anchor in [SummonEdgeAnchor.none, .top, .bottom] {
+            for pt in [CGPoint(x: CGFloat.nan, y: 300), CGPoint(x: 0, y: CGFloat.nan), CGPoint(x: 0, y: CGFloat.infinity), CGPoint(x: 0, y: -CGFloat.infinity)] {
+                XCTAssertFalse(RadialGeometry.isInProfileStripCorridor(
+                    centeredPoint: pt,
+                    edgeAnchor: anchor,
+                    visibleOuterRadius: visibleOuter,
+                    profileCount: 2
+                ))
+            }
+            for radius in [CGFloat.nan, .infinity, -.infinity] {
+                XCTAssertFalse(RadialGeometry.isInProfileStripCorridor(
+                    centeredPoint: CGPoint(x: 0, y: 300),
+                    edgeAnchor: anchor,
+                    visibleOuterRadius: radius,
+                    profileCount: 2
+                ))
+            }
+        }
+    }
 }
 
 // MARK: - Action Arc click hit-test & window shelf vs. screen edges

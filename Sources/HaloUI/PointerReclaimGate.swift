@@ -25,6 +25,9 @@ struct PointerReclaimGate {
             baseline = nil
             return true
         }
+        guard mouse.x.isFinite, mouse.y.isFinite else {
+            return false
+        }
         let origin: CGPoint
         if let baseline, baselineGeneration == generation {
             origin = baseline

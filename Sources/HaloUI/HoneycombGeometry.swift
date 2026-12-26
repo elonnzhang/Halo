@@ -15,9 +15,11 @@ public enum HoneycombGeometry {
     /// `row`/`col` may be negative — the math is uniform across the
     /// plane, so callers can centre the grid by feeding signed indices.
     public static func center(row: Int, col: Int, spacing: CGFloat) -> CGPoint {
+        guard spacing.isFinite else { return .zero }
         let xShift: CGFloat = row.isMultiple(of: 2) ? 0 : spacing / 2
         let x = CGFloat(col) * spacing + xShift
         let y = CGFloat(row) * spacing * 0.866_025_4   // sin(60°)
+        guard x.isFinite, y.isFinite else { return .zero }
         return CGPoint(x: x, y: y)
     }
 
@@ -27,8 +29,17 @@ public enum HoneycombGeometry {
     /// Rim dimming for the ALL lens: full opacity at the focus,
     /// easing quadratically to `1 - depth` at `radius` and beyond.
     public static func rimOpacity(distance: CGFloat, radius: CGFloat, depth: CGFloat) -> Double {
-        let t = radius > 0 ? min(max(distance / radius, 0), 1) : 1
-        return 1 - Double(min(max(depth, 0), 1) * t * t)
+        let clampedDepth: CGFloat = depth.isFinite ? min(max(depth, 0), 1) : 0
+        let t: CGFloat
+        if !distance.isFinite {
+            t = distance == .infinity ? 1 : 0
+        } else if !radius.isFinite || radius <= 0 {
+            t = radius == .infinity ? 0 : 1
+        } else {
+            let ratio = distance / radius
+            t = ratio.isFinite ? min(max(ratio, 0), 1) : (distance > 0 ? 1 : 0)
+        }
+        return 1 - Double(clampedDepth * t * t)
     }
 
     /// Fraction of the shorter screen side over which rim dimming falls off.
@@ -51,13 +62,23 @@ public enum HoneycombGeometry {
         strip: CGRect?,
         band: CGFloat
     ) -> Double {
-        guard let strip = strip, band > 0 else { return 1 }
+        guard let rawStrip = strip,
+              !rawStrip.isNull, !rawStrip.isInfinite,
+              rawStrip.origin.x.isFinite, rawStrip.origin.y.isFinite,
+              rawStrip.size.width.isFinite, rawStrip.size.height.isFinite,
+              band.isFinite, band > 0,
+              cellCenter.x.isFinite, cellCenter.y.isFinite else {
+            return 1
+        }
+        let strip = rawStrip.standardized
         if strip.contains(cellCenter) { return 0 }
         let outer = strip.insetBy(dx: -band, dy: -band)
         if !outer.contains(cellCenter) { return 1 }
         let dx = max(strip.minX - cellCenter.x, cellCenter.x - strip.maxX, 0)
         let dy = max(strip.minY - cellCenter.y, cellCenter.y - strip.maxY, 0)
         let dist = max(dx, dy)
-        return Double(min(1, dist / band))
+        let ratio = dist / band
+        guard ratio.isFinite else { return 1 }
+        return Double(min(max(ratio, 0), 1))
     }
 }

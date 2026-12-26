@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import HaloCore
-import HaloUI
+@testable import HaloUI
 
 final class StudioGeometryTests: XCTestCase {
     func testSilhouettesKeepEveryIconCenterInsideItsOwnSector() {
@@ -322,5 +322,327 @@ final class StudioGeometryTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testHandleGeometryClampsTinyDiameterAndIgnoresNonFiniteInputs() {
+        let degenerateSizes = [
+            CGSize.zero,
+            CGSize(width: 10, height: 10),
+            CGSize(width: 100, height: 16),
+            CGSize(width: -40, height: -20),
+            CGSize(width: CGFloat.nan, height: 160),
+            CGSize(width: 240, height: CGFloat.nan),
+            CGSize(width: CGFloat.infinity, height: CGFloat.infinity),
+            CGSize(width: -CGFloat.infinity, height: -CGFloat.infinity),
+        ]
+        var base = StudioTheme()
+        base.shape = .petal
+        base.curve = 0.37
+        base.shoulder = 0.68
+
+        for size in degenerateSizes {
+            let handles = StudioHandleGeometry(size: size)
+            XCTAssertTrue(handles.diameter.isFinite)
+            XCTAssertGreaterThanOrEqual(handles.diameter, 0, "diameter must never be negative for size=\(size)")
+            XCTAssertTrue(handles.center.x.isFinite && handles.center.y.isFinite)
+            for kind in [StudioHandleGeometry.Handle.edge, .shoulder] {
+                let pt = handles.point(kind, theme: base)
+                XCTAssertTrue(pt.x.isFinite && pt.y.isFinite)
+                if handles.diameter == 0 {
+                    let unchanged = handles.update(kind, location: CGPoint(x: 50, y: 50), theme: base)
+                    XCTAssertEqual(unchanged, base, "zero-diameter canvas must leave theme unchanged")
+                }
+            }
+        }
+
+        let validHandles = StudioHandleGeometry(size: CGSize(width: 288, height: 152))
+        let badLocations = [
+            CGPoint(x: CGFloat.nan, y: 40),
+            CGPoint(x: 40, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 40),
+            CGPoint(x: 40, y: -CGFloat.infinity),
+            CGPoint(x: CGFloat.nan, y: CGFloat.infinity),
+        ]
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            var theme = base
+            theme.shape = shape
+            for kind in [StudioHandleGeometry.Handle.edge, .shoulder] {
+                for location in badLocations {
+                    let result = validHandles.update(kind, location: location, theme: theme)
+                    XCTAssertEqual(result, theme, "non-finite drag \(location) must leave theme unchanged")
+                }
+            }
+        }
+    }
+
+    func testCropGuardsDegenerateSizesAndSanitizesNonFiniteAlignment() {
+        let validImage = CGSize(width: 400, height: 200)
+        let validSize = CGSize(width: 200, height: 200)
+
+        let badSizes = [
+            CGSize.zero,
+            CGSize(width: 0, height: 100),
+            CGSize(width: 100, height: 0),
+            CGSize(width: -100, height: 100),
+            CGSize(width: 100, height: -100),
+            CGSize(width: CGFloat.nan, height: 100),
+            CGSize(width: 100, height: CGFloat.nan),
+            CGSize(width: CGFloat.infinity, height: 100),
+            CGSize(width: 100, height: -CGFloat.infinity),
+        ]
+        for bad in badSizes {
+            XCTAssertEqual(StudioGeometry.crop(image: bad, in: validSize, x: 0.5, y: 0.5), .zero)
+            XCTAssertEqual(StudioGeometry.crop(image: validImage, in: bad, x: 0.5, y: 0.5), .zero)
+        }
+
+        let centered = StudioGeometry.crop(image: validImage, in: validSize, x: 0.5, y: 0.5)
+        XCTAssertEqual(centered, CGRect(x: -100, y: 0, width: 400, height: 200))
+
+        for badScalar in [Double.nan, .infinity, -.infinity] {
+            let fromBadX = StudioGeometry.crop(image: validImage, in: validSize, x: badScalar, y: 0.5)
+            let fromBadY = StudioGeometry.crop(image: validImage, in: validSize, x: 0.5, y: badScalar)
+            let fromBadBoth = StudioGeometry.crop(image: validImage, in: validSize, x: badScalar, y: badScalar)
+            XCTAssertEqual(fromBadX, centered)
+            XCTAssertEqual(fromBadY, centered)
+            XCTAssertEqual(fromBadBoth, centered)
+        }
+
+        // Finite x/y preserve exact existing behavior.
+        XCTAssertEqual(
+            StudioGeometry.crop(image: validImage, in: validSize, x: 0.25, y: 0.75),
+            CGRect(x: -50, y: 0, width: 400, height: 200)
+        )
+        XCTAssertEqual(
+            StudioGeometry.crop(image: validImage, in: validSize, x: 1.25, y: -0.25),
+            CGRect(x: -250, y: 0, width: 400, height: 200)
+        )
+    }
+
+    func testWidgetAndMovedHardenAgainstNonFiniteAndDegenerateInputs() throws {
+        let validArea = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let validSize = CGSize(width: 158, height: 64)
+
+        // Degenerate / non-finite widget sizes return nil.
+        for badSize in [
+            CGSize.zero,
+            CGSize(width: -10, height: 64),
+            CGSize(width: 158, height: 0),
+            CGSize(width: CGFloat.nan, height: 64),
+            CGSize(width: 158, height: CGFloat.infinity),
+        ] {
+            XCTAssertNil(StudioGeometry.widget(StudioTheme.Widget(x: 0.5, y: 0.5), size: badSize, in: validArea, avoiding: []))
+        }
+
+        // Degenerate / non-finite areas return nil.
+        for badArea in [
+            CGRect.null,
+            CGRect.infinite,
+            CGRect.zero,
+            CGRect(x: 0, y: 0, width: -900, height: 600),
+            CGRect(x: CGFloat.nan, y: 0, width: 900, height: 600),
+            CGRect(x: 0, y: CGFloat.infinity, width: 900, height: 600),
+            CGRect(x: 0, y: 0, width: CGFloat.nan, height: 600),
+            CGRect(x: 0, y: 0, width: 900, height: CGFloat.infinity),
+        ] {
+            XCTAssertNil(StudioGeometry.widget(StudioTheme.Widget(x: 0.5, y: 0.5), size: validSize, in: badArea, avoiding: []))
+        }
+
+        // Non-finite widget x/y sanitize to 0.5, and out-of-range finite values clamp to 0...1.
+        let expectedCenter = try XCTUnwrap(StudioGeometry.widget(StudioTheme.Widget(x: 0.5, y: 0.5), size: validSize, in: validArea, avoiding: []))
+        for badCoord in [Double.nan, .infinity, -.infinity] {
+            let placed = try XCTUnwrap(StudioGeometry.widget(StudioTheme.Widget(x: badCoord, y: badCoord), size: validSize, in: validArea, avoiding: []))
+            XCTAssertEqual(placed, expectedCenter)
+        }
+        let clamped = try XCTUnwrap(StudioGeometry.widget(StudioTheme.Widget(x: -5.0, y: 9.0), size: validSize, in: validArea, avoiding: []))
+        let expectedCorner = try XCTUnwrap(StudioGeometry.widget(StudioTheme.Widget(x: 0.0, y: 1.0), size: validSize, in: validArea, avoiding: []))
+        XCTAssertEqual(clamped, expectedCorner)
+
+        // Degenerate / non-finite / infinite avoiding rects are ignored rather than blocking placement.
+        let badObstacles: [CGRect] = [
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 100, height: 100),
+            CGRect(x: 0, y: CGFloat.infinity, width: 100, height: 100),
+            CGRect(x: 1.2e308, y: 0, width: 1.1e308, height: 100),
+        ]
+        let placedIgnoringBad = try XCTUnwrap(
+            StudioGeometry.widget(StudioTheme.Widget(x: 0.5, y: 0.5), size: validSize, in: validArea, avoiding: badObstacles)
+        )
+        XCTAssertEqual(placedIgnoringBad, expectedCenter)
+
+        // moved(): NaN/inf drag deltas must never teleport widget to (1, 1).
+        let start = StudioTheme.Widget(x: 0.25, y: 0.35)
+        for badDelta in [
+            CGSize(width: CGFloat.nan, height: CGFloat.nan),
+            CGSize(width: CGFloat.infinity, height: -CGFloat.infinity),
+            CGSize(width: CGFloat.nan, height: 0),
+            CGSize(width: 0, height: CGFloat.infinity),
+        ] {
+            let result = StudioGeometry.moved(start, by: badDelta, size: validSize, area: validArea.size)
+            XCTAssertEqual(result.x, 0.25, accuracy: 0.0001)
+            XCTAssertEqual(result.y, 0.35, accuracy: 0.0001)
+            XCTAssertTrue(result.x.isFinite && result.y.isFinite)
+        }
+
+        // moved(): non-finite start sanitizes to 0.5.
+        let fromNaNStart = StudioGeometry.moved(
+            StudioTheme.Widget(x: .nan, y: -.infinity),
+            by: .zero,
+            size: validSize,
+            area: validArea.size
+        )
+        XCTAssertEqual(fromNaNStart.x, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(fromNaNStart.y, 0.5, accuracy: 0.0001)
+
+        // moved(): non-finite size/area guard prevents NaN or teleporting to (1, 1).
+        let withBadArea = StudioGeometry.moved(
+            start,
+            by: CGSize(width: 100, height: 100),
+            size: validSize,
+            area: CGSize(width: CGFloat.nan, height: CGFloat.infinity)
+        )
+        XCTAssertEqual(withBadArea.x, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(withBadArea.y, 0.35, accuracy: 0.0001)
+
+        let withBadSize = StudioGeometry.moved(
+            start,
+            by: CGSize(width: 100, height: 100),
+            size: CGSize(width: CGFloat.infinity, height: CGFloat.nan),
+            area: validArea.size
+        )
+        XCTAssertEqual(withBadSize.x, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(withBadSize.y, 0.35, accuracy: 0.0001)
+    }
+
+    func testStudioSectorGuardsDegenerateRectsAndNonFiniteParams() {
+        let validRect = CGRect(x: 0, y: 0, width: 380, height: 380)
+        let badRects = [
+            CGRect.zero,
+            CGRect.null,
+            CGRect.infinite,
+            CGRect(x: 10, y: 20, width: 0, height: 100),
+            CGRect(x: 10, y: 20, width: 100, height: 0),
+            CGRect(x: 10, y: 20, width: -100, height: 100),
+            CGRect(x: CGFloat.nan, y: 0, width: 380, height: 380),
+            CGRect(x: 0, y: CGFloat.infinity, width: 380, height: 380),
+            CGRect(x: 0, y: 0, width: CGFloat.nan, height: 380),
+            CGRect(x: 0, y: 0, width: 380, height: CGFloat.infinity),
+        ]
+
+        func assertAllPathPointsFinite(_ path: Path, _ message: String) {
+            path.forEach { element in
+                let points: [CGPoint]
+                switch element {
+                case .move(let to), .line(let to):
+                    points = [to]
+                case .quadCurve(let to, let control):
+                    points = [control, to]
+                case .curve(let to, let c1, let c2):
+                    points = [c1, c2, to]
+                case .closeSubpath:
+                    points = []
+                }
+                for pt in points {
+                    XCTAssertTrue(pt.x.isFinite && pt.y.isFinite, "Non-finite point \(pt): \(message)")
+                }
+            }
+        }
+
+        // 1. Degenerate / non-finite rects produce empty paths and zero-radius finite bubble geometry.
+        for shape in StudioTheme.Shape.allCases {
+            var theme = StudioTheme()
+            theme.shape = shape
+            let sectors = [
+                StudioSector(index: 0, count: 6, theme: theme),
+                StudioSector(index: 1, count: 8, theme: theme, innerRadiusFraction: 0.35, outerRadiusFraction: 0.9, gapDegrees: 1.0),
+            ]
+            for sector in sectors {
+                for rect in badRects {
+                    XCTAssertTrue(sector.path(in: rect).isEmpty, "\(shape) annular=\(sector.isAnnular) rect=\(rect) must be empty")
+                    let bubble = sector.bubbleGeometry(in: rect)
+                    XCTAssertTrue(bubble.center.x.isFinite && bubble.center.y.isFinite)
+                    XCTAssertEqual(bubble.radius, 0)
+                }
+            }
+        }
+
+        // 2. Non-finite params via init and via post-init mutation never emit NaN coordinates.
+        for shape in StudioTheme.Shape.allCases {
+            var badTheme = StudioTheme()
+            badTheme.shape = shape
+            badTheme.curve = .nan
+            badTheme.shoulder = .infinity
+
+            let fromBadInit = StudioSector(
+                index: 2,
+                count: 0,
+                theme: badTheme,
+                length: .nan,
+                iconRadius: .infinity,
+                innerRadiusFraction: .nan,
+                outerRadiusFraction: -.infinity,
+                gapDegrees: .nan
+            )
+            assertAllPathPointsFinite(fromBadInit.path(in: validRect), "\(shape) bad init")
+            let bubbleFromInit = fromBadInit.bubbleGeometry(in: validRect)
+            XCTAssertTrue(bubbleFromInit.center.x.isFinite && bubbleFromInit.center.y.isFinite)
+            XCTAssertTrue(bubbleFromInit.radius.isFinite && bubbleFromInit.radius >= 0)
+            XCTAssertTrue(fromBadInit.outerFraction(at: .nan).isFinite)
+            XCTAssertTrue(fromBadInit.outerFraction(at: .infinity).isFinite)
+
+            // Mutated properties after init (annular and single-ring).
+            var mutated = StudioSector(index: 1, count: 6, theme: badTheme)
+            mutated.count = 0
+            mutated.curve = -.infinity
+            mutated.shoulder = .nan
+            mutated.length = .infinity
+            mutated.iconRadius = .nan
+            mutated.innerRadiusFraction = .infinity
+            mutated.outerRadiusFraction = .nan
+            mutated.gapDegrees = .infinity
+            assertAllPathPointsFinite(mutated.path(in: validRect), "\(shape) mutated non-finite")
+            let bubbleMutated = mutated.bubbleGeometry(in: validRect)
+            XCTAssertTrue(bubbleMutated.center.x.isFinite && bubbleMutated.center.y.isFinite)
+            XCTAssertTrue(bubbleMutated.radius.isFinite && bubbleMutated.radius >= 0)
+
+            // Annular sector with post-init mutation of outerRadiusFraction/gapDegrees/length/iconRadius.
+            var annularBad = StudioSector(index: 1, count: 8, theme: badTheme, innerRadiusFraction: 0.4, outerRadiusFraction: 0.9, gapDegrees: 1.0)
+            annularBad.outerRadiusFraction = .nan
+            annularBad.gapDegrees = .nan
+            annularBad.length = .nan
+            annularBad.iconRadius = -.infinity
+            assertAllPathPointsFinite(annularBad.path(in: validRect), "\(shape) annular post-init bad params")
+            let bubbleAnnular = annularBad.bubbleGeometry(in: validRect)
+            XCTAssertTrue(bubbleAnnular.center.x.isFinite && bubbleAnnular.center.y.isFinite)
+            XCTAssertTrue(bubbleAnnular.radius.isFinite && bubbleAnnular.radius >= 0)
+
+            // Huge finite parameters that would overflow CGFloat radius math must never emit NaN points.
+            var huge = StudioSector(index: 0, count: 6, theme: badTheme, length: 1e307)
+            assertAllPathPointsFinite(huge.path(in: validRect), "\(shape) huge finite length")
+            huge.innerRadiusFraction = 1e307
+            assertAllPathPointsFinite(huge.path(in: validRect), "\(shape) huge finite innerRadiusFraction")
+        }
+    }
+
+    func testLeafDewdropsGuardsNonFiniteAndDoubleNegativeInputs() {
+        XCTAssertTrue(StudioGeometry.leafDewdrops(
+            sectorIndex: 0, sectorCount: 6, wheelRadius: .nan,
+            iconRadius: 114, iconSize: 48, hintRadius: 150
+        ).isEmpty)
+        XCTAssertTrue(StudioGeometry.leafDewdrops(
+            sectorIndex: 0, sectorCount: 6, wheelRadius: 190,
+            iconRadius: .infinity, iconSize: 48, hintRadius: 150
+        ).isEmpty)
+        XCTAssertTrue(StudioGeometry.leafDewdrops(
+            sectorIndex: 0, sectorCount: 6, wheelRadius: 190,
+            iconRadius: 114, iconSize: 48, hintRadius: 150,
+            length: .nan
+        ).isEmpty)
+        // Double-negative (limit < innerRadius and length < 0) must not produce a positive span.
+        XCTAssertTrue(StudioGeometry.leafDewdrops(
+            sectorIndex: 0, sectorCount: 6, wheelRadius: 190,
+            iconRadius: 114, iconSize: 48, hintRadius: 150,
+            length: -2.0, innerRadius: 150, outerRadius: 100
+        ).isEmpty)
     }
 }

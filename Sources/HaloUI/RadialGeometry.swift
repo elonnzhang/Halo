@@ -21,9 +21,17 @@ public struct SectorShape: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        guard sectorCount > 0 else { return Path() }
+        guard sectorCount > 0,
+              !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite,
+              min(rect.size.width, rect.size.height) > 0 else {
+            return Path()
+        }
 
         let center = CGPoint(x: rect.midX, y: rect.midY)
+        guard center.x.isFinite, center.y.isFinite else { return Path() }
         let radius = min(rect.width, rect.height) / 2
         if sectorCount == 1 {
             let circleRect = CGRect(
@@ -34,6 +42,8 @@ public struct SectorShape: Shape {
             )
             return Path(ellipseIn: circleRect)
         }
+
+        guard gapDegrees.isFinite else { return Path() }
 
         let slice = 360.0 / Double(sectorCount)
         let halfGap = gapDegrees / 2
@@ -90,12 +100,24 @@ public struct AnnularSectorShape: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        guard sectorCount > 0, outerRadius > innerRadius else { return Path() }
+        guard sectorCount > 0,
+              !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite,
+              min(rect.size.width, rect.size.height) > 0,
+              innerRadius.isFinite, outerRadius.isFinite, gapDegrees.isFinite,
+              outerRadius > innerRadius else {
+            return Path()
+        }
 
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let maxR = min(rect.width, rect.height) / 2
         let rOut = min(outerRadius, maxR)
         let rIn = max(0, min(innerRadius, rOut - 0.5))
+        guard center.x.isFinite, center.y.isFinite, rOut > 0, rOut > rIn else {
+            return Path()
+        }
 
         if sectorCount == 1 {
             var path = Path()
@@ -288,9 +310,14 @@ public struct RadialRingLayout: Equatable, Sendable {
         for centeredPoint: CGPoint,
         outerReachRadius: CGFloat
     ) -> Int? {
-        guard !rings.isEmpty else { return nil }
+        guard !rings.isEmpty,
+              centeredPoint.x.isFinite, centeredPoint.y.isFinite,
+              outerReachRadius.isFinite, outerReachRadius >= 0,
+              deadzoneRadius.isFinite else {
+            return nil
+        }
         let distance = hypot(centeredPoint.x, centeredPoint.y)
-        guard distance >= deadzoneRadius, distance <= outerReachRadius else { return nil }
+        guard distance.isFinite, distance >= deadzoneRadius, distance <= outerReachRadius else { return nil }
 
         if rings.count == 1, let only = rings.first {
             return RadialGeometry.sectorIndex(
@@ -331,10 +358,15 @@ public struct RadialRingLayout: Equatable, Sendable {
         outerReachRadius: CGFloat,
         canvasDiameter: CGFloat? = nil
     ) -> Int? {
+        let side = canvasDiameter ?? totalDiameter
+        guard location.x.isFinite, location.y.isFinite,
+              panelScale.isFinite,
+              side.isFinite, side > 0 else {
+            return nil
+        }
         let scale = max(panelScale, 0.001)
         let x = location.x / scale
         let y = location.y / scale
-        let side = canvasDiameter ?? totalDiameter
         let centered = CGPoint(
             x: x - side / 2,
             y: side / 2 - y
@@ -357,8 +389,17 @@ public struct SpecularArc: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        var path = Path()
+        guard !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite,
+              min(rect.size.width, rect.size.height) > 0,
+              startAngleDegrees.isFinite, endAngleDegrees.isFinite else {
+            return Path()
+        }
         let center = CGPoint(x: rect.midX, y: rect.midY)
+        guard center.x.isFinite, center.y.isFinite else { return Path() }
+        var path = Path()
         let radius = min(rect.width, rect.height) / 2
         path.addArc(
             center: center,
@@ -382,10 +423,14 @@ public enum RadialGeometry {
         innerRadius: CGFloat,
         outerRadius: CGFloat
     ) -> Int? {
-        guard sectorCount > 0 else { return nil }
+        guard sectorCount > 0,
+              point.x.isFinite, point.y.isFinite,
+              innerRadius.isFinite, !outerRadius.isNaN else {
+            return nil
+        }
 
         let distance = hypot(point.x, point.y)
-        guard distance >= innerRadius, distance <= outerRadius else { return nil }
+        guard distance.isFinite, distance >= innerRadius, distance <= outerRadius else { return nil }
 
         // atan2 returns (-π, π] with 0 at 3 o'clock CCW. Convert to
         // "0 at 12 o'clock, clockwise" then shift by half a slice so each
@@ -418,6 +463,11 @@ public enum RadialGeometry {
         innerRadius: CGFloat,
         outerRadius: CGFloat
     ) -> Int? {
+        guard location.x.isFinite, location.y.isFinite,
+              panelScale.isFinite,
+              totalDiameter.isFinite, totalDiameter > 0 else {
+            return nil
+        }
         // Belt and braces — `AppPreferences.panelScale` is already
         // clamped to [0.80, 1.50] on write so this clamp is a defensive
         // guard against future callers or test inputs.
@@ -452,7 +502,7 @@ public enum RadialGeometry {
         inPanelFrame panelFrame: CGRect,
         wheelScale: CGFloat
     ) -> CGPoint {
-        let scale = max(wheelScale, 0.001)
+        let scale = wheelScale.isFinite ? max(wheelScale, 0.001) : 0.001
         return CGPoint(
             x: (cursor.x - panelFrame.midX) / scale,
             y: (cursor.y - panelFrame.midY) / scale
@@ -842,7 +892,11 @@ public enum RadialGeometry {
         visibleOuterRadius: CGFloat,
         profileCount: Int
     ) -> Bool {
-        guard profileCount > 1 else { return false }
+        guard profileCount > 1,
+              point.x.isFinite, point.y.isFinite,
+              visibleOuterRadius.isFinite else {
+            return false
+        }
         switch edgeAnchor {
         case .top:
             return point.y <= -visibleOuterRadius
@@ -895,25 +949,36 @@ public enum RadialPanelFrame {
         panelSize: CGFloat,
         discSize: CGFloat
     ) -> CGRect {
-        let size = CGSize(width: panelSize, height: panelSize)
-        if visibleFrame.width < discSize || visibleFrame.height < discSize {
+        let safePanelSize = panelSize.isFinite ? max(0, panelSize) : 0
+        let safeDiscSize = discSize.isFinite ? max(0, discSize) : 0
+        let size = CGSize(width: safePanelSize, height: safePanelSize)
+        guard !visibleFrame.isNull, !visibleFrame.isInfinite,
+              visibleFrame.origin.x.isFinite, visibleFrame.origin.y.isFinite,
+              visibleFrame.size.width.isFinite, visibleFrame.size.height.isFinite,
+              visibleFrame.maxX.isFinite, visibleFrame.maxY.isFinite else {
+            return CGRect(origin: .zero, size: size)
+        }
+        if visibleFrame.width < safeDiscSize || visibleFrame.height < safeDiscSize {
             return CGRect(
                 origin: CGPoint(
-                    x: visibleFrame.midX - panelSize / 2,
-                    y: visibleFrame.midY - panelSize / 2
+                    x: visibleFrame.midX - safePanelSize / 2,
+                    y: visibleFrame.midY - safePanelSize / 2
                 ),
                 size: size
             )
         }
+        let safeCursor = (cursor.x.isFinite && cursor.y.isFinite)
+            ? cursor
+            : CGPoint(x: visibleFrame.midX, y: visibleFrame.midY)
         // `overhang` is how far the panel can poke past each visible edge
         // while keeping the disc fully on-screen.
-        let overhang = (panelSize - discSize) / 2
-        let desiredX = cursor.x - panelSize / 2
-        let desiredY = cursor.y - panelSize / 2
+        let overhang = (safePanelSize - safeDiscSize) / 2
+        let desiredX = safeCursor.x - safePanelSize / 2
+        let desiredY = safeCursor.y - safePanelSize / 2
         let minX = visibleFrame.minX - overhang
-        let maxX = visibleFrame.maxX - panelSize + overhang
+        let maxX = visibleFrame.maxX - safePanelSize + overhang
         let minY = visibleFrame.minY - overhang
-        let maxY = visibleFrame.maxY - panelSize + overhang
+        let maxY = visibleFrame.maxY - safePanelSize + overhang
         let clampedX = max(minX, min(desiredX, maxX))
         let clampedY = max(minY, min(desiredY, maxY))
         return CGRect(origin: CGPoint(x: clampedX, y: clampedY), size: size)

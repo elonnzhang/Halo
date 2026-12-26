@@ -56,4 +56,63 @@ final class HoneycombGeometryTests: XCTestCase {
         XCTAssertEqual(HoneycombGeometry.focusRadiusFactor(count: 80), 0.44)
         XCTAssertEqual(HoneycombGeometry.focusRadiusFactor(count: 150), 0.40)
     }
+
+    // MARK: - Non-finite & degenerate input hardening
+
+    func testCenterGuardsNonFiniteSpacing() {
+        for spacing in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertEqual(HoneycombGeometry.center(row: 0, col: 2, spacing: spacing), .zero)
+            XCTAssertEqual(HoneycombGeometry.center(row: 1, col: -3, spacing: spacing), .zero)
+        }
+    }
+
+    func testRimOpacityHandlesValidAndNonFiniteInputs() {
+        XCTAssertEqual(HoneycombGeometry.rimOpacity(distance: 0, radius: 100, depth: 0.36), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombGeometry.rimOpacity(distance: 50, radius: 100, depth: 0.36), 0.91, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombGeometry.rimOpacity(distance: 150, radius: 100, depth: 0.36), 0.64, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombGeometry.rimOpacity(distance: 50, radius: 0, depth: 0.36), 0.64, accuracy: 0.0001)
+
+        // Non-finite depth is treated as 0 (full opacity).
+        for badDepth in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertEqual(HoneycombGeometry.rimOpacity(distance: 80, radius: 100, depth: badDepth), 1.0, accuracy: 0.0001)
+        }
+
+        // All non-finite combinations of distance, radius, and depth stay finite within 0...1.
+        let values: [CGFloat] = [.nan, .infinity, -.infinity, -10, 0, 50]
+        for distance in values {
+            for radius in values {
+                for depth in [CGFloat(0.36), .nan, .infinity, -.infinity] {
+                    let opacity = HoneycombGeometry.rimOpacity(distance: distance, radius: radius, depth: depth)
+                    XCTAssertTrue(opacity.isFinite, "distance=\(distance) radius=\(radius) depth=\(depth)")
+                    XCTAssertGreaterThanOrEqual(opacity, 0, "distance=\(distance) radius=\(radius) depth=\(depth)")
+                    XCTAssertLessThanOrEqual(opacity, 1, "distance=\(distance) radius=\(radius) depth=\(depth)")
+                }
+            }
+        }
+    }
+
+    func testStripFadeOpacityGuardsNonFiniteInputs() {
+        let validStrip = CGRect(x: 100, y: 100, width: 200, height: 40)
+        let insidePoint = CGPoint(x: 200, y: 120)
+
+        for badBand in [CGFloat.nan, .infinity, -.infinity, -20] {
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: insidePoint, strip: validStrip, band: badBand), 1)
+        }
+
+        for badPoint in [CGPoint(x: CGFloat.nan, y: 120), CGPoint(x: 200, y: CGFloat.nan), CGPoint(x: CGFloat.infinity, y: 120), CGPoint(x: 200, y: -CGFloat.infinity)] {
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: badPoint, strip: validStrip, band: 20), 1)
+        }
+
+        let badStrips: [CGRect] = [
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 100, width: 200, height: 40),
+            CGRect(x: 100, y: CGFloat.infinity, width: 200, height: 40),
+            CGRect(x: 100, y: 100, width: CGFloat.nan, height: 40),
+            CGRect(x: 100, y: 100, width: 200, height: CGFloat.infinity),
+        ]
+        for badStrip in badStrips {
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: insidePoint, strip: badStrip, band: 20), 1)
+        }
+    }
 }

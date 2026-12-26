@@ -28,26 +28,66 @@ public struct StudioSector: Shape {
         self.index = index
         self.count = max(1, count)
         self.shape = theme.shape
-        self.curve = theme.curve
-        self.shoulder = theme.shoulder
-        self.length = length
-        self.iconRadius = iconRadius
-        self.innerRadiusFraction = innerRadiusFraction
-        self.outerRadiusFraction = outerRadiusFraction
-        self.gapDegrees = gapDegrees
+        self.curve = Self.unitClamped(theme.curve, default: 0.54)
+        self.shoulder = Self.unitClamped(theme.shoulder, default: 0.75)
+        self.length = Self.nonNegativeFinite(length, default: 1)
+        self.iconRadius = Self.nonNegativeFinite(iconRadius, default: 0.60)
+        self.innerRadiusFraction = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
+        self.outerRadiusFraction = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        self.gapDegrees = gapDegrees.flatMap { $0.isFinite ? max(0, $0) : nil }
     }
 
-    public var isAnnular: Bool { innerRadiusFraction > 0 }
+    public var isAnnular: Bool { innerRadiusFraction.isFinite && innerRadiusFraction > 0 }
 
-    private var halfAngle: Double { .pi / Double(count) }
+    private var safeCount: Int { max(1, count) }
+
+    private var halfAngle: Double { .pi / Double(safeCount) }
+
+    private static func unitClamped(_ value: Double, default fallback: Double) -> Double {
+        value.isFinite ? max(0, min(1, value)) : fallback
+    }
+
+    private static func nonNegativeFinite(_ value: Double, default fallback: Double) -> Double {
+        value.isFinite ? max(0, value) : fallback
+    }
+
+    private static func validRect(_ rect: CGRect) -> (center: CGPoint, radius: CGFloat)? {
+        guard !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite,
+              rect.size.width > 0, rect.size.height > 0 else {
+            return nil
+        }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        guard center.x.isFinite, center.y.isFinite, radius.isFinite, radius > 0 else {
+            return nil
+        }
+        return (center, radius)
+    }
+
+    private var sanitized: StudioSector {
+        var copy = self
+        copy.count = safeCount
+        copy.curve = Self.unitClamped(curve, default: 0.54)
+        copy.shoulder = Self.unitClamped(shoulder, default: 0.75)
+        copy.length = Self.nonNegativeFinite(length, default: 1)
+        copy.iconRadius = Self.nonNegativeFinite(iconRadius, default: 0.60)
+        copy.innerRadiusFraction = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
+        copy.outerRadiusFraction = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        copy.gapDegrees = gapDegrees.flatMap { $0.isFinite ? max(0, $0) : nil }
+        return copy
+    }
 
     init(slot: Int, ring: RadialRing, layout: RadialRingLayout, theme: StudioTheme, length: Double) {
         let radius = layout.discDiameter / 2
+        let hasValidRadius = radius.isFinite && radius > 0
         self.init(
             index: slot - ring.startIndex, count: ring.count, theme: theme, length: length,
-            iconRadius: ring.iconRadius / radius,
-            innerRadiusFraction: layout.isMultiRing ? ring.innerRadius / radius : 0,
-            outerRadiusFraction: layout.isMultiRing ? ring.outerRadius / radius : 1,
+            iconRadius: hasValidRadius ? ring.iconRadius / radius : 0.60,
+            innerRadiusFraction: (layout.isMultiRing && hasValidRadius) ? ring.innerRadius / radius : 0,
+            outerRadiusFraction: (layout.isMultiRing && hasValidRadius) ? ring.outerRadius / radius : 1,
             gapDegrees: layout.isMultiRing ? ring.gapDegrees : nil
         )
     }
@@ -55,42 +95,112 @@ public struct StudioSector: Shape {
     /// Profile on a ray from the midrib (0) to either shoulder (±1).
     /// Keep the single-ring reach at 0.88R and apply length inside each band.
     func outerFraction(at fraction: Double) -> Double {
-        let side = min(1, abs(fraction))
+        let safeFraction = fraction.isFinite ? fraction : 0
+        let safeCurve = Self.unitClamped(curve, default: 0.54)
+        let safeShoulder = Self.unitClamped(shoulder, default: 0.75)
+        let safeLength = Self.nonNegativeFinite(length, default: 1)
+        let safeInner = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
+        let safeOuter = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        let annular = safeInner > 0
+
+        let side = min(1, abs(safeFraction))
         let falloff: Double
         switch shape {
         case .petal:
             // A soft point rolls into broad shoulders, then returns steeply to the root.
-            let arch = pow(side, 0.78 + 0.57 * shoulder)
+            let arch = pow(side, 0.78 + 0.57 * safeShoulder)
             let roll = 1 - sqrt(max(0, 1 - side * side))
-            let depth = (isAnnular ? 0.72 : 0.48) + 0.24 * curve
-            let curl = 0.18 * sin(Double(index) * 2.4 + 0.7) * fraction * (1 - side)
+            let depth = (annular ? 0.72 : 0.48) + 0.24 * safeCurve
+            let curl = 0.18 * sin(Double(index) * 2.4 + 0.7) * safeFraction * (1 - side)
             falloff = depth * (0.68 * arch + 0.32 * roll + curl)
         case .leaf:
             // A broad blade with a folded, gently undulating margin between ribs.
-            let bearing = halfAngle * (2 * Double(index) + fraction)
+            let bearing = halfAngle * (2 * Double(index) + safeFraction)
             let wave = sin(5 * bearing) * sin(3 * bearing)
-            let fold = sin(.pi * fraction + 0.6 * sin(7 * bearing))
-            falloff = (0.05 + curve * 0.15) * pow(side, 1.8 + shoulder * 3)
-                + (0.034 * fold * fold + 0.024 * wave * wave) * (0.6 + curve)
+            let fold = sin(.pi * safeFraction + 0.6 * sin(7 * bearing))
+            falloff = (0.05 + safeCurve * 0.15) * pow(side, 1.8 + safeShoulder * 3)
+                + (0.034 * fold * fold + 0.024 * wave * wave) * (0.6 + safeCurve)
         default:
-            return length
+            return safeLength
         }
-        let limit = isAnnular ? outerRadiusFraction : 0.88
-        let span = limit - innerRadiusFraction
-        let reach = length * (1 - falloff)
-        return innerRadiusFraction + span * (isAnnular ? min(1, reach) : reach)
+        let limit = annular ? safeOuter : 0.88
+        let span = limit - safeInner
+        let reach = safeLength * (1 - falloff)
+        let result = safeInner + span * (annular ? min(1, reach) : reach)
+        return result.isFinite ? result : safeInner
     }
 
     /// Exact center and radius of a `.bubble` sector in `rect`, shared by
     /// `path(in:)` and `StudioSectorFill.bubbleSpecularOverlay`.
     func bubbleGeometry(in rect: CGRect) -> (center: CGPoint, radius: CGFloat) {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2
+        guard let (center, radius) = Self.validRect(rect) else {
+            let fallbackCenter = (!rect.isNull && rect.midX.isFinite && rect.midY.isFinite)
+                ? CGPoint(x: rect.midX, y: rect.midY)
+                : .zero
+            return (fallbackCenter, 0)
+        }
+        return sanitized.sanitizedBubbleGeometry(center: center, radius: radius)
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        guard let (center, radius) = Self.validRect(rect) else { return Path() }
+        let s = sanitized
+        if s.shape.isBotanical {
+            let blade = StudioBladeGeometry(sector: s, radius: radius)
+            let placement = CGAffineTransform(translationX: center.x, y: center.y).rotated(by: blade.angle)
+            return blade.outline(underlapping: false).applying(placement)
+        }
+        if s.innerRadiusFraction > 0 {
+            return s.annularPath(in: rect, radius: radius)
+        }
+        let angle = 2 * s.halfAngle * Double(s.index)
+        func point(_ offset: Double, _ distance: Double) -> CGPoint {
+            let a = angle + offset
+            return CGPoint(x: center.x + sin(a) * radius * distance, y: center.y - cos(a) * radius * distance)
+        }
+        guard s.shape != .classic else {
+            let gap = s.count == 1 ? 0 : max(0.45, min(1.0, 12.0 / Double(s.count)))
+            return SectorShape(index: s.index, sectorCount: s.count, gapDegrees: gap).path(in: rect)
+        }
+        if s.shape == .bubble {
+            return s.bubblePath(center: center, radius: radius)
+        }
+        if s.count == 1 { return Path(ellipseIn: rect) }
+        let width = max(0.004, s.halfAngle - min(0.008, s.halfAngle * 0.15))
+        var path = Path()
+        path.move(to: center)
+        for sample in -32...32 {
+            let fraction = Double(sample) / 32
+            let pt = point(width * fraction, s.length)
+            guard pt.x.isFinite, pt.y.isFinite else { return Path() }
+            path.addLine(to: pt)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    /// Expects `self` to be sanitized and `center`/`radius` validated.
+    private func bubblePath(center: CGPoint, radius: CGFloat) -> Path {
+        let bubble = sanitizedBubbleGeometry(center: center, radius: radius)
+        let p = bubble.center
+        let r = bubble.radius
+        let diameter = 2 * r
+        guard r > 0, r.isFinite, diameter.isFinite,
+              p.x.isFinite, p.y.isFinite,
+              (p.x - r).isFinite, (p.x + r).isFinite,
+              (p.y - r).isFinite, (p.y + r).isFinite else {
+            return Path()
+        }
+        return Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: diameter, height: diameter))
+    }
+
+    private func sanitizedBubbleGeometry(center: CGPoint, radius: CGFloat) -> (center: CGPoint, radius: CGFloat) {
         let angle = 2 * halfAngle * Double(index)
         let p = CGPoint(
             x: center.x + sin(angle) * radius * iconRadius,
             y: center.y - cos(angle) * radius * iconRadius
         )
+        guard p.x.isFinite, p.y.isFinite else { return (center, 0) }
 
         if innerRadiusFraction > 0 {
             let rOut = max(0, min(1, outerRadiusFraction)) * radius
@@ -107,65 +217,24 @@ public struct StudioSector: Shape {
                 iconR * sin(min(.pi / 2, halfAngle)) * 0.92
             )
             let r = max(0, min(maxSafeR, baseR * length))
-            return (p, r)
+            return (p, r.isFinite ? r : 0)
         }
 
         let spacing = iconRadius * sin(min(.pi / 2, halfAngle))
-        let r = radius * min(0.29, spacing * 0.94) * length
-        return (p, r)
+        let r = max(0, radius * min(0.29, spacing * 0.94) * length)
+        return (p, r.isFinite ? r : 0)
     }
 
-    public func path(in rect: CGRect) -> Path {
-        if shape.isBotanical {
-            let blade = StudioBladeGeometry(sector: self, radius: min(rect.width, rect.height) / 2)
-            let placement = CGAffineTransform(translationX: rect.midX, y: rect.midY).rotated(by: blade.angle)
-            return blade.outline(underlapping: false).applying(placement)
-        }
-        if innerRadiusFraction > 0 {
-            return annularPath(in: rect)
-        }
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2
-        let angle = 2 * halfAngle * Double(index)
-        func point(_ offset: Double, _ distance: Double) -> CGPoint {
-            let a = angle + offset
-            return CGPoint(x: center.x + sin(a) * radius * distance, y: center.y - cos(a) * radius * distance)
-        }
-        guard shape != .classic else {
-            let gap = count == 1 ? 0 : max(0.45, min(1.0, 12.0 / Double(count)))
-            return SectorShape(index: index, sectorCount: count, gapDegrees: gap).path(in: rect)
-        }
-        if shape == .bubble {
-            let bubble = bubbleGeometry(in: rect)
-            let p = bubble.center
-            let r = bubble.radius
-            return Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-        }
-        if count == 1 { return Path(ellipseIn: rect) }
-        let width = max(0.004, halfAngle - min(0.008, halfAngle * 0.15))
-        var path = Path()
-        path.move(to: center)
-        for sample in -32...32 {
-            let fraction = Double(sample) / 32
-            path.addLine(to: point(width * fraction, length))
-        }
-        path.closeSubpath()
-        return path
-    }
-
-    private func annularPath(in rect: CGRect) -> Path {
-        let radius = min(rect.width, rect.height) / 2
-        guard radius > 0 else { return Path() }
+    private func annularPath(in rect: CGRect, radius: CGFloat) -> Path {
+        guard radius.isFinite, radius > 0 else { return Path() }
 
         let rOut = max(0, min(1, outerRadiusFraction)) * radius
         let rIn = max(0, min(innerRadiusFraction * radius, rOut - 0.5))
         let band = rOut - rIn
-        guard band > 0 else { return Path() }
+        guard band > 0, rIn.isFinite, rOut.isFinite else { return Path() }
 
         if shape == .bubble {
-            let bubble = bubbleGeometry(in: rect)
-            let r = bubble.radius
-            return Path(ellipseIn: CGRect(x: bubble.center.x - r, y: bubble.center.y - r, width: 2 * r, height: 2 * r))
+            return bubblePath(center: CGPoint(x: rect.midX, y: rect.midY), radius: radius)
         }
         return AnnularSectorShape(
             index: index, sectorCount: count, innerRadius: rIn, outerRadius: rOut,
@@ -180,8 +249,11 @@ public struct StudioHandleGeometry {
     public let center: CGPoint
 
     public init(size: CGSize) {
-        diameter = (size.height - 16) * 2
-        center = CGPoint(x: size.width / 2, y: size.height - 6)
+        let safeWidth = size.width.isFinite ? size.width : 0
+        let safeHeight = size.height.isFinite ? size.height : 0
+        let rawDiameter = (safeHeight - 16) * 2
+        diameter = rawDiameter.isFinite ? max(0, rawDiameter) : 0
+        center = CGPoint(x: safeWidth / 2, y: safeHeight - 6)
     }
 
     public func point(_ handle: Handle, theme: StudioTheme) -> CGPoint {
@@ -192,8 +264,14 @@ public struct StudioHandleGeometry {
     }
 
     public func update(_ handle: Handle, location: CGPoint, theme: StudioTheme) -> StudioTheme {
-        var next = theme
+        guard diameter > 0, diameter.isFinite,
+              center.x.isFinite, center.y.isFinite,
+              location.x.isFinite, location.y.isFinite else {
+            return theme
+        }
         let distance = hypot(location.x - center.x, location.y - center.y)
+        guard distance.isFinite else { return theme }
+        var next = theme
         let key: WritableKeyPath<StudioTheme, Double> = handle == .edge ? \.curve : \.shoulder
         var low = 0.0
         var high = 1.0
@@ -216,11 +294,22 @@ public struct StudioDewdrop: Equatable, Sendable {
 
 public enum StudioGeometry {
     public static func crop(image: CGSize, in size: CGSize, x: Double, y: Double) -> CGRect {
-        guard image.width > 0, image.height > 0 else { return .zero }
+        guard image.width.isFinite, image.height.isFinite,
+              size.width.isFinite, size.height.isFinite,
+              image.width > 0, image.height > 0,
+              size.width > 0, size.height > 0 else {
+            return .zero
+        }
+        let safeX = x.isFinite ? x : 0.5
+        let safeY = y.isFinite ? y : 0.5
         let scale = max(size.width / image.width, size.height / image.height)
         let width = image.width * scale
         let height = image.height * scale
-        return CGRect(x: (size.width - width) * x, y: (size.height - height) * y, width: width, height: height)
+        guard scale.isFinite, width.isFinite, height.isFinite else { return .zero }
+        let originX = (size.width - width) * safeX
+        let originY = (size.height - height) * safeY
+        guard originX.isFinite, originY.isFinite else { return .zero }
+        return CGRect(x: originX, y: originY, width: width, height: height)
     }
 
     /// Computes leaf dewdrop placements in sector-local coordinates (centered at
@@ -239,12 +328,20 @@ public enum StudioGeometry {
         innerRadius: CGFloat = 0,
         outerRadius: CGFloat? = nil
     ) -> [StudioDewdrop] {
+        guard wheelRadius.isFinite, wheelRadius > 0,
+              iconRadius.isFinite, iconSize.isFinite,
+              hintRadius.isFinite,
+              length.isFinite, length > 0,
+              innerRadius.isFinite, innerRadius >= 0,
+              outerRadius?.isFinite ?? true else {
+            return []
+        }
         let count = max(1, sectorCount)
         let halfAngle = Double.pi / Double(count)
         let annular = innerRadius > 0
         let limit = annular ? (outerRadius ?? wheelRadius) : wheelRadius * 0.88
         let span = (limit - innerRadius) * min(1, length)
-        guard span >= 28 else { return [] }
+        guard span.isFinite, span >= 28 else { return [] }
 
         // A stable distribution keeps beads in the same hollows while editing.
         // A second, smaller bead only forms where a large one has collected.
@@ -278,21 +375,70 @@ public enum StudioGeometry {
     /// Normalized coordinates refer to available travel, so edge placement
     /// stays in bounds when the screen or the widget size changes.
     public static func widget(_ widget: StudioTheme.Widget, size: CGSize, in area: CGRect, avoiding: [CGRect]) -> CGRect? {
+        guard size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0,
+              !area.isNull, !area.isInfinite,
+              area.origin.x.isFinite, area.origin.y.isFinite,
+              area.size.width.isFinite, area.size.height.isFinite,
+              area.maxX.isFinite, area.maxY.isFinite,
+              area.size.width > 0, area.size.height > 0 else {
+            return nil
+        }
         let bounds = area.insetBy(dx: 10, dy: 10)
-        guard bounds.width >= size.width, bounds.height >= size.height else { return nil }
+        guard !bounds.isNull,
+              bounds.minX.isFinite, bounds.minY.isFinite,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width >= size.width, bounds.height >= size.height else {
+            return nil
+        }
+        let safeX = widget.x.isFinite ? max(0, min(1, widget.x)) : 0.5
+        let safeY = widget.y.isFinite ? max(0, min(1, widget.y)) : 0.5
         func frame(x: Double, y: Double) -> CGRect {
             CGRect(x: bounds.minX + (bounds.width - size.width) * x,
                    y: bounds.minY + (bounds.height - size.height) * y, width: size.width, height: size.height)
         }
-        let candidates = [frame(x: widget.x, y: widget.y), frame(x: 0, y: 0), frame(x: 1, y: 0),
+        let candidates = [frame(x: safeX, y: safeY), frame(x: 0, y: 0), frame(x: 1, y: 0),
                           frame(x: 0, y: 1), frame(x: 1, y: 1)]
-        return candidates.first { rect in !avoiding.contains { $0.insetBy(dx: -8, dy: -8).intersects(rect) } }
+        return candidates.first { rect in
+            !avoiding.contains { obstacle in
+                guard !obstacle.isNull, !obstacle.isInfinite,
+                      obstacle.origin.x.isFinite, obstacle.origin.y.isFinite,
+                      obstacle.size.width.isFinite, obstacle.size.height.isFinite,
+                      obstacle.maxX.isFinite, obstacle.maxY.isFinite else {
+                    return false
+                }
+                return obstacle.insetBy(dx: -8, dy: -8).intersects(rect)
+            }
+        }
     }
 
     public static func moved(_ start: StudioTheme.Widget, by distance: CGSize, size: CGSize, area: CGSize) -> StudioTheme.Widget {
         var next = start
-        next.x = max(0, min(1, start.x + distance.width / max(1, area.width - size.width - 20)))
-        next.y = max(0, min(1, start.y + distance.height / max(1, area.height - size.height - 20)))
+        let startX = start.x.isFinite ? start.x : 0.5
+        let startY = start.y.isFinite ? start.y : 0.5
+        let dx = distance.width.isFinite ? distance.width : 0
+        let dy = distance.height.isFinite ? distance.height : 0
+
+        let deltaX: Double
+        if area.width.isFinite, size.width.isFinite {
+            let spanX = area.width - size.width - 20
+            deltaX = spanX.isFinite ? dx / max(1, spanX) : 0
+        } else {
+            deltaX = 0
+        }
+
+        let deltaY: Double
+        if area.height.isFinite, size.height.isFinite {
+            let spanY = area.height - size.height - 20
+            deltaY = spanY.isFinite ? dy / max(1, spanY) : 0
+        } else {
+            deltaY = 0
+        }
+
+        let rawX = startX + deltaX
+        let rawY = startY + deltaY
+        next.x = rawX.isFinite ? max(0, min(1, rawX)) : max(0, min(1, startX))
+        next.y = rawY.isFinite ? max(0, min(1, rawY)) : max(0, min(1, startY))
         return next
     }
 }

@@ -73,4 +73,28 @@ final class PointerReclaimGateTests: XCTestCase {
         XCTAssertTrue(gate.pointerMoved(to: point(10 + PointerReclaimGate.reclaimDistance),
                                         inputOwnsSelection: true, generation: 2))
     }
+
+    func test_nonFiniteInitialSample_doesNotPoisonBaseline() {
+        var gate = PointerReclaimGate()
+        XCTAssertFalse(gate.pointerMoved(to: CGPoint(x: CGFloat.nan, y: 0), inputOwnsSelection: true, generation: 1))
+        XCTAssertFalse(gate.pointerMoved(to: CGPoint(x: CGFloat.infinity, y: 10), inputOwnsSelection: true, generation: 1))
+        XCTAssertFalse(gate.pointerMoved(to: CGPoint(x: 0, y: -CGFloat.infinity), inputOwnsSelection: true, generation: 1))
+
+        // First finite sample establishes the baseline and subsequent movement reclaims normally.
+        XCTAssertFalse(gate.pointerMoved(to: point(10, 10), inputOwnsSelection: true, generation: 1))
+        XCTAssertTrue(gate.pointerMoved(to: point(10 + PointerReclaimGate.reclaimDistance, 10),
+                                        inputOwnsSelection: true, generation: 1))
+    }
+
+    func test_nonFiniteSubsequentSample_preservesExistingBaseline() {
+        var gate = PointerReclaimGate()
+        XCTAssertFalse(gate.pointerMoved(to: point(10, 10), inputOwnsSelection: true, generation: 1))
+        XCTAssertFalse(gate.pointerMoved(to: CGPoint(x: CGFloat.nan, y: CGFloat.nan), inputOwnsSelection: true, generation: 1))
+        XCTAssertFalse(gate.pointerMoved(to: CGPoint(x: 10, y: CGFloat.infinity), inputOwnsSelection: true, generation: 1))
+
+        XCTAssertFalse(gate.pointerMoved(to: point(10 + PointerReclaimGate.reclaimDistance - 1, 10),
+                                         inputOwnsSelection: true, generation: 1))
+        XCTAssertTrue(gate.pointerMoved(to: point(10 + PointerReclaimGate.reclaimDistance, 10),
+                                        inputOwnsSelection: true, generation: 1))
+    }
 }
