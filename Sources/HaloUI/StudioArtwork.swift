@@ -16,7 +16,20 @@ public struct StudioArtwork: Sendable {
 
 public extension Color {
     init(studioHex hex: String) {
-        let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasPrefix("#") ? trimmed.dropFirst() : trimmed[...]
+        let rgb: UInt32
+        if digits.count == 6,
+           digits.unicodeScalars.allSatisfy({
+               (0x30...0x39).contains($0.value)
+                   || (0x41...0x46).contains($0.value)
+                   || (0x61...0x66).contains($0.value)
+           }),
+           let parsed = UInt32(digits, radix: 16) {
+            rgb = parsed
+        } else {
+            rgb = 0
+        }
         self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
                   blue: Double(rgb & 255) / 255)
     }
@@ -34,18 +47,35 @@ struct StudioSectorFill: View {
     var innerRadius: CGFloat = 0
     var outerRadius: CGFloat? = nil
 
+    private var safeDiscDiameter: CGFloat {
+        (discDiameter.isFinite && discDiameter > 0) ? discDiameter : 0
+    }
+
+    private var safeInnerRadius: CGFloat {
+        (innerRadius.isFinite && innerRadius > 0) ? innerRadius : 0
+    }
+
     private var effectiveOuterRadius: CGFloat {
-        outerRadius ?? (discDiameter / 2)
+        let fallback = safeDiscDiameter / 2
+        guard let outerRadius, outerRadius.isFinite, outerRadius > 0 else {
+            return fallback
+        }
+        return outerRadius
+    }
+
+    private var safeOpacity: Double {
+        artwork.theme.opacity.isFinite ? min(max(artwork.theme.opacity, 0), 1) : 1
     }
 
     var body: some View {
-        let radius = discDiameter / 2
+        let diameter = safeDiscDiameter
+        let radius = diameter / 2
         ZStack {
             baseFill(radius: radius)
 
-            if let texture = artwork.texture {
+            if let texture = artwork.texture, diameter > 0 {
                 Image(decorative: texture, scale: 1).resizable().scaledToFill()
-                    .frame(width: discDiameter, height: discDiameter)
+                    .frame(width: diameter, height: diameter)
                     .clipShape(sector).opacity(0.72)
             }
 
@@ -74,20 +104,21 @@ struct StudioSectorFill: View {
                             ],
                             center: .center,
                             startRadius: 0,
-                            endRadius: radius
+                            endRadius: max(0, radius)
                         )
                     )
             } else {
                 Rectangle()
             }
         }
-        .opacity(artwork.theme.opacity)
+        .opacity(safeOpacity)
     }
 
     @ViewBuilder
     private func baseFill(radius: CGFloat) -> some View {
-        let gradStart: CGFloat = innerRadius > 0 ? innerRadius : 0
-        let gradEnd: CGFloat = innerRadius > 0 ? effectiveOuterRadius : radius
+        let gradStart: CGFloat = safeInnerRadius
+        let rawEnd: CGFloat = gradStart > 0 ? effectiveOuterRadius : radius
+        let gradEnd: CGFloat = max(gradStart, rawEnd)
         if sector.shape == .bubble {
             sector.fill(
                 RadialGradient(
@@ -115,19 +146,26 @@ struct StudioSectorFill: View {
 
     private var bubbleSpecularOverlay: some View {
         Canvas { context, size in
+            guard size.width.isFinite, size.height.isFinite,
+                  size.width > 0, size.height > 0 else { return }
             let bubble = sector.bubbleGeometry(in: CGRect(origin: .zero, size: size))
             let cx = bubble.center.x
             let cy = bubble.center.y
             let r = bubble.radius
-            guard r > 0 else { return }
+            guard cx.isFinite, cy.isFinite, r.isFinite, r > 0 else { return }
             let highlight = CGRect(x: cx - r * 0.58, y: cy - r * 0.64, width: r * 0.68, height: r * 0.42)
+            let endRadius = r * 0.42
+            guard highlight.origin.x.isFinite, highlight.origin.y.isFinite,
+                  highlight.size.width.isFinite, highlight.size.height.isFinite,
+                  highlight.midX.isFinite, highlight.midY.isFinite,
+                  endRadius.isFinite, endRadius > 0 else { return }
             context.fill(
                 Path(ellipseIn: highlight),
                 with: .radialGradient(
                     Gradient(colors: [.white.opacity(0.55), .clear]),
                     center: CGPoint(x: highlight.midX, y: highlight.midY),
                     startRadius: 0,
-                    endRadius: r * 0.42
+                    endRadius: endRadius
                 )
             )
         }
@@ -141,7 +179,9 @@ struct StudioMount: View {
 
     var body: some View {
         if mount != .none {
-            let tileCornerRadius = max(5, round(iconSize * 0.24))
+            let safeIconSize = (iconSize.isFinite && iconSize > 0) ? iconSize : HaloUI.Geometry.iconSize
+            let rawCornerRadius = max(5, round(safeIconSize * 0.24))
+            let tileCornerRadius = rawCornerRadius.isFinite ? rawCornerRadius : 5
             let shape = RoundedRectangle(cornerRadius: mount == .drop ? 100 : tileCornerRadius, style: .continuous)
             shape.fill(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08)],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))

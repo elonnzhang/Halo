@@ -920,4 +920,365 @@ final class HoneycombLensGeometryTests: XCTestCase {
         try await Task.sleep(nanoseconds: 220_000_000)
         XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.001)
     }
+
+    // MARK: - Hardening: non-finite, negative/zero, null/infinite & extreme inputs
+
+    func testMetricsInitScaledAndDistanceSanitizeInvalidInputs() {
+        let bad = HoneycombLensGeometry.Metrics(
+            iconSize: .nan,
+            spacing: -10,
+            stretch: CGSize(width: CGFloat.infinity, height: -2),
+            maxTilt: .nan,
+            rimFade: .infinity,
+            topInset: -.infinity
+        )
+        XCTAssertEqual(bad.iconSize, HoneycombLensGeometry.baseIconSize)
+        XCTAssertEqual(bad.spacing, HoneycombLensGeometry.baseSpacing)
+        XCTAssertEqual(bad.stretch, CGSize(width: 1, height: 1))
+        XCTAssertEqual(bad.maxTilt, HoneycombLensGeometry.maxTilt)
+        XCTAssertEqual(bad.rimFade, HoneycombGeometry.rimDepthDefault)
+        XCTAssertEqual(bad.topInset, 0)
+
+        let clamped = HoneycombLensGeometry.Metrics(
+            iconSize: 0.5,
+            spacing: 0,
+            stretch: CGSize(width: 0.0001, height: 99),
+            maxTilt: 120,
+            rimFade: 5,
+            topInset: -40
+        )
+        XCTAssertEqual(clamped.iconSize, HoneycombLensGeometry.baseIconSize)
+        XCTAssertEqual(clamped.spacing, HoneycombLensGeometry.baseSpacing)
+        XCTAssertEqual(clamped.stretch.width, 0.01, accuracy: 0.0001)
+        XCTAssertEqual(clamped.stretch.height, HoneycombLensGeometry.maxStretch, accuracy: 0.0001)
+        XCTAssertEqual(clamped.maxTilt, 60)
+        XCTAssertEqual(clamped.rimFade, 0.95)
+        XCTAssertEqual(clamped.topInset, 0)
+
+        // Metrics.scaled sanitizes non-finite and out-of-range scales.
+        let nanScaled = HoneycombLensGeometry.Metrics.scaled(.nan)
+        XCTAssertEqual(nanScaled.iconSize, HoneycombLensGeometry.baseIconSize)
+        XCTAssertEqual(nanScaled.spacing, HoneycombLensGeometry.baseSpacing)
+
+        let infScaled = HoneycombLensGeometry.Metrics.scaled(.infinity)
+        XCTAssertEqual(infScaled.iconSize, HoneycombLensGeometry.baseIconSize)
+
+        let negInfScaled = HoneycombLensGeometry.Metrics.scaled(-.infinity)
+        XCTAssertEqual(negInfScaled.iconSize, HoneycombLensGeometry.baseIconSize)
+
+        let lowScaled = HoneycombLensGeometry.Metrics.scaled(-5)
+        XCTAssertEqual(lowScaled.iconSize, HoneycombLensGeometry.baseIconSize * 0.25, accuracy: 0.001)
+
+        let highScaled = HoneycombLensGeometry.Metrics.scaled(500)
+        XCTAssertEqual(highScaled.iconSize, HoneycombLensGeometry.baseIconSize * 10, accuracy: 0.001)
+
+        // Mutated stretch/maxTilt and non-finite distance inputs stay finite.
+        var mutated = HoneycombLensGeometry.Metrics.scaled(1)
+        mutated.stretch = CGSize(width: CGFloat.nan, height: 0)
+        mutated.maxTilt = .nan
+        XCTAssertTrue(mutated.curveNorm.isFinite)
+        XCTAssertTrue(mutated.watchFactor.isFinite)
+        XCTAssertEqual(mutated.distance(.nan, 10), 0)
+        XCTAssertEqual(mutated.distance(10, .infinity), 0)
+        XCTAssertEqual(mutated.distance(3, 4), 5, accuracy: 0.0001)
+        XCTAssertTrue(mutated.distance(.greatestFiniteMagnitude, .greatestFiniteMagnitude).isFinite)
+    }
+
+    func testStretchGuardsNonFiniteZeroNegativeAndExtremeAspectRatios() {
+        let unit = CGSize(width: 1, height: 1)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: .zero), unit)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: CGSize(width: -100, height: 900)), unit)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: CGSize(width: CGFloat.nan, height: 900)), unit)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: CGSize(width: CGFloat.infinity, height: 900)), unit)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: CGSize(width: 900, height: -CGFloat.infinity)), unit)
+
+        // Extreme aspect ratios that overflow width / height clamp to maxStretch cleanly.
+        let extremeWide = HoneycombLensGeometry.stretch(for: CGSize(width: 1e308, height: 1e-308))
+        XCTAssertEqual(extremeWide, CGSize(width: HoneycombLensGeometry.maxStretch, height: 1))
+        let extremeTall = HoneycombLensGeometry.stretch(for: CGSize(width: 1e-308, height: 1e308))
+        XCTAssertEqual(extremeTall, CGSize(width: 1, height: HoneycombLensGeometry.maxStretch))
+
+        // Invalid ratios fall back to viewport aspect.
+        let expected = CGSize(width: 1.6, height: 1)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: view, ratio: .nan), expected)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: view, ratio: .infinity), expected)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: view, ratio: -.infinity), expected)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: view, ratio: 0), expected)
+        XCTAssertEqual(HoneycombLensGeometry.stretch(for: view, ratio: -2), expected)
+    }
+
+    func testCellsGuardsInvalidCountSpacingStretchAndExtremeCount() {
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 0, spacing: 100).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: -5, spacing: 100).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 10, spacing: 0).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 10, spacing: -50).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 10, spacing: .nan).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 10, spacing: .infinity).isEmpty)
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: Int.max, spacing: 100).isEmpty)
+        // Large count hitting the 2_000_000 candidate capacity cap returns [] cleanly.
+        XCTAssertTrue(HoneycombLensGeometry.cells(count: 1_000_000, spacing: 100).isEmpty)
+
+        // Tiny positive spacing still preserves radial center-out ordering with strict weak order.
+        let tinyCells = HoneycombLensGeometry.cells(count: 19, spacing: 1e-5)
+        XCTAssertEqual(tinyCells.count, 19)
+        XCTAssertEqual(tinyCells[0], .zero)
+        let ring1Dist = hypot(tinyCells[1].x, tinyCells[1].y)
+        let ring2Dist = hypot(tinyCells[7].x, tinyCells[7].y)
+        XCTAssertLessThan(ring1Dist, ring2Dist)
+
+        // Non-finite or zero/negative stretch sanitizes cleanly and yields finite cells.
+        let cells = HoneycombLensGeometry.cells(
+            count: 19,
+            spacing: 100,
+            stretch: CGSize(width: CGFloat.nan, height: -CGFloat.infinity)
+        )
+        XCTAssertEqual(cells.count, 19)
+        XCTAssertTrue(cells.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+    }
+
+    func testBoundsNearestClampPanZoomAnchorAndSoftClampZoomHardening() {
+        // bounds(of:) skips non-finite points and guards width/height overflow.
+        XCTAssertEqual(HoneycombLensGeometry.bounds(of: []), .zero)
+        XCTAssertEqual(
+            HoneycombLensGeometry.bounds(of: [
+                CGPoint(x: CGFloat.nan, y: 0),
+                CGPoint(x: 10, y: CGFloat.infinity),
+            ]),
+            .zero
+        )
+        let mixedBounds = HoneycombLensGeometry.bounds(of: [
+            CGPoint(x: CGFloat.nan, y: 10),
+            CGPoint(x: -5, y: 2),
+            CGPoint(x: 15, y: 8),
+            CGPoint(x: CGFloat.infinity, y: -CGFloat.infinity),
+        ])
+        XCTAssertEqual(mixedBounds, CGRect(x: -5, y: 2, width: 20, height: 6))
+
+        let hugeBounds = HoneycombLensGeometry.bounds(of: [
+            CGPoint(x: -1e308, y: -1e308),
+            CGPoint(x: 1e308, y: 1e308),
+        ])
+        XCTAssertTrue(hugeBounds.width.isFinite && hugeBounds.height.isFinite)
+
+        // nearest(in:to:) ignores non-finite cells/targets and handles huge finite spans.
+        XCTAssertNil(HoneycombLensGeometry.nearest(in: [.zero], to: CGPoint(x: CGFloat.nan, y: 0)))
+        XCTAssertNil(HoneycombLensGeometry.nearest(in: [.zero], to: CGPoint(x: 0, y: CGFloat.infinity)))
+        XCTAssertNil(HoneycombLensGeometry.nearest(in: [CGPoint(x: CGFloat.nan, y: 0)], to: .zero))
+        XCTAssertEqual(
+            HoneycombLensGeometry.nearest(
+                in: [CGPoint(x: CGFloat.nan, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: CGFloat.infinity, y: 0)],
+                to: CGPoint(x: 8, y: 0)
+            ),
+            1
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.nearest(
+                in: [CGPoint(x: -1e308, y: 0), CGPoint(x: 1e308, y: 0)],
+                to: CGPoint(x: 9e307, y: 0)
+            ),
+            1
+        )
+
+        // clamp & pan handle .null, .infinite, non-finite rects, points, and deltas.
+        let validRect = CGRect(x: -100, y: -100, width: 200, height: 200)
+        XCTAssertEqual(HoneycombLensGeometry.clamp(CGPoint(x: 50, y: -20), to: .null), CGPoint(x: 50, y: -20))
+        XCTAssertEqual(HoneycombLensGeometry.clamp(CGPoint(x: 50, y: -20), to: .infinite), CGPoint(x: 50, y: -20))
+        XCTAssertEqual(
+            HoneycombLensGeometry.clamp(CGPoint(x: CGFloat.nan, y: CGFloat.infinity), to: validRect),
+            .zero
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.pan(CGPoint(x: 20, y: 30), by: CGSize(width: 10, height: 10), within: .null),
+            CGPoint(x: 20, y: 30)
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.pan(CGPoint(x: 20, y: 30), by: CGSize(width: 10, height: 10), within: .infinite),
+            CGPoint(x: 20, y: 30)
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.pan(
+                CGPoint(x: CGFloat.nan, y: 10),
+                by: CGSize(width: CGFloat.infinity, height: CGFloat.nan),
+                within: validRect
+            ),
+            CGPoint(x: 0, y: 10)
+        )
+
+        // zoomAnchorPan guards non-finite and <= 0.001 zooms and result overflow.
+        let baseAt = CGPoint(x: 12, y: -8)
+        XCTAssertEqual(
+            HoneycombLensGeometry.zoomAnchorPan(at: baseAt, oldZoom: .nan, newZoom: 1.2, anchorOffset: CGSize(width: 10, height: 10)),
+            baseAt
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.zoomAnchorPan(at: baseAt, oldZoom: 1.0, newZoom: .infinity, anchorOffset: CGSize(width: 10, height: 10)),
+            baseAt
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.zoomAnchorPan(at: baseAt, oldZoom: 1.0, newZoom: 1.2, anchorOffset: CGSize(width: CGFloat.nan, height: 10)),
+            baseAt
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.zoomAnchorPan(at: CGPoint(x: CGFloat.nan, y: 0), oldZoom: 1.0, newZoom: 1.2, anchorOffset: .zero),
+            .zero
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.zoomAnchorPan(at: baseAt, oldZoom: 0.002, newZoom: 1.0, anchorOffset: CGSize(width: 1e308, height: 0)),
+            baseAt
+        )
+
+        // softClampZoom handles NaN and ±infinity cleanly.
+        XCTAssertEqual(HoneycombLensGeometry.softClampZoom(.nan), 1.0)
+        XCTAssertEqual(HoneycombLensGeometry.softClampZoom(-.infinity), HoneycombLensGeometry.softMinZoom)
+        XCTAssertEqual(HoneycombLensGeometry.softClampZoom(.infinity), HoneycombLensGeometry.softMaxZoom)
+    }
+
+    func testPlaceTransformsHitCurvesAndSpringStepHardening() {
+        let validPlacement = HoneycombLensGeometry.place(cell: .zero, at: .zero, viewSize: view, metrics: m)
+
+        // place with non-finite cell, pan, viewSize, zoom, or centre always returns finite values.
+        let badPlacements = [
+            HoneycombLensGeometry.place(cell: CGPoint(x: CGFloat.nan, y: 0), at: .zero, viewSize: view, metrics: m),
+            HoneycombLensGeometry.place(cell: .zero, at: CGPoint(x: CGFloat.infinity, y: 0), viewSize: view, metrics: m),
+            HoneycombLensGeometry.place(cell: .zero, at: .zero, viewSize: .zero, metrics: m),
+            HoneycombLensGeometry.place(cell: .zero, at: .zero, viewSize: CGSize(width: CGFloat.nan, height: 900), metrics: m),
+            HoneycombLensGeometry.place(cell: CGPoint(x: 1e308, y: 1e308), at: CGPoint(x: -1e308, y: -1e308), viewSize: view, metrics: m),
+        ]
+        for p in badPlacements {
+            XCTAssertTrue(p.center.x.isFinite && p.center.y.isFinite)
+            XCTAssertTrue(p.size.isFinite && p.size >= 0)
+            XCTAssertTrue(p.opacity.isFinite && p.opacity == 0)
+            XCTAssertTrue(p.scale.isFinite && p.scale >= 0)
+            XCTAssertTrue(p.edgeProgress.isFinite)
+            XCTAssertTrue(p.distance.isFinite)
+        }
+
+        // Non-finite zoom and centre fall back gracefully for valid cell/viewSize.
+        let fallbackZoom = HoneycombLensGeometry.place(
+            cell: .zero,
+            at: .zero,
+            viewSize: view,
+            metrics: m,
+            zoom: .nan,
+            centre: CGPoint(x: CGFloat.infinity, y: CGFloat.nan)
+        )
+        XCTAssertEqual(fallbackZoom.center, validPlacement.center)
+        XCTAssertEqual(fallbackZoom.size, validPlacement.size, accuracy: 0.001)
+
+        // repulsionOffset guards non-finite inputs.
+        XCTAssertEqual(
+            HoneycombLensGeometry.repulsionOffset(for: CGPoint(x: CGFloat.nan, y: 0), from: .zero, pitch: 100),
+            .zero
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.repulsionOffset(for: CGPoint(x: 50, y: 0), from: .zero, pitch: .infinity),
+            .zero
+        )
+        XCTAssertEqual(
+            HoneycombLensGeometry.repulsionOffset(for: CGPoint(x: 50, y: 0), from: .zero, pitch: 100, maxShift: .nan),
+            .zero
+        )
+
+        // entryTransform & commitTransform guard non-finite inputs.
+        let badEntry = HoneycombLensGeometry.entryTransform(
+            for: validPlacement,
+            centre: CGPoint(x: CGFloat.nan, y: 0),
+            progress: .nan,
+            maxRadius: .infinity
+        )
+        XCTAssertEqual(badEntry.center, validPlacement.center)
+        XCTAssertEqual(badEntry.scale, 1)
+        XCTAssertEqual(badEntry.opacity, 1)
+
+        let badCommit = HoneycombLensGeometry.commitTransform(
+            for: validPlacement,
+            anchor: CGPoint(x: CGFloat.infinity, y: 0),
+            isTarget: false,
+            progress: .nan
+        )
+        XCTAssertEqual(badCommit.offset, .zero)
+        XCTAssertEqual(badCommit.scale, 1)
+        XCTAssertEqual(badCommit.opacity, 1)
+
+        // hit rejects non-finite query point and skips non-finite placements.
+        let nanPlacement = HoneycombLensGeometry.Placement(
+            center: CGPoint(x: CGFloat.nan, y: 0),
+            size: 76,
+            opacity: 1,
+            scale: 1,
+            edgeProgress: 0,
+            distance: 0
+        )
+        XCTAssertNil(HoneycombLensGeometry.hit([(0, validPlacement)], at: CGPoint(x: CGFloat.nan, y: 0)))
+        XCTAssertNil(HoneycombLensGeometry.hit([(0, nanPlacement)], at: validPlacement.center))
+        XCTAssertEqual(
+            HoneycombLensGeometry.hit([(0, nanPlacement), (1, validPlacement)], at: validPlacement.center),
+            1
+        )
+
+        // Curve helpers map NaN -> 0, -inf -> 0, +inf -> 1.
+        XCTAssertEqual(HoneycombLensGeometry.smoothstep(.nan), 0)
+        XCTAssertEqual(HoneycombLensGeometry.smoothstep(-.infinity), 0)
+        XCTAssertEqual(HoneycombLensGeometry.smoothstep(.infinity), 1)
+        XCTAssertEqual(HoneycombLensGeometry.easeInOut(.nan), 0)
+        XCTAssertEqual(HoneycombLensGeometry.easeInOut(-.infinity), 0)
+        XCTAssertEqual(HoneycombLensGeometry.easeInOut(.infinity), 1)
+        XCTAssertEqual(HoneycombLensGeometry.easeOutCubic(.nan), 0)
+        XCTAssertEqual(HoneycombLensGeometry.easeOutCubic(-.infinity), 0)
+        XCTAssertEqual(HoneycombLensGeometry.easeOutCubic(.infinity), 1)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(.nan, from: 0, to: 1), 0)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(-.infinity, from: 0, to: 1), 0)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(.infinity, from: 0, to: 1), 1)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(0.5, from: .nan, to: 1), 0)
+        // Descending ramp handles ±infinity and overflowing finite spans cleanly.
+        XCTAssertEqual(HoneycombLensGeometry.ramp(-.infinity, from: 1, to: 0), 1)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(.infinity, from: 1, to: 0), 0)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(1e308, from: 1e308, to: -1e308), 0, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(-1e308, from: 1e308, to: -1e308), 1, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombLensGeometry.ramp(0, from: 1e308, to: -1e308), 0.5, accuracy: 0.0001)
+
+        // Huge finite viewSize / iconSize / topInset stay finite in place().
+        let hugeMetrics = HoneycombLensGeometry.Metrics(
+            iconSize: 1e300,
+            spacing: 1e300,
+            stretch: CGSize(width: 1, height: 1),
+            topInset: 1e300
+        )
+        let hugeViewPlacement = HoneycombLensGeometry.place(
+            cell: CGPoint(x: 100, y: 100),
+            at: .zero,
+            viewSize: CGSize(width: 1e300, height: 1e300),
+            metrics: hugeMetrics
+        )
+        XCTAssertTrue(hugeViewPlacement.center.x.isFinite && hugeViewPlacement.center.y.isFinite)
+        XCTAssertTrue(hugeViewPlacement.size.isFinite && hugeViewPlacement.opacity.isFinite)
+
+        // springStep guards negative/zero dt, negative/zero omega, huge omega*dt, and non-finite args.
+        let negDt = HoneycombLensGeometry.springStep(value: 10, velocity: 2, target: 50, omega: 15, dt: -0.1)
+        XCTAssertEqual(negDt.value, 10)
+        XCTAssertEqual(negDt.velocity, 2)
+
+        let zeroDt = HoneycombLensGeometry.springStep(value: 10, velocity: 2, target: 50, omega: 15, dt: 0)
+        XCTAssertEqual(zeroDt.value, 10)
+        XCTAssertEqual(zeroDt.velocity, 2)
+
+        let negOmega = HoneycombLensGeometry.springStep(value: 10, velocity: 2, target: 50, omega: -15, dt: 0.5)
+        XCTAssertEqual(negOmega.value, 10)
+        XCTAssertEqual(negOmega.velocity, 2)
+
+        let hugeStep = HoneycombLensGeometry.springStep(value: 10, velocity: 2, target: 50, omega: 1e10, dt: 10)
+        XCTAssertEqual(hugeStep.value, 50)
+        XCTAssertEqual(hugeStep.velocity, 0)
+
+        let nanStep = HoneycombLensGeometry.springStep(value: .nan, velocity: .infinity, target: .nan, omega: .nan, dt: .nan)
+        XCTAssertTrue(nanStep.value.isFinite && nanStep.velocity.isFinite)
+        XCTAssertEqual(nanStep.value, 0)
+        XCTAssertEqual(nanStep.velocity, 0)
+
+        // Extreme omega/dt pairs where omega*dt == 1 but intermediate c2 or c2*dt overflows stay finite.
+        let overflowC2 = HoneycombLensGeometry.springStep(value: 10, velocity: 0, target: 0, omega: 1e308, dt: 1e-308)
+        XCTAssertTrue(overflowC2.value.isFinite && overflowC2.velocity.isFinite)
+        let overflowDt = HoneycombLensGeometry.springStep(value: 10, velocity: 1e200, target: 0, omega: 1e-308, dt: 1e308)
+        XCTAssertTrue(overflowDt.value.isFinite && overflowDt.velocity.isFinite)
+    }
 }

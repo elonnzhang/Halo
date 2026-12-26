@@ -43,8 +43,23 @@ public enum AppIconResolver {
         private let lock = OSAllocatedUnfairLock(uncheckedState: State())
 
         init(countLimit: Int, totalCostLimit: Int = 0) {
-            self.countLimit = countLimit
-            self.totalCostLimit = totalCostLimit
+            self.countLimit = max(0, countLimit)
+            self.totalCostLimit = max(0, totalCostLimit)
+        }
+
+        private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+            let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+            return overflow ? Int.max : sum
+        }
+
+        private static func subtractCost(_ cost: Int, from state: inout State) {
+            if state.entries.isEmpty {
+                state.totalCost = 0
+            } else if state.totalCost == Int.max {
+                state.totalCost = state.entries.values.reduce(0) { saturatingAdd($0, $1.cost) }
+            } else {
+                state.totalCost = max(0, state.totalCost - cost)
+            }
         }
 
         func value(forKey key: String) -> Value? {
@@ -62,18 +77,19 @@ public enum AppIconResolver {
             lock.withLockUnchecked { state in
                 state.clock &+= 1
                 if let existing = state.entries.removeValue(forKey: key) {
-                    state.totalCost -= existing.cost
+                    Self.subtractCost(existing.cost, from: &state)
                     displaced.append(existing.value)
                 }
                 if totalCostLimit > 0, clampedCost > totalCostLimit {
                     return
                 }
+                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
                 state.entries[key] = Entry(
                     value: value,
                     cost: clampedCost,
                     lastAccess: state.clock
                 )
-                state.totalCost += clampedCost
+                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
                 evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
             withExtendedLifetime(displaced) {}
@@ -90,13 +106,14 @@ public enum AppIconResolver {
                 if totalCostLimit > 0, clampedCost > totalCostLimit {
                     return
                 }
+                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
                 state.clock &+= 1
                 state.entries[key] = Entry(
                     value: value,
                     cost: clampedCost,
                     lastAccess: state.clock
                 )
-                state.totalCost += clampedCost
+                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
                 evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
             withExtendedLifetime(displaced) {}
@@ -120,6 +137,27 @@ public enum AppIconResolver {
             lock.withLockUnchecked { $0.totalCost }
         }
 
+        /// Make room for `incomingCost` before adding it to `state.totalCost`
+        /// so `state.totalCost + incomingCost` stays within `totalCostLimit`
+        /// without overflowing even when `totalCostLimit == Int.max`.
+        private func evictForCostHeadroom(
+            _ state: inout State,
+            incomingCost: Int,
+            evicted: inout [Value]
+        ) {
+            guard totalCostLimit > 0 else { return }
+            let headroomLimit = totalCostLimit - incomingCost
+            while state.totalCost > headroomLimit {
+                guard let victim = state.entries
+                    .min(by: { $0.value.lastAccess < $1.value.lastAccess })
+                else { break }
+                if let removed = state.entries.removeValue(forKey: victim.key) {
+                    Self.subtractCost(removed.cost, from: &state)
+                    evicted.append(removed.value)
+                }
+            }
+        }
+
         private func evictIfNeeded(
             _ state: inout State,
             keeping protectedKey: String,
@@ -132,7 +170,7 @@ public enum AppIconResolver {
                     .min(by: { $0.value.lastAccess < $1.value.lastAccess })
                 else { break }
                 if let removed = state.entries.removeValue(forKey: victim.key) {
-                    state.totalCost -= removed.cost
+                    Self.subtractCost(removed.cost, from: &state)
                     evicted.append(removed.value)
                 }
             }
@@ -156,14 +194,20 @@ public enum AppIconResolver {
         totalCostLimit: 36 * 1024 * 1024 // ~36 MB ceiling
     )
 
+    private static func normalizedBundleID(_ bundleID: String) -> String? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     public static func icon(for bundleID: String) -> NSImage? {
-        if let cached = cache.value(forKey: bundleID) {
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        if let cached = cache.value(forKey: key) {
             return cached
         }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
-        cache.setValue(image, forKey: bundleID)
+        cache.setValue(image, forKey: key)
         return image
     }
 
@@ -182,21 +226,23 @@ public enum AppIconResolver {
     /// views draw from `cache`. Two threads racing on the same cold icon
     /// both decode it and the last `cgCache` write wins, which is harmless.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
-        if let cached = cgCache.value(forKey: bundleID) {
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        if let cached = cgCache.value(forKey: key) {
             return cached
         }
-        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
         else { return nil }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
         guard let cg = rasterize(loaded, pixelSide: bitmapPixelSide) else { return nil }
-        cache.setValueIfAbsent(loaded, forKey: bundleID)
-        cgCache.setValue(cg, forKey: bundleID, cost: bitmapPixelSide * bitmapPixelSide * 4)
+        cache.setValueIfAbsent(loaded, forKey: key)
+        cgCache.setValue(cg, forKey: key, cost: bitmapPixelSide * bitmapPixelSide * 4)
         return cg
     }
 
     /// Non-blocking cache lookup for rendering hot paths.
     public static func cachedCGIcon(for bundleID: String) -> CGImage? {
-        cgCache.value(forKey: bundleID)
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        return cgCache.value(forKey: key)
     }
 
     public static func frontmostIcon() -> NSImage? {
@@ -208,10 +254,11 @@ public enum AppIconResolver {
 
     /// Warm the `NSImage` cache off-main without rasterizing 160×160 `CGImage` bitmaps.
     public static func prefetchIcon(bundleID: String, url: URL? = nil) {
-        if cache.value(forKey: bundleID) != nil { return }
-        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        guard let key = normalizedBundleID(bundleID) else { return }
+        if cache.value(forKey: key) != nil { return }
+        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: key) else { return }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
-        cache.setValueIfAbsent(loaded, forKey: bundleID)
+        cache.setValueIfAbsent(loaded, forKey: key)
     }
 
     /// Force-load and cache an `NSImage` + pre-decoded `CGImage`.
@@ -222,6 +269,7 @@ public enum AppIconResolver {
     /// Rasterize an `NSImage` into a premultiplied BGRA sRGB `CGImage`
     /// matching Apple Silicon Metal's native texture format.
     private static func rasterize(_ image: NSImage, pixelSide: Int) -> CGImage? {
+        guard pixelSide > 0 else { return nil }
         let size = NSSize(width: pixelSide, height: pixelSide)
         // Prefer pulling the exact CGImage representation first when available,
         // then draw into a clean premultiplied BGRA bitmap so every icon has
@@ -264,9 +312,9 @@ public enum AppIconResolver {
             }
         } else {
             let prev = NSGraphicsContext.current
+            defer { NSGraphicsContext.current = prev }
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
             image.draw(in: drawRect, from: .zero, operation: .copy, fraction: 1.0)
-            NSGraphicsContext.current = prev
         }
         return ctx.makeImage()
     }

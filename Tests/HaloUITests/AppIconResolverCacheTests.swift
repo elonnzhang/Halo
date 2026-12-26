@@ -1,5 +1,7 @@
 import XCTest
 import AppKit
+import SwiftUI
+import HaloCore
 @testable import HaloUI
 
 @MainActor
@@ -84,6 +86,186 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertNotNil(AppIconResolver.cgIcon(for: coldID, url: finderURL))
         XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: coldID))
         XCTAssertNotNil(AppIconResolver.icon(for: coldID))
+    }
+
+    // MARK: - BoundedCache invariants & saturating cost
+
+    func test_boundedCache_saturatesTotalCostAndRespectsLimits() {
+        // Negative limits sanitize to 0 (unbounded).
+        let unbounded = AppIconResolver.BoundedCache<Int>(countLimit: -5, totalCostLimit: -10)
+        XCTAssertEqual(unbounded.countLimit, 0)
+        XCTAssertEqual(unbounded.totalCostLimit, 0)
+
+        // Adding Int.max + 100 must saturate instead of trapping on Int overflow.
+        unbounded.setValue(1, forKey: "a", cost: Int.max)
+        unbounded.setValue(2, forKey: "b", cost: 100)
+        XCTAssertEqual(unbounded.totalCost, Int.max)
+        XCTAssertEqual(unbounded.count, 2)
+
+        // Replacing the Int.max key recalculates totalCost accurately without underflow/drift.
+        unbounded.setValue(3, forKey: "a", cost: 50)
+        XCTAssertEqual(unbounded.totalCost, 150)
+
+        // Negative costs (including Int.min) clamp to 0 without overflow.
+        unbounded.setValue(4, forKey: "neg", cost: Int.min)
+        XCTAssertEqual(unbounded.totalCost, 150)
+
+        // Count-only limit with saturated totalCost recalculates cleanly after count eviction.
+        let countOnly = AppIconResolver.BoundedCache<Int>(countLimit: 2, totalCostLimit: 0)
+        countOnly.setValue(1, forKey: "oldMax", cost: Int.max)
+        countOnly.setValue(2, forKey: "mid", cost: 40)
+        XCTAssertEqual(countOnly.totalCost, Int.max)
+        countOnly.setValue(3, forKey: "newest", cost: 60)
+        XCTAssertNil(countOnly.value(forKey: "oldMax"))
+        XCTAssertEqual(countOnly.count, 2)
+        XCTAssertEqual(countOnly.totalCost, 100)
+
+        // Bounded by totalCostLimit == Int.max: inserting an item that would overflow
+        // evicts LRU entries before adding so totalCost never exceeds totalCostLimit.
+        let maxBounded = AppIconResolver.BoundedCache<Int>(countLimit: 10, totalCostLimit: Int.max)
+        maxBounded.setValue(1, forKey: "old", cost: Int.max - 10)
+        maxBounded.setValue(2, forKey: "new", cost: 100)
+        XCTAssertNil(maxBounded.value(forKey: "old"))
+        XCTAssertEqual(maxBounded.value(forKey: "new"), 2)
+        XCTAssertEqual(maxBounded.totalCost, 100)
+
+        // Count limit & cost limit reject oversized entries and evict LRU.
+        let lru = AppIconResolver.BoundedCache<String>(countLimit: 2, totalCostLimit: 100)
+        lru.setValue("oversized", forKey: "huge", cost: 101)
+        XCTAssertNil(lru.value(forKey: "huge"))
+        XCTAssertEqual(lru.count, 0)
+        XCTAssertEqual(lru.totalCost, 0)
+
+        lru.setValue("one", forKey: "k1", cost: 40)
+        lru.setValue("two", forKey: "k2", cost: 40)
+        _ = lru.value(forKey: "k1") // refresh k1 so k2 is LRU
+        lru.setValueIfAbsent("three", forKey: "k3", cost: 40)
+        XCTAssertEqual(lru.value(forKey: "k1"), "one")
+        XCTAssertNil(lru.value(forKey: "k2"))
+        XCTAssertEqual(lru.value(forKey: "k3"), "three")
+        XCTAssertLessThanOrEqual(lru.count, 2)
+        XCTAssertLessThanOrEqual(lru.totalCost, 100)
+
+        // setValueIfAbsent keeps existing value intact.
+        lru.setValueIfAbsent("ignored", forKey: "k1", cost: 10)
+        XCTAssertEqual(lru.value(forKey: "k1"), "one")
+
+        // Replacing an existing key with an oversized cost (> totalCostLimit) removes old value and deducts its cost.
+        let costBeforeOversize = lru.totalCost
+        lru.setValue("too-big", forKey: "k1", cost: 200)
+        XCTAssertNil(lru.value(forKey: "k1"))
+        XCTAssertEqual(lru.totalCost, costBeforeOversize - 40)
+
+        lru.removeAll()
+        XCTAssertEqual(lru.count, 0)
+        XCTAssertEqual(lru.totalCost, 0)
+    }
+
+    // MARK: - Blank / whitespace bundleID rejection
+
+    func test_blankAndWhitespaceBundleIDs_areRejectedEarly() throws {
+        let blanks = ["", " ", "   \t\n  "]
+        let fallbackURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+
+        for blank in blanks {
+            XCTAssertNil(AppIconResolver.icon(for: blank))
+            XCTAssertNil(AppIconResolver.cgIcon(for: blank, url: fallbackURL))
+            XCTAssertNil(AppIconResolver.cachedCGIcon(for: blank))
+            AppIconResolver.prefetchIcon(bundleID: blank, url: fallbackURL)
+            XCTAssertNil(AppIconResolver.icon(for: blank))
+        }
+
+        // Valid bundleID with surrounding whitespace trims to the canonical cache key.
+        guard let finderURL = fallbackURL else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+        let syntheticID = "com.halo.tests.trimmed.\(UUID().uuidString)"
+        AppIconResolver.prefetchIcon(bundleID: "  \(syntheticID)\n", url: finderURL)
+        let img1 = AppIconResolver.icon(for: syntheticID)
+        let img2 = AppIconResolver.icon(for: "\t\(syntheticID) ")
+        XCTAssertNotNil(img1)
+        XCTAssertTrue(img1 === img2)
+    }
+
+    // MARK: - Color(studioHex:) hardening
+
+    func test_studioHex_parsesValidAndRejectsInvalidStrings() throws {
+        func srgb(_ hex: String) throws -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            let ns = try XCTUnwrap(NSColor(Color(studioHex: hex)).usingColorSpace(.sRGB))
+            return (ns.redComponent, ns.greenComponent, ns.blueComponent)
+        }
+
+        let hashRGB = try srgb("#FF8000")
+        XCTAssertEqual(hashRGB.r, 1.0, accuracy: 0.005)
+        XCTAssertEqual(hashRGB.g, 128.0 / 255.0, accuracy: 0.005)
+        XCTAssertEqual(hashRGB.b, 0.0, accuracy: 0.005)
+
+        // Accepts omitted '#' and surrounding whitespace/newlines.
+        let bareRGB = try srgb("  3366cc \n")
+        XCTAssertEqual(bareRGB.r, 0x33 / 255.0, accuracy: 0.005)
+        XCTAssertEqual(bareRGB.g, 0x66 / 255.0, accuracy: 0.005)
+        XCTAssertEqual(bareRGB.b, 0xCC / 255.0, accuracy: 0.005)
+
+        // Invalid inputs fall back cleanly to black (0x000000).
+        for invalid in ["", "   ", "#", "#123", "#1234567", "#GGGGGG", "+12345", "not-a-color"] {
+            let c = try srgb(invalid)
+            XCTAssertEqual(c.r, 0, accuracy: 0.005, "Expected black fallback for '\(invalid)'")
+            XCTAssertEqual(c.g, 0, accuracy: 0.005, "Expected black fallback for '\(invalid)'")
+            XCTAssertEqual(c.b, 0, accuracy: 0.005, "Expected black fallback for '\(invalid)'")
+        }
+    }
+
+    // MARK: - StudioArtwork & StudioBotanicalWheel non-finite smoke test
+
+    @MainActor
+    func test_studioArtworkAndBotanicalWheel_renderSafelyWithDegenerateInputs() {
+        var theme = StudioTheme()
+        theme.shape = .leaf
+        theme.opacity = .nan
+        var petal = StudioTheme.Petal()
+        petal.color = "invalid"
+        petal.length = .nan
+        petal.iconScale = .infinity
+        theme.petals["com.test.nan"] = petal
+        let artwork = StudioArtwork(theme: theme)
+
+        let layout = RadialGeometry.ringLayout(
+            slotCount: 6,
+            baseDiscDiameter: 380,
+            baseTotalDiameter: 460,
+            deadzoneRadius: 44,
+            baseIconSize: 52,
+            baseIconRadius: 118
+        )
+        let ring = layout.rings[0]
+        let sector = StudioSector(slot: 0, ring: ring, layout: layout, theme: theme, length: .nan)
+
+        let sectorView = StudioSectorFill(
+            sector: sector,
+            artwork: artwork,
+            color: Color(studioHex: "bad"),
+            discDiameter: .nan,
+            innerRadius: .infinity,
+            outerRadius: -.infinity
+        )
+        let mountView = StudioMount(mount: .tile, iconSize: .nan)
+        let slots = (0..<6).map { idx in
+            HaloSlot(
+                id: idx,
+                app: AppRef(bundleID: idx == 0 ? "com.test.nan" : "com.test.\(idx)", name: "App \(idx)"),
+                identityColor: IdentityColor(lightness: 0.6, chroma: 0.12, hue: 180),
+                runState: .running
+            )
+        }
+        let botanicalView = StudioBotanicalWheel(artwork: artwork, layout: layout, slots: slots)
+
+        for view in [AnyView(sectorView.frame(width: 64, height: 64)),
+                     AnyView(mountView.frame(width: 32, height: 32)),
+                     AnyView(botanicalView)] {
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            _ = renderer.cgImage
+        }
     }
 }
 
