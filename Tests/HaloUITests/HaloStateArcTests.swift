@@ -260,6 +260,39 @@ final class HaloStateArcTests: XCTestCase {
         state.updateArcPointer(chip: 3, pointerMoved: false)
         XCTAssertEqual(state.arcHoverChip, 3)
     }
+
+    func test_clearStaleArcSelectionForSlotCommit_clearsWindowFocusAndChipHover() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(3)
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+
+        // Keyboard-focused window capsule must be cleared before a wheel-slot
+        // click/drag commit so `selectedArcWindow` cannot hijack the click.
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(state.selectedArcWindow, twoWindows[0])
+
+        RadialView.clearStaleArcSelectionForSlotCommit(on: state)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertNil(state.selectedArcWindow)
+        XCTAssertNotNil(state.activeArc)
+
+        // Hovered arc chip is also cleared.
+        state.arcHoverChip = 2
+        RadialView.clearStaleArcSelectionForSlotCommit(on: state)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertNil(state.selectedArcWindow)
+
+        // Calling again when both are already nil is a clean no-op.
+        RadialView.clearStaleArcSelectionForSlotCommit(on: state)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertNil(state.selectedArcWindow)
+    }
 }
 
 @MainActor

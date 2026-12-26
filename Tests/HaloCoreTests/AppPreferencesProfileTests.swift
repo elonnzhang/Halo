@@ -859,4 +859,35 @@ final class AppPreferencesProfileTests: XCTestCase {
         reloaded.removeTriggerApp("  com.apple.Terminal\n", from: first.id)
         XCTAssertEqual(reloaded.triggerBundleIDs(for: first.id), [])
     }
+
+    // MARK: - Wave-22: setPinnedBundleID cleans ghost overflow entries
+
+    func test_setPinnedBundleID_removesMatchingEntryFromOverflowPinnedBundleIDs() {
+        let prefs = pinnablePrefs()
+        prefs.slotCount = 6
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.apple.Terminal", at: 1)
+        prefs.setPinnedBundleID("com.apple.Mail", at: 2)
+        prefs.setPinnedBundleID("com.apple.Finder", at: 3)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 4)
+        prefs.setPinnedBundleID("com.apple.Preview", at: 5)
+
+        // Shrink to 4 slots so Notes and Preview spill into overflow.
+        prefs.slotCount = 4
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Notes", "com.apple.Preview"])
+
+        // Re-pinning an overflowed app into a visible slot (even with surrounding whitespace)
+        // removes its ghost entry from overflow while leaving other overflow pins intact.
+        prefs.setPinnedBundleID("  com.apple.Notes \n", at: 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs[1], "com.apple.Notes")
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Preview"])
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+
+        // Clearing a slot with nil does not disturb remaining overflow entries.
+        prefs.setPinnedBundleID(nil, at: 1)
+        XCTAssertNil(prefs.pinnedBundleIDs[1])
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Preview"])
+    }
 }

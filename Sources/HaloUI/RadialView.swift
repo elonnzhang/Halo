@@ -349,11 +349,13 @@ public struct RadialView: View {
             .onChanged { value in
                 if let practice, !practice.interactive { return }
                 if practice == nil, let arc = state.activeArc {
-                    let chip = arcChipIndex(atGestureLocation: value.location, for: arc)
-                    if state.arcHoverChip != chip {
-                        state.arcHoverChip = chip
+                    if let chip = arcChipIndex(atGestureLocation: value.location, for: arc) {
+                        if state.arcHoverChip != chip {
+                            state.arcHoverChip = chip
+                        }
+                        return
                     }
-                    if chip != nil { return }
+                    Self.clearStaleArcSelectionForSlotCommit(on: state)
                 }
                 state.updateHover(slot: sectorIndex(at: value.location))
             }
@@ -365,16 +367,27 @@ public struct RadialView: View {
                         state.onCommit?()
                         return
                     }
-                    // A stale chip hover must not hijack a slot commit.
-                    if state.arcHoverChip != nil {
-                        state.arcHoverChip = nil
-                    }
+                    // A stale chip hover or keyboard window focus must not hijack a slot commit.
+                    Self.clearStaleArcSelectionForSlotCommit(on: state)
                 }
                 if let i = sectorIndex(at: value.location) {
                     state.phase = .previewing(i)
                     state.onCommit?()
                 }
             }
+    }
+
+    /// Clears stale Action Arc chip hover and keyboard window-capsule focus
+    /// before hovering or committing a wheel slot via pointer drag/click so
+    /// neither can hijack the slot commit.
+    @MainActor
+    static func clearStaleArcSelectionForSlotCommit(on state: HaloState) {
+        if state.arcHoverChip != nil {
+            state.arcHoverChip = nil
+        }
+        if state.arcSelectedWindowIndex != nil {
+            state.arcSelectedWindowIndex = nil
+        }
     }
 
     private func arcChipIndex(atGestureLocation location: CGPoint, for arc: ActiveArc) -> Int? {

@@ -946,8 +946,10 @@ struct ActionEditorSheet: View {
         }
         if draft.kind == .appleScript {
             // `NSWorkspaceActionRuntime.runAppleScript` returns optimistically
-            // before compilation/execution completes. Compile & execute off-main
-            // here so Test reports genuine syntax/runtime failures honestly.
+            // before compilation/execution completes. Serialize compilation &
+            // execution through `NSWorkspaceActionRuntime.executeAppleScriptAsync`
+            // so OSA access stays strictly serialized off-main and Test reports
+            // genuine syntax/runtime failures honestly.
             testFeedbackResetTask?.cancel()
             testFeedbackResetTask = nil
             testFeedback = nil
@@ -962,12 +964,7 @@ struct ActionEditorSheet: View {
                         testRunTask = nil
                     }
                 }
-                let succeeded = await Task.detached(priority: .userInitiated) { () -> Bool in
-                    guard let script = NSAppleScript(source: source) else { return false }
-                    var errorInfo: NSDictionary?
-                    _ = script.executeAndReturnError(&errorInfo)
-                    return errorInfo == nil
-                }.value
+                let succeeded = await NSWorkspaceActionRuntime.executeAppleScriptAsync(source)
                 guard !Task.isCancelled, testRunID == runID else { return }
                 showTestFeedback(succeeded ? .succeeded : .failed)
             }

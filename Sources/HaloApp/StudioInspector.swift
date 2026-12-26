@@ -5,6 +5,7 @@ import HaloUI
 
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
+    var escapeEnabled: Bool = true
     @State private var forgeHue: Double = 0
     @State private var forgeMood: StudioForgeMood = .vibrant
     /// Tracks the last hex colour forged so switching moods back and forth
@@ -27,7 +28,7 @@ struct StudioInspector: View {
                 VStack(alignment: .leading, spacing: 10) {
                     switch model.tab {
                     case .wheel where model.showHandles && hasContour:
-                        StudioHandles(model: model)
+                        StudioHandles(model: model, escapeEnabled: escapeEnabled)
                         contourSliders
                     case .wheel: wheel
                     case .petal: petal
@@ -391,7 +392,7 @@ struct StudioInspector: View {
             Text("Pin apps or use more apps to fill the wheel.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            StudioPetalDoneButton(model: model)
+            StudioPetalDoneButton(model: model, escapeEnabled: escapeEnabled)
         } else {
             petalAppSelector
             if let id = model.selectedID {
@@ -425,7 +426,7 @@ struct StudioInspector: View {
                         .compatGlassButtonStyle()
                         .disabled(theme.petals[id] == nil)
                     Spacer()
-                    StudioPetalDoneButton(model: model)
+                    StudioPetalDoneButton(model: model, escapeEnabled: escapeEnabled)
                 }
                 Text("Choose an app on the wheel. This style follows the app in this profile.")
                     .font(HaloFont.caption)
@@ -584,11 +585,12 @@ private struct BackdropOpacitySlider: View {
 
 struct StudioPetalDoneButton: View {
     @ObservedObject var model: StudioModel
+    var escapeEnabled: Bool = true
 
     var body: some View {
         Button("Done", action: model.finishPetalEditing)
             .compatGlassButtonStyle()
-            .keyboardShortcut(model.generating ? nil : .cancelAction)
+            .keyboardShortcut(escapeEnabled && !model.generating ? .cancelAction : nil)
     }
 }
 

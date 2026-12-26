@@ -548,6 +548,8 @@ final class PracticeArenaModel: ObservableObject {
 
     func stop() {
         cancelFeedback()
+        artworkTask?.cancel()
+        artworkTask = nil
     }
 
     /// Clear the personal bests for the active mode only.
@@ -620,7 +622,6 @@ final class PracticeArenaModel: ObservableObject {
     func advanceSelection(by delta: Int) {
         guard slotCount > 0, feedback == nil, !session.isCompleted, !session.isUnavailable else { return }
         wheelState.advanceSelection(by: delta)
-        SoundEffectPlayer.shared.play(.slide)
     }
 
     /// Returns true when the key was consumed.

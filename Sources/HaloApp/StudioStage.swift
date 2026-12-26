@@ -117,13 +117,16 @@ struct StudioStage: View {
 
 struct StudioHandles: View {
     @ObservedObject var model: StudioModel
+    var escapeEnabled: Bool = true
+    @GestureState private var activeHandle: StudioHandleGeometry.Handle? = nil
+    @State private var draggingHandle: StudioHandleGeometry.Handle? = nil
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
                 Text("Shape one petal").font(.headline)
                 Spacer()
-                StudioPetalDoneButton(model: model)
+                StudioPetalDoneButton(model: model, escapeEnabled: escapeEnabled)
             }
             GeometryReader { proxy in
                 let size = proxy.size
@@ -147,10 +150,21 @@ struct StudioHandles: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .compatOnChange(of: activeHandle) { current in
+            guard current == nil, draggingHandle != nil else { return }
+            draggingHandle = nil
+            model.endGesture()
+        }
+        .onDisappear {
+            guard draggingHandle != nil else { return }
+            draggingHandle = nil
+            model.endGesture()
+        }
     }
 
     private func handle(_ kind: StudioHandleGeometry.Handle, geometry: StudioHandleGeometry) -> some View {
         let value = kind == .edge ? model.theme.curve : model.theme.shoulder
+        let gestureKey = kind == .edge ? "petal-shape-edge" : "petal-shape-shoulder"
         return Circle()
             .fill(.white)
             .overlay(Circle().strokeBorder(.black.opacity(0.4), lineWidth: 2))
@@ -159,11 +173,18 @@ struct StudioHandles: View {
             .contentShape(Rectangle())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("petal-drawing"))
-                    .onChanged { drag in
-                        let next = geometry.update(kind, location: drag.location, theme: model.theme)
-                        model.set(next, gesture: "petal-shape")
+                    .updating($activeHandle) { _, state, _ in
+                        state = kind
                     }
-                    .onEnded { _ in model.endGesture() }
+                    .onChanged { drag in
+                        draggingHandle = kind
+                        let next = geometry.update(kind, location: drag.location, theme: model.theme)
+                        model.set(next, gesture: gestureKey)
+                    }
+                    .onEnded { _ in
+                        draggingHandle = nil
+                        model.endGesture()
+                    }
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(kind == .edge ? Text("Curvature") : Text("Shoulder"))

@@ -2,11 +2,11 @@ import AppKit
 @preconcurrency import ApplicationServices
 import HaloCore
 
-/// Read / write the `AXFullScreen` attribute on a target app's focused
-/// window. Requires Accessibility trust; callers must check
-/// `AXPermissionGate.isTrusted` first and start the authorization flow
-/// themselves when needed (we don't want this util to side-effect prompts
-/// during a render snapshot).
+/// Read / write the `AXFullScreen` attribute on a target app's focused window
+/// (falling back to its main window when the app is in the background).
+/// Requires Accessibility trust; callers must check `AXPermissionGate.isTrusted`
+/// first and start the authorization flow themselves when needed (we don't want
+/// this util to side-effect prompts during a render snapshot).
 ///
 /// `AXFullScreen` is a private constant (`kAXFullScreenAttribute` doesn't
 /// exist in the public headers) but has been stable since macOS 10.7 and
@@ -20,9 +20,14 @@ import HaloCore
 /// tells the Swift 6 strict-concurrency checker that the immutable
 /// constant is safe to share across actors.
 public enum FullScreenToggler {
-    /// Per-element AX messaging timeout, and the hard deadline for
-    /// `isFullscreenAsync`.
+    /// Per-element AX messaging timeout.
     public static let messagingTimeoutSeconds: Float = 0.15
+
+    /// Hard wall-clock deadline for `isFullscreenAsync` across up to three AX
+    /// hops (`kAXFocusedWindowAttribute`, optional `kAXMainWindowAttribute`
+    /// fallback, and `AXFullScreen`), keeping a hung app tightly bounded so
+    /// Action Arc never stalls.
+    internal static let asyncReadTimeoutSeconds: TimeInterval = Double(messagingTimeoutSeconds) * 3
 
     nonisolated(unsafe) private static let fullScreenAttr = "AXFullScreen" as CFString
     /// Concurrent so a read never queues behind a slow toggle (or vice versa).
@@ -31,12 +36,12 @@ public enum FullScreenToggler {
     )
 
     /// Best-effort read. Returns false on any failure (invalid PID, AX not
-    /// granted, app has no focused window, attribute missing). Synchronous
+    /// granted, app has no focused/main window, attribute missing). Synchronous
     /// AX IPC; call from a background queue (see `isFullscreenAsync`).
     public static func isFullscreen(forPID pid: pid_t) -> Bool {
         guard pid > 0, AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
-        guard let win = focusedWindow(of: app) else { return false }
+        guard let win = targetWindow(of: app) else { return false }
         AXUIElementSetMessagingTimeout(win, messagingTimeoutSeconds)
         var value: AnyObject?
         let err = AXUIElementCopyAttributeValue(win, fullScreenAttr, &value)
@@ -44,16 +49,16 @@ public enum FullScreenToggler {
         return (value as? Bool) ?? false
     }
 
-    /// Toggle the fullscreen state of the target app's focused window.
-    /// Returns true on success. Failure modes: invalid PID, no AX trust, no
-    /// focused window, attribute unreadable or write rejected (e.g.
-    /// fullscreen-locked app). Synchronous AX IPC; call from a background
+    /// Toggle the fullscreen state of the target app's focused (or main)
+    /// window. Returns true on success. Failure modes: invalid PID, no AX
+    /// trust, no focused/main window, attribute unreadable or write rejected
+    /// (e.g. fullscreen-locked app). Synchronous AX IPC; call from a background
     /// queue (see `toggleAsync`).
     @discardableResult
     public static func toggle(forPID pid: pid_t) -> Bool {
         guard pid > 0, AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
-        guard let win = focusedWindow(of: app) else { return false }
+        guard let win = targetWindow(of: app) else { return false }
         AXUIElementSetMessagingTimeout(win, messagingTimeoutSeconds)
         var current: AnyObject?
         guard AXUIElementCopyAttributeValue(win, fullScreenAttr, &current) == .success,
@@ -63,13 +68,13 @@ public enum FullScreenToggler {
     }
 
     /// Reads `isFullscreen(forPID:)` off the calling thread and returns
-    /// `false` if it has not finished within two AX hop budgets
-    /// (`2 × messagingTimeoutSeconds`, matching `focusedWindow` + `AXFullScreen`),
-    /// or if the enclosing task is cancelled. A late read is discarded.
+    /// `false` if it has not finished within three AX hop budgets
+    /// (`3 × messagingTimeoutSeconds`, matching `kAXFocusedWindowAttribute` +
+    /// `kAXMainWindowAttribute` fallback + `AXFullScreen`), or if the enclosing
+    /// task is cancelled. A late read is discarded.
     public static func isFullscreenAsync(forPID pid: pid_t) async -> Bool {
         guard !Task.isCancelled, pid > 0, AXPermissionGate.isTrusted else { return false }
-        let timeout = Double(messagingTimeoutSeconds) * 2
-        return await runWithTimeout(timeout: timeout) {
+        return await runWithTimeout(timeout: asyncReadTimeoutSeconds) {
             isFullscreen(forPID: pid)
         }
     }
@@ -117,12 +122,34 @@ public enum FullScreenToggler {
         }
     }
 
-    private static func focusedWindow(of app: AXUIElement) -> AXUIElement? {
+    /// Resolves the target window for fullscreen reads/toggles, preferring
+    /// `focused()` and falling back to `main()` only when `focused()` returns
+    /// `nil` (short-circuiting `main()` when `focused()` succeeds).
+    internal static func resolveTargetWindow<Window>(
+        focused: () -> Window?,
+        main: () -> Window?
+    ) -> Window? {
+        if let window = focused() {
+            return window
+        }
+        return main()
+    }
+
+    /// Queries `kAXFocusedWindowAttribute` first and falls back to
+    /// `kAXMainWindowAttribute` when missing/error (background apps frequently
+    /// return `kAXErrorNoValue` for focused window while Halo is active, yet
+    /// still expose `kAXMainWindowAttribute`).
+    private static func targetWindow(of app: AXUIElement) -> AXUIElement? {
         AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
-        var value: AnyObject?
-        let err = AXUIElementCopyAttributeValue(
-            app, kAXFocusedWindowAttribute as CFString, &value
+        return resolveTargetWindow(
+            focused: { windowAttribute(kAXFocusedWindowAttribute as CFString, of: app) },
+            main: { windowAttribute(kAXMainWindowAttribute as CFString, of: app) }
         )
+    }
+
+    private static func windowAttribute(_ attribute: CFString, of app: AXUIElement) -> AXUIElement? {
+        var value: AnyObject?
+        let err = AXUIElementCopyAttributeValue(app, attribute, &value)
         guard err == .success, let value = value else { return nil }
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         // Safe after verifying the CoreFoundation type ID matches AXUIElement.

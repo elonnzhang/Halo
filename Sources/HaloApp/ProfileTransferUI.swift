@@ -353,11 +353,18 @@ struct ProfileImportPreviewSheet: View {
                 Text(entry.resolvedName)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 8)
-                metaBadge(
-                    String(format: NSLocalizedString("%d slots", comment: ""), entry.slotCount),
-                    tint: .secondary
-                )
-                metaBadge(frequencyLabel(entry.frequencyProfile), tint: .secondary)
+                if entry.slotSource == .runningDockApps {
+                    quietMetaPill(
+                        systemImage: "dock.rectangle",
+                        text: NSLocalizedString("Open apps", comment: "")
+                    )
+                } else {
+                    metaBadge(
+                        String(format: NSLocalizedString("%d slots", comment: ""), entry.slotCount),
+                        tint: .secondary
+                    )
+                    metaBadge(frequencyLabel(entry.frequencyProfile), tint: .secondary)
+                }
             }
 
             if entry.spatialMemoryMode || entry.displayTrigger != .any {
@@ -447,7 +454,9 @@ struct ProfileImportPreviewSheet: View {
 
             if entry.totalAppCount == 0 {
                 Group {
-                    if entry.spatialMemoryMode {
+                    if entry.slotSource == .runningDockApps {
+                        Text("Unpinned slots mirror apps currently open in the Dock in a stable order so positions don't jump.")
+                    } else if entry.spatialMemoryMode {
                         Text("No pinned apps — unpinned slots stay open in spatial memory mode.")
                     } else {
                         Text("No pinned apps — empty slots fill automatically by frequency.")

@@ -86,22 +86,57 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         // private serial queue so concurrent scripts never race and main-thread
         // UI never stalls.
         Self.appleScriptQueue.async {
-            guard let script = NSAppleScript(source: source) else {
-                HaloLog.switcher.info("AppleScript failed to initialize")
-                return
+            _ = Self.compileAndExecuteAppleScriptOnQueue(source)
+        }
+        return true
+    }
+
+    /// Compiles and executes `source` asynchronously on `appleScriptQueue`,
+    /// reporting whether both compile and execution succeeded.
+    ///
+    /// Keeps Apple's non-thread-safe OSA component manager serialized with
+    /// `runAppleScript(_:)` without blocking Swift's cooperative thread pool.
+    /// Returns `false` immediately for empty/whitespace source or cancelled
+    /// tasks; if cancelled while queued or running, resumes immediately with
+    /// `false` and skips execution if not yet started.
+    public static func executeAppleScriptAsync(_ source: String) async -> Bool {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Task.isCancelled else { return false }
+        let gate = ContinuationTimeoutGate<Bool>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                guard gate.install(continuation) else { return }
+                Self.appleScriptQueue.async {
+                    guard !gate.isResolved else { return }
+                    let succeeded = Self.compileAndExecuteAppleScriptOnQueue(source)
+                    gate.resume(returning: succeeded)
+                }
             }
-            var compileError: NSDictionary?
-            guard script.compileAndReturnError(&compileError) else {
-                let code = (compileError?[NSAppleScript.errorNumber] as? NSNumber)?.intValue
-                HaloLog.switcher.info("AppleScript compile failed code=\(code.map(String.init) ?? "unknown")")
-                return
-            }
-            var executeError: NSDictionary?
-            _ = script.executeAndReturnError(&executeError)
-            if let executeError {
-                let code = (executeError[NSAppleScript.errorNumber] as? NSNumber)?.intValue
-                HaloLog.switcher.info("AppleScript failed code=\(code.map(String.init) ?? "unknown")")
-            }
+        } onCancel: {
+            gate.resume(returning: false)
+        }
+    }
+
+    /// Compiles and executes `source` synchronously. Must ONLY be called on
+    /// `Self.appleScriptQueue` because Apple's OSA component manager is not
+    /// thread-safe.
+    private static func compileAndExecuteAppleScriptOnQueue(_ source: String) -> Bool {
+        guard let script = NSAppleScript(source: source) else {
+            HaloLog.switcher.info("AppleScript failed to initialize")
+            return false
+        }
+        var compileError: NSDictionary?
+        guard script.compileAndReturnError(&compileError) else {
+            let code = (compileError?[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+            HaloLog.switcher.info("AppleScript compile failed code=\(code.map(String.init) ?? "unknown")")
+            return false
+        }
+        var executeError: NSDictionary?
+        _ = script.executeAndReturnError(&executeError)
+        if let executeError {
+            let code = (executeError[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+            HaloLog.switcher.info("AppleScript failed code=\(code.map(String.init) ?? "unknown")")
+            return false
         }
         return true
     }

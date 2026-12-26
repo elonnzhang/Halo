@@ -334,6 +334,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
         public let slotCount: Int
         public let ambientTint: IdentityColor?
         public let frequencyProfile: FrequencyProfile
+        public let slotSource: ProfileSlotSource
         public let spatialMemoryMode: Bool
         public let displayTrigger: ProfileDisplayTrigger
         /// `true` when `displayTrigger` is non-`.any` and will be reset to
@@ -359,6 +360,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
             slotCount: Int,
             ambientTint: IdentityColor?,
             frequencyProfile: FrequencyProfile,
+            slotSource: ProfileSlotSource = .usageAndPins,
             spatialMemoryMode: Bool = false,
             displayTrigger: ProfileDisplayTrigger = .any,
             willDropConflictingDisplayTrigger: Bool = false,
@@ -374,6 +376,7 @@ public struct ProfileImportPreview: Equatable, Sendable {
             self.slotCount = slotCount
             self.ambientTint = ambientTint?.sanitized()
             self.frequencyProfile = frequencyProfile
+            self.slotSource = slotSource
             self.spatialMemoryMode = spatialMemoryMode
             self.displayTrigger = displayTrigger
             self.willDropConflictingDisplayTrigger = willDropConflictingDisplayTrigger
@@ -451,6 +454,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 includeBundleID: isAppInstalled
             )
 
+            let resolvedSlotSource = profile.slotSource ?? .usageAndPins
+            let resolvedSpatialMemoryMode = resolvedSlotSource == .usageAndPins && (profile.spatialMemoryMode ?? false)
             let resolvedDisplayTrigger = profile.displayTrigger ?? .any
             let willDropConflictingDisplayTrigger: Bool
             if resolvedDisplayTrigger != .any {
@@ -466,7 +471,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 slotCount: profile.slotCount,
                 ambientTint: profile.ambientTint,
                 frequencyProfile: profile.frequencyProfile,
-                spatialMemoryMode: profile.spatialMemoryMode ?? false,
+                slotSource: resolvedSlotSource,
+                spatialMemoryMode: resolvedSpatialMemoryMode,
                 displayTrigger: resolvedDisplayTrigger,
                 willDropConflictingDisplayTrigger: willDropConflictingDisplayTrigger,
                 installedBundleIDs: installed,
@@ -697,9 +703,10 @@ public enum ProfileTransfer {
     }
 
     /// Import-side safety net applied to every decoded `customActions` map,
-    /// so a hand-edited file can never install AppleScript or collide IDs:
-    /// drops `.appleScript`, blank labels, and blank payloads, deduplicates
-    /// UUIDs per app, trims bundle IDs, and caps each app at
+    /// so a hand-edited file can never install AppleScript, invalid URLs or
+    /// shortcuts, or collide IDs: drops `.appleScript`, blank labels, blank
+    /// or invalid payloads (via `ActionExecutor.validate(kind:payload:)`),
+    /// deduplicates UUIDs per app, trims bundle IDs, and caps each app at
     /// `HaloAction.maxCustomChipsPerApp`. Returns `nil` when empty.
     public static func importSafeActions(_ actions: [String: [HaloAction]]) -> [String: [HaloAction]]? {
         var out: [String: [HaloAction]] = [:]
@@ -715,6 +722,7 @@ public enum ProfileTransfer {
                 let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 let payload = item.payload.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !label.isEmpty, !payload.isEmpty else { continue }
+                guard ActionExecutor.validate(kind: item.kind, payload: payload).isValid else { continue }
                 var cleaned = item
                 cleaned.label = label
                 cleaned.payload = payload

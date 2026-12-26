@@ -716,6 +716,9 @@ extension AppPreferences {
                 profile = profile.resizing(slotCount: n)
             }
             profile.pinnedBundleIDs[slot] = normalized
+            if let normalized {
+                profile.overflowPinnedBundleIDs.removeAll { $0 == normalized }
+            }
         }
     }
 

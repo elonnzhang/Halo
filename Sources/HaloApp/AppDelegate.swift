@@ -164,8 +164,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switcher: switcher
         )
         grid.onDidDismissForExternalAction = { [weak self] in
+            self?.cancelPendingLaunchCommit()
+            self?.hotkey?.resetHoldState()
+            self?.doubleTapMonitor?.resetState()
             self?.onboarding.dismiss()
             self?.input.resetScrollAccumulator()
+            self?.state.scrollAnchor = nil
             self?.refreshSlots()
         }
         arc = ActionArcController(
@@ -179,6 +183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onBeforeWindowCommit: { [weak self] in
                 self?.cancelPendingLaunchCommit()
+                self?.hotkey?.resetHoldState()
+                self?.doubleTapMonitor?.resetState()
                 self?.onboarding.dismiss()
                 self?.input.resetScrollAccumulator()
                 self?.state.scrollAnchor = nil
@@ -622,6 +628,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// heading somewhere else), mirroring the grid's external-action path.
     private func dismissWheelForProfileMenuAction() {
         cancelPendingLaunchCommit()
+        hotkey?.resetHoldState()
+        doubleTapMonitor?.resetState()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil

@@ -1337,4 +1337,128 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertLessThanOrEqual(bounded.utf8.count, ProfileTransfer.maxExportBasenameUTF8Bytes)
         XCTAssertTrue(longCJK.hasPrefix(bounded))
     }
+
+    // MARK: - Wave-22: runningDockApps preview & action payload validation
+
+    func test_importPreview_runningDockApps_exposesSlotSourceAndSuppressesSpatialMemoryMode() throws {
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Live Dock",
+              "slotCount": 8,
+              "slotSource": "runningDockApps",
+              "spatialMemoryMode": true,
+              "pinnedBundleIDs": [null, null, null, null, null, null, null, null]
+            },
+            {
+              "name": "Muscle",
+              "slotCount": 6,
+              "slotSource": "usageAndPins",
+              "spatialMemoryMode": true,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null, null, null]
+            },
+            {
+              "name": "Legacy",
+              "slotCount": 4,
+              "pinnedBundleIDs": [null, null, null, null]
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(json.utf8))
+        let preview = ProfileTransfer.preview(doc, isAppInstalled: { _ in true })
+        XCTAssertEqual(preview.profiles.count, 3)
+
+        let liveDock = preview.profiles[0]
+        XCTAssertEqual(liveDock.slotSource, .runningDockApps)
+        XCTAssertFalse(
+            liveDock.spatialMemoryMode,
+            "runningDockApps preview must suppress spatialMemoryMode even when JSON carries spatialMemoryMode: true"
+        )
+        XCTAssertFalse(doc.profiles[0].makeBindingProfile(name: liveDock.resolvedName).isSpatialMemoryActive)
+
+        let muscle = preview.profiles[1]
+        XCTAssertEqual(muscle.slotSource, .usageAndPins)
+        XCTAssertTrue(muscle.spatialMemoryMode)
+        XCTAssertTrue(doc.profiles[1].makeBindingProfile(name: muscle.resolvedName).isSpatialMemoryActive)
+
+        let legacy = preview.profiles[2]
+        XCTAssertEqual(legacy.slotSource, .usageAndPins)
+        XCTAssertFalse(legacy.spatialMemoryMode)
+    }
+
+    @MainActor
+    func test_importSafeActions_rejectsInvalidURLAndShortcutPayloads_consistentlyAcrossPreviewAndImport() throws {
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Validated",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", "com.apple.Notes", "com.apple.Finder", null],
+              "customActions": {
+                "com.apple.Safari": [
+                  {"id":"10000000-0000-0000-0000-000000000001","label":"Bare Host","kind":"openURL","payload":"example.com"},
+                  {"id":"10000000-0000-0000-0000-000000000002","label":"Empty Host","kind":"openURL","payload":"https://"},
+                  {"id":"10000000-0000-0000-0000-000000000003","label":"Bogus Key","kind":"keyboardShortcut","payload":"bogus"},
+                  {"id":"10000000-0000-0000-0000-000000000004","label":"Valid Docs","kind":"openURL","payload":"https://example.com/docs"},
+                  {"id":"10000000-0000-0000-0000-000000000005","label":"New Tab","kind":"keyboardShortcut","payload":"cmd+t"},
+                  {"id":"10000000-0000-0000-0000-000000000006","label":"Daily","kind":"runShortcut","payload":"Daily Note"}
+                ],
+                "com.apple.Notes": [
+                  {"id":"20000000-0000-0000-0000-000000000001","label":"Bad URL","kind":"openURL","payload":"example.com"},
+                  {"id":"20000000-0000-0000-0000-000000000002","label":"Bad Shortcut","kind":"keyboardShortcut","payload":"not-a-key"}
+                ],
+                "com.apple.Finder": [
+                  {"id":"30000000-0000-0000-0000-000000000001","label":"Downloads","kind":"openFolder","payload":"~/Downloads"}
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let doc = try ProfileTransfer.decode(Data(json.utf8))
+        let exported = try XCTUnwrap(doc.profiles.first)
+        XCTAssertEqual(
+            exported.customActions?["com.apple.Safari"]?.map(\.label),
+            ["Valid Docs", "New Tab", "Daily"]
+        )
+        XCTAssertNil(exported.customActions?["com.apple.Notes"])
+        XCTAssertEqual(exported.customActions?["com.apple.Finder"]?.map(\.label), ["Downloads"])
+
+        // Direct importSafeActions call matches decode behavior.
+        let direct = ProfileTransfer.importSafeActions([
+            "com.apple.Safari": [
+                HaloAction(label: "Bad1", kind: .openURL, payload: "example.com"),
+                HaloAction(label: "Bad2", kind: .openURL, payload: "https://"),
+                HaloAction(label: "Bad3", kind: .keyboardShortcut, payload: "bogus"),
+                HaloAction(label: "Good URL", kind: .openURL, payload: "obsidian://open?vault=Main"),
+                HaloAction(label: "Good Key", kind: .keyboardShortcut, payload: "cmd+shift+n"),
+                HaloAction(label: "Good Folder", kind: .openFolder, payload: "~/Desktop"),
+            ],
+            "com.apple.Notes": [
+                HaloAction(label: "Only Bad", kind: .keyboardShortcut, payload: "bogus"),
+            ],
+        ])
+        XCTAssertEqual(direct?["com.apple.Safari"]?.map(\.label), ["Good URL", "Good Key", "Good Folder"])
+        XCTAssertNil(direct?["com.apple.Notes"])
+
+        // Preview counts and actual import counts stay 100% consistent.
+        let preview = ProfileTransfer.preview(doc, isAppInstalled: { _ in true })
+        XCTAssertEqual(preview.profiles[0].customActionCount, 4)
+        XCTAssertEqual(preview.totalCustomActionCount, 4)
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 4, skippedExistingCount: 0))
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.importProfiles(from: doc)
+        let totalImported = prefs.allActionBindings.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(totalImported, preview.actionBreakdown.willAddCount)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari").map(\.label), ["Valid Docs", "New Tab", "Daily"])
+        XCTAssertTrue(prefs.actions(forBundleID: "com.apple.Notes").isEmpty)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Downloads"])
+    }
 }

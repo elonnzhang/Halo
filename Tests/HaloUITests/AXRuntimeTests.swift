@@ -16,6 +16,89 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertFalse(negativeAsync)
     }
 
+    // MARK: - FullScreenToggler.resolveTargetWindow
+
+    func testFullScreenResolveTargetWindowPrefersFocusedAndShortCircuitsMain() {
+        var mainCalled = false
+        let result = FullScreenToggler.resolveTargetWindow(
+            focused: { "focused-window" },
+            main: {
+                mainCalled = true
+                return "main-window"
+            }
+        )
+        XCTAssertEqual(result, "focused-window")
+        XCTAssertFalse(mainCalled)
+    }
+
+    func testFullScreenResolveTargetWindowFallsBackToMainWhenFocusedIsNil() {
+        var mainCallCount = 0
+        let result = FullScreenToggler.resolveTargetWindow(
+            focused: { Optional<String>.none },
+            main: {
+                mainCallCount += 1
+                return "main-window"
+            }
+        )
+        XCTAssertEqual(result, "main-window")
+        XCTAssertEqual(mainCallCount, 1)
+    }
+
+    func testFullScreenResolveTargetWindowReturnsNilWhenBothMissing() {
+        var mainCallCount = 0
+        let result = FullScreenToggler.resolveTargetWindow(
+            focused: { Optional<String>.none },
+            main: {
+                mainCallCount += 1
+                return Optional<String>.none
+            }
+        )
+        XCTAssertNil(result)
+        XCTAssertEqual(mainCallCount, 1)
+    }
+
+    func testFullScreenAsyncReadTimeoutAccommodatesFallbackWithinTightCap() {
+        XCTAssertEqual(
+            FullScreenToggler.asyncReadTimeoutSeconds,
+            Double(FullScreenToggler.messagingTimeoutSeconds) * 3,
+            accuracy: 1e-9
+        )
+        XCTAssertGreaterThan(FullScreenToggler.asyncReadTimeoutSeconds, Double(FullScreenToggler.messagingTimeoutSeconds) * 2)
+        XCTAssertLessThanOrEqual(FullScreenToggler.asyncReadTimeoutSeconds, 0.5)
+    }
+
+    // MARK: - NSWorkspaceActionRuntime.executeAppleScriptAsync
+
+    func testExecuteAppleScriptAsyncRejectsEmptyAndWhitespaceSource() async {
+        let empty = await NSWorkspaceActionRuntime.executeAppleScriptAsync("")
+        let whitespace = await NSWorkspaceActionRuntime.executeAppleScriptAsync("   \n\t  ")
+        XCTAssertFalse(empty)
+        XCTAssertFalse(whitespace)
+    }
+
+    func testExecuteAppleScriptAsyncReturnsFalseWhenPreCancelled() async {
+        let task = Task {
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return await NSWorkspaceActionRuntime.executeAppleScriptAsync("return 1")
+        }
+        task.cancel()
+        let result = await task.value
+        XCTAssertFalse(result)
+    }
+
+    func testExecuteAppleScriptAsyncEvaluatesPureScriptAndRejectsInvalidSyntax() async {
+        let valid = await NSWorkspaceActionRuntime.executeAppleScriptAsync("return 1")
+        XCTAssertTrue(valid)
+
+        let invalidSyntax = await NSWorkspaceActionRuntime.executeAppleScriptAsync("this is not valid applescript (((")
+        XCTAssertFalse(invalidSyntax)
+
+        let runtimeError = await NSWorkspaceActionRuntime.executeAppleScriptAsync("error \"forced\" number 42")
+        XCTAssertFalse(runtimeError)
+    }
+
     // MARK: - FullScreenToggler.runWithTimeout
 
     func testFullScreenRunWithTimeoutReturnsFastResult() async {

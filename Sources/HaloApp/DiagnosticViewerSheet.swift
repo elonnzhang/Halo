@@ -1113,11 +1113,15 @@ struct DiagnosticViewerSheet: View {
         logLoadTask = Task.detached(priority: .userInitiated) {
             let parsed = DiagnosticLogParser.readTail(limit: limit)
             let summary = DiagnosticLogParser.summarize(parsed)
+            let categories = Set(DiagnosticLogParser.categories(in: parsed))
             let exists = FileManager.default.fileExists(atPath: logPath)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard logLoadGeneration == generation else { return }
                 logEntries = parsed
+                if !selectedCategory.isEmpty && !categories.contains(selectedCategory) {
+                    selectedCategory = ""
+                }
                 logSummary = summary
                 logFileExists = exists
                 logRefreshToken &+= 1

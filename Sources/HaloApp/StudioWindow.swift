@@ -139,7 +139,12 @@ private struct StudioEditor: View {
                         previewControls
                     }
                 }
-                if !model.immersive { StudioInspector(model: model).frame(width: 324) }
+                if !model.immersive {
+                    StudioInspector(
+                        model: model,
+                        escapeEnabled: !composerFocused && !composerExpanded
+                    ).frame(width: 324)
+                }
             }
             .disabled(model.loading || model.saving)
             .overlay { if model.loading { ProgressView() } }
@@ -147,9 +152,17 @@ private struct StudioEditor: View {
         .padding(model.immersive ? 0 : 20)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $model.toolSheet) { StudioToolSettings(tools: model.tools, model: model) }
-        .onExitCommand {
-            if model.immersive { togglePreview() }
-            else if model.generating { model.cancel() }
+        .onExitCommand(perform: handleEscape)
+        .background {
+            if !composerFocused && (model.immersive || model.generating || composerExpanded) {
+                Button(action: handleEscape) {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
         .compatOnChange(of: prefs.profiles) { profiles in
             model.syncProfiles(profiles)
@@ -163,6 +176,13 @@ private struct StudioEditor: View {
         .compatOnChange(of: model.generating) { generating in
             if generating { composerFocused = false }
         }
+    }
+
+    private func handleEscape() {
+        if model.immersive { togglePreview() }
+        else if model.generating { model.cancel() }
+        else if composerFocused { composerFocused = false }
+        else if composerExpanded { composerExpanded = false }
     }
 
     private var previewControls: some View {
