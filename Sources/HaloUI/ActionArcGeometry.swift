@@ -48,7 +48,7 @@ public enum ActionArcGeometry {
     /// `minVerticalChipSpacing`.
     public static func arcSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
         let baseSpan = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius)
-        guard chipCount >= 4, radius > 0 else { return baseSpan }
+        guard chipCount >= 4, radius.isFinite, radius > 0 else { return baseSpan }
         let r = Double(radius)
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * r))
         let minStepChord = 2 * asin(halfChordRatio)
@@ -61,7 +61,7 @@ public enum ActionArcGeometry {
             targetDy: targetDy
         )
         let targetHalfSpan = baseSpan * .pi / 360
-        if outer > targetHalfSpan {
+        if outer.isFinite, outer > targetHalfSpan {
             return 2 * outer * 180 / .pi
         }
         return baseSpan
@@ -76,6 +76,7 @@ public enum ActionArcGeometry {
         slotAngle: Double,
         radius: CGFloat
     ) -> Double {
+        guard slotAngle.isFinite else { return 0 }
         if chipIndex >= 0, chipIndex < chipCount {
             var matchedOffset: Double?
             forEachChipAngleOffset(forChipCount: chipCount, radius: radius) { idx, offset in
@@ -98,7 +99,7 @@ public enum ActionArcGeometry {
     /// `minChipSpacing` along the chord.
     private static func chordSafeSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
         let nominal = arcSpanDegrees(forChipCount: chipCount)
-        guard chipCount > 1, radius > 0 else { return nominal }
+        guard chipCount > 1, radius.isFinite, radius > 0 else { return nominal }
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * Double(radius)))
         let minStepDegrees = 2 * asin(halfChordRatio) * 180 / .pi
         return max(nominal, minStepDegrees * Double(chipCount - 1))
@@ -139,7 +140,7 @@ public enum ActionArcGeometry {
         let halfSpan = baseSpanRad / 2
 
         let uniformStep = baseSpanRad / Double(chipCount - 1)
-        guard chipCount >= 4, radius > 0 else {
+        guard chipCount >= 4, radius.isFinite, radius > 0 else {
             return .uniform(halfSpan: halfSpan, step: uniformStep)
         }
 
@@ -270,7 +271,9 @@ public enum ActionArcGeometry {
         _ body: (Int, Double) -> Void
     ) {
         let halfCount = chipCount / 2
-        guard halfCount > 0 else { return }
+        guard halfCount > 0,
+              radius.isFinite, radius > 0,
+              baseStep.isFinite, minStepChord.isFinite, targetDy.isFinite else { return }
         let stepFloor = max(baseStep, minStepChord)
 
         var prevAngle: Double
@@ -308,10 +311,14 @@ public enum ActionArcGeometry {
     /// multi-ring wheels push chips cleanly outside the expanded disc rim.
     @MainActor
     public static func arcRadius(for layout: RadialRingLayout) -> CGFloat {
+        let base = (arcRadius.isFinite && arcRadius > 0) ? arcRadius : 0
         if !layout.isMultiRing {
-            return arcRadius
+            return base
         }
-        return max(arcRadius, layout.discDiameter / 2 + 34)
+        guard layout.discDiameter.isFinite, layout.discDiameter > 0 else {
+            return base
+        }
+        return max(base, layout.discDiameter / 2 + 34)
     }
 
     /// Slot bearing in math convention (12 o'clock = π/2, clockwise).
@@ -335,14 +342,21 @@ public enum ActionArcGeometry {
         layout: RadialRingLayout,
         chipCount: Int
     ) -> CGPoint {
+        guard chipCount > 0 else { return .zero }
         let r = arcRadius(for: layout)
+        let baseAngle = slotAngle(slotIndex: slotIndex, in: layout)
+        guard r.isFinite, r > 0, baseAngle.isFinite else { return .zero }
         let a = chipAngle(
             chipIndex: chipIndex,
             chipCount: chipCount,
-            slotAngle: slotAngle(slotIndex: slotIndex, in: layout),
+            slotAngle: baseAngle,
             radius: r
         )
-        return CGPoint(x: cos(a) * r, y: sin(a) * r)
+        guard a.isFinite else { return .zero }
+        let x = cos(a) * r
+        let y = sin(a) * r
+        guard x.isFinite, y.isFinite else { return .zero }
+        return CGPoint(x: x, y: y)
     }
 
     /// Centre of chip `idx` (math-convention coords, y-up). Mirrors
@@ -354,6 +368,7 @@ public enum ActionArcGeometry {
         sectorCount: Int,
         chipCount: Int
     ) -> CGPoint {
+        guard chipCount > 0 else { return .zero }
         if sectorCount > 12 {
             let layout = RadialGeometry.liveRingLayout(slotCount: sectorCount)
             return chipCenter(
@@ -367,13 +382,20 @@ public enum ActionArcGeometry {
         // for that; here we return math-convention y-up for the hit-test
         // helper to consume.
         let r = arcRadius
+        guard r.isFinite, r > 0 else { return .zero }
+        let baseAngle = slotAngle(slotIndex: slotIndex, sectorCount: sectorCount)
+        guard baseAngle.isFinite else { return .zero }
         let a = chipAngle(
             chipIndex: chipIndex,
             chipCount: chipCount,
-            slotAngle: slotAngle(slotIndex: slotIndex, sectorCount: sectorCount),
+            slotAngle: baseAngle,
             radius: r
         )
-        return CGPoint(x: cos(a) * r, y: sin(a) * r)
+        guard a.isFinite else { return .zero }
+        let x = cos(a) * r
+        let y = sin(a) * r
+        guard x.isFinite, y.isFinite else { return .zero }
+        return CGPoint(x: x, y: y)
     }
 
     /// Closest chip to `point` for a specific ring layout, or nil if no chip
@@ -385,7 +407,7 @@ public enum ActionArcGeometry {
         layout: RadialRingLayout,
         chipCount: Int
     ) -> Int? {
-        guard chipCount > 0 else { return nil }
+        guard chipCount > 0, point.x.isFinite, point.y.isFinite else { return nil }
         let r = arcRadius(for: layout)
         let baseAngle = slotAngle(slotIndex: slotIndex, in: layout)
         return closestChipIndex(
@@ -412,7 +434,7 @@ public enum ActionArcGeometry {
         sectorCount: Int,
         chipCount: Int
     ) -> Int? {
-        guard chipCount > 0 else { return nil }
+        guard chipCount > 0, point.x.isFinite, point.y.isFinite else { return nil }
         if sectorCount > 12 {
             let layout = RadialGeometry.liveRingLayout(slotCount: sectorCount)
             return chipIndex(
@@ -436,6 +458,10 @@ public enum ActionArcGeometry {
         radius r: CGFloat,
         chipCount: Int
     ) -> Int? {
+        guard chipCount > 0,
+              point.x.isFinite, point.y.isFinite,
+              baseAngle.isFinite,
+              r.isFinite, r > 0 else { return nil }
         let hitR = chipDiameter / 2 + hitPadding
         let hitR2 = hitR * hitR
         var best: (idx: Int, d2: CGFloat)?
@@ -444,7 +470,7 @@ public enum ActionArcGeometry {
             let dx = cos(a) * r - point.x
             let dy = sin(a) * r - point.y
             let d2 = dx * dx + dy * dy
-            guard d2 <= hitR2 else { return }
+            guard d2.isFinite, d2 <= hitR2 else { return }
             if let current = best {
                 if d2 < current.d2 || (d2 == current.d2 && i < current.idx) {
                     best = (i, d2)

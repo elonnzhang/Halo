@@ -41,7 +41,7 @@ struct StudioStage: View {
                 StudioBackground(artwork: model.artwork)
                 if let pulse = model.pulse, model.theme.ripple, !reduceMotion {
                     RippleView(color: pulse.color)
-                        .id(pulse.startedAt)
+                        .id(model.pulseID)
                         .allowsHitTesting(false)
                 }
 

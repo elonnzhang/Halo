@@ -62,6 +62,7 @@ final class OnboardingModel: ObservableObject {
     weak var hostWindow: NSWindow?
 
     private var targets: [PracticeTarget] = []
+    private var pendingColorBundleIDs: [String] = []
     nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var axPoll: Timer?
@@ -434,7 +435,8 @@ final class OnboardingModel: ObservableObject {
             // VoiceOver actions from overwriting `.committing` and stops the
             // hit slot from pulsing during settlement.
             interactive: canInteract,
-            pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil
+            pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil,
+            suppressCompactLabels: prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
         )
     }
 
@@ -611,9 +613,10 @@ final class OnboardingModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
 
+        let delegate = NSApp.delegate as? AppDelegate
         let snapshot: WheelSlotSnapshot
-        if let delegate = NSApp.delegate as? AppDelegate {
-            snapshot = delegate.wheelSnapshot()
+        if let delegate {
+            snapshot = delegate.wheelSnapshot(cachedColorsOnly: true)
             wheelState.artwork = delegate.activeArtwork
         } else {
             // No live wheel to mirror: resolve one from prefs alone, which
@@ -657,7 +660,109 @@ final class OnboardingModel: ObservableObject {
                 color: color
             )
         }
+        if let delegate {
+            let overrides = prefs.activeProfile.identityOverrides
+            var seenColorIDs = Set<String>()
+            pendingColorBundleIDs = snapshot.slots.compactMap { slot -> String? in
+                guard let bundleID = slot.app?.bundleID,
+                      !bundleID.isEmpty,
+                      overrides[bundleID] == nil,
+                      !delegate.hasCachedIdentityColor(for: bundleID),
+                      seenColorIDs.insert(bundleID).inserted
+                else { return nil }
+                return bundleID
+            }
+        } else {
+            pendingColorBundleIDs = []
+        }
         warmMissingIconsIfNeeded()
+    }
+
+    private func applyResolvedColorsInPlace(
+        extractedColors: [String: IdentityColor?],
+        delegate: AppDelegate?
+    ) {
+        var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
+        if let delegate {
+            let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
+            let refreshedSnapshot = delegate.wheelSnapshot(
+                runningDockBundleIDs: prefs.activeProfile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                cachedColorsOnly: true
+            )
+            let byIndex = Dictionary(
+                refreshedSnapshot.slots.map { ($0.index, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for slot in wheelState.slots {
+                guard let bundleID = slot.app?.bundleID else { continue }
+                if let fresh = byIndex[slot.id], fresh.app?.bundleID == bundleID {
+                    resolvedBySlot[slot.id] = (fresh.identityColor, fresh.hasCandidateColor)
+                } else if let extracted = extractedColors[bundleID], let color = extracted {
+                    resolvedBySlot[slot.id] = (color.sanitized(), true)
+                }
+            }
+        } else {
+            for slot in wheelState.slots {
+                guard let bundleID = slot.app?.bundleID,
+                      let extracted = extractedColors[bundleID],
+                      let color = extracted
+                else { continue }
+                resolvedBySlot[slot.id] = (color.sanitized(), true)
+            }
+        }
+        guard !resolvedBySlot.isEmpty else { return }
+
+        // Mutate a local copy and assign `wheelState.slots` once so active
+        // `wheelState.phase` and `.committing` settlement stay undisturbed
+        // without per-slot `objectWillChange` churn.
+        var updatedSlots = wheelState.slots
+        var didUpdateSlots = false
+        for index in updatedSlots.indices {
+            let slotID = updatedSlots[index].id
+            if let resolved = resolvedBySlot[slotID],
+               updatedSlots[index].identityColor != resolved.color {
+                updatedSlots[index].identityColor = resolved.color
+                didUpdateSlots = true
+            }
+        }
+        if didUpdateSlots {
+            wheelState.slots = updatedSlots
+        }
+        for index in targets.indices where targets[index].isApp {
+            let slotIndex = targets[index].slotIndex
+            if let resolved = resolvedBySlot[slotIndex] {
+                let targetColor: IdentityColor? = resolved.hasCandidate ? resolved.color : nil
+                if targets[index].color != targetColor {
+                    targets[index].color = targetColor
+                }
+            }
+        }
+        if var activeTarget = aimTarget,
+           activeTarget.isApp,
+           let resolved = resolvedBySlot[activeTarget.slotIndex] {
+            let targetColor: IdentityColor? = resolved.hasCandidate ? resolved.color : nil
+            if activeTarget.color != targetColor {
+                activeTarget.color = targetColor
+                aimTarget = activeTarget
+            }
+        }
+        var updatedIcons = false
+        let refreshedIcons = icons.map { item -> IconItem in
+            guard let resolved = resolvedBySlot[item.id], resolved.color != item.color else {
+                return item
+            }
+            updatedIcons = true
+            return IconItem(
+                id: item.id,
+                bundleID: item.bundleID,
+                name: item.name,
+                icon: item.icon,
+                color: resolved.color
+            )
+        }
+        if updatedIcons {
+            icons = refreshedIcons
+        }
     }
 
     private func warmMissingIconsIfNeeded() {
@@ -677,6 +782,31 @@ final class OnboardingModel: ObservableObject {
             icons = hydrated
         }
 
+        let delegate = NSApp.delegate as? AppDelegate
+        let overrides = prefs.activeProfile.identityOverrides
+        let missingColorBundleIDs: [String]
+        if let delegate, !pendingColorBundleIDs.isEmpty {
+            var remaining: [String] = []
+            var hadCachedColorsSinceLoad = false
+            for bundleID in pendingColorBundleIDs {
+                if overrides[bundleID] != nil {
+                    continue
+                }
+                if delegate.hasCachedIdentityColor(for: bundleID) {
+                    hadCachedColorsSinceLoad = true
+                } else {
+                    remaining.append(bundleID)
+                }
+            }
+            pendingColorBundleIDs = remaining
+            missingColorBundleIDs = remaining
+            if hadCachedColorsSinceLoad {
+                applyResolvedColorsInPlace(extractedColors: [:], delegate: delegate)
+            }
+        } else {
+            missingColorBundleIDs = []
+        }
+
         var seenCold = Set<String>()
         let coldBundleIDs = icons.compactMap { item -> String? in
             guard item.icon == nil,
@@ -685,18 +815,33 @@ final class OnboardingModel: ObservableObject {
             else { return nil }
             return item.bundleID
         }
-        guard !coldBundleIDs.isEmpty else { return }
+        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
 
         iconWarmupGeneration &+= 1
         let generation = iconWarmupGeneration
         iconWarmupTask = Task { @MainActor [weak self] in
-            let worker = Task.detached(priority: .userInitiated) {
-                for bundleID in coldBundleIDs {
-                    guard !Task.isCancelled else { return }
-                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                var extracted: [String: IdentityColor?] = [:]
+                if !missingColorBundleIDs.isEmpty {
+                    let extractor = DominantColorExtractor()
+                    extracted.reserveCapacity(missingColorBundleIDs.count)
+                    for bundleID in missingColorBundleIDs {
+                        if Task.isCancelled { return extracted }
+                        guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                            ?? AppIconResolver.cgIcon(for: bundleID)
+                        else { continue }
+                        extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                    }
                 }
+                for bundleID in coldBundleIDs {
+                    if Task.isCancelled { return extracted }
+                    if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                        AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    }
+                }
+                return extracted
             }
-            await withTaskCancellationHandler {
+            let extractedColors = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
@@ -706,6 +851,15 @@ final class OnboardingModel: ObservableObject {
                   self.iconWarmupGeneration == generation
             else { return }
             self.iconWarmupTask = nil
+            if !missingColorBundleIDs.isEmpty {
+                let processed = Set(missingColorBundleIDs)
+                self.pendingColorBundleIDs.removeAll { processed.contains($0) }
+            }
+            let delegate = NSApp.delegate as? AppDelegate
+            if !extractedColors.isEmpty {
+                delegate?.seedIdentityColorCache(extractedColors)
+                self.applyResolvedColorsInPlace(extractedColors: extractedColors, delegate: delegate)
+            }
             var updatedAny = false
             let refreshed = self.icons.map { item -> IconItem in
                 guard item.icon == nil,

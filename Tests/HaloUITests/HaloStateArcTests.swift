@@ -1263,4 +1263,185 @@ final class ActionArcGeometryTests: XCTestCase {
             XCTAssertEqual(angle * 180 / .pi, deg, accuracy: 1e-9, "4-chip idx=\(idx)")
         }
     }
+
+    // MARK: - Non-finite & infinite-loop hardening
+
+    func test_actionArcGeometry_sanitizesNonFiniteAndNonPositiveInputs() {
+        let badRadii: [CGFloat] = [.nan, .infinity, -.infinity, 0, -1, -240]
+        for radius in badRadii {
+            for chipCount in [0, 1, 2, 4, 5, 6] {
+                let span = ActionArcGeometry.arcSpanDegrees(forChipCount: chipCount, radius: radius)
+                XCTAssertTrue(span.isFinite, "span not finite for count=\(chipCount) r=\(radius)")
+                XCTAssertEqual(
+                    span,
+                    ActionArcGeometry.arcSpanDegrees(forChipCount: chipCount),
+                    "expected nominal span for count=\(chipCount) r=\(radius)"
+                )
+
+                var visited = 0
+                ActionArcGeometry.forEachChipAngleOffset(forChipCount: chipCount, radius: radius) { _, offset in
+                    visited += 1
+                    XCTAssertTrue(offset.isFinite, "offset not finite for count=\(chipCount) r=\(radius)")
+                }
+                XCTAssertEqual(visited, max(0, chipCount))
+
+                let angleFiniteSlot = ActionArcGeometry.chipAngle(
+                    chipIndex: 0,
+                    chipCount: chipCount,
+                    slotAngle: .pi / 2,
+                    radius: radius
+                )
+                XCTAssertTrue(angleFiniteSlot.isFinite, "angle not finite for count=\(chipCount) r=\(radius)")
+            }
+        }
+
+        // Non-finite slotAngle returns 0 cleanly without propagating NaN/Inf.
+        for badAngle in [Double.nan, .infinity, -.infinity] {
+            for chipCount in [0, 1, 4, 6] {
+                XCTAssertEqual(
+                    ActionArcGeometry.chipAngle(
+                        chipIndex: 0,
+                        chipCount: chipCount,
+                        slotAngle: badAngle,
+                        radius: 239.6
+                    ),
+                    0
+                )
+            }
+        }
+
+        // Non-positive chipCount returns .zero / nil.
+        for badCount in [0, -1, -4] {
+            XCTAssertEqual(
+                ActionArcGeometry.chipCenter(chipIndex: 0, slotIndex: 0, sectorCount: 8, chipCount: badCount),
+                .zero
+            )
+            XCTAssertNil(
+                ActionArcGeometry.chipIndex(
+                    forCenteredPoint: CGPoint(x: 0, y: ActionArcGeometry.arcRadius),
+                    slotIndex: 0,
+                    sectorCount: 8,
+                    chipCount: badCount
+                )
+            )
+        }
+
+        // Non-finite hit-test points always return nil.
+        let badPoints: [CGPoint] = [
+            CGPoint(x: CGFloat.nan, y: 0),
+            CGPoint(x: 0, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 0),
+            CGPoint(x: 0, y: -CGFloat.infinity),
+            CGPoint(x: CGFloat.nan, y: CGFloat.infinity),
+        ]
+        let multiLayout = RadialGeometry.liveRingLayout(slotCount: 18)
+        for pt in badPoints {
+            XCTAssertNil(
+                ActionArcGeometry.chipIndex(forCenteredPoint: pt, slotIndex: 0, sectorCount: 8, chipCount: 4)
+            )
+            XCTAssertNil(
+                ActionArcGeometry.chipIndex(forCenteredPoint: pt, slotIndex: 0, layout: multiLayout, chipCount: 4)
+            )
+        }
+
+        // Malformed multi-ring layouts with non-finite or non-positive discDiameter fall back cleanly.
+        for badDisc in [CGFloat.nan, .infinity, -.infinity, 0, -100] {
+            let malformed = RadialRingLayout(
+                slotCount: 18,
+                rings: multiLayout.rings,
+                deadzoneRadius: 56,
+                visibleOuterRadius: 200,
+                discDiameter: badDisc,
+                totalDiameter: 660,
+                ringGap: 8
+            )
+            let r = ActionArcGeometry.arcRadius(for: malformed)
+            XCTAssertTrue(r.isFinite && r > 0, "arcRadius not finite for disc=\(badDisc)")
+            XCTAssertEqual(r, ActionArcGeometry.arcRadius, accuracy: 0.001)
+
+            let center = ActionArcGeometry.chipCenter(chipIndex: 0, slotIndex: 0, layout: malformed, chipCount: 4)
+            XCTAssertTrue(center.x.isFinite && center.y.isFinite, "chipCenter not finite for disc=\(badDisc)")
+        }
+    }
+
+    func test_windowShelf_sanitizesNonFiniteZeroNegativeAndHugeInputsWithoutHanging() {
+        func assertShelfFinite(_ shelf: ArcWindowShelfLayout, _ message: String) {
+            XCTAssertTrue(shelf.cornerX.isFinite && shelf.cornerY.isFinite, message)
+            XCTAssertTrue(shelf.center.x.isFinite && shelf.center.y.isFinite, message)
+            XCTAssertTrue(shelf.size.width.isFinite && shelf.size.height.isFinite, message)
+            XCTAssertGreaterThan(shelf.size.width, 0, message)
+            XCTAssertGreaterThan(shelf.size.height, 0, message)
+            let frame = shelf.frame
+            XCTAssertTrue(frame.origin.x.isFinite && frame.origin.y.isFinite, message)
+            XCTAssertTrue(frame.size.width.isFinite && frame.size.height.isFinite, message)
+            XCTAssertTrue(frame.maxX.isFinite && frame.maxY.isFinite, message)
+            let inner = shelf.innerCorner
+            XCTAssertTrue(inner.x.isFinite && inner.y.isFinite, message)
+        }
+
+        // Non-finite or non-positive canvasDiameter returns immediate zero-centered finite default.
+        for badCanvas in [CGFloat.nan, .infinity, -.infinity, 0, -1, -660] {
+            let shelf = ArcWindowShelfLayout.resolve(
+                slotAngle: .pi / 2,
+                windowCount: 3,
+                canvasDiameter: badCanvas,
+                visibleBounds: CGRect(x: -100, y: -100, width: 200, height: 200),
+                discRadius: 150,
+                chipCenters: [CGPoint(x: 0, y: 200)]
+            )
+            assertShelfFinite(shelf, "badCanvas=\(badCanvas)")
+            XCTAssertEqual(shelf.center, .zero, "badCanvas=\(badCanvas)")
+            XCTAssertEqual(shelf.size.width, ArcWindowShelfLayout.maxCapsuleWidth)
+            XCTAssertEqual(shelf.size.height, ArcWindowShelfLayout.stackHeight(windowCount: 3))
+        }
+
+        // Non-finite slotAngle, discRadius, chipCenters, windowCount <= 0, and malformed visibleBounds.
+        let badBounds: [CGRect?] = [
+            nil,
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 400, height: 400),
+            CGRect(x: 0, y: CGFloat.infinity, width: 400, height: 400),
+            CGRect(x: -200, y: -200, width: CGFloat.infinity, height: 400),
+            CGRect(x: -200, y: -200, width: 0, height: 400),
+            CGRect(x: -200, y: -200, width: -100, height: 400),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: 400, height: 400),
+        ]
+        let mixedChipCenters: [CGPoint] = [
+            CGPoint(x: CGFloat.nan, y: 100),
+            CGPoint(x: CGFloat.infinity, y: -CGFloat.infinity),
+            CGPoint(x: 0, y: 240),
+        ]
+        for angle in [Double.nan, .infinity, -.infinity, 0] {
+            for disc in [CGFloat.nan, .infinity, -.infinity, -50, 0] {
+                for count in [-3, 0, 2] {
+                    for vb in badBounds {
+                        let shelf = ArcWindowShelfLayout.resolve(
+                            slotAngle: angle,
+                            windowCount: count,
+                            canvasDiameter: 660,
+                            visibleBounds: vb,
+                            discRadius: disc,
+                            chipCenters: mixedChipCenters
+                        )
+                        assertShelfFinite(shelf, "angle=\(angle) disc=\(disc) count=\(count) vb=\(String(describing: vb))")
+                    }
+                }
+            }
+        }
+
+        // Huge finite canvas + huge discRadius forces the edge-sliding loops to execute
+        // without clear corners and must still terminate immediately with a finite shelf.
+        let start = ProcessInfo.processInfo.systemUptime
+        for hugeCanvas in [CGFloat(1e12), CGFloat.greatestFiniteMagnitude] {
+            let shelf = ArcWindowShelfLayout.resolve(
+                slotAngle: 0,
+                windowCount: 3,
+                canvasDiameter: hugeCanvas,
+                discRadius: hugeCanvas
+            )
+            assertShelfFinite(shelf, "hugeCanvas=\(hugeCanvas)")
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1.0)
+    }
 }

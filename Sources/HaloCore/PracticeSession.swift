@@ -403,11 +403,7 @@ public struct PracticeSession: Equatable, Sendable {
         guard n > 0 else { return [] }
         let ringCount: Int
         if n > 12 && n <= WheelSlotResolver.maxDynamicSlotCount {
-            if n <= 20 {
-                ringCount = max(6, min(8, (n * 4) / 9))
-            } else {
-                ringCount = max(6, min(8, Int((Double(n) * 0.24).rounded())))
-            }
+            ringCount = WheelRingPartition.ringCounts(for: n).first ?? n
         } else {
             ringCount = n
         }

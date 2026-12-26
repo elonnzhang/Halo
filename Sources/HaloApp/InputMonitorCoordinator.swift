@@ -43,7 +43,7 @@ final class InputMonitorCoordinator {
     private var isInstalled = false
     private var lastGridScrollTimestamp: TimeInterval = -1
     private var lastGridMagnifyTimestamp: TimeInterval = -1
-    private var scrollAccumDelta: Double = 0
+    private var scrollAccumulator = SlotScrollAccumulator()
     /// Tracks ⇧ press/release transitions in `installFlagsMonitor` so we
     /// only react on edges. NSEvent.modifierFlags reads the live HID
     /// state; flagsChanged fires on every modifier delta (including the
@@ -179,7 +179,7 @@ final class InputMonitorCoordinator {
     /// Drop the partial scroll step so the next session starts from zero.
     /// Called on summon, commit, and cancel.
     func resetScrollAccumulator() {
-        scrollAccumDelta = 0
+        scrollAccumulator.reset()
     }
 
     /// Seed the ⇧ edge detector from the live modifier state at summon, so a
@@ -437,41 +437,16 @@ final class InputMonitorCoordinator {
             if case .committing = self.state.phase { return nil }
             let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
                 || event.momentumPhase == .ended || event.momentumPhase == .cancelled
-            let dy: Double
-            if event.hasPreciseScrollingDeltas {
-                dy = event.scrollingDeltaY
-            } else {
-                dy = event.scrollingDeltaY * 8  // lines → ~pixels
-            }
-            guard dy.isFinite else {
-                if isPhaseEnd { self.scrollAccumDelta = 0 }
-                return nil
-            }
-            let nextAccum = self.scrollAccumDelta + dy
-            guard nextAccum.isFinite else {
-                self.scrollAccumDelta = 0
-                return nil
-            }
-            self.scrollAccumDelta = nextAccum
-            let step: Double = 32
-            let maxStepsPerEvent = 24
-            let rawSteps = (self.scrollAccumDelta / step).rounded(.towardZero)
-            if rawSteps != 0 {
-                let boundedSteps: Int
-                if abs(rawSteps) > Double(maxStepsPerEvent) {
-                    boundedSteps = rawSteps > 0 ? maxStepsPerEvent : -maxStepsPerEvent
-                    self.scrollAccumDelta = 0
-                } else {
-                    boundedSteps = Int(rawSteps)
-                    self.scrollAccumDelta = self.scrollAccumDelta.truncatingRemainder(dividingBy: step)
-                }
-                let direction = boundedSteps > 0 ? -1 : 1  // up → counter-clockwise, down → clockwise
-                for _ in 0..<abs(boundedSteps) {
+            let steps = self.scrollAccumulator.consume(
+                delta: event.scrollingDeltaY,
+                hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+                isPhaseEnd: isPhaseEnd
+            )
+            if steps != 0 {
+                let direction = steps > 0 ? -1 : 1  // up → counter-clockwise, down → clockwise
+                for _ in 0..<abs(steps) {
                     self.state.advanceSelection(by: direction)
                 }
-            }
-            if isPhaseEnd {
-                self.scrollAccumDelta = 0
             }
             return nil   // Halo is overlay-focused; no one else needs this
         }

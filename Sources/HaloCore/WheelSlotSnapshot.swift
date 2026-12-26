@@ -276,3 +276,32 @@ public enum WheelSlotResolver {
         )
     }
 }
+
+/// Pure-Foundation concentric ring partitioning shared between `HaloCore`
+/// (`PracticeSession.guidedSlotIndices`) and `HaloUI` (`RadialGeometry.ringCounts`)
+/// so inner-ring guided targeting and live wheel geometry can never drift apart.
+public enum WheelRingPartition {
+    /// Partitions `totalSlots` slots into balanced concentric ring capacities:
+    /// - `<= 12` -> `[max(1, totalSlots)]` (1 ring, exact legacy layout)
+    /// - `13...20` -> 2 balanced rings with `inner <= outer` (e.g. `13->[6,7]`, `18->[8,10]`, `20->[8,12]`)
+    /// - `21...36` (and `> 36`) -> 3 balanced rings with `inner <= mid <= outer`
+    ///   (e.g. `21->[6,7,8]`, `24->[6,8,10]`, `30->[7,10,13]`, `36->[8,12,16]`)
+    public static func ringCounts(for totalSlots: Int) -> [Int] {
+        let n = max(1, totalSlots)
+        if n <= 12 {
+            return [n]
+        } else if n <= 20 {
+            let inner = max(6, min(8, (n * 4) / 9))
+            return [inner, n - inner]
+        } else {
+            let inner = max(6, min(8, Int((Double(n) * 0.24).rounded())))
+            var mid = max(inner, min(12, Int((Double(n) * 0.34).rounded())))
+            var outer = n - inner - mid
+            while outer < mid && mid > inner {
+                mid -= 1
+                outer += 1
+            }
+            return [inner, mid, outer]
+        }
+    }
+}

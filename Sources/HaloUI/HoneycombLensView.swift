@@ -110,6 +110,27 @@ struct HoneycombLensView: View {
         )
     }
 
+    /// Scale multiplier applied to an icon in the ALL honeycomb canvas on
+    /// hover or keyboard selection. Under macOS Reduce Motion this stays fixed
+    /// at `1.0` so pointer hover and keyboard focus communicate via ambient
+    /// halo and micro-label without an abrupt 12%/5% zoom pop.
+    internal static func iconLiftScale(
+        isHovered: Bool,
+        isSelected: Bool,
+        hoverStrength: CGFloat,
+        reduceMotion: Bool
+    ) -> CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        if isHovered {
+            let strength = hoverStrength.isFinite ? max(0, min(1, hoverStrength)) : 0
+            return 1 + 0.12 * strength
+        } else if isSelected {
+            return 1.05
+        } else {
+            return 1.0
+        }
+    }
+
     /// Computes the rounded pill rect and strictly-contained text rect for an
     /// inline Canvas micro-label centered at `(center.x, labelY)`. Sanitizes
     /// non-finite and extreme finite inputs, rounds up measured CoreText sizes
@@ -709,14 +730,12 @@ private struct HoneycombLensCanvas: View {
             commit = (.zero, 1, 1)
         }
 
-        let liftScale: CGFloat
-        if item.isHovered {
-            liftScale = 1 + 0.12 * hoverStrength
-        } else if item.isSelected {
-            liftScale = 1.05
-        } else {
-            liftScale = 1.0
-        }
+        let liftScale = HoneycombLensView.iconLiftScale(
+            isHovered: item.isHovered,
+            isSelected: item.isSelected,
+            hoverStrength: hoverStrength,
+            reduceMotion: reduceMotion
+        )
 
         let finalAlpha = Double(item.placement.opacity * entry.opacity * commit.opacity)
         guard finalAlpha > 0.01 else { return }

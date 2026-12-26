@@ -1463,6 +1463,68 @@ final class HoneycombLensGeometryTests: XCTestCase {
         )
     }
 
+    func testIconLiftScale_respectsReduceMotionAndSanitizesHoverStrength() {
+        // Reduce Motion ON: always returns 1.0 (no abrupt 12% hover or 5% selection pop).
+        for hovered in [false, true] {
+            for selected in [false, true] {
+                for strength in [CGFloat(0), 0.5, 1.0, .nan, .infinity, -.infinity, -2, 3] {
+                    XCTAssertEqual(
+                        HoneycombLensView.iconLiftScale(
+                            isHovered: hovered,
+                            isSelected: selected,
+                            hoverStrength: strength,
+                            reduceMotion: true
+                        ),
+                        1.0,
+                        accuracy: 0.0001,
+                        "hovered=\(hovered) selected=\(selected) strength=\(strength)"
+                    )
+                }
+            }
+        }
+
+        // Reduce Motion OFF: preserves 1.12 hover lift, 1.05 keyboard selection lift, and 1.0 idle.
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: true, isSelected: false, hoverStrength: 1.0, reduceMotion: false),
+            1.12,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: true, isSelected: true, hoverStrength: 1.0, reduceMotion: false),
+            1.12,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: true, isSelected: false, hoverStrength: 0.5, reduceMotion: false),
+            1.06,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: false, isSelected: true, hoverStrength: 1.0, reduceMotion: false),
+            1.05,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: false, isSelected: false, hoverStrength: 1.0, reduceMotion: false),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Non-finite or out-of-range hoverStrength stays finite and clamped to [1.0, 1.12].
+        for badStrength in [CGFloat.nan, .infinity, -.infinity, -0.5] {
+            XCTAssertEqual(
+                HoneycombLensView.iconLiftScale(isHovered: true, isSelected: false, hoverStrength: badStrength, reduceMotion: false),
+                1.0,
+                accuracy: 0.0001
+            )
+        }
+        XCTAssertEqual(
+            HoneycombLensView.iconLiftScale(isHovered: true, isSelected: false, hoverStrength: 2.5, reduceMotion: false),
+            1.12,
+            accuracy: 0.0001
+        )
+    }
+
     func testHaloGridWindowLocksDarkAquaAppearance() {
         let app = NSApplication.shared
         if app.activationPolicy() == .regular {

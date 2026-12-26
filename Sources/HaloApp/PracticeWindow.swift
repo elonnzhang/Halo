@@ -16,7 +16,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var model: PracticeArenaModel?
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
-    private var scrollAccumDelta: Double = 0
+    private var scrollAccumulator = SlotScrollAccumulator()
     private var pendingInitialAnnouncement = false
 
     private static let preferredContentSize = CGSize(width: 640, height: 780)
@@ -81,6 +81,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         model.canAnnounce = { [weak self] in
             self?.window?.isKeyWindow == true && NSApp.isActive
         }
+        model.onRunStarted = { [weak self] in
+            self?.scrollAccumulator.reset()
+        }
         let host = NSHostingController(rootView: PracticeArenaView(model: model, prefs: prefs))
         host.sizingOptions = []
         let w = NSWindow(
@@ -135,7 +138,8 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil
         scrollMonitor = nil
-        scrollAccumDelta = 0
+        scrollAccumulator.reset()
+        model?.onRunStarted = nil
         model?.canAnnounce = { false }
         model?.stop()
         model = nil
@@ -204,14 +208,14 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             if mods == .command {
                 if let targetMode = Self.modeShortcut(for: event) {
                     if !event.isARepeat, let model = self.model, model.mode != targetMode {
-                        self.scrollAccumDelta = 0
+                        self.scrollAccumulator.reset()
                         model.start(mode: targetMode)
                     }
                     return nil
                 }
                 if prefs.profiles.count > 1, let profileDelta = Self.profileCycleShortcut(for: event) {
                     if !event.isARepeat, let model = self.model {
-                        self.scrollAccumDelta = 0
+                        self.scrollAccumulator.reset()
                         model.cycleProfile(by: profileDelta)
                     }
                     return nil
@@ -226,7 +230,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                    !model.showsSummary,
                    !model.session.isUnavailable {
                     if !event.isARepeat {
-                        self.scrollAccumDelta = 0
+                        self.scrollAccumulator.reset()
                         model.playAgain()
                     }
                     return nil
@@ -258,12 +262,12 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             return self.model?.handleKey(keyCode: keyCode) == true ? nil : event
         }
 
-        // Scroll wheel slot cycling — mirrors `InputMonitorCoordinator`'s exact
-        // ±32 threshold and honors `prefs.scrollToSwitch`.
+        // Scroll wheel slot cycling — shares `SlotScrollAccumulator` with
+        // `InputMonitorCoordinator` and honors `prefs.scrollToSwitch`.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
             if self.hasBlockingChildWindow(on: window) {
-                self.scrollAccumDelta = 0
+                self.scrollAccumulator.reset()
                 return event
             }
             guard let model = self.model,
@@ -272,37 +276,26 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                   !model.session.isUnavailable,
                   window.contentLayoutRect.height >= Self.verticalScrollThreshold
             else {
-                self.scrollAccumDelta = 0
+                self.scrollAccumulator.reset()
                 return event
             }
-
-            if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
-                self.scrollAccumDelta = 0
+            if model.feedback != nil {
+                self.scrollAccumulator.reset()
                 return nil
             }
 
-            let stepDelta = event.hasPreciseScrollingDeltas
-                ? event.scrollingDeltaY
-                : event.scrollingDeltaY * 12
-            guard stepDelta.isFinite else {
-                self.scrollAccumDelta = 0
-                return nil
-            }
-            let nextAccum = self.scrollAccumDelta + stepDelta
-            guard nextAccum.isFinite else {
-                self.scrollAccumDelta = 0
-                return nil
-            }
-            self.scrollAccumDelta = nextAccum
-            let threshold: Double = 32
-            if self.scrollAccumDelta <= -threshold {
-                self.scrollAccumDelta = 0
-                model.advanceSelection(by: 1)
-                return nil
-            } else if self.scrollAccumDelta >= threshold {
-                self.scrollAccumDelta = 0
-                model.advanceSelection(by: -1)
-                return nil
+            let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
+                || event.momentumPhase == .ended || event.momentumPhase == .cancelled
+            let steps = self.scrollAccumulator.consume(
+                delta: event.scrollingDeltaY,
+                hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+                isPhaseEnd: isPhaseEnd
+            )
+            if steps != 0 {
+                let direction = steps > 0 ? -1 : 1  // up → counter-clockwise, down → clockwise
+                for _ in 0..<abs(steps) {
+                    model.advanceSelection(by: direction)
+                }
             }
             return nil
         }
@@ -366,6 +359,10 @@ final class PracticeArenaModel: ObservableObject {
     /// VoiceOver announcements only fire while Practice Arena owns the active
     /// key window so background profile edits from Settings never intrude.
     var canAnnounce: () -> Bool = { false }
+    /// Notifies `PracticeWindowController` whenever a fresh run starts (mode
+    /// switch, profile switch, play again, or structural profile update) so
+    /// partial scroll state is always cleared.
+    var onRunStarted: (() -> Void)?
 
     private let prefs: AppPreferences
     private let statsStore: PracticeStatsStore
@@ -514,6 +511,7 @@ final class PracticeArenaModel: ObservableObject {
     /// Start a run in `mode`, taking a fresh snapshot of the active profile's
     /// real wheel. Within the run the snapshot stays stable.
     func start(mode: PracticeMode, announce shouldAnnounce: Bool = true) {
+        onRunStarted?()
         cancelFeedback()
         iconWarmupTask?.cancel()
         iconWarmupTask = nil

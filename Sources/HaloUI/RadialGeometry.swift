@@ -524,22 +524,7 @@ public enum RadialGeometry {
     /// - `13...20` -> 2 balanced rings with `inner <= outer` (e.g. `13->[6,7]`, `18->[8,10]`, `20->[8,12]`)
     /// - `21...36` -> 3 balanced rings with `inner <= mid <= outer` (e.g. `21->[6,7,8]`, `24->[6,8,10]`, `30->[7,10,13]`, `36->[8,12,16]`)
     public static func ringCounts(for slotCount: Int) -> [Int] {
-        let n = max(1, slotCount)
-        if n <= 12 {
-            return [n]
-        } else if n <= 20 {
-            let inner = max(6, min(8, (n * 4) / 9))
-            return [inner, n - inner]
-        } else {
-            let inner = max(6, min(8, Int((Double(n) * 0.24).rounded())))
-            var mid = max(inner, min(12, Int((Double(n) * 0.34).rounded())))
-            var outer = n - inner - mid
-            while outer < mid && mid > inner {
-                mid -= 1
-                outer += 1
-            }
-            return [inner, mid, outer]
-        }
+        WheelRingPartition.ringCounts(for: slotCount)
     }
 
     /// Computes a pure concentric ring layout for `slotCount` petals.

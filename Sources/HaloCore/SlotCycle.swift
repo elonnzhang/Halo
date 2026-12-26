@@ -21,7 +21,7 @@ public enum SlotCycle {
         let anchor: Int
         if let hover = currentHover {
             anchor = hover
-        } else if let scroll = scrollAnchor, scroll < slotCount {
+        } else if let scroll = scrollAnchor, (0..<slotCount).contains(scroll) {
             anchor = scroll
         } else {
             anchor = 0
@@ -37,8 +37,8 @@ public enum SlotCycle {
         scrollAnchor: Int?,
         slotCount: Int
     ) -> Bool {
-        guard currentHover == nil else { return false }
-        return scrollAnchor.map { $0 < slotCount } ?? false
+        guard currentHover == nil, slotCount > 0 else { return false }
+        return scrollAnchor.map { (0..<slotCount).contains($0) } ?? false
     }
 
     /// Wrap-around target slot for nudging `index` by `delta` steps in a
@@ -67,5 +67,86 @@ public enum SlotCycle {
     private static func normalizedMod(_ value: Int, modulus n: Int) -> Int {
         let rem = value % n
         return rem >= 0 ? rem : rem + n
+    }
+}
+
+/// Pure scroll-wheel step accumulator shared by the live wheel and Practice
+/// Arena so both surfaces deliver identical trackpad deadband, fractional
+/// remainder preservation, discrete mouse-wheel scaling, flick clamping, and
+/// phase-end reset behavior.
+public struct SlotScrollAccumulator: Sendable, Equatable {
+    /// Pixel-equivalent deadband per emitted slot step (spec §2.3).
+    public var threshold: Double
+    /// Multiplier converting discrete (non-precise) wheel lines to pixel-equivalents.
+    public var discreteScale: Double
+    /// Upper bound on emitted steps from a single scroll event.
+    public var maxStepsPerEvent: Int
+    /// Fractional pixel-equivalents carried across smooth scroll ticks.
+    public private(set) var remainder: Double = 0
+
+    public init(
+        threshold: Double = 32.0,
+        discreteScale: Double = 8.0,
+        maxStepsPerEvent: Int = 24
+    ) {
+        self.threshold = threshold
+        self.discreteScale = discreteScale
+        self.maxStepsPerEvent = maxStepsPerEvent
+    }
+
+    public mutating func reset() {
+        remainder = 0
+    }
+
+    /// Accumulates `delta` and returns the signed integer step count in
+    /// `delta`'s coordinate system (`+` for positive deltas, `-` for negative
+    /// deltas), clamped to `-maxStepsPerEvent...maxStepsPerEvent`.
+    ///
+    /// Non-zero deltas on a phase-end event are consumed first, then
+    /// `remainder` is reset to `0`.
+    public mutating func consume(
+        delta: Double,
+        hasPreciseDeltas: Bool,
+        isPhaseEnd: Bool
+    ) -> Int {
+        guard threshold > 0, threshold.isFinite,
+              discreteScale > 0, discreteScale.isFinite,
+              maxStepsPerEvent > 0
+        else {
+            if isPhaseEnd { reset() }
+            return 0
+        }
+        guard delta.isFinite else {
+            if isPhaseEnd { reset() }
+            return 0
+        }
+        let scaled = hasPreciseDeltas ? delta : delta * discreteScale
+        guard scaled.isFinite else {
+            if isPhaseEnd { reset() }
+            return 0
+        }
+        let nextAccum = remainder + scaled
+        guard nextAccum.isFinite else {
+            reset()
+            return 0
+        }
+        remainder = nextAccum
+        let rawSteps = (remainder / threshold).rounded(.towardZero)
+        var boundedSteps = 0
+        if rawSteps != 0 {
+            if let exactSteps = Int(exactly: rawSteps),
+               exactSteps != Int.min,
+               abs(exactSteps) <= maxStepsPerEvent {
+                boundedSteps = exactSteps
+                remainder = remainder.truncatingRemainder(dividingBy: threshold)
+            } else {
+                boundedSteps = rawSteps > 0 ? maxStepsPerEvent : -maxStepsPerEvent
+                remainder = 0
+            }
+        }
+        if isPhaseEnd {
+            reset()
+        }
+        return boundedSteps
     }
 }

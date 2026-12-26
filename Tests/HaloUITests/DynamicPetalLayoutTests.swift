@@ -39,6 +39,61 @@ final class DynamicPetalLayoutTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func test_wheelRingPartition_matchesRadialGeometryAndPracticeSessionGuidedIndicesAcrossAllCounts() {
+        // Boundary and > maxDynamicSlotCount parity between HaloCore and HaloUI.
+        for extra in [-5, 0, 37, 48, 64] {
+            XCTAssertEqual(
+                WheelRingPartition.ringCounts(for: extra),
+                RadialGeometry.ringCounts(for: extra),
+                "extra=\(extra)"
+            )
+        }
+        // PracticeSession preserves > 36 / Int.max behavior unchanged.
+        XCTAssertEqual(PracticeSession.guidedSlotIndices(slotCount: 37), [0, 9, 18, 27])
+        XCTAssertEqual(
+            PracticeSession.guidedSlotIndices(slotCount: Int.max),
+            [0, Int.max / 4, 2 * (Int.max / 4) + 1, 3 * (Int.max / 4) + 2]
+        )
+
+        for n in 1...WheelSlotResolver.maxDynamicSlotCount {
+            let coreCounts = WheelRingPartition.ringCounts(for: n)
+            let uiCounts = RadialGeometry.ringCounts(for: n)
+            XCTAssertEqual(coreCounts, uiCounts, "n=\(n)")
+            XCTAssertEqual(coreCounts.reduce(0, +), n, "n=\(n)")
+
+            let ring0Count = uiCounts[0]
+            let layout = RadialGeometry.liveRingLayout(slotCount: n)
+            let guided = PracticeSession.guidedSlotIndices(slotCount: n)
+            XCTAssertEqual(guided.count, PracticeMode.guided.roundCount, "n=\(n)")
+
+            for idx in guided {
+                XCTAssertTrue((0..<ring0Count).contains(idx), "n=\(n) idx=\(idx) ring0=\(ring0Count)")
+                XCTAssertEqual(layout.ring(forSlot: idx)?.ringIndex, 0, "n=\(n) idx=\(idx)")
+            }
+
+            if n >= 4 {
+                XCTAssertTrue(
+                    zip(guided, guided.dropFirst()).allSatisfy { $0 < $1 },
+                    "n=\(n) guided indices must be strictly increasing: \(guided)"
+                )
+
+                // Verify the 4 guided slots land in 4 distinct 90° quadrants on ring 0
+                // (clockwise from 12 o'clock, rotated by -60° so 5/6/7-slot inner rings
+                // cleanly separate into 4 equal quadrants).
+                var quadrants: Set<Int> = []
+                for idx in guided {
+                    let bearing = layout.bearingRadians(forSlot: idx)
+                    var cwDeg = (90.0 - bearing * 180.0 / .pi).truncatingRemainder(dividingBy: 360.0)
+                    if cwDeg < 0 { cwDeg += 360.0 }
+                    let shifted = (cwDeg + 60.0).truncatingRemainder(dividingBy: 360.0)
+                    quadrants.insert(Int(floor(shifted / 90.0)))
+                }
+                XCTAssertEqual(quadrants, Set([0, 1, 2, 3]), "n=\(n) guided=\(guided) quadrants=\(quadrants)")
+            }
+        }
+    }
+
     // MARK: - 2. Single-ring zero-regression invariant (N <= 12)
 
     func test_singleRing_preservesExactDefaultGeometry() {

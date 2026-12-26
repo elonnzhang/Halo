@@ -265,11 +265,18 @@ final class StudioModel: ObservableObject {
     nonisolated(unsafe) private var job: Task<Void, Never>?
     nonisolated(unsafe) private var importTask: Task<Void, Never>?
     nonisolated(unsafe) private var assetTask: Task<Void, Never>?
+    nonisolated(unsafe) private var pulseClearTask: Task<Void, Never>?
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
 
     @Published private(set) var profileID: UUID
-    @Published private(set) var draft = Draft(theme: .init())
+    @Published private(set) var draft = Draft(theme: .init()) {
+        didSet {
+            if !draft.theme.ripple && (pulse != nil || pulseClearTask != nil) {
+                clearPulse()
+            }
+        }
+    }
     @Published private(set) var artwork = StudioArtwork()
     @Published private(set) var loading = true
     @Published private(set) var saving = false
@@ -292,7 +299,8 @@ final class StudioModel: ObservableObject {
     }
     @Published var toolSheet = false
     @Published var showHandles = false
-    @Published var pulse: RippleSignal?
+    @Published private(set) var pulse: RippleSignal?
+    @Published private(set) var pulseID: UInt64 = 0
     @Published private(set) var stageFocusReset = 0
 
     init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
@@ -312,7 +320,7 @@ final class StudioModel: ObservableObject {
             guard let self, let index = self.wheel.currentHoverSlot,
                   self.wheel.slots.indices.contains(index) else { return }
             let slot = self.wheel.slots[index]
-            self.pulse = RippleSignal(color: slot.identityColor)
+            self.triggerPulse(color: slot.identityColor)
             self.stageFocusReset &+= 1
             if let app = slot.app { self.selectPetal(app.bundleID) }
         }
@@ -322,6 +330,31 @@ final class StudioModel: ObservableObject {
         job?.cancel()
         importTask?.cancel()
         assetTask?.cancel()
+        pulseClearTask?.cancel()
+    }
+
+    private func triggerPulse(color: IdentityColor) {
+        guard theme.ripple else {
+            clearPulse()
+            return
+        }
+        pulseClearTask?.cancel()
+        pulseID &+= 1
+        let firedID = pulseID
+        pulse = RippleSignal(color: color)
+        pulseClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard let self, !Task.isCancelled, self.pulseID == firedID else { return }
+            self.pulse = nil
+            self.pulseClearTask = nil
+        }
+    }
+
+    private func clearPulse() {
+        pulseClearTask?.cancel()
+        pulseClearTask = nil
+        pulse = nil
+        pulseID &+= 1
     }
 
     var theme: StudioTheme { draft.theme }
@@ -406,6 +439,7 @@ final class StudioModel: ObservableObject {
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
         cancelInFlightOperations(clearMessage: true)
+        clearPulse()
         showHandles = false
         profileID = id
         previewCount = 0
@@ -459,6 +493,7 @@ final class StudioModel: ObservableObject {
         }
         immersive = false
         showHandles = false
+        clearPulse()
         assetTask?.cancel()
         assetTask = nil
         tools.cancelAllProbes()
@@ -478,6 +513,7 @@ final class StudioModel: ObservableObject {
             if !liveIDs.contains(profileID) {
                 assetTask?.cancel()
                 assetTask = nil
+                clearPulse()
                 profileID = prefs.activeProfileID
                 draft = Draft(theme: .init())
                 artwork = StudioArtwork()

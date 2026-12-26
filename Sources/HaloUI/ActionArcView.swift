@@ -748,10 +748,28 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
         discRadius: CGFloat = 0,
         chipCenters: [CGPoint] = []
     ) -> ArcWindowShelfLayout {
-        let height = stackHeight(windowCount: windowCount)
+        let rawHeight = stackHeight(windowCount: max(1, windowCount))
+        let height = (rawHeight.isFinite && rawHeight > 0) ? rawHeight : capsuleHeight
+        guard canvasDiameter.isFinite, canvasDiameter > 0 else {
+            return ArcWindowShelfLayout(
+                cornerX: 1,
+                cornerY: -1,
+                center: .zero,
+                size: CGSize(width: maxCapsuleWidth, height: height)
+            )
+        }
+
+        let safeSlotAngle = slotAngle.isFinite ? slotAngle : 0
+        let safeDiscRadius: CGFloat = (discRadius.isFinite && discRadius > 0) ? discRadius : 0
+
         let half = canvasDiameter / 2
         var safe = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
-        if let visibleBounds {
+        if let visibleBounds,
+           !visibleBounds.isNull, !visibleBounds.isInfinite,
+           visibleBounds.origin.x.isFinite, visibleBounds.origin.y.isFinite,
+           visibleBounds.size.width.isFinite, visibleBounds.size.height.isFinite,
+           visibleBounds.size.width > 0, visibleBounds.size.height > 0,
+           visibleBounds.maxX.isFinite, visibleBounds.maxY.isFinite {
             // y-down → y-up.
             let visibleUp = CGRect(
                 x: visibleBounds.minX,
@@ -762,21 +780,28 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
             safe = safe.intersection(visibleUp)
         }
         safe = safe.isNull ? .zero : safe.insetBy(dx: edgeMargin, dy: edgeMargin)
-        if safe.isNull { safe = .zero }
+        if safe.isNull
+            || !safe.minX.isFinite || !safe.maxX.isFinite
+            || !safe.minY.isFinite || !safe.maxY.isFinite
+            || !safe.width.isFinite || !safe.height.isFinite {
+            safe = .zero
+        }
 
-        let footprints = chipCenters.map(chipFootprint(center:))
+        let footprints = chipCenters
+            .filter { $0.x.isFinite && $0.y.isFinite }
+            .map(chipFootprint(center:))
         func isClear(_ rect: CGRect) -> Bool {
             guard safe.insetBy(dx: -0.01, dy: -0.01).contains(rect) else { return false }
-            if discRadius > 0 {
+            if safeDiscRadius > 0 {
                 let nx = min(max(0, rect.minX), rect.maxX)
                 let ny = min(max(0, rect.minY), rect.maxY)
-                guard hypot(nx, ny) > discRadius + discClearance else { return false }
+                guard hypot(nx, ny) > safeDiscRadius + discClearance else { return false }
             }
             return !footprints.contains { $0.intersects(rect) && !$0.intersection(rect).isEmpty }
         }
         func angularDistance(of point: CGPoint) -> Double {
             let angle = atan2(Double(point.y), Double(point.x))
-            return abs(atan2(sin(angle - slotAngle), cos(angle - slotAngle)))
+            return abs(atan2(sin(angle - safeSlotAngle), cos(angle - safeSlotAngle)))
         }
         func layout(_ rect: CGRect) -> ArcWindowShelfLayout {
             ArcWindowShelfLayout(
@@ -808,26 +833,37 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
 
         // 2. A screen edge clipped the corners: slide along the visible
         //    edges, narrowing the capsules only when full width can't fit.
-        for width in capsuleWidthSteps where width <= safe.width + 0.01 {
-            var best: (rect: CGRect, score: Double)?
-            func consider(_ rect: CGRect) {
-                guard isClear(rect) else { return }
-                let score = angularDistance(of: CGPoint(x: rect.midX, y: rect.midY))
-                if best == nil || score > best!.score + 1e-6 { best = (rect, score) }
+        let maxSlideIterations = 4_096
+        if safe.minY.isFinite && safe.maxY.isFinite && safe.minX.isFinite && safe.maxX.isFinite && slideStep > 0 {
+            for width in capsuleWidthSteps where width <= safe.width + 0.01 {
+                var best: (rect: CGRect, score: Double)?
+                func consider(_ rect: CGRect) {
+                    guard isClear(rect) else { return }
+                    let score = angularDistance(of: CGPoint(x: rect.midX, y: rect.midY))
+                    if best == nil || score > best!.score + 1e-6 { best = (rect, score) }
+                }
+                var y = safe.minY
+                var yIterations = 0
+                while yIterations < maxSlideIterations && y + height <= safe.maxY + 0.01 {
+                    consider(CGRect(x: safe.maxX - width, y: y, width: width, height: height))
+                    consider(CGRect(x: safe.minX, y: y, width: width, height: height))
+                    yIterations += 1
+                    let nextY = y + slideStep
+                    guard nextY.isFinite, nextY > y else { break }
+                    y = nextY
+                }
+                var x = safe.minX
+                var xIterations = 0
+                while xIterations < maxSlideIterations && x + width <= safe.maxX + 0.01 {
+                    consider(CGRect(x: x, y: safe.minY, width: width, height: height))
+                    consider(CGRect(x: x, y: safe.maxY - height, width: width, height: height))
+                    xIterations += 1
+                    let nextX = x + slideStep
+                    guard nextX.isFinite, nextX > x else { break }
+                    x = nextX
+                }
+                if let best { return layout(best.rect) }
             }
-            var y = safe.minY
-            while y + height <= safe.maxY + 0.01 {
-                consider(CGRect(x: safe.maxX - width, y: y, width: width, height: height))
-                consider(CGRect(x: safe.minX, y: y, width: width, height: height))
-                y += slideStep
-            }
-            var x = safe.minX
-            while x + width <= safe.maxX + 0.01 {
-                consider(CGRect(x: x, y: safe.minY, width: width, height: height))
-                consider(CGRect(x: x, y: safe.maxY - height, width: width, height: height))
-                x += slideStep
-            }
-            if let best { return layout(best.rect) }
         }
 
         // 3. Nothing clears everything: stay on screen in the best corner.
@@ -839,11 +875,15 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
             width: width,
             height: height
         )
+        let centerX = clamped.midX.isFinite ? clamped.midX : 0
+        let centerY = clamped.midY.isFinite ? clamped.midY : 0
+        let outWidth = (clamped.size.width.isFinite && clamped.size.width > 0) ? clamped.size.width : maxCapsuleWidth
+        let outHeight = (clamped.size.height.isFinite && clamped.size.height > 0) ? clamped.size.height : height
         return ArcWindowShelfLayout(
             cornerX: rankedCorners[0].x,
             cornerY: rankedCorners[0].y,
-            center: CGPoint(x: clamped.midX, y: clamped.midY),
-            size: clamped.size
+            center: CGPoint(x: centerX, y: centerY),
+            size: CGSize(width: outWidth, height: outHeight)
         )
     }
 }
