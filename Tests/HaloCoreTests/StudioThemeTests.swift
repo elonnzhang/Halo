@@ -215,4 +215,115 @@ final class StudioThemeTests: XCTestCase {
         history.clear()
         XCTAssertTrue(history.allSnapshots.isEmpty)
     }
+
+    func testAppAliasingRespectsWordBoundariesAndDoesNotCorruptSubstrings() throws {
+        let mail = AppRef(bundleID: "com.apple.mail", name: "Mail")
+        let tea = AppRef(bundleID: "org.example.tea", name: "Tea")
+
+        let request = try StudioRequest(
+            text: "Make the email background teal and Mail blue",
+            theme: .init(),
+            locked: [],
+            apps: [mail, tea]
+        )
+        XCTAssertTrue(request.prompt.contains("User request: Make the email background teal and slot-0 blue"))
+        XCTAssertFalse(request.prompt.contains("eslot-0"))
+        XCTAssertFalse(request.prompt.contains("slot-1l"))
+
+        let boundaries = try StudioRequest(
+            text: "Keep mailbox and steam intact, tint mail's petal, Mail., 把Mail改蓝, and Tea",
+            theme: .init(),
+            locked: [],
+            apps: [mail, tea]
+        )
+        XCTAssertTrue(boundaries.prompt.contains(
+            "User request: Keep mailbox and steam intact, tint slot-0's petal, slot-0., 把slot-0改蓝, and slot-1"
+        ))
+    }
+
+    func testAppAliasingReplacesLongerPrefixBeforeShorterName() throws {
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let safariTP = AppRef(bundleID: "com.apple.SafariTechnologyPreview", name: "Safari Technology Preview")
+
+        let request = try StudioRequest(
+            text: "Make Safari Technology Preview purple and Safari blue",
+            theme: .init(),
+            locked: [],
+            apps: [safari, safariTP]
+        )
+        XCTAssertTrue(request.prompt.contains("User request: Make slot-1 purple and slot-0 blue"))
+        XCTAssertFalse(request.prompt.contains("Safari"))
+
+        // Single-pass aliasing: an app literally named "Slot" must never rewrite
+        // already-emitted "slot-0" tokens into "slot-1-0".
+        let slotApp = AppRef(bundleID: "org.example.slot", name: "Slot")
+        let chained = try StudioRequest(
+            text: "Make Safari blue and Slot green",
+            theme: .init(),
+            locked: [],
+            apps: [safari, slotApp]
+        )
+        XCTAssertTrue(chained.prompt.contains("User request: Make slot-0 blue and slot-1 green"))
+    }
+
+    func testAppAliasingHandlesCJKNamesInChinesePrompts() throws {
+        let wechat = AppRef(bundleID: "com.tencent.xinWeChat", name: "微信")
+        let calendar = AppRef(bundleID: "com.apple.iCal", name: "日历")
+
+        let request = try StudioRequest(
+            text: "把微信花瓣改成绿色，日历改成蓝色",
+            theme: .init(),
+            locked: [],
+            apps: [wechat, calendar]
+        )
+        XCTAssertTrue(request.prompt.contains("User request: 把slot-0花瓣改成绿色，slot-1改成蓝色"))
+        XCTAssertFalse(request.prompt.contains("微信"))
+        XCTAssertFalse(request.prompt.contains("日历"))
+    }
+
+    func testAppAliasingEscapesRegexMetacharacters() throws {
+        let cpp = AppRef(bundleID: "org.example.cpp", name: "C++ Builder")
+        let notes = AppRef(bundleID: "org.example.notes2", name: "Notes (2)")
+        let dns = AppRef(bundleID: "org.example.dns", name: "1.1.1.1")
+
+        let request = try StudioRequest(
+            text: "Tint C++ Builder green, Notes (2) blue, and 1.1.1.1 gold without touching 1a1b1c1",
+            theme: .init(),
+            locked: [],
+            apps: [cpp, notes, dns]
+        )
+        XCTAssertTrue(request.prompt.contains(
+            "User request: Tint slot-0 green, slot-1 blue, and slot-2 gold without touching 1a1b1c1"
+        ))
+    }
+
+    func testClassicWheelShapeIsAdvertisedInPromptSchemaAndAcceptedWhenApplied() throws {
+        var theme = StudioTheme()
+        theme.shape = .leaf
+        let request = try StudioRequest(text: "Switch wheel to classic", theme: theme, locked: [], apps: [app])
+
+        XCTAssertTrue(request.prompt.contains("wheel: shape (classic, leaf, petal, glass, bubble)"))
+
+        let schemaObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: StudioRequest.schema()) as? [String: Any])
+        let properties = try XCTUnwrap(schemaObject["properties"] as? [String: Any])
+        let changes = try XCTUnwrap(properties["changes"] as? [String: Any])
+        let items = try XCTUnwrap(changes["items"] as? [String: Any])
+        let variants = try XCTUnwrap(items["anyOf"] as? [[String: Any]])
+        let wheelVariant = try XCTUnwrap(variants.first { variant in
+            let props = variant["properties"] as? [String: Any]
+            let layer = props?["layer"] as? [String: Any]
+            let enumValues = layer?["enum"] as? [String]
+            return enumValues == ["wheel"]
+        })
+        let wheelProps = try XCTUnwrap(wheelVariant["properties"] as? [String: Any])
+        let shapeSpec = try XCTUnwrap(wheelProps["shape"] as? [String: Any])
+        let shapeEnum = try XCTUnwrap(shapeSpec["enum"] as? [String])
+        XCTAssertEqual(shapeEnum, StudioTheme.Shape.allCases.map(\.rawValue))
+        XCTAssertTrue(shapeEnum.contains("classic"))
+
+        let patch = Data(#"{"version":1,"changes":[{"layer":"wheel","shape":"classic"}]}"#.utf8)
+        let result = try request.applying(patch)
+        XCTAssertEqual(result.changed, [.wheel])
+        XCTAssertEqual(result.theme.shape, .classic)
+    }
 }

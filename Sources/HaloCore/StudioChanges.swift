@@ -13,14 +13,22 @@ public struct StudioRequest: Sendable {
         self.theme = theme
         self.locked = locked
         var targets: [String: String] = [:]
-        var description = text
-        // Replace longer names first (e.g. Safari Technology Preview before Safari).
-        for (i, app) in apps.enumerated().sorted(by: { ($0.element?.name.count ?? 0) > ($1.element?.name.count ?? 0) }) {
+        // Replace longer names first (e.g. Safari Technology Preview before Safari),
+        // tie-breaking deterministically by lowest slot index.
+        let orderedApps = apps.enumerated().sorted { lhs, rhs in
+            let leftCount = lhs.element?.name.count ?? 0
+            let rightCount = rhs.element?.name.count ?? 0
+            if leftCount != rightCount { return leftCount > rightCount }
+            return lhs.offset < rhs.offset
+        }
+        var entries: [(name: String, alias: String)] = []
+        for (i, app) in orderedApps {
             guard let app, !app.name.isEmpty else { continue }
             let alias = "slot-\(i)"
-            description = description.replacingOccurrences(of: app.name, with: alias, options: .caseInsensitive)
+            entries.append((name: app.name, alias: alias))
             targets[alias] = app.bundleID
         }
+        let description = Self.replacingAppNames(entries, in: text)
         slots = targets
         var anonymous = theme
         anonymous.petals = targets.compactMapValues { theme.petals[$0] }
@@ -30,10 +38,11 @@ public struct StudioRequest: Sendable {
         encoder.outputFormatting = .sortedKeys
         let layout = String(decoding: try encoder.encode(anonymous), as: UTF8.self)
         let excluded = locked.map(\.rawValue).sorted().joined(separator: ", ")
+        let shapes = StudioTheme.Shape.allCases.map(\.rawValue).joined(separator: ", ")
         prompt = """
         Edit a macOS launcher theme. Return only version 1 JSON with an array of changes.
         Each object describes one layer. Include only properties that change. Use #RRGGBB colours.
-        wheel: shape (leaf, petal, glass, bubble), color, curve and shoulder (0..1), opacity (0.15..1), ripple (boolean).
+        wheel: shape (\(shapes)), color, curve and shoulder (0..1), opacity (0.15..1), ripple (boolean).
         slot: target (one of \(targets.keys.sorted().joined(separator: ", "))), color, length (0.84..1.02), iconScale (0.74..1.1), mount (none, drop, tile).
         background: style (transparent, dim, blur, gradient, pond, dawn, night), color, dim (0..0.85), cropX, cropY.
         clock or agents: visible (boolean), x and y (0..1 from top left), scale (0.6..1.6). agents filter: all or needsInput.
@@ -107,7 +116,6 @@ public struct StudioRequest: Sendable {
                 candidate.color = patch.color ?? candidate.color
                 candidate.curve = patch.curve ?? candidate.curve
                 candidate.shoulder = patch.shoulder ?? candidate.shoulder
-                candidate.scale = patch.scale ?? candidate.scale
                 candidate.opacity = patch.opacity ?? candidate.opacity
                 candidate.ripple = patch.ripple ?? candidate.ripple
             case "slot":
@@ -147,6 +155,43 @@ public struct StudioRequest: Sendable {
             }
         }
         return Result(theme: draft, changed: changed, skipped: skipped)
+    }
+
+    private static func replacingAppNames(_ entries: [(name: String, alias: String)], in text: String) -> String {
+        var patterns: [String] = []
+        var aliasByLowercased: [String: String] = [:]
+        for entry in entries {
+            guard let first = entry.name.first, let last = entry.name.last else { continue }
+            let key = entry.name.lowercased()
+            guard aliasByLowercased[key] == nil else { continue }
+            aliasByLowercased[key] = entry.alias
+            let leading = isASCIIWordCharacter(first) ? "(?<![A-Za-z0-9])" : ""
+            let trailing = isASCIIWordCharacter(last) ? "(?![A-Za-z0-9])" : ""
+            patterns.append(leading + NSRegularExpression.escapedPattern(for: entry.name) + trailing)
+        }
+        guard !patterns.isEmpty,
+              let regex = try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: [.caseInsensitive])
+        else {
+            return text
+        }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        guard !matches.isEmpty else { return text }
+        let mutable = NSMutableString(string: text)
+        for match in matches.reversed() {
+            let matched = nsText.substring(with: match.range)
+            if let alias = aliasByLowercased[matched.lowercased()] {
+                mutable.replaceCharacters(in: match.range, with: alias)
+            }
+        }
+        return mutable as String
+    }
+
+    private static func isASCIIWordCharacter(_ character: Character) -> Bool {
+        guard let ascii = character.asciiValue else { return false }
+        return (ascii >= 48 && ascii <= 57)
+            || (ascii >= 65 && ascii <= 90)
+            || (ascii >= 97 && ascii <= 122)
     }
 
     private struct Change: Decodable {
