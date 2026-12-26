@@ -90,7 +90,13 @@ public struct StudioTheme: Codable, Equatable, Sendable {
               (0...1).contains(curve), (0...1).contains(shoulder),
               (0...0.85).contains(dim), (0...1).contains(cropX), (0...1).contains(cropY),
               clock.valid, agents.valid, backdrop != .image || picture != nil,
-              petals.count <= 512, petals.allSatisfy({ !$0.key.isEmpty && $0.key.utf8.count <= 255 && $0.value.valid })
+              petals.count <= 512,
+              petals.allSatisfy({
+                  !$0.key.isEmpty
+                      && $0.key.trimmingCharacters(in: .whitespacesAndNewlines) == $0.key
+                      && $0.key.utf8.count <= 255
+                      && $0.value.valid
+              })
         else { throw StudioError.invalidTheme }
         return self
     }

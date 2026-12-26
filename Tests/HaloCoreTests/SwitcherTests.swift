@@ -79,6 +79,29 @@ final class SwitcherTests: XCTestCase {
         XCTAssertEqual(runtime.activated, [])
         XCTAssertEqual(runtime.launched, [])
     }
+
+    func test_switchToAndSwitchToAsync_trimBundleIDAndRejectBlank() async {
+        let runtime = StubRuntime()
+        runtime.running = ["com.apple.Safari"]
+        let switcher = Switcher(runtime: runtime)
+
+        // Blank bundle IDs fail immediately without calling runtime.
+        for blank in ["", "   ", "\n\t "] {
+            XCTAssertEqual(switcher.switchTo(bundleID: blank), .failed)
+            let asyncOutcome = await switcher.switchToAsync(bundleID: blank)
+            XCTAssertEqual(asyncOutcome, .failed)
+        }
+        XCTAssertTrue(runtime.activated.isEmpty)
+        XCTAssertTrue(runtime.launched.isEmpty)
+
+        // Untrimmed bundle IDs are trimmed before activation/launch.
+        XCTAssertEqual(switcher.switchTo(bundleID: "  com.apple.Safari\n"), .activated)
+        XCTAssertEqual(runtime.activated, ["com.apple.Safari"])
+
+        let asyncLaunch = await switcher.switchToAsync(bundleID: " \tcom.apple.Notes  ")
+        XCTAssertEqual(asyncLaunch, .launched)
+        XCTAssertEqual(runtime.launched, ["com.apple.Notes"])
+    }
 }
 
 private final class StubRuntime: AppRuntime, @unchecked Sendable {

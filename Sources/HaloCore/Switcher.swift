@@ -66,14 +66,19 @@ public struct Switcher: Sendable {
     /// callers needing real outcomes should use `switchToAsync`.
     @discardableResult
     public func switchTo(bundleID: String) -> SwitchOutcome {
-        let running = runtime.isRunning(bundleID: bundleID)
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            HaloLog.switcher.info("switchTo → FAILED (empty bundleID)")
+            return .failed
+        }
+        let running = runtime.isRunning(bundleID: trimmed)
         if running {
-            let ok = runtime.activate(bundleID: bundleID)
-            HaloLog.switcher.info("activate \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = runtime.activate(bundleID: trimmed)
+            HaloLog.switcher.info("activate \(trimmed) → \(ok ? "ok" : "FAILED")")
             return ok ? .activated : .failed
         }
-        let ok = runtime.launch(bundleID: bundleID)
-        HaloLog.switcher.info("launch \(bundleID) → \(ok ? "ok" : "FAILED")")
+        let ok = runtime.launch(bundleID: trimmed)
+        HaloLog.switcher.info("launch \(trimmed) → \(ok ? "ok" : "FAILED")")
         return ok ? .launched : .failed
     }
 
@@ -83,14 +88,19 @@ public struct Switcher: Sendable {
     /// instead of optimistically rippling + dismissing.
     @discardableResult
     public func switchToAsync(bundleID: String) async -> SwitchOutcome {
-        let running = runtime.isRunning(bundleID: bundleID)
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            HaloLog.switcher.info("switchToAsync → FAILED (empty bundleID)")
+            return .failed
+        }
+        let running = runtime.isRunning(bundleID: trimmed)
         if running {
-            let ok = await runtime.activateAsync(bundleID: bundleID)
-            HaloLog.switcher.info("activate \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = await runtime.activateAsync(bundleID: trimmed)
+            HaloLog.switcher.info("activate \(trimmed) → \(ok ? "ok" : "FAILED")")
             return ok ? .activated : .failed
         }
-        let ok = await runtime.launchAsync(bundleID: bundleID)
-        HaloLog.switcher.info("launch \(bundleID) → \(ok ? "ok" : "FAILED")")
+        let ok = await runtime.launchAsync(bundleID: trimmed)
+        HaloLog.switcher.info("launch \(trimmed) → \(ok ? "ok" : "FAILED")")
         return ok ? .launched : .failed
     }
 

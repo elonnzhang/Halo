@@ -94,8 +94,14 @@ public struct StudioRequest: Sendable {
     }
 
     public func applying(_ data: Data) throws -> Result {
-        guard data.count <= 64 * 1024,
-              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any], root.count == 2,
+        guard data.count <= 64 * 1024 else { throw StudioError.invalidResponse }
+        let jsonObject: Any
+        do {
+            jsonObject = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw StudioError.invalidResponse
+        }
+        guard let root = jsonObject as? [String: Any], root.count == 2,
               let version = root["version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
               let changes = root["changes"] as? [[String: Any]], changes.count <= 32
         else { throw StudioError.invalidResponse }
@@ -106,7 +112,13 @@ public struct StudioRequest: Sendable {
             guard let layer = item["layer"] as? String, let allowed = Self.fields[layer],
                   item.keys.allSatisfy({ $0 == "layer" || allowed.contains($0) }),
                   !item.values.contains(where: { $0 is NSNull }) else { throw StudioError.invalidResponse }
-            let patch = try JSONDecoder().decode(Change.self, from: JSONSerialization.data(withJSONObject: item))
+            let patch: Change
+            do {
+                let itemData = try JSONSerialization.data(withJSONObject: item)
+                patch = try JSONDecoder().decode(Change.self, from: itemData)
+            } catch {
+                throw StudioError.invalidResponse
+            }
             var candidate = draft
             let scope: StudioTheme.Layer
             switch layer {

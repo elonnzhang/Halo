@@ -1255,4 +1255,44 @@ final class ProfileTransferTests: XCTestCase {
         }
         XCTAssertEqual(prefs.displayTrigger(for: existingID), .externalDisplay)
     }
+
+    func test_exportAndSanitizedActions_trimFilterBlankAndIterateDeterministically() {
+        let safariAction = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+        let notesAction = HaloAction(label: "Folder", kind: .openFolder, payload: "~/Documents")
+        let altSafariAction = HaloAction(label: "Alt", kind: .openURL, payload: "https://alt.example.com")
+
+        let profile = BindingProfile(
+            name: "Untrimmed",
+            pinnedBundleIDs: ["  com.apple.Safari  ", "   ", nil, nil],
+            overflowPinnedBundleIDs: ["\ncom.apple.Notes\t", "   "],
+            slotCount: 4
+        )
+        let actions: [String: [HaloAction]] = [
+            "  com.apple.Safari  ": [safariAction],
+            "com.apple.Safari": [altSafariAction],
+            "com.apple.Notes\n": [notesAction],
+            "   ": [safariAction],
+        ]
+
+        let exported = ExportedProfile(from: profile, actions: actions)
+        // Sorted keys put "  com.apple.Safari  " before "com.apple.Safari", deterministically picking safariAction.
+        XCTAssertEqual(exported.customActions?.keys.sorted(), ["com.apple.Notes", "com.apple.Safari"])
+        XCTAssertEqual(exported.customActions?["com.apple.Safari"]?.map(\.label), ["Docs"])
+        XCTAssertEqual(exported.customActions?["com.apple.Notes"]?.map(\.label), ["Folder"])
+
+        // Direct call to sanitizedActionsForExport trims relevantBundleIDs and drops blanks.
+        let direct = ProfileTransfer.sanitizedActionsForExport(
+            ["  com.apple.Safari ": [safariAction], "   ": [notesAction]],
+            relevantBundleIDs: ["   ", "\tcom.apple.Safari\n"]
+        )
+        XCTAssertEqual(direct?.keys.sorted(), ["com.apple.Safari"])
+        XCTAssertEqual(direct?["com.apple.Safari"]?.map(\.label), ["Docs"])
+
+        XCTAssertNil(
+            ProfileTransfer.sanitizedActionsForExport(
+                ["com.apple.Safari": [safariAction]],
+                relevantBundleIDs: ["", "   "]
+            )
+        )
+    }
 }

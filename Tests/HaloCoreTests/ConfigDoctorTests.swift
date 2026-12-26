@@ -779,4 +779,102 @@ final class ConfigDoctorTests: XCTestCase {
         // Idempotent on repeat full cleanup
         XCTAssertEqual(ConfigDoctor.applyCleanup(report: reportBefore, to: prefs).totalFixed, 0)
     }
+
+    @MainActor
+    func test_diagnoseAndApplyCleanup_normalizeUntrimmedAndIgnoreBlankBundleIDs() {
+        let installed: Set<String> = [
+            "com.apple.Safari",
+            "com.apple.dt.Xcode",
+            "com.apple.Finder",
+        ]
+
+        let p1 = BindingProfile(
+            name: "Primary",
+            pinnedBundleIDs: [
+                "  com.apple.Safari  ",
+                "  com.missing.Pin\n",
+                "com.apple.Safari",
+                "   ",
+            ],
+            overflowPinnedBundleIDs: [
+                "  com.missing.Overflow  ",
+                " com.apple.Safari ",
+                "   ",
+            ],
+            slotCount: 4,
+            triggerBundleIDs: [
+                "  com.apple.dt.Xcode  ",
+                "  com.missing.Trig  ",
+                "   ",
+            ]
+        )
+        let p2 = BindingProfile(
+            name: "Secondary",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: ["com.apple.dt.Xcode", "  "]
+        )
+        let badFolder = HaloAction(label: "Gone", kind: .openFolder, payload: "/does/not/exist")
+        let deadAction = HaloAction(label: "Dead", kind: .runShortcut, payload: "Old")
+        let actions: [String: [HaloAction]] = [
+            "  com.missing.Action  ": [deadAction],
+            "com.missing.Action": [deadAction],
+            "   ": [deadAction],
+            "  com.apple.Finder  ": [badFolder],
+        ]
+        let whitelist = ["  com.apple.Safari  ", "  com.missing.White  ", "com.missing.White", "   "]
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [p1, p2],
+            actions: actions,
+            whitelist: whitelist,
+            isAppInstalled: { installed.contains($0) },
+            doesPathExist: { _ in false }
+        )
+
+        XCTAssertEqual(report.findings(in: .missingPinnedApps), [
+            .missingPinnedApp(profileID: p1.id, profileName: "Primary", slotIndex: 1, bundleID: "com.missing.Pin"),
+        ])
+        XCTAssertEqual(report.findings(in: .duplicatePins), [
+            .duplicatePin(profileID: p1.id, profileName: "Primary", slotIndices: [0, 2], bundleID: "com.apple.Safari"),
+        ])
+        XCTAssertEqual(report.findings(in: .staleOverflowPins), [
+            .staleOverflowPin(profileID: p1.id, profileName: "Primary", bundleID: "com.missing.Overflow"),
+            .staleOverflowPin(profileID: p1.id, profileName: "Primary", bundleID: "com.apple.Safari"),
+        ])
+        XCTAssertEqual(report.findings(in: .missingTriggers), [
+            .missingTrigger(profileID: p1.id, profileName: "Primary", bundleID: "com.missing.Trig"),
+        ])
+        XCTAssertEqual(report.findings(in: .conflictingTriggers), [
+            .conflictingAppTrigger(profileID: p2.id, profileName: "Secondary", ownerProfileName: "Primary", bundleID: "com.apple.dt.Xcode"),
+        ])
+        XCTAssertEqual(report.findings(in: .missingActionTargets), [
+            .missingActionTarget(bundleID: "com.missing.Action"),
+        ])
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads), [
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: badFolder.id, actionLabel: "Gone", kind: .openFolder),
+        ])
+        XCTAssertEqual(report.findings(in: .missingWhitelistApps), [
+            .missingWhitelistApp(bundleID: "com.missing.White"),
+        ])
+
+        // Verify applyCleanup matches legacy untrimmed entries stored inside AppPreferences.
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = ["  com.apple.Safari  ", "  com.missing.Pin  ", "com.apple.Safari", nil]
+            profiles[0].overflowPinnedBundleIDs = ["  com.missing.Overflow  ", " com.apple.Safari "]
+            profiles[0].triggerBundleIDs = ["  com.apple.dt.Xcode  ", "  com.missing.Trig  "]
+            return true
+        }
+        let prefsReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        let cleanup = ConfigDoctor.applyCleanup(report: prefsReport, to: prefs)
+        XCTAssertEqual(cleanup.clearedMissingPins, 1)
+        XCTAssertEqual(cleanup.deduplicatedPins, 1)
+        XCTAssertEqual(cleanup.removedOverflowPins, 2)
+        XCTAssertEqual(cleanup.removedTriggers, 1)
+
+        let cleanedReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(cleanedReport.isHealthy)
+    }
 }

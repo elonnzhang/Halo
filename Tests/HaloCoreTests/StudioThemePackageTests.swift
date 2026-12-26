@@ -728,4 +728,40 @@ final class StudioThemePackageTests: XCTestCase {
             "nil pictureBase64 on .image backdrop still throws .missingAsset"
         )
     }
+
+    func testExportAndImportTrimBundleIDsAndSkipBlankSlots() throws {
+        var theme = StudioTheme()
+        var petal = StudioTheme.Petal()
+        petal.color = "#4A90E2"
+        theme.petals["com.apple.Safari"] = petal
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: ["   ", "  com.apple.Safari\n", "\t"],
+            includeImages: false
+        )
+
+        let root = try jsonObject(exported)
+        let exportedTheme = try XCTUnwrap(root["theme"] as? [String: Any])
+        let exportedPetals = try XCTUnwrap(exportedTheme["petals"] as? [String: Any])
+        XCTAssertEqual(Set(exportedPetals.keys), ["slot-1"])
+
+        let parsed = try StudioThemePackage.parseImportPackage(
+            exported,
+            apps: ["   ", "  com.target.Browser  "]
+        )
+        XCTAssertEqual(parsed.theme.petals.keys.sorted(), ["com.target.Browser"])
+        XCTAssertEqual(parsed.theme.petals["com.target.Browser"], petal)
+
+        let finalized = try StudioThemePackage.finalizeImportedTheme(parsed.theme, pictureID: nil, textureID: nil)
+        XCTAssertEqual(finalized.petals["com.target.Browser"], petal)
+
+        // Blank local slot drops the petal instead of creating an invalid blank key.
+        let blankSlotParsed = try StudioThemePackage.parseImportPackage(
+            exported,
+            apps: [nil, "   \n\t "]
+        )
+        XCTAssertTrue(blankSlotParsed.theme.petals.isEmpty)
+        XCTAssertNoThrow(try StudioThemePackage.finalizeImportedTheme(blankSlotParsed.theme, pictureID: nil, textureID: nil))
+    }
 }

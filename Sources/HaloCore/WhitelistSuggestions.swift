@@ -49,10 +49,14 @@ public enum WhitelistSuggestions {
         var seen = Set<String>()
         var result: [String] = []
         result.reserveCapacity(existing.count + recommended.count)
-        for id in existing where seen.insert(id).inserted {
+        for raw in existing {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
             result.append(id)
         }
-        for id in recommended where seen.insert(id).inserted {
+        for raw in recommended {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
             result.append(id)
         }
         return result

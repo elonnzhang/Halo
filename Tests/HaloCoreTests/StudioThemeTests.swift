@@ -326,4 +326,33 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertEqual(result.changed, [.wheel])
         XCTAssertEqual(result.theme.shape, .classic)
     }
+
+    func testValidatedRejectsBlankAndUntrimmedPetalKeys() {
+        for badKey in ["", "   ", "\n\t", " com.apple.Safari", "com.apple.Safari ", "com.apple.Safari\n"] {
+            var theme = StudioTheme()
+            theme.petals[badKey] = .init()
+            XCTAssertThrowsError(try theme.validated(), "key: \(badKey.debugDescription)") { error in
+                XCTAssertEqual(error as? StudioError, .invalidTheme)
+            }
+        }
+    }
+
+    func testApplyingThrowsStudioErrorInvalidResponseOnMalformedJSONAndDecodeErrors() throws {
+        let request = try StudioRequest(text: "test", theme: .init(), locked: [], apps: [app])
+
+        let invalidPayloads = [
+            "",
+            "{not valid json",
+            #"{"version":1,"changes":[{"layer":"clock","visible":1}]}"#,
+            #"{"version":1,"changes":[{"layer":"wheel","shape":"unsupported"}]}"#,
+            #"{"version":1,"changes":[{"layer":"wheel","opacity":"half"}]}"#,
+            #"{"version":1,"changes":[{"layer":"agents","filter":"unknown"}]}"#,
+        ]
+
+        for payload in invalidPayloads {
+            XCTAssertThrowsError(try request.applying(Data(payload.utf8)), payload) { error in
+                XCTAssertEqual(error as? StudioError, .invalidResponse, "payload: \(payload)")
+            }
+        }
+    }
 }

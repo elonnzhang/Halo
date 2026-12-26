@@ -103,6 +103,33 @@ final class WhitelistTests: XCTestCase {
         )
     }
 
+    func test_merging_trimsAndSkipsBlankBundleIDsBeforeDeduplicating() {
+        let existing = [
+            "",
+            "   ",
+            "  com.apple.dt.Xcode  ",
+            "\tcom.custom.App\n",
+            "com.apple.dt.Xcode",
+        ]
+        let recommended = [
+            "   ",
+            "\n",
+            " com.apple.dt.Xcode\n",
+            "  com.figma.Desktop  ",
+            "com.figma.Desktop",
+            "com.microsoft.VSCode",
+        ]
+        XCTAssertEqual(
+            WhitelistSuggestions.merging(recommended, into: existing),
+            [
+                "com.apple.dt.Xcode",
+                "com.custom.App",
+                "com.figma.Desktop",
+                "com.microsoft.VSCode",
+            ]
+        )
+    }
+
     // MARK: - Cached O(1) whitelist hot path (Wave-12 P3 #9)
 
     func test_cachedWhitelist_staysSyncedAcrossMutationsAndReloads() throws {

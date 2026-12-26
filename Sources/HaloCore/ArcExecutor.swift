@@ -29,24 +29,29 @@ public struct ArcExecutor: Sendable {
 
     @discardableResult
     public func execute(chip: ArcChip, forBundleID bundleID: String) -> ActionOutcome {
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundleID.isEmpty else {
+            HaloLog.switcher.info("arc execute → FAILED (empty bundleID)")
+            return .failed
+        }
         switch chip {
         case .builtin(.quit):
-            let ok = runtime.quit(bundleID: bundleID)
-            HaloLog.switcher.info("arc quit \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = runtime.quit(bundleID: trimmedBundleID)
+            HaloLog.switcher.info("arc quit \(trimmedBundleID) → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .builtin(.hide):
-            let ok = runtime.hide(bundleID: bundleID)
-            HaloLog.switcher.info("arc hide \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = runtime.hide(bundleID: trimmedBundleID)
+            HaloLog.switcher.info("arc hide \(trimmedBundleID) → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .builtin(.fullscreenToggle):
-            let ok = runtime.toggleFullscreen(bundleID: bundleID)
-            HaloLog.switcher.info("arc fullscreen \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = runtime.toggleFullscreen(bundleID: trimmedBundleID)
+            HaloLog.switcher.info("arc fullscreen \(trimmedBundleID) → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .custom(let action):
-            return runtime.executeCustom(action, forBundleID: bundleID)
+            return runtime.executeCustom(action, forBundleID: trimmedBundleID)
 
         case .emptyCustom:
             // The AppDelegate routes empty-custom to Settings before

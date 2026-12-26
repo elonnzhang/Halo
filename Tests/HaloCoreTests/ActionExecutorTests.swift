@@ -356,4 +356,33 @@ final class ActionExecutorTests: XCTestCase {
         XCTAssertTrue(logged.contains("action runShortcut → FAILED (empty)"))
         XCTAssertTrue(logged.contains("action openURL https → ok"))
     }
+
+    func test_execute_trimsBundleIDAndRejectsBlankInputs() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+
+        let actions: [HaloAction] = [
+            HaloAction(label: "Key", kind: .keyboardShortcut, payload: "cmd+n"),
+            HaloAction(label: "Shortcut", kind: .runShortcut, payload: "Daily"),
+            HaloAction(label: "Script", kind: .appleScript, payload: "return 1"),
+            HaloAction(label: "Folder", kind: .openFolder, payload: "/Applications"),
+            HaloAction(label: "Link", kind: .openURL, payload: "https://example.com"),
+        ]
+
+        for blank in ["", "   ", "\n\t "] {
+            for action in actions {
+                XCTAssertEqual(exec.execute(action, forBundleID: blank), .failed)
+            }
+        }
+        XCTAssertNil(fake.openedURL)
+        XCTAssertNil(fake.postedShortcut)
+        XCTAssertNil(fake.executedScript)
+
+        // Untrimmed bundleID is trimmed before posting keystroke.
+        XCTAssertEqual(
+            exec.execute(HaloAction(label: "Key", kind: .keyboardShortcut, payload: "cmd+n"), forBundleID: "  com.apple.Safari\n"),
+            .executed
+        )
+        XCTAssertEqual(fake.postedToBundleID, "com.apple.Safari")
+    }
 }

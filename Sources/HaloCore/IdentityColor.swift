@@ -16,8 +16,8 @@ public struct IdentityColor: Hashable, Sendable, Codable {
     }
 
     public init(lightness: Double, chroma: Double, hue: Double) {
-        self.lightness = lightness
-        self.chroma = chroma
+        self.lightness = lightness.isFinite ? lightness : 0.5
+        self.chroma = chroma.isFinite ? chroma : 0.0
         self.hue = Self.wrapHue(hue)
     }
 
@@ -72,7 +72,7 @@ public struct IdentityColor: Hashable, Sendable, Codable {
         let C = sqrt(a * a + bb * bb)
         var H = atan2(bb, a) * 180.0 / .pi
         if H < 0 { H += 360 }
-        return IdentityColor(lightness: L, chroma: C, hue: H)
+        return IdentityColor(lightness: L, chroma: C, hue: H).sanitized()
     }
 
     /// Convert this OKLCH color back to gamma-encoded sRGB (0...1, may be out of gamut).
@@ -98,7 +98,9 @@ public struct IdentityColor: Hashable, Sendable, Codable {
 }
 
 private func sRGBToLinear(_ c: Double) -> Double {
-    c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    guard c.isFinite else { return 0 }
+    let clamped = max(0.0, min(1.0, c))
+    return clamped <= 0.04045 ? clamped / 12.92 : pow((clamped + 0.055) / 1.055, 2.4)
 }
 
 private func linearToSRGB(_ c: Double) -> Double {
@@ -137,10 +139,11 @@ public struct IdentityConflictResolver {
         n: Int
     ) -> [IdentityColor] {
         precondition(candidates.count == n)
+        guard n > 0 else { return [] }
 
         // Trust whatever the extractor returned — every app wears its own
         // icon-derived colour, however muted. nil → neutral chroma-0.
-        var resolved: [IdentityColor] = candidates.map { $0 ?? Self.neutral }
+        var resolved: [IdentityColor] = candidates.map { ($0 ?? Self.neutral).sanitized() }
 
         let conflictThreshold = 360.0 / Double(n) * 0.6
         let pushAmount = 360.0 / Double(n) * 0.4
@@ -155,6 +158,7 @@ public struct IdentityConflictResolver {
         // and aren't pushed against.
         var locked: Set<Int> = []
         for slot in usageOrder {
+            guard resolved.indices.contains(slot), !locked.contains(slot) else { continue }
             defer { locked.insert(slot) }
             guard resolved[slot].chroma > 0 else { continue }
             for previous in locked where resolved[previous].chroma > 0 {

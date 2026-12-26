@@ -553,4 +553,75 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(snapshotModel.slotSource, .runningDockApps)
         XCTAssertFalse(snapshotModel.isSpatialMemoryActive)
     }
+
+    func test_sanitizeDisplayName_slashOnlyStringsFallBackToBundleIDOrApp() {
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("///", fallbackBundleID: "com.apple.Safari"),
+            "Safari"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("\\\\\\", fallbackBundleID: "com.figma.Desktop"),
+            "Desktop"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(" / \\ / ", fallbackBundleID: "com.apple.Notes"),
+            "Notes"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("///", fallbackBundleID: "///"),
+            "App"
+        )
+    }
+
+    func test_build_sanitizesNonFiniteAndOutOfRangeTintAndSlotColors() throws {
+        var mutatedTint = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        mutatedTint.lightness = .nan
+        mutatedTint.chroma = .infinity
+        mutatedTint.hue = -.infinity
+
+        var mutatedOverride = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 40)
+        mutatedOverride.lightness = .infinity
+        mutatedOverride.chroma = .nan
+
+        var extremeExtracted = IdentityColor(lightness: 9.0, chroma: 5.0, hue: -30)
+        extremeExtracted.lightness = -4.0
+
+        let profile = BindingProfile(
+            name: "Sanitized",
+            pinnedBundleIDs: ["com.example.One", "com.example.Two", nil, nil],
+            identityOverrides: ["com.example.One": mutatedOverride],
+            slotCount: 4,
+            tint: mutatedTint
+        )
+
+        let model = ProfileCardModel.build(
+            profile: profile,
+            displayNameForBundleID: { _ in nil },
+            extractedColorForBundleID: { _ in extremeExtracted }
+        )
+
+        let tint = try XCTUnwrap(model.ambientTint)
+        XCTAssertEqual(tint, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
+
+        let slot0Color = try XCTUnwrap(model.slots[0].identityColor)
+        XCTAssertEqual(slot0Color, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 40.0))
+
+        let slot1Color = try XCTUnwrap(model.slots[1].identityColor)
+        XCTAssertEqual(slot1Color.lightness, 0.0)
+        XCTAssertEqual(slot1Color.chroma, 0.5)
+        XCTAssertEqual(slot1Color.hue, 330.0, accuracy: 1e-12)
+
+        // Snapshot overload also sanitizes mutated non-finite colors and ambient tint.
+        let badSlot = WheelResolvedSlot(
+            index: 0,
+            app: AppRef(bundleID: "com.example.One", name: "One"),
+            isPinned: true,
+            identityColor: mutatedOverride,
+            hasCandidateColor: true
+        )
+        let snapshot = WheelSlotSnapshot(configuredSlotCount: 4, slots: [badSlot])
+        let snapModel = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        XCTAssertEqual(snapModel.ambientTint, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
+        XCTAssertEqual(snapModel.slots[0].identityColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 40.0))
+    }
 }

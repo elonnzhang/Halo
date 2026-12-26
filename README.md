@@ -35,7 +35,7 @@ make dist              # produces dist/Halo-vX.Y.Z.zip (version from Info.plist)
 2. Move the cursor — or press an arrow / digit key — to highlight a slot.
 3. Release the hotkey — or click / press `Return` — to switch. `ESC` cancels.
 
-The top **N** slots (4 / 6 / 8 / 10 / 12) are filled by the apps you've activated most in the last 7 days. Frequency profile (MFU / Balanced / MRU) is tunable from Settings. Pin a specific app to a slot or override its identity colour from Settings → Apps & Profiles.
+A fresh install starts on the live **Running Dock Apps** default profile, mirroring your open Dock apps and automatically expanding into 2–3 concentric rings (up to 36 slots) whenever more than 12 apps are open. Switch to or create a frequency-sorted profile to fill the top **N** slots (4 / 6 / 8 / 10 / 12, directly selectable via `1`–`9`, `0`, `-`, `=`) from your 7-day activation frequency (MFU / Balanced / MRU) plus pinned slots. Pin apps to slots, change slot sources, or override identity colours under Settings → Apps & Profiles.
 
 ### Action Arc (layer 2)
 

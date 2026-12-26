@@ -45,20 +45,25 @@ public struct ActionExecutor: Sendable {
         self.runtime = runtime
     }
 
-    /// Run `action` in the context of `bundleID`. The arc is anchored to a
-    /// specific app, so keystrokes target that app. Other kinds ignore the
-    /// bundleID (Shortcut routes by name; AppleScript carries its own
-    /// target inside the script).
+    /// Run `action` in the context of `bundleID`. Every action kind requires a
+    /// non-blank `bundleID` (trimmed of surrounding whitespace); keystrokes
+    /// target that app directly, while Shortcut/URL/folder/AppleScript actions
+    /// ignore the bundleID once validated.
     @discardableResult
     public func execute(_ action: HaloAction, forBundleID bundleID: String) -> ActionOutcome {
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundleID.isEmpty else {
+            HaloLog.switcher.info("action \(action.kind.rawValue) → FAILED (empty bundleID)")
+            return .failed
+        }
         switch action.kind {
         case .keyboardShortcut:
             guard let combo = KeyboardShortcut.parse(action.payload) else {
-                HaloLog.switcher.info("action keystroke → \(bundleID) → FAILED (parse)")
+                HaloLog.switcher.info("action keystroke → \(trimmedBundleID) → FAILED (parse)")
                 return .failed
             }
-            let ok = runtime.postKeystroke(combo, toBundleID: bundleID)
-            HaloLog.switcher.info("action keystroke → \(bundleID) → \(ok ? "ok" : "FAILED")")
+            let ok = runtime.postKeystroke(combo, toBundleID: trimmedBundleID)
+            HaloLog.switcher.info("action keystroke → \(trimmedBundleID) → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
         case .runShortcut:

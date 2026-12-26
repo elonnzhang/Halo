@@ -71,10 +71,12 @@ public enum StudioThemePackage {
         let valid = try theme.validated()
         var exported = valid
         exported.petals = [:]
-        for (index, bundleID) in apps.enumerated() {
-            if let bundleID, !bundleID.isEmpty, let petal = valid.petals[bundleID] {
-                exported.petals["slot-\(index)"] = petal
-            }
+        for (index, rawBundleID) in apps.enumerated() {
+            guard let bundleID = rawBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bundleID.isEmpty,
+                  let petal = valid.petals[bundleID]
+            else { continue }
+            exported.petals["slot-\(index)"] = petal
         }
         exported.picture = nil
         exported.texture = nil
@@ -145,9 +147,11 @@ public enum StudioThemePackage {
 
         var remapped: [String: StudioTheme.Petal] = [:]
         for (idx, petal) in indexedPetals {
-            if idx < apps.count, let bundleID = apps[idx], !bundleID.isEmpty {
-                remapped[bundleID] = petal
-            }
+            guard idx < apps.count,
+                  let bundleID = apps[idx]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bundleID.isEmpty
+            else { continue }
+            remapped[bundleID] = petal
         }
         draft.petals = remapped
 

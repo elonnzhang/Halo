@@ -149,7 +149,12 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         actions: [String: [HaloAction]] = [:],
         homeDirectoryPath: String = NSHomeDirectory()
     ) {
-        let relevant = Set(profile.pinnedBundleIDs.compactMap { $0 } + profile.overflowPinnedBundleIDs)
+        let relevant = Set(
+            (profile.pinnedBundleIDs.compactMap { $0 } + profile.overflowPinnedBundleIDs).compactMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+        )
         self.init(
             name: profile.name,
             slotCount: profile.slotCount,
@@ -597,9 +602,19 @@ public enum ProfileTransfer {
         while home.count > 1, home.hasSuffix("/") { home.removeLast() }
         if home == "/" { home = "" }
 
+        let normalizedRelevant: Set<String> = Set(relevantBundleIDs.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        })
+        guard !normalizedRelevant.isEmpty else { return nil }
+
         var out: [String: [HaloAction]] = [:]
-        for (bundleID, list) in actions {
-            guard relevantBundleIDs.contains(bundleID) else { continue }
+        for rawBundleID in actions.keys.sorted() {
+            guard let list = actions[rawBundleID] else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, normalizedRelevant.contains(bundleID), out[bundleID] == nil else {
+                continue
+            }
             let safe = list
                 .prefix(HaloAction.maxCustomChipsPerApp)
                 .compactMap { sanitizedForExport($0, home: home) }

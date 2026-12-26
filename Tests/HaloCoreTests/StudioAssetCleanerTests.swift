@@ -743,4 +743,156 @@ final class StudioAssetCleanerTests: XCTestCase {
         XCTAssertTrue(pathExists(liveSymlinkURL))
         XCTAssertTrue(pathExists(orphanAssetURL))
     }
+
+    func testPreservesUFHiddenLiveThemeAndItsAssetsWhilePruningUFHiddenOrphanAsset() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let liveAssetID = UUID()
+        let hiddenOrphanID = UUID()
+
+        var liveTheme = StudioTheme()
+        liveTheme.backdrop = .image
+        liveTheme.picture = liveAssetID
+        let liveThemeURL = try writeTheme(liveTheme, for: liveProfileID)
+        let liveAssetURL = try writeAsset(liveAssetID)
+        let hiddenOrphanURL = try writeAsset(hiddenOrphanID)
+
+        // Flag both the live theme and an orphan PNG with UF_HIDDEN (Finder hidden bit).
+        XCTAssertEqual(chflags(liveThemeURL.path, UInt32(UF_HIDDEN)), 0)
+        XCTAssertEqual(chflags(hiddenOrphanURL.path, UInt32(UF_HIDDEN)), 0)
+        defer {
+            _ = chflags(liveThemeURL.path, 0)
+            _ = chflags(hiddenOrphanURL.path, 0)
+        }
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: decodeTheme(at:)
+        )
+
+        XCTAssertEqual(
+            report,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [hiddenOrphanID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(liveThemeURL))
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertFalse(pathExists(hiddenOrphanURL))
+    }
+
+    func testFailClosedWhenUFHiddenLiveThemeIsCorrupt() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let orphanAssetID = UUID()
+        let corruptThemeURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        try Data("{corrupt".utf8).write(to: corruptThemeURL)
+        XCTAssertEqual(chflags(corruptThemeURL.path, UInt32(UF_HIDDEN)), 0)
+        defer { _ = chflags(corruptThemeURL.path, 0) }
+
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: decodeTheme(at:)
+        )
+
+        XCTAssertTrue(report.abortedDueToUnreadableTheme)
+        XCTAssertTrue(report.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(orphanAssetURL))
+    }
+
+    func testSymlinkSwapOfAssetsDirDuringPruneNeverDeletesExternalFiles() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let orphanAssetID = UUID()
+
+        _ = try writeTheme(StudioTheme(), for: liveProfileID)
+        let originalOrphanURL = try writeAsset(orphanAssetID)
+
+        let externalDir = rootDir.appendingPathComponent("external-assets-swap", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        let externalFile = externalDir.appendingPathComponent("\(orphanAssetID.uuidString).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: externalFile)
+
+        let relocatedAssetsDir = rootDir.appendingPathComponent("relocated-assets", isDirectory: true)
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            loadTheme: { url in
+                // Simulate a TOCTOU swap: replace assetsDir with a symlink to externalDir mid-prune.
+                try FileManager.default.moveItem(at: self.assetsDir, to: relocatedAssetsDir)
+                try FileManager.default.createSymbolicLink(at: self.assetsDir, withDestinationURL: externalDir)
+                return try self.decodeTheme(at: url)
+            }
+        )
+
+        XCTAssertEqual(
+            report,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [orphanAssetID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        // The external target must remain completely untouched; only the originally opened dir's orphan was unlinked.
+        XCTAssertTrue(pathExists(externalFile))
+        XCTAssertFalse(pathExists(relocatedAssetsDir.appendingPathComponent(originalOrphanURL.lastPathComponent)))
+    }
+
+    func testDescriptorBoundDecodePrunesOrphansAndFailsClosedOnOversizedTheme() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let liveAssetID = UUID()
+        let orphanAssetID = UUID()
+
+        var liveTheme = StudioTheme()
+        liveTheme.picture = liveAssetID
+        let savedEnvelope = try StudioThemePackage.encodeSavedTheme(liveTheme)
+        let themeURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        try savedEnvelope.write(to: themeURL, options: [.atomic])
+        let liveAssetURL = try writeAsset(liveAssetID)
+        let orphanAssetURL = try writeAsset(orphanAssetID)
+
+        // When maxThemeBytes is smaller than the live theme file, openat+fstat fails closed.
+        let aborted = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            maxThemeBytes: 8
+        )
+        XCTAssertTrue(aborted.abortedDueToUnreadableTheme)
+        XCTAssertTrue(aborted.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertTrue(pathExists(orphanAssetURL))
+
+        // With default maxThemeBytes, descriptor-bound decode preserves live assets and prunes orphans.
+        let cleaned = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID]
+        )
+        XCTAssertEqual(
+            cleaned,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [orphanAssetID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertFalse(pathExists(orphanAssetURL))
+    }
 }

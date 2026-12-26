@@ -135,6 +135,48 @@ final class AppIdentityColorTests: XCTestCase {
         XCTAssertEqual(resolved[3].chroma, 0, accuracy: 0.001)
     }
 
+    func test_resolver_zeroSlots_returnsEmptySafely() {
+        let resolver = IdentityConflictResolver()
+        XCTAssertEqual(resolver.resolve(candidates: [], usageOrder: [], n: 0), [])
+    }
+
+    func test_resolver_outOfBoundsAndDuplicateUsageOrder_neverTrapsOrSelfConflicts() {
+        let highFreq = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 45)
+        let lowFreq = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 55)
+        let distinct = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 220)
+        let resolver = IdentityConflictResolver()
+
+        // N = 4 -> threshold 54°, pushAmount 36°
+        // Duplicate slot 0 must not push itself; OOB indices (-5, 4, 99) must be ignored.
+        let resolved = resolver.resolve(
+            candidates: [highFreq, lowFreq, distinct, nil],
+            usageOrder: [-5, 0, 99, 0, 1, 1, 4, 2, 3],
+            n: 4
+        )
+
+        XCTAssertEqual(resolved.count, 4)
+        XCTAssertEqual(resolved[0].hue, 45, accuracy: 0.01)
+        XCTAssertEqual(resolved[1].hue, 91, accuracy: 0.5)
+        XCTAssertEqual(resolved[2].hue, 220, accuracy: 0.01)
+        XCTAssertEqual(resolved[3].chroma, 0, accuracy: 0.001)
+    }
+
+    func test_fromSRGB_andInit_guardNonFiniteAndOutOfRangeValues() {
+        let nanRGB = IdentityColor.fromSRGB(r: .nan, g: .infinity, b: -.infinity)
+        XCTAssertTrue(nanRGB.lightness.isFinite && (0.0...1.0).contains(nanRGB.lightness))
+        XCTAssertTrue(nanRGB.chroma.isFinite && (0.0...0.5).contains(nanRGB.chroma))
+        XCTAssertTrue(nanRGB.hue.isFinite && nanRGB.hue >= 0 && nanRGB.hue < 360)
+
+        let outOfRange = IdentityColor.fromSRGB(r: -1.0, g: 2.0, b: 0.5)
+        let clampedEquiv = IdentityColor.fromSRGB(r: 0.0, g: 1.0, b: 0.5)
+        XCTAssertEqual(outOfRange.lightness, clampedEquiv.lightness, accuracy: 1e-12)
+        XCTAssertEqual(outOfRange.chroma, clampedEquiv.chroma, accuracy: 1e-12)
+        XCTAssertEqual(outOfRange.hue, clampedEquiv.hue, accuracy: 1e-12)
+
+        let nonFiniteInit = IdentityColor(lightness: .nan, chroma: .infinity, hue: -.infinity)
+        XCTAssertEqual(nonFiniteInit, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
+    }
+
     // MARK: - Sanitization, non-finite guards & persistence safety (Wave-12 P1 #2)
 
     func test_wrapHue_guardsNonFiniteAndHalfOpenRange() {
@@ -150,10 +192,20 @@ final class AppIdentityColorTests: XCTestCase {
     }
 
     func test_sanitized_clampsAndReplacesNonFiniteValues() {
-        let nanColor = IdentityColor(lightness: .nan, chroma: .nan, hue: .nan).sanitized()
+        // Mutate `var` properties after init so `.sanitized()` is tested directly
+        // even though `init` also normalizes non-finite arguments.
+        var rawNan = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        rawNan.lightness = .nan
+        rawNan.chroma = .nan
+        rawNan.hue = .nan
+        let nanColor = rawNan.sanitized()
         XCTAssertEqual(nanColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
 
-        let infColor = IdentityColor(lightness: .infinity, chroma: -.infinity, hue: .infinity).sanitized()
+        var rawInf = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        rawInf.lightness = .infinity
+        rawInf.chroma = -.infinity
+        rawInf.hue = .infinity
+        let infColor = rawInf.sanitized()
         XCTAssertEqual(infColor, IdentityColor(lightness: 0.5, chroma: 0.0, hue: 0.0))
 
         let extreme = IdentityColor(lightness: 1e200, chroma: 99.0, hue: -45.0).sanitized()
@@ -172,11 +224,26 @@ final class AppIdentityColorTests: XCTestCase {
     }
 
     func test_toSRGB_handlesNonFiniteAndExtremeValuesSafely() {
+        var mutatedNan = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        mutatedNan.lightness = .nan
+        mutatedNan.chroma = .nan
+        mutatedNan.hue = .nan
+
+        var mutatedPosInf = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        mutatedPosInf.lightness = .infinity
+        mutatedPosInf.chroma = .infinity
+        mutatedPosInf.hue = .infinity
+
+        var mutatedNegInf = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        mutatedNegInf.lightness = -.infinity
+        mutatedNegInf.chroma = -.infinity
+        mutatedNegInf.hue = -.infinity
+
         let pathological = [
             IdentityColor(lightness: 1e200, chroma: 1e200, hue: 45),
-            IdentityColor(lightness: .nan, chroma: .nan, hue: .nan),
-            IdentityColor(lightness: .infinity, chroma: .infinity, hue: .infinity),
-            IdentityColor(lightness: -.infinity, chroma: -.infinity, hue: -.infinity),
+            mutatedNan,
+            mutatedPosInf,
+            mutatedNegInf,
         ]
         for color in pathological {
             let rgb = color.toSRGB()
@@ -218,8 +285,15 @@ final class AppIdentityColorTests: XCTestCase {
         let prefs = AppPreferences(defaults: defaults)
         let profileID = prefs.activeProfileID
 
-        let badTint = IdentityColor(lightness: .nan, chroma: .infinity, hue: -.infinity)
-        let badOverride = IdentityColor(lightness: -.infinity, chroma: .nan, hue: .nan)
+        var badTint = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        badTint.lightness = .nan
+        badTint.chroma = .infinity
+        badTint.hue = -.infinity
+
+        var badOverride = IdentityColor(lightness: 0.6, chroma: 0.2, hue: 120)
+        badOverride.lightness = -.infinity
+        badOverride.chroma = .nan
+        badOverride.hue = .nan
 
         prefs.setTint(badTint, for: profileID)
         prefs.setIdentityOverride(badOverride, for: "com.apple.Safari")

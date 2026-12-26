@@ -83,4 +83,36 @@ final class ArcExecutorTests: XCTestCase {
             BuiltInActionKind.quit.sfSymbolAlt
         )
     }
+
+    func test_execute_trimsBundleIDAndRejectsBlankInputs() {
+        let fake = FakeArcRuntime()
+        let exec = ArcExecutor(runtime: fake)
+        let custom = HaloAction(label: "New", kind: .keyboardShortcut, payload: "cmd+n")
+        let chips: [ArcChip] = [
+            .builtin(.quit),
+            .builtin(.hide),
+            .builtin(.fullscreenToggle),
+            .custom(custom),
+            .emptyCustom,
+        ]
+
+        for blank in ["", "   ", "\n\t "] {
+            for chip in chips {
+                XCTAssertEqual(exec.execute(chip: chip, forBundleID: blank), .failed)
+            }
+        }
+        XCTAssertNil(fake.quitBundleID)
+        XCTAssertNil(fake.hideBundleID)
+        XCTAssertNil(fake.fullscreenBundleID)
+        XCTAssertNil(fake.customBundleID)
+
+        XCTAssertEqual(exec.execute(chip: .builtin(.quit), forBundleID: "  com.a  "), .executed)
+        XCTAssertEqual(fake.quitBundleID, "com.a")
+        XCTAssertEqual(exec.execute(chip: .builtin(.hide), forBundleID: "\tcom.b\n"), .executed)
+        XCTAssertEqual(fake.hideBundleID, "com.b")
+        XCTAssertEqual(exec.execute(chip: .builtin(.fullscreenToggle), forBundleID: " com.c "), .executed)
+        XCTAssertEqual(fake.fullscreenBundleID, "com.c")
+        XCTAssertEqual(exec.execute(chip: .custom(custom), forBundleID: "  com.d  "), .executed)
+        XCTAssertEqual(fake.customBundleID, "com.d")
+    }
 }

@@ -106,8 +106,7 @@ actor StudioStorage {
             themesDir: themesDir,
             assetsDir: assetsDir,
             activeProfileIDs: activeProfileIDs,
-            extraReferenced: extraReferenced,
-            loadTheme: { try loadTheme(at: $0) }
+            extraReferenced: extraReferenced
         )
 
         if report.removedThemes > 0 {

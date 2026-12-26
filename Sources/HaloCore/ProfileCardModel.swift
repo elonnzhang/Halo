@@ -26,7 +26,7 @@ public struct ProfileCardSlot: Identifiable, Equatable, Sendable {
     ) {
         self.index = index
         self.displayName = displayName
-        self.identityColor = identityColor
+        self.identityColor = identityColor?.sanitized()
         self.isPinned = isPinned
         self.isEmpty = isEmpty
     }
@@ -74,7 +74,7 @@ public struct ProfileCardModel: Equatable, Sendable {
         self.frequencyProfile = frequencyProfile
         self.slotSource = slotSource
         self.isSpatialMemoryActive = isSpatialMemoryActive
-        self.ambientTint = ambientTint
+        self.ambientTint = ambientTint?.sanitized()
         self.slots = slots
         self.footerTagline = footerTagline
     }
@@ -111,9 +111,9 @@ public struct ProfileCardModel: Equatable, Sendable {
         let candidates: [IdentityColor?] = normalizedBundleIDs.map { bundleID in
             guard let bundleID else { return nil }
             if let override = profile.identityOverrides[bundleID] {
-                return override
+                return override.sanitized()
             }
-            return extractedColorForBundleID(bundleID)
+            return extractedColorForBundleID(bundleID)?.sanitized()
         }
 
         let resolvedPalette = resolver.resolve(
@@ -152,7 +152,7 @@ public struct ProfileCardModel: Equatable, Sendable {
             frequencyProfile: profile.frequencyProfile,
             slotSource: profile.slotSource,
             isSpatialMemoryActive: profile.isSpatialMemoryActive,
-            ambientTint: profile.tint,
+            ambientTint: profile.tint?.sanitized(),
             slots: slots,
             footerTagline: footerTagline
         )
@@ -195,7 +195,7 @@ public struct ProfileCardModel: Equatable, Sendable {
             return ProfileCardSlot(
                 index: position,
                 displayName: sanitizeDisplayName(app.name, fallbackBundleID: bundleID),
-                identityColor: slot.hasCandidateColor ? slot.identityColor : nil,
+                identityColor: slot.hasCandidateColor ? slot.identityColor.sanitized() : nil,
                 isPinned: slot.isPinned && pinnedSet.contains(bundleID),
                 isEmpty: false
             )
@@ -211,7 +211,7 @@ public struct ProfileCardModel: Equatable, Sendable {
             frequencyProfile: profile.frequencyProfile,
             slotSource: profile.slotSource,
             isSpatialMemoryActive: profile.isSpatialMemoryActive,
-            ambientTint: profile.tint,
+            ambientTint: profile.tint?.sanitized(),
             slots: slots,
             footerTagline: footerTagline
         )
@@ -259,9 +259,7 @@ public struct ProfileCardModel: Equatable, Sendable {
         if value.contains("/") || value.contains("\\") {
             let normalized = value.replacingOccurrences(of: "\\", with: "/")
             let parts = normalized.split(separator: "/").filter { !$0.isEmpty }
-            if let last = parts.last {
-                value = String(last)
-            }
+            value = parts.last.map(String.init) ?? ""
         }
         if value.lowercased().hasSuffix(".app"), value.count > 4 {
             value = String(value.dropLast(4))
