@@ -515,13 +515,16 @@ public enum ConfigDoctor {
             }
         }
 
+        var actionUpdates: [String: [HaloAction]] = [:]
+
         if categories.contains(.missingActionTargets) {
             for finding in report.findings {
                 guard case .missingActionTarget(let bundleID) = finding,
-                      let normalized = normalizedBundleID(bundleID)
+                      let normalized = normalizedBundleID(bundleID),
+                      actionUpdates[normalized] == nil
                 else { continue }
                 if !prefs.actions(forBundleID: normalized).isEmpty {
-                    prefs.setActions([], forBundleID: normalized)
+                    actionUpdates[normalized] = []
                     removedActionTargets += 1
                 }
             }
@@ -536,14 +539,20 @@ public enum ConfigDoctor {
                 brokenByBundleID[normalized, default: [:]][actionID] = kind
             }
             for bundleID in brokenByBundleID.keys.sorted() {
-                guard let broken = brokenByBundleID[bundleID] else { continue }
+                guard actionUpdates[bundleID] == nil,
+                      let broken = brokenByBundleID[bundleID]
+                else { continue }
                 let before = prefs.actions(forBundleID: bundleID)
                 let after = before.filter { broken[$0.id] != $0.kind }
                 if after.count != before.count {
-                    prefs.setActions(after, forBundleID: bundleID)
+                    actionUpdates[bundleID] = after
                     removedBrokenActions += before.count - after.count
                 }
             }
+        }
+
+        if !actionUpdates.isEmpty {
+            prefs.setActionsBatch(actionUpdates)
         }
 
         if categories.contains(.missingWhitelistApps) {

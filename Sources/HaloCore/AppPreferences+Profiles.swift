@@ -656,56 +656,58 @@ extension AppPreferences {
     public func addTriggerApp(_ bundleID: String, to profileID: UUID) {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        loadProfilesIfNeeded()
-        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
-
-        var changed = false
-        for idx in _profiles.indices where idx != targetIdx {
-            let beforeCount = _profiles[idx].triggerBundleIDs.count
-            _profiles[idx].triggerBundleIDs.removeAll {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        var boundProfileName: String?
+        mutateProfiles { profiles in
+            guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            var changed = false
+            for idx in profiles.indices where idx != targetIdx {
+                let beforeCount = profiles[idx].triggerBundleIDs.count
+                profiles[idx].triggerBundleIDs.removeAll {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                }
+                if profiles[idx].triggerBundleIDs.count != beforeCount {
+                    changed = true
+                }
             }
-            if _profiles[idx].triggerBundleIDs.count != beforeCount {
+            if !profiles[targetIdx].triggerBundleIDs.contains(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            }) {
+                profiles[targetIdx].triggerBundleIDs.append(trimmed)
                 changed = true
             }
+            guard changed else { return false }
+            boundProfileName = profiles[targetIdx].name
+            return true
         }
-        if !_profiles[targetIdx].triggerBundleIDs.contains(where: {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
-        }) {
-            _profiles[targetIdx].triggerBundleIDs.append(trimmed)
-            changed = true
+        if let boundProfileName {
+            HaloLog.settings.info("Bound trigger app \(trimmed) to profile '\(boundProfileName)'")
         }
-        guard changed else { return }
-
-        objectWillChange.send()
-        writeProfiles(_profiles, activeID: _activeProfileID)
-        HaloLog.settings.info("Bound trigger app \(trimmed) to profile '\(_profiles[targetIdx].name)'")
     }
 
     /// Remove `bundleID` from `profileID`'s auto-switch trigger list.
     public func removeTriggerApp(_ bundleID: String, from profileID: UUID) {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        loadProfilesIfNeeded()
-        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
-        let beforeCount = _profiles[targetIdx].triggerBundleIDs.count
-        _profiles[targetIdx].triggerBundleIDs.removeAll {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        var removedProfileName: String?
+        mutateProfiles { profiles in
+            guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            let beforeCount = profiles[targetIdx].triggerBundleIDs.count
+            profiles[targetIdx].triggerBundleIDs.removeAll {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            }
+            guard profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return false }
+            removedProfileName = profiles[targetIdx].name
+            return true
         }
-        guard _profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return }
-
-        objectWillChange.send()
-        writeProfiles(_profiles, activeID: _activeProfileID)
-        HaloLog.settings.info("Removed trigger app \(trimmed) from profile '\(_profiles[targetIdx].name)'")
+        if let removedProfileName {
+            HaloLog.settings.info("Removed trigger app \(trimmed) from profile '\(removedProfileName)'")
+        }
     }
 
     /// Replace `profileID`'s auto-switch trigger list with `bundleIDs`
     /// (trimmed, deduped in order) while removing any of those bundle IDs
     /// from other profiles so 1 app never triggers multiple profiles.
     public func setTriggerApps(_ bundleIDs: [String], for profileID: UUID) {
-        loadProfilesIfNeeded()
-        guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
-
         var seen: Set<String> = []
         let cleaned = bundleIDs.compactMap { raw -> String? in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -714,24 +716,24 @@ extension AppPreferences {
         }
         let claimed = Set(cleaned)
 
-        var changed = false
-        for idx in _profiles.indices where idx != targetIdx {
-            let beforeCount = _profiles[idx].triggerBundleIDs.count
-            _profiles[idx].triggerBundleIDs.removeAll {
-                claimed.contains($0.trimmingCharacters(in: .whitespacesAndNewlines))
+        mutateProfiles { profiles in
+            guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            var changed = false
+            for idx in profiles.indices where idx != targetIdx {
+                let beforeCount = profiles[idx].triggerBundleIDs.count
+                profiles[idx].triggerBundleIDs.removeAll {
+                    claimed.contains($0.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                if profiles[idx].triggerBundleIDs.count != beforeCount {
+                    changed = true
+                }
             }
-            if _profiles[idx].triggerBundleIDs.count != beforeCount {
+            if profiles[targetIdx].triggerBundleIDs != cleaned {
+                profiles[targetIdx].triggerBundleIDs = cleaned
                 changed = true
             }
+            return changed
         }
-        if _profiles[targetIdx].triggerBundleIDs != cleaned {
-            _profiles[targetIdx].triggerBundleIDs = cleaned
-            changed = true
-        }
-        guard changed else { return }
-
-        objectWillChange.send()
-        writeProfiles(_profiles, activeID: _activeProfileID)
     }
 
     // MARK: - Pinned slots (projected from active profile)
@@ -916,6 +918,7 @@ extension AppPreferences {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let sanitized = color?.sanitized()
+        guard activeProfile.identityOverrides[trimmed] != sanitized else { return }
         objectWillChange.send()
         updateActiveProfile { profile in
             if let sanitized = sanitized {
@@ -929,10 +932,16 @@ extension AppPreferences {
     // MARK: - Bindings
 
     public func clearAllBindings() {
+        let current = activeProfile
+        let n = max(4, min(12, current.slotCount))
+        let clearedPins = Array<String?>(repeating: nil, count: n)
+        guard current.pinnedBundleIDs != clearedPins
+            || !current.overflowPinnedBundleIDs.isEmpty
+            || !current.identityOverrides.isEmpty
+        else { return }
         objectWillChange.send()
-        let n = slotCount
         updateActiveProfile { profile in
-            profile.pinnedBundleIDs = Array(repeating: nil, count: n)
+            profile.pinnedBundleIDs = clearedPins
             profile.overflowPinnedBundleIDs = []
             profile.identityOverrides = [:]
         }

@@ -496,7 +496,6 @@ public enum StudioCLI {
         let executablePath = try validateExecutablePathForExecution(path, homeDirectory: config.homeDirectory)
         let validatedModelPath = try validateLocalModelFile(modelFile)
         let promptData = try validatedPromptData(prompt, maxBytes: config.maxPromptBytes)
-        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let workspace = try makeIsolatedWorkspaceOrThrow(base: config.temporaryBaseDirectory)
         defer { cleanupWorkspace(workspace.root) }
@@ -527,7 +526,7 @@ public enum StudioCLI {
             try writePrivateFile(promptData, to: workspace.promptFile)
             args.append(contentsOf: [promptFileFlag, workspace.promptFile.path])
         } else if let promptFlag = caps.promptFlag {
-            args.append(contentsOf: [promptFlag, trimmedPrompt])
+            args.append(contentsOf: [promptFlag, sanitizedPromptArgument(prompt)])
         } else {
             throw StudioCLIError.unsupportedCLIVersion
         }
@@ -937,7 +936,7 @@ public enum StudioCLI {
         guard out.exitCode == 0 else { return nil }
 
         let text = combinedUTF8(out.stdout, out.stderr)
-        return CodexExecCapabilities(supportedFlags: Set(codexProbedFlags.filter { text.contains($0) }))
+        return CodexExecCapabilities(supportedFlags: Set(codexProbedFlags.filter { containsFlag(text, $0) }))
     }
 
     private static func probeSDCLICapabilities(
@@ -962,10 +961,10 @@ public enum StudioCLI {
         guard out.exitCode == 0 else { return nil }
 
         let text = combinedUTF8(out.stdout, out.stderr)
-        let modelFlag: String? = text.contains("--model") ? "--model" : (containsShortFlag(text, "-m") ? "-m" : nil)
-        let outputFlag: String? = text.contains("--output") ? "--output" : (containsShortFlag(text, "-o") ? "-o" : nil)
-        let promptFileFlag: String? = text.contains("--prompt-file") ? "--prompt-file" : nil
-        let promptFlag: String? = text.contains("--prompt") ? "--prompt" : (containsShortFlag(text, "-p") ? "-p" : nil)
+        let modelFlag: String? = containsFlag(text, "--model") ? "--model" : (containsFlag(text, "-m") ? "-m" : nil)
+        let outputFlag: String? = containsFlag(text, "--output") ? "--output" : (containsFlag(text, "-o") ? "-o" : nil)
+        let promptFileFlag: String? = containsFlag(text, "--prompt-file") ? "--prompt-file" : nil
+        let promptFlag: String? = containsFlag(text, "--prompt") ? "--prompt" : (containsFlag(text, "-p") ? "-p" : nil)
 
         guard let modelFlag, let outputFlag, (promptFileFlag != nil || promptFlag != nil) else {
             return nil
@@ -978,9 +977,17 @@ public enum StudioCLI {
         )
     }
 
-    private static func containsShortFlag(_ text: String, _ flag: String) -> Bool {
-        let pattern = "(^|[\\s,])" + NSRegularExpression.escapedPattern(for: flag) + "([\\s,=]|$)"
+    internal static func containsFlag(_ text: String, _ flag: String) -> Bool {
+        let pattern = "(^|[\\s,\\[\\(\\|])" + NSRegularExpression.escapedPattern(for: flag) + "([\\s,=\\]\\)\\|\\[<]|$)"
         return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// Trims surrounding whitespace and prepends a leading space if the prompt
+    /// starts with `-` so `getopt`/`argparse` parsers treat it as a prompt value
+    /// rather than an option flag.
+    internal static func sanitizedPromptArgument(_ prompt: String) -> String {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("-") ? " " + trimmed : trimmed
     }
 
     // MARK: - Isolated workspace, Seatbelt profile & scrubbed env
@@ -1051,10 +1058,13 @@ public enum StudioCLI {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private static func writePrivateFile(_ data: Data, to url: URL) throws {
+    internal static func writePrivateFile(_ data: Data, to url: URL) throws {
         do {
-            try data.write(to: url, options: [.atomic])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try StudioAssetCleaner.writePrivateAtomic(
+                data,
+                filename: url.lastPathComponent,
+                in: url.deletingLastPathComponent()
+            )
         } catch {
             throw StudioCLIError.launchFailed
         }

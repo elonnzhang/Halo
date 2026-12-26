@@ -76,20 +76,36 @@ public enum MenuBarFocusPresentation {
                                        comment: "Menu bar summon item with active shortcut hint")
         return String(format: format, trimmed)
     }
+
+    public static func launchSceneTitle(profileName: String) -> String {
+        let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return NSLocalizedString("Launch Scene", bundle: .main,
+                                     comment: "Menu bar item: launch all pinned apps in the active profile")
+        }
+        let format = NSLocalizedString("Launch “%@”", bundle: .main,
+                                       comment: "Menu bar item: launch all pinned apps in the active profile")
+        return String(format: format, trimmed)
+    }
 }
 
 /// Whitelist edit applied by the menu bar's focus-app toggle.
 public enum MenuBarWhitelist {
-    /// Removes every occurrence of `bundleID` if present, otherwise
-    /// appends it. Applying it twice restores the original list (modulo
-    /// duplicates of `bundleID`, which storage dedupes anyway).
+    /// Trims `bundleID`, ignoring blank/whitespace-only inputs. Removes every
+    /// entry matching the trimmed value (even if padded in `list`), otherwise
+    /// appends the trimmed value. Applying it twice restores the original list
+    /// (modulo duplicates of `bundleID`, which storage dedupes anyway).
     public static func toggling(_ bundleID: String,
                                 in list: [String]) -> (list: [String], isSuppressed: Bool)
     {
-        if list.contains(bundleID) {
-            return (list.filter { $0 != bundleID }, false)
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (list, false)
         }
-        return (list + [bundleID], true)
+        if list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
+            return (list.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed }, false)
+        }
+        return (list + [trimmed], true)
     }
 }
 
@@ -325,15 +341,14 @@ public final class MenuBarController {
 
     /// Show or hide the menu-bar "Launch Scene" action for the active profile.
     public func setLaunchScene(profileName: String, hasPinnedApps: Bool) {
-        let next: LaunchSceneState = hasPinnedApps ? .visible(profileName: profileName) : .hidden
+        let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next: LaunchSceneState = hasPinnedApps ? .visible(profileName: trimmed) : .hidden
         guard next != lastLaunchSceneState else { return }
         lastLaunchSceneState = next
 
         launchSceneItem.isHidden = !hasPinnedApps
         if hasPinnedApps {
-            let format = NSLocalizedString("Launch “%@”", bundle: .main,
-                                           comment: "Menu bar item: launch all pinned apps in the active profile")
-            launchSceneItem.title = String(format: format, profileName)
+            launchSceneItem.title = MenuBarFocusPresentation.launchSceneTitle(profileName: trimmed)
         }
     }
 

@@ -774,8 +774,8 @@ final class ProfileTransferTests: XCTestCase {
                 "com.a": [actionTrimmed],
                 " com.a ": [actionPadded],
             ])
-            // `" com.a "` sorts before `"com.a"`, so first-seen wins deterministically.
-            XCTAssertEqual(safeActions?["com.a"]?.map(\.label), ["Padded"])
+            // Exact canonical key `"com.a"` deterministically wins over padded `" com.a "`.
+            XCTAssertEqual(safeActions?["com.a"]?.map(\.label), ["Trimmed"])
         }
     }
 
@@ -1354,9 +1354,9 @@ final class ProfileTransferTests: XCTestCase {
         ]
 
         let exported = ExportedProfile(from: profile, actions: actions)
-        // Sorted keys put "  com.apple.Safari  " before "com.apple.Safari", deterministically picking safariAction.
+        // Canonical key "com.apple.Safari" wins over padded "  com.apple.Safari  ", deterministically picking altSafariAction.
         XCTAssertEqual(exported.customActions?.keys.sorted(), ["com.apple.Notes", "com.apple.Safari"])
-        XCTAssertEqual(exported.customActions?["com.apple.Safari"]?.map(\.label), ["Docs"])
+        XCTAssertEqual(exported.customActions?["com.apple.Safari"]?.map(\.label), ["Alt"])
         XCTAssertEqual(exported.customActions?["com.apple.Notes"]?.map(\.label), ["Folder"])
 
         // Direct call to sanitizedActionsForExport trims relevantBundleIDs and drops blanks.
@@ -1873,5 +1873,78 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), [safariAction])
         XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.dt.Xcode"), [xcodeAction])
         XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Notes"), [notesAction])
+    }
+
+    // MARK: - Batch 128 / Wave-49: Canonical keys beat whitespace-padded duplicates
+
+    func test_sanitizedActionsAndImportSafeActions_preferCanonicalKeysAndFallbackWhenStripped() throws {
+        let canonicalAction = HaloAction(label: "Canonical", kind: .openURL, payload: "https://example.com/canonical")
+        let leadingPaddedAction = HaloAction(label: "LeadingPadded", kind: .openURL, payload: "https://example.com/leading")
+        let trailingPaddedAction = HaloAction(label: "TrailingPadded", kind: .openURL, payload: "https://example.com/trailing")
+        let strippedScript = HaloAction(label: "Evil", kind: .appleScript, payload: "beep")
+
+        for _ in 0..<20 {
+            let exported = try XCTUnwrap(ProfileTransfer.sanitizedActionsForExport(
+                [
+                    " com.apple.Safari ": [leadingPaddedAction],
+                    "com.apple.Safari ": [trailingPaddedAction],
+                    "com.apple.Safari": [canonicalAction],
+                ],
+                relevantBundleIDs: ["com.apple.Safari"],
+                homeDirectoryPath: fakeHome
+            ))
+            XCTAssertEqual(exported["com.apple.Safari"]?.map(\.label), ["Canonical"])
+
+            let imported = try XCTUnwrap(ProfileTransfer.importSafeActions([
+                " com.apple.Safari ": [leadingPaddedAction],
+                "com.apple.Safari ": [trailingPaddedAction],
+                "com.apple.Safari": [canonicalAction],
+            ]))
+            XCTAssertEqual(imported["com.apple.Safari"]?.map(\.label), ["Canonical"])
+        }
+
+        // JSON decode of `.haloprofile` also prefers canonical over leading/trailing padded keys.
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "CanonicalWins",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null],
+              "customActions": {
+                " com.apple.Safari ": [
+                  {"id":"40000000-0000-0000-0000-000000000001","label":"LeadingPadded","kind":"openURL","payload":"https://example.com/leading"}
+                ],
+                "com.apple.Safari": [
+                  {"id":"40000000-0000-0000-0000-000000000002","label":"Canonical","kind":"openURL","payload":"https://example.com/canonical"}
+                ],
+                "com.apple.Safari ": [
+                  {"id":"40000000-0000-0000-0000-000000000003","label":"TrailingPadded","kind":"openURL","payload":"https://example.com/trailing"}
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(json.utf8))
+        XCTAssertEqual(doc.profiles.first?.customActions?["com.apple.Safari"]?.map(\.label), ["Canonical"])
+
+        // When canonical key's actions are all stripped/invalid, padded fallback is still used cleanly.
+        let exportFallback = try XCTUnwrap(ProfileTransfer.sanitizedActionsForExport(
+            [
+                "com.apple.Safari": [strippedScript],
+                " com.apple.Safari ": [leadingPaddedAction],
+            ],
+            relevantBundleIDs: ["com.apple.Safari"],
+            homeDirectoryPath: fakeHome
+        ))
+        XCTAssertEqual(exportFallback["com.apple.Safari"]?.map(\.label), ["LeadingPadded"])
+
+        let importFallback = try XCTUnwrap(ProfileTransfer.importSafeActions([
+            "com.apple.Safari": [strippedScript],
+            " com.apple.Safari ": [leadingPaddedAction],
+        ]))
+        XCTAssertEqual(importFallback["com.apple.Safari"]?.map(\.label), ["LeadingPadded"])
     }
 }

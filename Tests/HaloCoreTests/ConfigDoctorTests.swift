@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -992,5 +993,116 @@ final class ConfigDoctorTests: XCTestCase {
 
         let after = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
         XCTAssertTrue(after.isHealthy)
+    }
+
+    // MARK: - Batch 128 / Wave-49: Batched action cleanups via setActionsBatch
+
+    @MainActor
+    func test_applyCleanup_batchesMultipleMissingActionTargetsAndBrokenPayloadsIntoSingleNotification() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        let installed: Set<String> = [
+            "com.apple.Finder",
+            "com.apple.Safari",
+            "com.apple.Notes",
+        ]
+
+        let missingAction1 = HaloAction(label: "Gone1", kind: .runShortcut, payload: "Old1")
+        let missingAction2 = HaloAction(label: "Gone2", kind: .openURL, payload: "https://example.com/old")
+        let goodFinderFolder = HaloAction(label: "Exists", kind: .openFolder, payload: "/exists")
+        let badFinderFolder = HaloAction(label: "MissingDir", kind: .openFolder, payload: "/missing")
+        let badFinderLink = HaloAction(label: "BadLink", kind: .openURL, payload: "not a url")
+        let goodSafariLink = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        let badSafariURL = HaloAction(label: "EmptyHost", kind: .openURL, payload: "https://")
+        let untouchedNotesAction = HaloAction(label: "Daily", kind: .runShortcut, payload: "Daily Note")
+
+        prefs.setActions([missingAction1], forBundleID: "com.missing.AppOne")
+        prefs.setActions([missingAction2], forBundleID: "com.missing.AppTwo")
+        prefs.setActions([goodFinderFolder, badFinderFolder, badFinderLink], forBundleID: "com.apple.Finder")
+        prefs.setActions([goodSafariLink, badSafariURL], forBundleID: "com.apple.Safari")
+        prefs.setActions([untouchedNotesAction], forBundleID: "com.apple.Notes")
+
+        let doesPathExist: (String) -> Bool = { $0 == "/exists" }
+        let report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { installed.contains($0) },
+            doesPathExist: doesPathExist
+        )
+        XCTAssertEqual(report.findings(in: .missingActionTargets).count, 2)
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads).count, 3)
+
+        var changeCount = 0
+        let token = prefs.objectWillChange.sink { changeCount += 1 }
+        defer { token.cancel() }
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.missingActionTargets, .brokenActionPayloads],
+            to: prefs
+        )
+
+        // All 4 affected bundles commit in a single batched write & notification.
+        XCTAssertEqual(changeCount, 1)
+        XCTAssertEqual(result.removedActionTargets, 2)
+        XCTAssertEqual(result.removedBrokenActions, 3)
+        XCTAssertEqual(result.totalFixed, 5)
+
+        XCTAssertEqual(prefs.actions(forBundleID: "com.missing.AppOne"), [])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.missing.AppTwo"), [])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [goodFinderFolder])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [goodSafariLink])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes"), [untouchedNotesAction])
+
+        // Persisted state matches after reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.missing.AppOne"), [])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.missing.AppTwo"), [])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [goodFinderFolder])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), [goodSafariLink])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Notes"), [untouchedNotesAction])
+
+        // Re-applying emits 0 notifications and fixes 0 issues.
+        let repeatResult = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.missingActionTargets, .brokenActionPayloads],
+            to: prefs
+        )
+        XCTAssertEqual(changeCount, 1)
+        XCTAssertEqual(repeatResult.totalFixed, 0)
+    }
+
+    @MainActor
+    func test_applyCleanup_overlappingMissingTargetAndBrokenPayloadNeitherDoubleCountsNorResurrects() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let keepAction = HaloAction(label: "Good", kind: .openURL, payload: "https://example.com")
+        let brokenAction = HaloAction(label: "Broken", kind: .openURL, payload: "bad")
+        prefs.setActions([keepAction, brokenAction], forBundleID: "com.missing.Overlap")
+
+        // Synthetic report containing duplicate missingActionTarget + brokenActionPayload for the same bundle.
+        let syntheticReport = ConfigDoctorReport(findings: [
+            .missingActionTarget(bundleID: "com.missing.Overlap"),
+            .missingActionTarget(bundleID: "  com.missing.Overlap  "),
+            .brokenActionPayload(
+                bundleID: "com.missing.Overlap",
+                actionID: brokenAction.id,
+                actionLabel: brokenAction.label,
+                kind: brokenAction.kind
+            ),
+        ])
+
+        var changeCount = 0
+        let token = prefs.objectWillChange.sink { changeCount += 1 }
+        defer { token.cancel() }
+
+        let result = ConfigDoctor.applyCleanup(
+            report: syntheticReport,
+            categories: [.missingActionTargets, .brokenActionPayloads],
+            to: prefs
+        )
+        XCTAssertEqual(changeCount, 1)
+        XCTAssertEqual(result.removedActionTargets, 1)
+        XCTAssertEqual(result.removedBrokenActions, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.missing.Overlap"), [])
     }
 }

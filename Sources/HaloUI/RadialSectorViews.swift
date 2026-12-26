@@ -17,6 +17,20 @@ extension RadialView {
         shape == .classic || shape == .glass
     }
 
+    /// Resolves the per-app `StudioTheme.Petal` override for `slot`, redacting
+    /// it to `nil` while the slot's identity is hidden in Practice Color Memory
+    /// mode so sector washes, hover outlines, and High Contrast strokes match
+    /// `StudioBotanicalWheel`'s uniform `length = 1.0` blades without leaking
+    /// per-app petal geometry.
+    internal static func effectivePetalStyle(
+        for slot: HaloSlot,
+        in theme: StudioTheme,
+        hideIdentity: Bool
+    ) -> StudioTheme.Petal? {
+        guard !hideIdentity else { return nil }
+        return slot.app.flatMap { theme.petals[$0.bundleID] }
+    }
+
     /// Construct the exact `StudioSector` silhouette used by `sectorView` for a
     /// Practice Arena Guided-mode pulse overlay, matching single-ring vs
     /// multi-ring radial fractions, Studio shape contour (`curve`/`shoulder`),
@@ -100,7 +114,7 @@ extension RadialView {
         }
 
         let theme = state.artwork.theme
-        let style = slot.app.flatMap { theme.petals[$0.bundleID] }
+        let style = Self.effectivePetalStyle(for: slot, in: theme, hideIdentity: isHiddenIdentity)
         let paintSlot = !isHiddenIdentity && !theme.shape.isBotanical &&
             (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil)
 

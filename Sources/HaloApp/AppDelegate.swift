@@ -673,8 +673,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let pinned = profile.pinnedBundleIDs.compactMap { $0 }
         if !pinned.isEmpty {
-            let format = NSLocalizedString("Launch “%@”", comment: "Launch every pinned app in a profile")
-            menu.addItem(ProfileMenuItem(title: String(format: format, profile.name)) { [weak self] in
+            menu.addItem(ProfileMenuItem(
+                title: MenuBarFocusPresentation.launchSceneTitle(profileName: profile.name)
+            ) { [weak self] in
                 self?.launchSceneFromWheel(profileID: profileID)
             })
         }

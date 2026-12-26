@@ -1388,7 +1388,154 @@ final class StudioCLITests: XCTestCase {
         }
     }
 
-    // MARK: - 7. Localization Keys & Live Read-Only Host Sanity
+    // MARK: - 7. Flag Boundary Matching, Leading-Dash Prompt Neutralization & Private Atomic Writes
+
+    func test_containsFlag_enforcesTokenBoundariesAndRejectsPrefixCollisions() async throws {
+        // Strict token boundary rejection of prefix/substring collisions.
+        XCTAssertFalse(StudioCLI.containsFlag("  --prompt-file <PATH>", "--prompt"))
+        XCTAssertFalse(StudioCLI.containsFlag("  --model-dir <DIR>", "--model"))
+        XCTAssertFalse(StudioCLI.containsFlag("  --output-format <FMT>", "--output"))
+        XCTAssertFalse(StudioCLI.containsFlag("  --output-schema <FILE>", "--output"))
+        XCTAssertFalse(StudioCLI.containsFlag("  --sandbox-mode <MODE>", "--sandbox"))
+        XCTAssertFalse(StudioCLI.containsFlag("  -prompt <TEXT>", "-p"))
+        XCTAssertFalse(StudioCLI.containsFlag("  foo--sandbox bar", "--sandbox"))
+
+        // Valid flag delimiters: whitespace, commas, `=`, brackets, parens, start/end of string.
+        XCTAssertTrue(StudioCLI.containsFlag("--prompt", "--prompt"))
+        XCTAssertTrue(StudioCLI.containsFlag("  --prompt <TEXT>", "--prompt"))
+        XCTAssertTrue(StudioCLI.containsFlag("  --model=VALUE", "--model"))
+        XCTAssertTrue(StudioCLI.containsFlag("  -p, --prompt <TEXT>", "--prompt"))
+        XCTAssertTrue(StudioCLI.containsFlag("  -p, --prompt <TEXT>", "-p"))
+        XCTAssertTrue(StudioCLI.containsFlag("Usage: tool [--sandbox] (-p)", "--sandbox"))
+        XCTAssertTrue(StudioCLI.containsFlag("Usage: tool [--sandbox] (-p)", "-p"))
+        XCTAssertTrue(StudioCLI.containsFlag("  -o, --output-last-message <FILE>", "--output-last-message"))
+        XCTAssertTrue(StudioCLI.containsFlag("Usage: sd-cli -p|--prompt <text>", "-p"))
+        XCTAssertTrue(StudioCLI.containsFlag("Usage: sd-cli -p|--prompt <text>", "--prompt"))
+        XCTAssertTrue(StudioCLI.containsFlag("  --color[=WHEN]  colorize output", "--color"))
+        XCTAssertTrue(StudioCLI.containsFlag("  --output<FILE>  write output PNG", "--output"))
+
+        // End-to-end: codex `--help` listing `--sandbox-mode` instead of `--sandbox` must NOT falsely match.
+        let fakeSandboxCodex = try writeExecutable(at: testRoot.appendingPathComponent("codex-sandbox-mode"), script: """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+        if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+          printf 'Usage: codex exec --oss --local-provider <p> --output-schema <f> --ephemeral --sandbox-mode <s> --web-search <w>\\n'
+          exit 0
+        fi
+        exit 2
+        """)
+        let codexInfo = await StudioCLI.detect(.codex, path: fakeSandboxCodex.path, config: makeConfig())
+        XCTAssertFalse(codexInfo.canGenerate)
+        XCTAssertEqual(codexInfo.detail, StudioCLI.DetailKey.codexUpgradeRequired)
+
+        // End-to-end: sd-cli `--help` listing only `--model-dir` / `--output-format` must NOT falsely match.
+        let modelFile = try makeDummyModelFile(name: "boundary-model.gguf")
+        let fakeFlagsSD = try writeExecutable(at: testRoot.appendingPathComponent("sd-prefix-only"), script: """
+        #!/bin/sh
+        if [ "$1" = "--help" ]; then
+          printf 'Usage: sd-cli --model-dir <dir> --output-format <fmt> --prompt-file <file>\\n'
+          exit 0
+        fi
+        exit 2
+        """)
+        await assertThrowsCLIError(.unsupportedCLIVersion) {
+            _ = try await StudioCLI.renderImage(
+                path: fakeFlagsSD.path,
+                modelFile: modelFile,
+                prompt: "twilight pond",
+                config: makeConfig()
+            )
+        }
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_sanitizedPromptArgument_neutralizesLeadingDashAndPreservesPromptFile() async throws {
+        XCTAssertEqual(StudioCLI.sanitizedPromptArgument("- twilight"), " - twilight")
+        XCTAssertEqual(StudioCLI.sanitizedPromptArgument("  --output /tmp/out.png \n"), " --output /tmp/out.png")
+        XCTAssertEqual(StudioCLI.sanitizedPromptArgument("---style raw"), " ---style raw")
+        XCTAssertEqual(StudioCLI.sanitizedPromptArgument("  twilight pond  "), "twilight pond")
+        XCTAssertEqual(StudioCLI.sanitizedPromptArgument("twilight - pond"), "twilight - pond")
+
+        let modelFile = try makeDummyModelFile(name: "dash-model.gguf")
+        let pngBase64 = Self.minimalPNG.base64EncodedString()
+
+        // 1. CLI without `--prompt-file` receives neutralized leading-dash prompt via `-p`.
+        let sdArgv = try writeExecutable(at: testRoot.appendingPathComponent("sd-dash-argv"), script: """
+        #!/usr/bin/env python3
+        import base64, sys
+        if "--help" in sys.argv:
+            print("Usage: sd-cli -m <model> -o <output.png> -p <prompt>")
+            sys.exit(0)
+        prompt = sys.argv[sys.argv.index("-p") + 1]
+        assert prompt == " --output /tmp/evil.png", f"Unexpected prompt: {prompt!r}"
+        out_path = sys.argv[sys.argv.index("-o") + 1]
+        with open(out_path, "wb") as f:
+            f.write(base64.b64decode("\(pngBase64)"))
+        """)
+        let argvPNG = try await StudioCLI.renderImage(
+            path: sdArgv.path,
+            modelFile: modelFile,
+            prompt: "  --output /tmp/evil.png  ",
+            config: makeConfig()
+        )
+        XCTAssertEqual(argvPNG, Self.minimalPNG)
+
+        // 2. CLI with `--prompt-file` receives raw file content untouched and `0600` permissions.
+        let sdPromptFile = try writeExecutable(at: testRoot.appendingPathComponent("sd-dash-file"), script: """
+        #!/usr/bin/env python3
+        import base64, os, stat, sys
+        if "--help" in sys.argv:
+            print("Usage: sd-cli --model <file> --output <file> --prompt-file <file>")
+            sys.exit(0)
+        pfile = sys.argv[sys.argv.index("--prompt-file") + 1]
+        mode = stat.S_IMODE(os.lstat(pfile).st_mode)
+        assert mode == 0o600, f"Expected 0600, got {oct(mode)}"
+        assert open(pfile, "r").read() == "--output /tmp/evil.png"
+        out_path = sys.argv[sys.argv.index("--output") + 1]
+        with open(out_path, "wb") as f:
+            f.write(base64.b64decode("\(pngBase64)"))
+        """)
+        let filePNG = try await StudioCLI.renderImage(
+            path: sdPromptFile.path,
+            modelFile: modelFile,
+            prompt: "--output /tmp/evil.png",
+            config: makeConfig()
+        )
+        XCTAssertEqual(filePNG, Self.minimalPNG)
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_writePrivateFile_createsAtomic0600FileAndRejectsSymlinks() throws {
+        let privateDir = testRoot.appendingPathComponent("private-files", isDirectory: true)
+        let target = privateDir.appendingPathComponent("prompt.txt")
+        let payload = Data("secret prompt".utf8)
+
+        try StudioCLI.writePrivateFile(payload, to: target)
+        XCTAssertEqual(try Data(contentsOf: target), payload)
+
+        var st = stat()
+        XCTAssertEqual(Darwin.lstat(target.path, &st), 0)
+        XCTAssertEqual(st.st_mode & 0o777, mode_t(0o600))
+
+        // Overwrite atomically and keep 0600 permissions.
+        let updated = Data("updated prompt".utf8)
+        try StudioCLI.writePrivateFile(updated, to: target)
+        XCTAssertEqual(try Data(contentsOf: target), updated)
+        XCTAssertEqual(Darwin.lstat(target.path, &st), 0)
+        XCTAssertEqual(st.st_mode & 0o777, mode_t(0o600))
+
+        // Symlink destination must be rejected as `.launchFailed`.
+        let outside = testRoot.appendingPathComponent("outside-target.txt")
+        try Data("orig".utf8).write(to: outside)
+        let symlinkDest = privateDir.appendingPathComponent("symlink.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkDest, withDestinationURL: outside)
+        XCTAssertThrowsError(try StudioCLI.writePrivateFile(payload, to: symlinkDest)) { error in
+            XCTAssertEqual(error as? StudioCLIError, .launchFailed)
+        }
+        XCTAssertEqual(try Data(contentsOf: outside), Data("orig".utf8))
+    }
+
+    // MARK: - 8. Localization Keys & Live Read-Only Host Sanity
 
     func test_allDetailAndErrorKeysAreFixedShortEnglishKeys() {
         let detailKeys = [

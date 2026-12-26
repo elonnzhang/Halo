@@ -617,7 +617,7 @@ public enum ProfileTransfer {
         guard !normalizedRelevant.isEmpty else { return nil }
 
         var out: [String: [HaloAction]] = [:]
-        for rawBundleID in actions.keys.sorted() {
+        for rawBundleID in orderedActionKeys(in: actions) {
             guard let list = actions[rawBundleID] else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty, normalizedRelevant.contains(bundleID), out[bundleID] == nil else {
@@ -759,6 +759,17 @@ public enum ProfileTransfer {
             || lower.contains("/private/users/")
     }
 
+    private static func orderedActionKeys(in actions: [String: [HaloAction]]) -> [String] {
+        actions.keys.sorted { lhs, rhs in
+            let lhsCanonical = lhs == lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rhsCanonical = rhs == rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+            if lhsCanonical != rhsCanonical {
+                return lhsCanonical
+            }
+            return lhs < rhs
+        }
+    }
+
     /// Import-side safety net applied to every decoded `customActions` map,
     /// so a hand-edited file can never install AppleScript, invalid URLs or
     /// shortcuts, or collide IDs: drops `.appleScript`, blank labels, blank
@@ -767,7 +778,7 @@ public enum ProfileTransfer {
     /// `HaloAction.maxCustomChipsPerApp`. Returns `nil` when empty.
     public static func importSafeActions(_ actions: [String: [HaloAction]]) -> [String: [HaloAction]]? {
         var out: [String: [HaloAction]] = [:]
-        for rawID in actions.keys.sorted() {
+        for rawID in orderedActionKeys(in: actions) {
             guard let list = actions[rawID] else { continue }
             let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty, out[bundleID] == nil else { continue }

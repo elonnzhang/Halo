@@ -157,6 +157,24 @@ public struct RadialView: View {
         return !practice.revealedSlots.contains(slotID)
     }
 
+    internal static func botanicalSlots(
+        from slots: [HaloSlot],
+        hideIdentities: Bool,
+        isIdentityHidden: (Int) -> Bool
+    ) -> [HaloSlot] {
+        guard hideIdentities else { return slots }
+        return slots.map { slot in
+            guard isIdentityHidden(slot.id), slot.app != nil else { return slot }
+            return HaloSlot(
+                id: slot.id,
+                app: nil,
+                identityColor: slot.identityColor,
+                runState: slot.runState,
+                isPinned: slot.isPinned
+            )
+        }
+    }
+
     public var body: some View {
         let layout = ringLayout
         let diameter = canvasDiameter(for: layout)
@@ -168,9 +186,11 @@ public struct RadialView: View {
             if state.artwork.theme.shape == .classic || state.artwork.theme.shape == .glass {
                 wheelBackground
             } else if state.artwork.theme.shape.isBotanical {
-                let botanicalSlots = needsIdentityFilter
-                    ? state.slots.filter { !isIdentityHidden(for: $0.id) }
-                    : state.slots
+                let botanicalSlots = Self.botanicalSlots(
+                    from: state.slots,
+                    hideIdentities: needsIdentityFilter,
+                    isIdentityHidden: isIdentityHidden(for:)
+                )
                 StudioBotanicalWheel(artwork: state.artwork, layout: layout, slots: botanicalSlots)
                     .equatable()
             }

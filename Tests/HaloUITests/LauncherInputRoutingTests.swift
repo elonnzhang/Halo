@@ -388,4 +388,47 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertFalse(WheelKeyRouting.allowsArrowKey(hasControl: false, hasOption: true))
         XCTAssertFalse(WheelKeyRouting.allowsArrowKey(hasControl: true, hasOption: true))
     }
+
+    func test_wheelKeyRouting_digitKeysExhaustive16ModifierTruthTable() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, shift: Bool, expected: Bool)] = [
+            // Bare, plain ⇧, and plain ⌘ (e.g. holding ⌘ during ⌘⌘ summon) are allowed.
+            (false, false, false, false, true),
+            (false, false, false, true,  true),
+            (true,  false, false, false, true),
+            // ⌘⇧ (macOS Screenshots ⌘⇧3/4/5) must pass through.
+            (true,  false, false, true,  false),
+            // Any ⌥ chord (⌥, ⌥⇧, ⌘⌥, ⌘⌥⇧) must pass through.
+            (false, false, true,  false, false),
+            (false, false, true,  true,  false),
+            (true,  false, true,  false, false),
+            (true,  false, true,  true,  false),
+            // Any ⌃ chord (⌃1–9 Desktops, ⌃⇧, ⌃⌥, ⌃⌘, etc.) must pass through.
+            (false, true,  false, false, false),
+            (false, true,  false, true,  false),
+            (false, true,  true,  false, false),
+            (false, true,  true,  true,  false),
+            (true,  true,  false, false, false),
+            (true,  true,  false, true,  false),
+            (true,  true,  true,  false, false),
+            (true,  true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.cmd ? 8 : 0) | (c.ctrl ? 4 : 0) | (c.opt ? 2 : 0) | (c.shift ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                WheelKeyRouting.allowsDigitKey(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    hasShift: c.shift
+                ),
+                c.expected,
+                "Mismatch for cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt) shift=\(c.shift)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 modifier combinations")
+    }
 }

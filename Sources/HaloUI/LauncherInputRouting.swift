@@ -70,9 +70,11 @@ public enum GridKeyRouting {
 
 /// Pure keyboard routing guards for the Layer-1 Wheel and Action Arc.
 ///
-/// Prevents modified `Space` / `Return` / arrow shortcuts (`⌃Space` IME,
-/// `⌘Space`, `⌥Space`, `⌃←`/`⌃→` Spaces, `⌥←`/`⌥→`) from being hijacked while
-/// keeping bare commit keys and bare or `⌘`-held arrow navigation working.
+/// Prevents modified `Space` / `Return` / arrow / digit shortcuts (`⌃Space` IME,
+/// `⌘Space`, `⌥Space`, `⌃←`/`⌃→` Spaces, `⌥←`/`⌥→`, `⌃1–9` Desktops, `⌥1–9`,
+/// `⌘⇧3`/`⌘⇧4`/`⌘⇧5` Screenshots) from being hijacked while keeping bare commit
+/// keys, bare or `⌘`-held arrow navigation, and bare / `⌘`-held / `⇧`-held
+/// digit keys working.
 public enum WheelKeyRouting {
     public static func allowsCommitKey(
         keyCode: UInt16,
@@ -93,5 +95,14 @@ public enum WheelKeyRouting {
         hasOption: Bool
     ) -> Bool {
         !hasControl && !hasOption
+    }
+
+    public static func allowsDigitKey(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> Bool {
+        !hasControl && !hasOption && !(hasCommand && hasShift)
     }
 }

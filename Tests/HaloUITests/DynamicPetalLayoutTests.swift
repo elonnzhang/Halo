@@ -511,4 +511,221 @@ final class DynamicPetalLayoutTests: XCTestCase {
             arcHost.layoutSubtreeIfNeeded()
         }
     }
+
+    // MARK: - 7. Botanical wheel Color Memory identity redaction
+
+    @MainActor
+    func test_botanicalSlots_hideIdentitiesFalseReturnsSlotsUnchanged() {
+        let slots = [
+            HaloSlot(
+                id: 0,
+                app: AppRef(bundleID: "com.apple.Safari", name: "Safari"),
+                identityColor: IdentityColor(lightness: 0.62, chroma: 0.14, hue: 210),
+                runState: .running,
+                isPinned: true
+            ),
+            HaloSlot(
+                id: 1,
+                app: AppRef(bundleID: "com.apple.Notes", name: "Notes"),
+                identityColor: IdentityColor(lightness: 0.72, chroma: 0.16, hue: 85),
+                runState: .launchable,
+                isPinned: false
+            ),
+        ]
+
+        let result = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: false,
+            isIdentityHidden: { _ in true }
+        )
+        XCTAssertEqual(result, slots)
+    }
+
+    @MainActor
+    func test_botanicalSlots_allHiddenRetainsSlotCountAndMetadataWithRedactedApps() {
+        let slots = [
+            HaloSlot(
+                id: 0,
+                app: AppRef(bundleID: "com.apple.Safari", name: "Safari"),
+                identityColor: IdentityColor(lightness: 0.62, chroma: 0.14, hue: 210),
+                runState: .running,
+                isPinned: true
+            ),
+            HaloSlot(
+                id: 1,
+                app: AppRef(bundleID: "com.apple.Notes", name: "Notes"),
+                identityColor: IdentityColor(lightness: 0.72, chroma: 0.16, hue: 85),
+                runState: .launchable,
+                isPinned: false
+            ),
+            HaloSlot.emptySlot(
+                id: 2,
+                fallback: IdentityColor(lightness: 0.55, chroma: 0.08, hue: 140)
+            ),
+        ]
+
+        let result = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: true,
+            isIdentityHidden: { _ in true }
+        )
+
+        XCTAssertEqual(result.count, slots.count)
+        for (original, redacted) in zip(slots, result) {
+            XCTAssertEqual(redacted.id, original.id)
+            XCTAssertNil(redacted.app)
+            XCTAssertEqual(redacted.identityColor, original.identityColor)
+            XCTAssertEqual(redacted.runState, original.runState)
+            XCTAssertEqual(redacted.isPinned, original.isPinned)
+        }
+    }
+
+    @MainActor
+    func test_botanicalSlots_subsetRevealedPreservesRevealedAppsAndRedactsHiddenApps() {
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let notes = AppRef(bundleID: "com.apple.Notes", name: "Notes")
+        let mail = AppRef(bundleID: "com.apple.mail", name: "Mail")
+        let slots = [
+            HaloSlot(
+                id: 0,
+                app: safari,
+                identityColor: IdentityColor(lightness: 0.62, chroma: 0.14, hue: 210),
+                runState: .running,
+                isPinned: true
+            ),
+            HaloSlot(
+                id: 1,
+                app: notes,
+                identityColor: IdentityColor(lightness: 0.72, chroma: 0.16, hue: 85),
+                runState: .launchable,
+                isPinned: false
+            ),
+            HaloSlot(
+                id: 2,
+                app: mail,
+                identityColor: IdentityColor(lightness: 0.66, chroma: 0.15, hue: 240),
+                runState: .launching,
+                isPinned: true
+            ),
+        ]
+
+        let revealed: Set<Int> = [1]
+        let result = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: true,
+            isIdentityHidden: { !revealed.contains($0) }
+        )
+
+        XCTAssertEqual(result.count, 3)
+        XCTAssertNil(result[0].app)
+        XCTAssertEqual(result[0].id, 0)
+        XCTAssertEqual(result[0].identityColor, slots[0].identityColor)
+        XCTAssertEqual(result[0].runState, .running)
+        XCTAssertTrue(result[0].isPinned)
+
+        XCTAssertEqual(result[1], slots[1])
+        XCTAssertEqual(result[1].app, notes)
+
+        XCTAssertNil(result[2].app)
+        XCTAssertEqual(result[2].id, 2)
+        XCTAssertEqual(result[2].identityColor, slots[2].identityColor)
+        XCTAssertEqual(result[2].runState, .launching)
+        XCTAssertTrue(result[2].isPinned)
+    }
+
+    @MainActor
+    func test_effectivePetalStyle_redactsOverrideWhenIdentityHidden() {
+        var theme = StudioTheme()
+        theme.shape = .petal
+        var customPetal = StudioTheme.Petal()
+        customPetal.color = "#D94F6F"
+        customPetal.length = 0.86
+        customPetal.iconScale = 0.92
+        theme.petals["com.apple.Safari"] = customPetal
+
+        let safariSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: "com.apple.Safari", name: "Safari"),
+            identityColor: IdentityColor(lightness: 0.62, chroma: 0.14, hue: 210),
+            runState: .running,
+            isPinned: true
+        )
+        let unstyledSlot = HaloSlot(
+            id: 1,
+            app: AppRef(bundleID: "com.apple.Notes", name: "Notes"),
+            identityColor: IdentityColor(lightness: 0.72, chroma: 0.16, hue: 85),
+            runState: .launchable,
+            isPinned: false
+        )
+        let emptySlot = HaloSlot.emptySlot(
+            id: 2,
+            fallback: IdentityColor(lightness: 0.55, chroma: 0.08, hue: 140)
+        )
+
+        // When identity is visible, per-app override resolves; unstyled/empty return nil.
+        XCTAssertEqual(
+            RadialView.effectivePetalStyle(for: safariSlot, in: theme, hideIdentity: false),
+            customPetal
+        )
+        XCTAssertNil(RadialView.effectivePetalStyle(for: unstyledSlot, in: theme, hideIdentity: false))
+        XCTAssertNil(RadialView.effectivePetalStyle(for: emptySlot, in: theme, hideIdentity: false))
+
+        // When identity is hidden (Color Memory), per-app petal override is redacted to nil.
+        XCTAssertNil(RadialView.effectivePetalStyle(for: safariSlot, in: theme, hideIdentity: true))
+    }
+
+    @MainActor
+    func test_studioBotanicalWheel_equatableDetectsRedactedToRevealedTransition() {
+        var theme = StudioTheme()
+        theme.shape = .leaf
+        var customLeaf = StudioTheme.Petal()
+        customLeaf.length = 0.88
+        theme.petals["com.apple.Safari"] = customLeaf
+
+        let artwork = StudioArtwork(theme: theme)
+        let layout = RadialGeometry.liveRingLayout(slotCount: 4)
+        let slots = [
+            HaloSlot(
+                id: 0,
+                app: AppRef(bundleID: "com.apple.Safari", name: "Safari"),
+                identityColor: IdentityColor(lightness: 0.62, chroma: 0.14, hue: 210),
+                runState: .running,
+                isPinned: true
+            ),
+            HaloSlot(
+                id: 1,
+                app: AppRef(bundleID: "com.apple.Notes", name: "Notes"),
+                identityColor: IdentityColor(lightness: 0.72, chroma: 0.16, hue: 85),
+                runState: .launchable,
+                isPinned: false
+            ),
+        ]
+
+        let allHiddenA = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: true,
+            isIdentityHidden: { _ in true }
+        )
+        let allHiddenB = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: true,
+            isIdentityHidden: { _ in true }
+        )
+        let revealedSlot0 = RadialView.botanicalSlots(
+            from: slots,
+            hideIdentities: true,
+            isIdentityHidden: { $0 != 0 }
+        )
+
+        let wheelHiddenA = StudioBotanicalWheel(artwork: artwork, layout: layout, slots: allHiddenA)
+        let wheelHiddenB = StudioBotanicalWheel(artwork: artwork, layout: layout, slots: allHiddenB)
+        let wheelRevealed = StudioBotanicalWheel(artwork: artwork, layout: layout, slots: revealedSlot0)
+
+        XCTAssertEqual(wheelHiddenA, wheelHiddenB)
+        XCTAssertNotEqual(
+            wheelHiddenA,
+            wheelRevealed,
+            "StudioBotanicalWheel.== must detect when a slot transitions from redacted (app == nil) to revealed (app != nil)"
+        )
+    }
 }

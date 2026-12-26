@@ -254,6 +254,7 @@ final class InputMonitorCoordinator {
         let hasCommand = flags.contains(.command)
         let hasControl = flags.contains(.control)
         let hasOption = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
         if WheelKeyRouting.allowsArrowKey(hasControl: hasControl, hasOption: hasOption) {
             // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
             // across the capsules; ←/→ fall through to `advanceSelection`, which
@@ -268,33 +269,43 @@ final class InputMonitorCoordinator {
             if keyCode == 123 || keyCode == 126 { state.advanceSelection(by: -1); return nil }
             if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
         }
-        // Action Arc up: digits 1–6 pick the chip at that index directly
-        // (matching the chip badges), independent of the Navigation
-        // setting, and never fall through to a slot switch.
-        if let activeArc = state.activeArc, let chipIdx = Self.arcChipIndex(forKeyCode: keyCode) {
-            guard activeArc.chips.indices.contains(chipIdx) else { return nil }
-            state.arcSelectedWindowIndex = nil
-            state.arcHoverChip = chipIdx
-            handlers.commit()
-            return nil
-        }
-        // Digit-key commit gated by Settings → Navigation. KeyCode
-        // table covers `1–9 0 - =` so the layout is stable across
-        // international keyboards (no `characters` lookup).
-        //
-        // While the Action Arc is up, chips were handled above; the
-        // remaining 7–12 keys are swallowed so they never switch apps.
-        if prefs.numberKeyCommit,
-           let target = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode) {
-            if state.activeArc != nil {
-                return nil
-            } else if target < state.slotCount {
-                if case .committing(let committingSlot) = state.phase, committingSlot == target {
-                    return nil
-                }
-                state.phase = .previewing(target)
+        // Guard digit keys against system modifier chords (⌃1–9 Desktops,
+        // ⌥1–9, ⌘⇧3/4/5 Screenshots) so those pass straight through instead
+        // of triggering an Action Arc chip, switching slots, or being swallowed.
+        if WheelKeyRouting.allowsDigitKey(
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift
+        ) {
+            // Action Arc up: digits 1–6 pick the chip at that index directly
+            // (matching the chip badges), independent of the Navigation
+            // setting, and never fall through to a slot switch.
+            if let activeArc = state.activeArc, let chipIdx = Self.arcChipIndex(forKeyCode: keyCode) {
+                guard activeArc.chips.indices.contains(chipIdx) else { return nil }
+                state.arcSelectedWindowIndex = nil
+                state.arcHoverChip = chipIdx
                 handlers.commit()
                 return nil
+            }
+            // Digit-key commit gated by Settings → Navigation. KeyCode
+            // table covers `1–9 0 - =` so the layout is stable across
+            // international keyboards (no `characters` lookup).
+            //
+            // While the Action Arc is up, chips were handled above; the
+            // remaining 7–12 keys are swallowed so they never switch apps.
+            if prefs.numberKeyCommit,
+               let target = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode) {
+                if state.activeArc != nil {
+                    return nil
+                } else if target < state.slotCount {
+                    if case .committing(let committingSlot) = state.phase, committingSlot == target {
+                        return nil
+                    }
+                    state.phase = .previewing(target)
+                    handlers.commit()
+                    return nil
+                }
             }
         }
         // Return / Space → commit whatever is highlighted (AppDelegate gives

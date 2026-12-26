@@ -1189,4 +1189,127 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(reloaded.profiles[0].pinnedBundleIDs[0], "com.apple.Safari")
         XCTAssertNotEqual(reloaded.profiles[0].id, reloaded.profiles[1].id)
     }
+
+    // MARK: - Batch 128 / Wave-49: objectWillChange ordering & no-op churn guards
+
+    func test_triggerAppMutations_emitObjectWillChangeBeforeUpdatingState_andSkipNoOps() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let defaultID = prefs.activeProfileID
+        let work = prefs.addProfile(name: "Work", cloning: nil)
+
+        var seenDefaultTriggers: [[String]] = []
+        var seenWorkTriggers: [[String]] = []
+        let token = prefs.objectWillChange.sink {
+            seenDefaultTriggers.append(prefs.triggerBundleIDs(for: defaultID))
+            seenWorkTriggers.append(prefs.triggerBundleIDs(for: work.id))
+        }
+        defer { token.cancel() }
+
+        // 1. addTriggerApp: sink must see pre-change [] before mutation takes effect.
+        prefs.addTriggerApp("com.apple.dt.Xcode", to: defaultID)
+        XCTAssertEqual(seenDefaultTriggers, [[]])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), ["com.apple.dt.Xcode"])
+
+        // No-op duplicate addTriggerApp emits nothing.
+        prefs.addTriggerApp("  com.apple.dt.Xcode  ", to: defaultID)
+        XCTAssertEqual(seenDefaultTriggers.count, 1)
+
+        // Reassigning trigger app from Default to Work: sink sees pre-change on both profiles.
+        prefs.addTriggerApp("com.apple.dt.Xcode", to: work.id)
+        XCTAssertEqual(seenDefaultTriggers.count, 2)
+        XCTAssertEqual(seenDefaultTriggers[1], ["com.apple.dt.Xcode"])
+        XCTAssertEqual(seenWorkTriggers[1], [])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), [])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: work.id), ["com.apple.dt.Xcode"])
+
+        // 2. removeTriggerApp: sink sees pre-change ["com.apple.dt.Xcode"].
+        prefs.removeTriggerApp("com.apple.dt.Xcode", from: work.id)
+        XCTAssertEqual(seenWorkTriggers.count, 3)
+        XCTAssertEqual(seenWorkTriggers[2], ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: work.id), [])
+
+        // No-op removeTriggerApp emits nothing.
+        prefs.removeTriggerApp("com.apple.dt.Xcode", from: work.id)
+        XCTAssertEqual(seenWorkTriggers.count, 3)
+
+        // 3. setTriggerApps: sink sees pre-change [].
+        prefs.setTriggerApps(["com.apple.Safari", "com.apple.Notes"], for: defaultID)
+        XCTAssertEqual(seenDefaultTriggers.count, 4)
+        XCTAssertEqual(seenDefaultTriggers[3], [])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), ["com.apple.Safari", "com.apple.Notes"])
+
+        // No-op identical setTriggerApps emits nothing.
+        prefs.setTriggerApps(["  com.apple.Safari ", "com.apple.Notes"], for: defaultID)
+        XCTAssertEqual(seenDefaultTriggers.count, 4)
+
+        // setTriggerApps claiming an app from another profile sees pre-change state on both.
+        prefs.setTriggerApps(["com.apple.Safari"], for: work.id)
+        XCTAssertEqual(seenDefaultTriggers.count, 5)
+        XCTAssertEqual(seenDefaultTriggers[4], ["com.apple.Safari", "com.apple.Notes"])
+        XCTAssertEqual(seenWorkTriggers[4], [])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: defaultID), ["com.apple.Notes"])
+        XCTAssertEqual(prefs.triggerBundleIDs(for: work.id), ["com.apple.Safari"])
+    }
+
+    func test_setIdentityOverrideAndClearAllBindings_noOpsEmitZeroNotificationsAndSkipWrites() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        _ = prefs.profiles
+
+        let blue = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 220)
+        var changes = 0
+        var seenOverrides: [IdentityColor?] = []
+        let token = prefs.objectWillChange.sink {
+            changes += 1
+            seenOverrides.append(prefs.identityOverride(for: "com.apple.Safari"))
+        }
+        defer { token.cancel() }
+
+        let initialData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        // Clearing an absent override is a no-op.
+        prefs.setIdentityOverride(nil, for: "com.apple.Safari")
+        // Clearing bindings on an already-empty profile is a no-op.
+        prefs.clearAllBindings()
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), initialData)
+
+        // Setting a new override emits once (seeing nil pre-change).
+        prefs.setIdentityOverride(blue, for: "com.apple.Safari")
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(seenOverrides, [nil])
+        XCTAssertEqual(prefs.identityOverride(for: "com.apple.Safari"), blue)
+
+        let afterSetData = defaults.data(forKey: "halo.prefs.profiles.v1")
+        // Setting the identical color again is a no-op.
+        prefs.setIdentityOverride(blue, for: "  com.apple.Safari  ")
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), afterSetData)
+
+        // Clearing bindings when only an override exists emits once and clears it.
+        prefs.clearAllBindings()
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(seenOverrides[1], blue)
+        XCTAssertNil(prefs.identityOverride(for: "com.apple.Safari"))
+
+        // Second clearAllBindings is now a no-op.
+        let afterClearData = defaults.data(forKey: "halo.prefs.profiles.v1")
+        prefs.clearAllBindings()
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), afterClearData)
+
+        // Clearing when only overflowPinnedBundleIDs is non-empty still clears and notifies once.
+        prefs.mutateProfiles { profiles in
+            profiles[0].overflowPinnedBundleIDs = ["com.apple.Notes"]
+            return true
+        }
+        changes = 0
+        prefs.clearAllBindings()
+        XCTAssertEqual(changes, 1)
+        XCTAssertTrue(prefs.overflowPinnedBundleIDs.isEmpty)
+        prefs.clearAllBindings()
+        XCTAssertEqual(changes, 1)
+    }
 }

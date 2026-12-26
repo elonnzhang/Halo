@@ -190,6 +190,37 @@ final class MenuBarWhitelistTests: XCTestCase {
         XCTAssertFalse(result.isSuppressed)
     }
 
+    func testToggleIgnoresEmptyAndWhitespaceBundleIDs() {
+        let original = ["com.apple.Terminal"]
+        for blank in ["", "   ", "\t\n  "] {
+            let result = MenuBarWhitelist.toggling(blank, in: original)
+            XCTAssertEqual(result.list, original)
+            XCTAssertFalse(result.isSuppressed)
+        }
+    }
+
+    func testToggleTrimsPaddedInsertionAndRemovesPaddedExistingEntries() {
+        let inserted = MenuBarWhitelist.toggling("  com.apple.Safari \n", in: ["com.apple.Terminal"])
+        XCTAssertEqual(inserted.list, ["com.apple.Terminal", "com.apple.Safari"])
+        XCTAssertTrue(inserted.isSuppressed)
+
+        // Removing with a clean ID removes all padded variants in the list.
+        let removedClean = MenuBarWhitelist.toggling(
+            "com.apple.Safari",
+            in: [" com.apple.Safari ", "com.apple.Terminal", "\tcom.apple.Safari\n", "com.apple.Safari"]
+        )
+        XCTAssertEqual(removedClean.list, ["com.apple.Terminal"])
+        XCTAssertFalse(removedClean.isSuppressed)
+
+        // Removing with a padded ID matches a clean existing entry.
+        let removedPadded = MenuBarWhitelist.toggling(
+            "  com.apple.Safari  ",
+            in: ["com.apple.Safari", "com.apple.Terminal"]
+        )
+        XCTAssertEqual(removedPadded.list, ["com.apple.Terminal"])
+        XCTAssertFalse(removedPadded.isSuppressed)
+    }
+
     func testRepeatedSetFocusAppIsIdempotent() {
         controller.setFocusApp(figmaSuppressed)
         controller.setFocusApp(figmaSuppressed)
@@ -214,6 +245,27 @@ final class MenuBarWhitelistTests: XCTestCase {
         controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
         controller.setLaunchScene(profileName: "Empty", hasPinnedApps: false)
         XCTAssertTrue(controller.launchSceneItem.isHidden)
+    }
+
+    func testLaunchSceneTitleTrimsAndFallsBackWhenBlank() {
+        XCTAssertEqual(MenuBarFocusPresentation.launchSceneTitle(profileName: "Work"), "Launch “Work”")
+        XCTAssertEqual(MenuBarFocusPresentation.launchSceneTitle(profileName: "  Design \n"), "Launch “Design”")
+        XCTAssertEqual(MenuBarFocusPresentation.launchSceneTitle(profileName: ""), "Launch Scene")
+        XCTAssertEqual(MenuBarFocusPresentation.launchSceneTitle(profileName: "   \t\n "), "Launch Scene")
+
+        controller.setLaunchScene(profileName: "  Focus  ", hasPinnedApps: true)
+        XCTAssertFalse(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch “Focus”")
+
+        // Padded equivalent of the same trimmed name is treated as an idempotent no-op.
+        controller.launchSceneItem.title = "SENTINEL"
+        controller.setLaunchScene(profileName: "Focus", hasPinnedApps: true)
+        XCTAssertEqual(controller.launchSceneItem.title, "SENTINEL")
+
+        // Blank profile name falls back to localized "Launch Scene", never "Launch “   ”".
+        controller.setLaunchScene(profileName: "   ", hasPinnedApps: true)
+        XCTAssertFalse(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch Scene")
     }
 
     // MARK: - Presenter Mode
