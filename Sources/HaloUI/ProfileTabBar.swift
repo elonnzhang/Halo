@@ -165,6 +165,18 @@ struct ProfileTabBar: View {
             }
     }
 
+    /// Localized VoiceOver label for a profile pill in the launcher strip.
+    internal static func pillAccessibilityLabel(for pill: ProfilePill) -> String {
+        String(
+            format: NSLocalizedString(
+                "Switch to %@ profile",
+                bundle: .main,
+                comment: "VoiceOver label for switching to a named profile in the launcher strip"
+            ),
+            pill.name
+        )
+    }
+
     @ViewBuilder
     private func pillView(
         _ pill: ProfilePill,
@@ -248,7 +260,7 @@ struct ProfileTabBar: View {
                 .accessibilityHidden(true)
             }
         }
-        .accessibilityLabel(Text("Switch to \(pill.name) profile"))
+        .accessibilityLabel(Text(verbatim: Self.pillAccessibilityLabel(for: pill)))
         .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : [.isButton])
     }
 

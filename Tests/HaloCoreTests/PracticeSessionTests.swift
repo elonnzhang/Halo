@@ -67,6 +67,42 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertEqual(a.targets, b.targets)
     }
 
+    func test_guided_multiRing_targetsInnerRingCardinals() {
+        for n in 13...WheelSlotResolver.maxDynamicSlotCount {
+            let expectedInner: Int
+            if n <= 20 {
+                expectedInner = max(6, min(8, (n * 4) / 9))
+            } else {
+                expectedInner = max(6, min(8, Int((Double(n) * 0.24).rounded())))
+            }
+
+            let indices = PracticeSession.guidedSlotIndices(slotCount: n)
+            XCTAssertEqual(indices.count, 4, "n=\(n)")
+            XCTAssertEqual(indices.first, 0, "n=\(n)")
+            XCTAssertTrue(
+                zip(indices, indices.dropFirst()).allSatisfy { $0 < $1 },
+                "n=\(n) indices should be strictly increasing: \(indices)"
+            )
+            XCTAssertTrue(
+                indices.allSatisfy { (0..<expectedInner).contains($0) },
+                "n=\(n) indices \(indices) must stay inside inner ring 0..<\(expectedInner)"
+            )
+            if expectedInner == 8 {
+                XCTAssertEqual(indices, [0, 2, 4, 6], "n=\(n) with 8-slot inner ring should hit exact 12/3/6/9 cardinals")
+            }
+        }
+
+        // Spot-check representative 2-ring and 3-ring wheels end-to-end.
+        let session18 = PracticeSession(mode: .guided, slots: makeSlots(18), seed: 1)
+        XCTAssertEqual(session18.targets.map(\.slotIndex), [0, 2, 4, 6])
+
+        let session24 = PracticeSession(mode: .guided, slots: makeSlots(24), seed: 1)
+        XCTAssertEqual(session24.targets.map(\.slotIndex), [0, 1, 3, 4])
+
+        let session34 = PracticeSession(mode: .guided, slots: makeSlots(34), seed: 1)
+        XCTAssertEqual(session34.targets.map(\.slotIndex), [0, 2, 4, 6])
+    }
+
     // MARK: Speed drill
 
     func test_speedDrill_noConsecutiveRepeats_acrossSeedsAndSlotCounts() {

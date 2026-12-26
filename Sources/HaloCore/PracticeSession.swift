@@ -392,12 +392,27 @@ public struct PracticeSession: Equatable, Sendable {
         }
     }
 
-    /// Slots nearest 12, 3, 6 and 9 o'clock, in that order. Distinct for any
-    /// slot count >= 4; smaller wheels cycle through what they have.
+    /// Slots nearest 12, 3, 6 and 9 o'clock, in that order. On single-ring
+    /// wheels (`1...12`) this spans the full ring; on multi-ring wheels
+    /// (`13...WheelSlotResolver.maxDynamicSlotCount`) it spans the inner ring
+    /// (matching `RadialGeometry.ringCounts(for:)`'s inner ring count) so
+    /// guided cardinals stay on the true inner directions instead of jumping
+    /// into outer rings. Distinct for any slot count >= 4; smaller wheels
+    /// cycle through what they have.
     public static func guidedSlotIndices(slotCount n: Int) -> [Int] {
         guard n > 0 else { return [] }
+        let ringCount: Int
+        if n > 12 && n <= WheelSlotResolver.maxDynamicSlotCount {
+            if n <= 20 {
+                ringCount = max(6, min(8, (n * 4) / 9))
+            } else {
+                ringCount = max(6, min(8, Int((Double(n) * 0.24).rounded())))
+            }
+        } else {
+            ringCount = n
+        }
         return (0..<PracticeMode.guided.roundCount).map { k in
-            n >= 4 ? k * (n / 4) + (k * (n % 4)) / 4 : k % n
+            ringCount >= 4 ? k * (ringCount / 4) + (k * (ringCount % 4)) / 4 : k % ringCount
         }
     }
 

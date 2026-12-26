@@ -68,6 +68,100 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertLessThanOrEqual(FullScreenToggler.asyncReadTimeoutSeconds, 0.5)
     }
 
+    // MARK: - NSWorkspaceActionRuntime.isPlainDirectory & openFolder
+
+    func testIsPlainDirectoryAcceptsPlainDirAndSymlinkAndRejectsBundlesFilesMissingAndNonFileURLs() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent(
+            "halo-openfolder-test-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // (a) Real plain directory -> true
+        let plainDir = tempRoot.appendingPathComponent("PlainFolder", isDirectory: true)
+        try fm.createDirectory(at: plainDir, withIntermediateDirectories: true)
+        XCTAssertTrue(NSWorkspaceActionRuntime.isPlainDirectory(at: plainDir))
+
+        // (b) Symlink to plain directory -> true
+        let dirSymlink = tempRoot.appendingPathComponent("LinkToPlainFolder")
+        try fm.createSymbolicLink(at: dirSymlink, withDestinationURL: plainDir)
+        XCTAssertTrue(NSWorkspaceActionRuntime.isPlainDirectory(at: dirSymlink))
+
+        // (c) Regular file & .command executable file (plus symlink to file) -> false
+        let regularFile = tempRoot.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: regularFile)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: regularFile))
+
+        let commandScript = tempRoot.appendingPathComponent("run.command")
+        try Data("#!/bin/sh\necho hi\n".utf8).write(to: commandScript)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commandScript.path)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: commandScript))
+
+        let fileSymlink = tempRoot.appendingPathComponent("LinkToCommand")
+        try fm.createSymbolicLink(at: fileSymlink, withDestinationURL: commandScript)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: fileSymlink))
+
+        // (d) .app bundle directory (real system app & synthetic .app bundle + symlink) -> false
+        let syntheticApp = tempRoot.appendingPathComponent("FakeTool.app", isDirectory: true)
+        try fm.createDirectory(at: syntheticApp, withIntermediateDirectories: true)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: syntheticApp))
+
+        let appSymlink = tempRoot.appendingPathComponent("LinkToApp")
+        try fm.createSymbolicLink(at: appSymlink, withDestinationURL: syntheticApp)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: appSymlink))
+
+        let calculatorURL = URL(fileURLWithPath: "/System/Applications/Calculator.app", isDirectory: true)
+        if fm.fileExists(atPath: calculatorURL.path) {
+            XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: calculatorURL))
+        }
+
+        // (e) Non-.app macOS package bundles (.rtfd, .workflow) -> false
+        let rtfdBundle = tempRoot.appendingPathComponent("Sample.rtfd", isDirectory: true)
+        try fm.createDirectory(at: rtfdBundle, withIntermediateDirectories: true)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: rtfdBundle))
+
+        let workflowBundle = tempRoot.appendingPathComponent("Sample.workflow", isDirectory: true)
+        try fm.createDirectory(at: workflowBundle, withIntermediateDirectories: true)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: workflowBundle))
+
+        // (f) Symlink loop (loopA -> loopB -> loopA) -> false
+        let loopA = tempRoot.appendingPathComponent("loopA")
+        let loopB = tempRoot.appendingPathComponent("loopB")
+        try fm.createSymbolicLink(at: loopA, withDestinationURL: loopB)
+        try fm.createSymbolicLink(at: loopB, withDestinationURL: loopA)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: loopA))
+
+        // (g) End-to-end ActionExecutor.folderURL with `..` traversal into a .app bundle -> false
+        let traversalPayload = "\(plainDir.path)/../FakeTool.app"
+        let traversalURL = try XCTUnwrap(ActionExecutor.folderURL(from: traversalPayload))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: traversalURL))
+
+        // (h) Nonexistent path & broken symlink -> false
+        let missing = tempRoot.appendingPathComponent("DoesNotExist", isDirectory: true)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: missing))
+
+        let brokenSymlink = tempRoot.appendingPathComponent("BrokenLink")
+        try fm.createSymbolicLink(at: brokenSymlink, withDestinationURL: missing)
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: brokenSymlink))
+
+        // (i) Non-file URL -> false
+        let webURL = try XCTUnwrap(URL(string: "https://example.com"))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(at: webURL))
+
+        // Live runtime `openFolder` blocks non-plain-directory targets before NSWorkspace.open.
+        let runtime = NSWorkspaceActionRuntime()
+        XCTAssertFalse(runtime.openFolder(commandScript))
+        XCTAssertFalse(runtime.openFolder(syntheticApp))
+        XCTAssertFalse(runtime.openFolder(rtfdBundle))
+        XCTAssertFalse(runtime.openFolder(workflowBundle))
+        XCTAssertFalse(runtime.openFolder(loopA))
+        XCTAssertFalse(runtime.openFolder(traversalURL))
+        XCTAssertFalse(runtime.openFolder(missing))
+        XCTAssertFalse(runtime.openFolder(webURL))
+    }
+
     // MARK: - NSWorkspaceActionRuntime.executeAppleScriptAsync
 
     func testExecuteAppleScriptAsyncRejectsEmptyAndWhitespaceSource() async {

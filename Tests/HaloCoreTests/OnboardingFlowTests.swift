@@ -424,6 +424,66 @@ final class OnboardingFlowTests: XCTestCase {
         )
     }
 
+    func testAimStepCompletedAndSettledAllowsArrowAndReturnStepNavigation() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        let left = OnboardingKeyInput(keyCode: 123)
+        let right = OnboardingKeyInput(keyCode: 124)
+        let down = OnboardingKeyInput(keyCode: 125)
+        let up = OnboardingKeyInput(keyCode: 126)
+        let space = OnboardingKeyInput(keyCode: 49, currentHoverSlot: 2)
+        let enterReturn = OnboardingKeyInput(keyCode: 36)
+        let numpadEnter = OnboardingKeyInput(keyCode: 76)
+        let digit = OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0)
+        let esc = OnboardingKeyInput(keyCode: 53)
+
+        // (a) Incomplete & not settling: Aim wheel owns arrows, Space, digits, and highlighted Return.
+        XCTAssertFalse(flow.isCompleted(.aim))
+        XCTAssertEqual(flow.routeKey(left, isAimSettling: false), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(right, isAimSettling: false), .advanceSelection(1))
+        XCTAssertEqual(flow.routeKey(enterReturn, hasHighlightedAimSlot: true, isAimSettling: false), .commitHighlighted)
+        XCTAssertEqual(flow.routeKey(space, isAimSettling: false), .chooseHoveredSlot)
+        XCTAssertEqual(flow.routeKey(digit, isAimSettling: false), .chooseDigitSlot(0))
+
+        // Complete `.aim`.
+        for _ in 0..<OnboardingFlow.aimHitsRequired {
+            flow.recordAimHit()
+        }
+        XCTAssertTrue(flow.isCompleted(.aim))
+
+        // (b) Completed + settling: arrows, Space, and digits stay swallowed; Return/Enter advance.
+        XCTAssertEqual(flow.routeKey(left, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(right, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(up, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(down, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(space, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(digit, isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(enterReturn, hasHighlightedAimSlot: true, isAimSettling: true), .next)
+        XCTAssertEqual(flow.routeKey(numpadEnter, hasHighlightedAimSlot: true, isAimSettling: true), .next)
+        XCTAssertEqual(flow.routeKey(esc, isAimSettling: true), .skipAll)
+
+        // (c) Completed + settled: ← goes back, →/Return/Enter advance, ↑/↓/Space/digits fall through cleanly.
+        XCTAssertEqual(flow.routeKey(left, isAimSettling: false), .back)
+        XCTAssertEqual(flow.routeKey(right, isAimSettling: false), .next)
+        XCTAssertEqual(flow.routeKey(enterReturn, hasHighlightedAimSlot: true, isAimSettling: false), .next)
+        XCTAssertEqual(flow.routeKey(numpadEnter, hasHighlightedAimSlot: true, isAimSettling: false), .next)
+        XCTAssertEqual(flow.routeKey(enterReturn, hasHighlightedAimSlot: false, isAimSettling: false), .next)
+        XCTAssertEqual(flow.routeKey(up, isAimSettling: false), .ignore)
+        XCTAssertEqual(flow.routeKey(down, isAimSettling: false), .ignore)
+        XCTAssertEqual(flow.routeKey(space, isAimSettling: false), .ignore)
+        XCTAssertEqual(flow.routeKey(digit, isAimSettling: false), .ignore)
+        XCTAssertEqual(flow.routeKey(esc, isAimSettling: false), .skipAll)
+
+        // Resetting `.aim` completion restores interactive wheel controls.
+        flow.resetCompletion(.aim)
+        XCTAssertFalse(flow.isCompleted(.aim))
+        XCTAssertEqual(flow.routeKey(left, isAimSettling: false), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(right, isAimSettling: false), .advanceSelection(1))
+        XCTAssertEqual(flow.routeKey(space, isAimSettling: false), .chooseHoveredSlot)
+        XCTAssertEqual(flow.routeKey(digit, isAimSettling: false), .chooseDigitSlot(0))
+    }
+
     func testNonAimStepsNavigationKeys() {
         var flow = OnboardingFlow(accessibilityTrusted: false)
         let nonAimSteps = OnboardingStep.allCases.filter { $0 != .aim }

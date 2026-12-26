@@ -26,7 +26,141 @@ final class ActionExecutorTests: XCTestCase {
         }
     }
 
+    final class FolderTrackingRuntime: ActionRuntime, @unchecked Sendable {
+        var openedURL: URL?
+        var openedFolderURL: URL?
+        var openFolderShouldSucceed = true
+
+        func openURL(_ url: URL) -> Bool {
+            openedURL = url
+            return true
+        }
+        func openFolder(_ url: URL) -> Bool {
+            openedFolderURL = url
+            return openFolderShouldSucceed
+        }
+        func postKeystroke(_ shortcut: KeyboardShortcut, toBundleID bundleID: String) -> Bool { true }
+        func runAppleScript(_ source: String) -> Bool { true }
+    }
+
     // MARK: - Open Folder
+
+    func test_openFolder_dispatchesToOpenFolderRuntimeHook() {
+        let spy = FolderTrackingRuntime()
+        let exec = ActionExecutor(runtime: spy)
+        let action = HaloAction(label: "Apps", kind: .openFolder, payload: "/Applications")
+
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .executed)
+        XCTAssertEqual(spy.openedFolderURL, URL(fileURLWithPath: "/Applications", isDirectory: true))
+        XCTAssertNil(spy.openedURL, ".openFolder must dispatch to runtime.openFolder, not runtime.openURL")
+
+        spy.openedFolderURL = nil
+        spy.openFolderShouldSucceed = false
+        XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed)
+        XCTAssertEqual(spy.openedFolderURL, URL(fileURLWithPath: "/Applications", isDirectory: true))
+    }
+
+    func test_openFolder_rejectsRelativePathsAndControlCharacters() {
+        let spy = FolderTrackingRuntime()
+        let exec = ActionExecutor(runtime: spy)
+        let invalidPayloads = [
+            "Documents",
+            "foo/bar",
+            "../tmp",
+            "./Applications",
+            "/tmp/a\rb",
+            "/tmp/a\nb",
+            "/tmp/a\0b",
+            "/tmp/a\tb",
+            "/tmp/a\u{007F}b",
+            "~/Downloads\0evil",
+            "~root",
+            "~root/Library",
+            "~nobody",
+            "~nonexistent_halo_user_xyz/Docs",
+        ]
+
+        for payload in invalidPayloads {
+            XCTAssertNil(ActionExecutor.folderURL(from: payload), "folderURL should reject \(payload.debugDescription)")
+            let validation = ActionExecutor.validate(kind: .openFolder, payload: payload)
+            XCTAssertEqual(validation, .invalidFolder, "validate should return .invalidFolder for \(payload.debugDescription)")
+            XCTAssertFalse(validation.isValid)
+            let action = HaloAction(label: "Bad", kind: .openFolder, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed, payload.debugDescription)
+        }
+        XCTAssertNil(spy.openedFolderURL)
+        XCTAssertNil(spy.openedURL)
+    }
+
+    func test_openFolder_validTildeAndAbsolutePaths() {
+        let validPayloads = ["~", "~/Documents", "/Applications", "  ~/Downloads \n"]
+        for payload in validPayloads {
+            let url = ActionExecutor.folderURL(from: payload)
+            XCTAssertNotNil(url, payload)
+            XCTAssertEqual(url?.isFileURL, true, payload)
+            XCTAssertEqual(url?.hasDirectoryPath, true, payload)
+            XCTAssertEqual(ActionExecutor.validate(kind: .openFolder, payload: payload), .valid, payload)
+        }
+    }
+
+    func test_openURL_rejectsBlockedSchemesAndControlCharacters() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let blockedPayloads = [
+            "file:///System/Applications/Utilities/Terminal.app",
+            "file:/Applications/Calculator.app",
+            "file:foo",
+            "FILE:///tmp/a",
+            "File:///Applications",
+            "javascript:alert(1)",
+            "JavaScript:void(0)",
+            "data:text/html,<script>alert(1)</script>",
+            "DATA:text/plain,hello",
+            "vbscript:msgbox(1)",
+            "VBScript:run",
+            "blob:https://example.com/123",
+            "about:blank",
+            "https://example.com/a\rb",
+            "https://example.com/a\nb",
+            "https://example.com/a\0b",
+            "https://example.com/a\tb",
+            "https://example.com/a\u{007F}b",
+        ]
+
+        for payload in blockedPayloads {
+            XCTAssertNil(ActionExecutor.linkURL(from: payload), "linkURL should reject \(payload.debugDescription)")
+            let validation = ActionExecutor.validate(kind: .openURL, payload: payload)
+            XCTAssertEqual(validation, .invalidURL, "validate should return .invalidURL for \(payload.debugDescription)")
+            XCTAssertFalse(validation.isValid)
+            let action = HaloAction(label: "Blocked", kind: .openURL, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .failed, payload.debugDescription)
+        }
+        XCTAssertNil(fake.openedURL)
+    }
+
+    func test_openURL_allowsWebMailtoAndAppDeepLinks() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let allowedPayloads = [
+            "http://localhost:3000",
+            "https://github.com/halo",
+            "mailto:me@example.com",
+            "vscode://file/Users/me/project",
+            "obsidian://open?vault=Notes",
+            "shortcuts://run-shortcut?name=Daily",
+            "slack://open",
+            "raycast://extensions",
+        ]
+
+        for payload in allowedPayloads {
+            fake.openedURL = nil
+            XCTAssertNotNil(ActionExecutor.linkURL(from: payload), payload)
+            XCTAssertEqual(ActionExecutor.validate(kind: .openURL, payload: payload), .valid, payload)
+            let action = HaloAction(label: "Allowed", kind: .openURL, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.x"), .executed, payload)
+            XCTAssertEqual(fake.openedURL?.absoluteString, payload, payload)
+        }
+    }
 
     func test_openFolder_expandsTildeAndOpensFileURL() {
         let fake = FakeRuntime()

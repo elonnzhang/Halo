@@ -16,10 +16,12 @@ struct ProfileCardSheet: View {
 
     private struct CardWarmupKey: Equatable {
         let profileID: UUID
+        let slotSource: ProfileSlotSource
         let slotBundleIDs: [Int: String]
     }
 
     private struct ExportSnapshot {
+        let profile: BindingProfile
         let model: ProfileCardModel
         let bundleIDsBySlot: [Int: String]
         let cachedIcons: [Int: NSImage]
@@ -30,6 +32,8 @@ struct ProfileCardSheet: View {
     @State private var cardModel: ProfileCardModel?
     @State private var slotBundleIDs: [Int: String] = [:]
     @State private var slotIcons: [Int: NSImage] = [:]
+    @State private var extractedColors: [String: IdentityColor?] = [:]
+    @State private var cachedRunningDockIDs: [String]? = nil
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
     @State private var isCopying = false
@@ -69,7 +73,11 @@ struct ProfileCardSheet: View {
     }
 
     private var cardWarmupKey: CardWarmupKey {
-        CardWarmupKey(profileID: currentProfile.id, slotBundleIDs: slotBundleIDs)
+        CardWarmupKey(
+            profileID: currentProfile.id,
+            slotSource: currentProfile.slotSource,
+            slotBundleIDs: slotBundleIDs
+        )
     }
 
     var body: some View {
@@ -196,12 +204,18 @@ struct ProfileCardSheet: View {
 
     // MARK: - Snapshot & Export
 
-    private func rebuildCardSnapshot() {
-        let source = currentProfile
+    private func buildCardData(
+        for source: BindingProfile,
+        runningDockIDs: [String]?
+    ) -> (model: ProfileCardModel, bundleIDsBySlot: [Int: String], iconsBySlot: [Int: NSImage]) {
         let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
 
         if let delegate = NSApp.delegate as? AppDelegate {
-            let snapshot = delegate.wheelSnapshot(profile: source)
+            let snapshot = delegate.wheelSnapshot(
+                profile: source,
+                runningDockBundleIDs: source.slotSource == .runningDockApps ? (runningDockIDs ?? []) : nil,
+                cachedColorsOnly: true
+            )
             var iconsBySlot: [Int: NSImage] = [:]
             var bundleIDsBySlot: [Int: String] = [:]
             for (position, slot) in snapshot.slots.enumerated() {
@@ -211,19 +225,15 @@ struct ProfileCardSheet: View {
                     iconsBySlot[position] = icon
                 }
             }
-            slotBundleIDs = bundleIDsBySlot
-            slotIcons = iconsBySlot
-            cardModel = ProfileCardModel.build(
+            let built = ProfileCardModel.build(
                 profile: source,
                 snapshot: snapshot,
                 footerTagline: tagline
             )
-            return
+            return (built, bundleIDsBySlot, iconsBySlot)
         }
 
-        let extractor = DominantColorExtractor()
         var iconsBySlot: [Int: NSImage] = [:]
-        var iconByBundleID: [String: NSImage] = [:]
         var bundleIDsBySlot: [Int: String] = [:]
 
         let clampedCount = max(4, min(12, source.slotCount))
@@ -234,12 +244,12 @@ struct ProfileCardSheet: View {
             let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty else { continue }
             bundleIDsBySlot[index] = bundleID
-            if let icon = iconByBundleID[bundleID] ?? AppIconResolver.cachedIcon(for: bundleID) {
-                iconByBundleID[bundleID] = icon
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
                 iconsBySlot[index] = icon
             }
         }
 
+        let localColors = extractedColors
         let built = ProfileCardModel.build(
             profile: source,
             displayNameForBundleID: { bundleID in
@@ -249,26 +259,90 @@ struct ProfileCardSheet: View {
                 return (url.lastPathComponent as NSString).deletingPathExtension
             },
             extractedColorForBundleID: { bundleID in
-                guard let icon = iconByBundleID[bundleID] else { return nil }
-                return extractor.extract(from: icon)
+                localColors[bundleID] ?? nil
             },
             footerTagline: tagline
         )
 
-        slotBundleIDs = bundleIDsBySlot
-        slotIcons = iconsBySlot
-        cardModel = built
+        return (built, bundleIDsBySlot, iconsBySlot)
     }
 
-    private static func prefetchIconsOffMain(_ bundleIDs: [String]) async {
-        guard !bundleIDs.isEmpty else { return }
-        let worker = Task.detached(priority: .userInitiated) {
-            for bundleID in bundleIDs {
-                if Task.isCancelled { return }
-                AppIconResolver.prefetchIcon(bundleID: bundleID)
-            }
+    private func rebuildCardSnapshot() {
+        let built = buildCardData(for: currentProfile, runningDockIDs: cachedRunningDockIDs)
+        slotBundleIDs = built.bundleIDsBySlot
+        slotIcons = built.iconsBySlot
+        cardModel = built.model
+    }
+
+    private func applyExtractedColors(_ newlyExtracted: [String: IdentityColor?]) {
+        guard !newlyExtracted.isEmpty else { return }
+        for (bundleID, color) in newlyExtracted {
+            extractedColors.updateValue(color, forKey: bundleID)
         }
-        await withTaskCancellationHandler {
+        if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.seedIdentityColorCache(newlyExtracted)
+        }
+    }
+
+    private func missingColorBundleIDs(
+        for bundleIDsBySlot: [Int: String],
+        profile: BindingProfile
+    ) -> [String] {
+        let delegate = NSApp.delegate as? AppDelegate
+        var seen = Set<String>()
+        var missing: [String] = []
+        for (_, bundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            guard profile.identityOverrides[bundleID] == nil,
+                  extractedColors[bundleID] == nil,
+                  delegate?.hasCachedIdentityColor(for: bundleID) != true,
+                  seen.insert(bundleID).inserted
+            else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
+    private static func scanRunningDockBundleIDsOffMain() async -> [String] {
+        let worker = Task.detached(priority: .userInitiated) {
+            AppDelegate.orderedRunningDockBundleIDs()
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func warmupIconsAndColorsOffMain(
+        coldIconBundleIDs: [String],
+        missingColorBundleIDs: [String]
+    ) async -> [String: IdentityColor?] {
+        guard !coldIconBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return [:] }
+        let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+            var extracted: [String: IdentityColor?] = [:]
+            if !missingColorBundleIDs.isEmpty {
+                let extractor = DominantColorExtractor()
+                extracted.reserveCapacity(missingColorBundleIDs.count)
+                for bundleID in missingColorBundleIDs {
+                    if Task.isCancelled { return extracted }
+                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                        ?? AppIconResolver.cgIcon(for: bundleID)
+                    else { continue }
+                    extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                }
+            }
+            for bundleID in coldIconBundleIDs {
+                if Task.isCancelled { return extracted }
+                // `cgIcon` already populated the `NSImage` cache on a cold miss;
+                // only prefetch entries still missing from `cachedIcon` (e.g.,
+                // slots with warm `cgCache` or explicit colour overrides).
+                if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                }
+            }
+            return extracted
+        }
+        return await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
             worker.cancel()
@@ -276,6 +350,16 @@ struct ProfileCardSheet: View {
     }
 
     private func warmupMissingSlotIcons(for bundleIDsBySlot: [Int: String]) async {
+        if currentProfile.slotSource == .runningDockApps, cachedRunningDockIDs == nil {
+            let scanned = await Self.scanRunningDockBundleIDsOffMain()
+            guard !Task.isCancelled else { return }
+            cachedRunningDockIDs = scanned
+            rebuildCardSnapshot()
+            if slotBundleIDs != bundleIDsBySlot {
+                return
+            }
+        }
+
         var seen = Set<String>()
         var coldBundleIDs: [String] = []
         for (_, bundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
@@ -284,21 +368,33 @@ struct ProfileCardSheet: View {
                 coldBundleIDs.append(bundleID)
             }
         }
-        guard !coldBundleIDs.isEmpty else { return }
+        let missingColors = missingColorBundleIDs(
+            for: bundleIDsBySlot,
+            profile: currentProfile
+        )
+        guard !coldBundleIDs.isEmpty || !missingColors.isEmpty else { return }
 
-        await Self.prefetchIconsOffMain(coldBundleIDs)
+        let newlyExtracted = await Self.warmupIconsAndColorsOffMain(
+            coldIconBundleIDs: coldBundleIDs,
+            missingColorBundleIDs: missingColors
+        )
         guard !Task.isCancelled else { return }
 
         var updatedIcons = slotIcons
-        var changed = false
+        var iconsChanged = false
         for (position, bundleID) in slotBundleIDs where updatedIcons[position] == nil {
             if let icon = AppIconResolver.cachedIcon(for: bundleID) {
                 updatedIcons[position] = icon
-                changed = true
+                iconsChanged = true
             }
         }
-        if changed {
+        if iconsChanged {
             slotIcons = updatedIcons
+        }
+
+        if !newlyExtracted.isEmpty {
+            applyExtractedColors(newlyExtracted)
+            rebuildCardSnapshot()
         }
     }
 
@@ -327,6 +423,7 @@ struct ProfileCardSheet: View {
             slotIcons = resolvedIcons
         }
         return ExportSnapshot(
+            profile: currentProfile,
             model: model,
             bundleIDsBySlot: slotBundleIDs,
             cachedIcons: resolvedIcons,
@@ -345,6 +442,61 @@ struct ProfileCardSheet: View {
             }
         }
         return cold
+    }
+
+    private func resolveExportSnapshotOffMain(_ snapshot: ExportSnapshot) async -> ExportSnapshot {
+        var workingSnapshot = snapshot
+        if workingSnapshot.profile.slotSource == .runningDockApps, cachedRunningDockIDs == nil {
+            let scanned = await Self.scanRunningDockBundleIDsOffMain()
+            cachedRunningDockIDs = scanned
+            let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
+            workingSnapshot = ExportSnapshot(
+                profile: workingSnapshot.profile,
+                model: rebuilt.model,
+                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                cachedIcons: rebuilt.iconsBySlot,
+                theme: workingSnapshot.theme
+            )
+            if isSheetVisible, currentProfile == workingSnapshot.profile {
+                slotBundleIDs = rebuilt.bundleIDsBySlot
+                slotIcons = rebuilt.iconsBySlot
+                cardModel = rebuilt.model
+            }
+        }
+
+        let coldIcons = coldBundleIDs(for: workingSnapshot)
+        let missingColors = missingColorBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            profile: workingSnapshot.profile
+        )
+        guard !coldIcons.isEmpty || !missingColors.isEmpty else {
+            return workingSnapshot
+        }
+
+        let newlyExtracted = await Self.warmupIconsAndColorsOffMain(
+            coldIconBundleIDs: coldIcons,
+            missingColorBundleIDs: missingColors
+        )
+        if !newlyExtracted.isEmpty {
+            applyExtractedColors(newlyExtracted)
+            let rebuilt = buildCardData(
+                for: workingSnapshot.profile,
+                runningDockIDs: cachedRunningDockIDs
+            )
+            workingSnapshot = ExportSnapshot(
+                profile: workingSnapshot.profile,
+                model: rebuilt.model,
+                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                cachedIcons: rebuilt.iconsBySlot,
+                theme: workingSnapshot.theme
+            )
+            if isSheetVisible, currentProfile == workingSnapshot.profile {
+                slotBundleIDs = rebuilt.bundleIDsBySlot
+                slotIcons = rebuilt.iconsBySlot
+                cardModel = rebuilt.model
+            }
+        }
+        return workingSnapshot
     }
 
     private func renderRetinaCard(using snapshot: ExportSnapshot) -> (image: NSImage, pngData: Data)? {
@@ -394,11 +546,17 @@ struct ProfileCardSheet: View {
     private func copyCardToClipboard() {
         guard !isCopying else { return }
         let snapshot = makeExportSnapshot()
+        let needsRunningScan = snapshot.profile.slotSource == .runningDockApps && cachedRunningDockIDs == nil
         let cold = coldBundleIDs(for: snapshot)
+        let missingColors = missingColorBundleIDs(
+            for: snapshot.bundleIDsBySlot,
+            profile: snapshot.profile
+        )
 
-        // Fast path: all slot icons are already cached — render and copy
-        // synchronously so rapid ⌘C → Esc never drops the clipboard write.
-        if cold.isEmpty {
+        // Fast path: all slot icons, running apps, and OKLCH colors are warm —
+        // render and copy synchronously so rapid ⌘C → Esc never drops the
+        // clipboard write.
+        if !needsRunningScan && cold.isEmpty && missingColors.isEmpty {
             guard let rendered = renderRetinaCard(using: snapshot) else {
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
                 presentErrorAlert(
@@ -412,8 +570,9 @@ struct ProfileCardSheet: View {
             return
         }
 
-        // Slow path: warm cold icons off-main, then complete the user-initiated
-        // copy onto NSPasteboard even if the sheet is dismissed mid-warmup.
+        // Slow path: warm running Dock apps, cold icons, and missing OKLCH
+        // colors off-main, then complete the user-initiated copy onto
+        // NSPasteboard even if the sheet is dismissed mid-warmup.
         let taskID = UUID()
         copyTaskID = taskID
         isCopying = true
@@ -423,9 +582,9 @@ struct ProfileCardSheet: View {
                     isCopying = false
                 }
             }
-            await Self.prefetchIconsOffMain(cold)
+            let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
 
-            guard let rendered = renderRetinaCard(using: snapshot) else {
+            guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
                 if isSheetVisible {
                     presentErrorAlert(
@@ -490,7 +649,6 @@ struct ProfileCardSheet: View {
         // Capture an immutable snapshot up front so mid-warmup profile/theme
         // changes never produce mismatched theme or monogram placeholders.
         let snapshot = makeExportSnapshot()
-        let cold = coldBundleIDs(for: snapshot)
 
         // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
         // write finish cleanly even if the sheet closes; gate only in-sheet UI
@@ -503,9 +661,9 @@ struct ProfileCardSheet: View {
                     isSaving = false
                 }
             }
-            await Self.prefetchIconsOffMain(cold)
+            let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
 
-            guard let rendered = renderRetinaCard(using: snapshot) else {
+            guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
                 HaloLog.settings.error("Failed to render profile card PNG")
                 if isSheetVisible {
                     presentErrorAlert(

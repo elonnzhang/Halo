@@ -175,7 +175,7 @@ public struct OnboardingFlow: Equatable, Sendable {
             return .skipAll
         }
 
-        if step == .aim {
+        if step == .aim && (isAimSettling || !isCompleted(.aim)) {
             if isAimSettling {
                 switch input.keyCode {
                 case 123, 124, 125, 126, 49: // arrows, Space

@@ -295,7 +295,7 @@ public enum ConfigDoctor {
     }
 
     /// `.openFolder` paths are resolved the same way `ActionExecutor` does
-    /// (trimmed, `~` expanded); `.openURL` payloads must parse via
+    /// (`ActionExecutor.folderURL(from:)`); `.openURL` payloads must parse via
     /// `ActionExecutor.linkURL`. Other kinds are never flagged here.
     private static func isBrokenPayload(
         _ action: HaloAction,
@@ -303,9 +303,8 @@ public enum ConfigDoctor {
     ) -> Bool {
         switch action.kind {
         case .openFolder:
-            let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
-            let path = (trimmed as NSString).expandingTildeInPath
-            return path.isEmpty || !doesPathExist(path)
+            guard let url = ActionExecutor.folderURL(from: action.payload) else { return true }
+            return !doesPathExist(url.path)
         case .openURL:
             return ActionExecutor.linkURL(from: action.payload) == nil
         case .keyboardShortcut, .runShortcut, .appleScript:

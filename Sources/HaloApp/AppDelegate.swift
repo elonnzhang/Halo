@@ -1263,9 +1263,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// conflict resolution shown on the live wheel. Read-only: does not mutate
     /// `UsageStore` or switch apps.
     /// Pass `runningDockBundleIDs` to reuse a scan the caller already made.
+    /// Pass `cachedColorsOnly: true` on UI-opening hot paths to read only
+    /// cached identity colours without synchronous icon decoding or colour
+    /// extraction on `@MainActor`.
     func wheelSnapshot(
         profile: BindingProfile? = nil,
-        runningDockBundleIDs: [String]? = nil
+        runningDockBundleIDs: [String]? = nil,
+        cachedColorsOnly: Bool = false
     ) -> WheelSlotSnapshot {
         let selected = profile ?? prefs.activeProfile
         let runningBundleIDs = selected.slotSource == .runningDockApps
@@ -1284,6 +1288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let cached = self.identityColorCache[bundleID] {
                     return cached
                 }
+                if cachedColorsOnly {
+                    return nil
+                }
                 // No icon yet (pinned app not installed) stays uncached.
                 guard let icon = AppIconResolver.icon(for: bundleID) else { return nil }
                 let extracted = self.extractor.extract(from: icon)
@@ -1296,6 +1303,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             runningBundleIDs: runningBundleIDs,
             spatialMemoryMode: selected.isSpatialMemoryActive
         )
+    }
+
+    /// True when `identityColorCache` already holds a resolved entry (including
+    /// a cached `nil` for greyscale icons) for `bundleID`.
+    func hasCachedIdentityColor(for bundleID: String) -> Bool {
+        identityColorCache[bundleID] != nil
+    }
+
+    /// Merge off-main extracted identity colours into `identityColorCache`
+    /// without overwriting existing entries, so subsequent `wheelSnapshot`
+    /// calls immediately return warm OKLCH colours.
+    func seedIdentityColorCache(_ colors: [String: IdentityColor?]) {
+        for (bundleID, color) in colors where identityColorCache[bundleID] == nil {
+            identityColorCache.updateValue(color, forKey: bundleID)
+        }
     }
 
     private func refreshSlotsBody() {

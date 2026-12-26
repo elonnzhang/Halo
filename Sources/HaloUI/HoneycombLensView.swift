@@ -179,6 +179,18 @@ struct HoneycombLensView: View {
         return status.isEmpty ? appName : "\(appName), \(status)"
     }
 
+    /// Returns `false` when the ALL honeycomb has zero filtered apps due to an
+    /// active search query or running-only filter, so `HoneycombLensCanvas`
+    /// (plus its full-screen drag gesture, secondary-click catcher, and
+    /// VoiceOver node) is not mounted behind an empty-state overlay.
+    internal static func shouldRenderLensCanvas(
+        searchQuery: String,
+        runningOnlyFilter: Bool,
+        filteredCount: Int
+    ) -> Bool {
+        !(filteredCount == 0 && (!searchQuery.isEmpty || runningOnlyFilter))
+    }
+
     private var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
@@ -223,12 +235,17 @@ struct HoneycombLensView: View {
             let size = proxy.size
             let lensMetrics = metrics(for: size)
             let isEmptySearch = !gridState.searchQuery.isEmpty && gridState.filteredApps.isEmpty
+            let shouldRenderCanvas = Self.shouldRenderLensCanvas(
+                searchQuery: gridState.searchQuery,
+                runningOnlyFilter: gridState.runningOnlyFilter,
+                filteredCount: gridState.filteredApps.count
+            )
             let tickActive = active || gridState.committingBundleID != nil
 
             ZStack {
                 if isEmptySearch {
                     emptySearchView
-                } else {
+                } else if shouldRenderCanvas {
                     HoneycombLensCanvas(
                         gridState: gridState,
                         selection: gridState.selection,

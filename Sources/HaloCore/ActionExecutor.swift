@@ -5,10 +5,14 @@ import Foundation
 /// in HaloUI alongside `NSWorkspaceRuntime`.
 public protocol ActionRuntime: Sendable {
     /// Open any URL via `NSWorkspace.open`. Used by the shortcuts:// scheme
-    /// that drives `runShortcut`, plus `openFolder` file URLs and
-    /// `openURL` links. Returns false when `NSWorkspace.open` reports
-    /// failure.
+    /// that drives `runShortcut` and `openURL` links. Returns false when
+    /// `NSWorkspace.open` reports failure.
     func openURL(_ url: URL) -> Bool
+
+    /// Open a plain directory URL in Finder. Live runtimes verify the resolved
+    /// destination is a non-package directory before opening so `.app` bundles
+    /// and executable files cannot be launched via `.openFolder`.
+    func openFolder(_ url: URL) -> Bool
 
     /// Activate `bundleID` and then post a `CGEvent` keystroke at the
     /// system HID tap. Requires Accessibility permission for the keystroke
@@ -24,6 +28,12 @@ public protocol ActionRuntime: Sendable {
     func runAppleScript(_ source: String) -> Bool
 }
 
+public extension ActionRuntime {
+    func openFolder(_ url: URL) -> Bool {
+        openURL(url)
+    }
+}
+
 public enum ActionOutcome: Equatable, Sendable {
     case executed
     case failed
@@ -33,12 +43,22 @@ public enum ActionValidationResult: Equatable, Sendable {
     case valid
     case emptyPayload
     case invalidURL
+    case invalidFolder
     case invalidShortcut
 
     public var isValid: Bool { self == .valid }
 }
 
 public struct ActionExecutor: Sendable {
+    private static let blockedURLSchemes: Set<String> = [
+        "file",
+        "javascript",
+        "data",
+        "vbscript",
+        "blob",
+        "about",
+    ]
+
     private let runtime: ActionRuntime
 
     public init(runtime: ActionRuntime) {
@@ -101,13 +121,11 @@ public struct ActionExecutor: Sendable {
             return ok ? .executed : .failed
 
         case .openFolder:
-            let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
-            let path = (trimmed as NSString).expandingTildeInPath
-            guard !path.isEmpty else {
-                HaloLog.switcher.info("action openFolder empty payload → FAILED")
+            guard let url = Self.folderURL(from: action.payload) else {
+                HaloLog.switcher.info("action openFolder → FAILED (invalid)")
                 return .failed
             }
-            let ok = runtime.openURL(URL(fileURLWithPath: path))
+            let ok = runtime.openFolder(url)
             HaloLog.switcher.info("action openFolder → \(ok ? "ok" : "FAILED")")
             return ok ? .executed : .failed
 
@@ -134,7 +152,9 @@ public struct ActionExecutor: Sendable {
         guard !trimmed.isEmpty else { return .emptyPayload }
 
         switch kind {
-        case .openFolder, .runShortcut, .appleScript:
+        case .openFolder:
+            return Self.folderURL(from: trimmed) == nil ? .invalidFolder : .valid
+        case .runShortcut, .appleScript:
             return .valid
         case .openURL:
             return Self.linkURL(from: trimmed) == nil ? .invalidURL : .valid
@@ -143,16 +163,43 @@ public struct ActionExecutor: Sendable {
         }
     }
 
-    /// Parses an `openURL` payload. Requires an explicit scheme and a
-    /// non-empty remainder, so bare hosts (`example.com`) and `https://`
-    /// alone are rejected instead of being guessed at.
+    /// Parses and validates an `.openFolder` payload. Trims surrounding
+    /// whitespace/newlines, rejects empty strings, embedded ASCII control
+    /// characters, relative paths, and `~otheruser` home lookups before
+    /// expanding `~`, and requires an absolute path starting with `"/"`.
+    public static func folderURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !containsASCIIControlCharacters(trimmed),
+              trimmed == "~" || trimmed.hasPrefix("~/") || trimmed.hasPrefix("/")
+        else { return nil }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        guard !expanded.isEmpty,
+              expanded.hasPrefix("/"),
+              !containsASCIIControlCharacters(expanded)
+        else { return nil }
+        return URL(fileURLWithPath: expanded, isDirectory: true)
+    }
+
+    /// Parses an `openURL` payload. Requires an explicit, non-blocked scheme
+    /// and a non-empty remainder, rejects embedded ASCII control characters,
+    /// and blocks dangerous schemes (`file`, `javascript`, `data`, `vbscript`,
+    /// `blob`, `about`) so bare hosts (`example.com`), `https://` alone, and
+    /// unsafe schemes are rejected while web links and app deep links remain
+    /// allowed.
     public static func linkURL(from payload: String) -> URL? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
+              !containsASCIIControlCharacters(trimmed),
               let url = URL(string: trimmed),
-              let scheme = url.scheme, !scheme.isEmpty
+              let scheme = url.scheme, !scheme.isEmpty,
+              !Self.blockedURLSchemes.contains(scheme.lowercased())
         else { return nil }
         let remainder = trimmed.dropFirst(scheme.count + 1).drop { $0 == "/" }
         return remainder.isEmpty ? nil : url
+    }
+
+    private static func containsASCIIControlCharacters(_ value: String) -> Bool {
+        value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
 }

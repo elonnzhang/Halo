@@ -1291,4 +1291,177 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertTrue(fromEmpty[0] === w2)
         XCTAssertTrue(fromEmpty[1] === w3)
     }
+
+    // MARK: - Wave-41: ProfileTabBar VoiceOver label, ALL emptyRunning canvas guard & Constellation monogram readability
+
+    func test_profileTabBar_pillAccessibilityLabel_includesProfileName() {
+        let pills = [
+            ProfilePill(id: GridProfile.id, name: "ALL", tint: nil),
+            ProfilePill(id: UUID(), name: "Work", tint: nil),
+            ProfilePill(id: UUID(), name: "开发", tint: nil),
+        ]
+
+        for pill in pills {
+            let label = ProfileTabBar.pillAccessibilityLabel(for: pill)
+            XCTAssertFalse(label.isEmpty)
+            XCTAssertTrue(
+                label.contains(pill.name),
+                "Expected pill accessibility label '\(label)' to include '\(pill.name)'"
+            )
+            XCTAssertFalse(
+                label.contains("%@"),
+                "Format specifier must be interpolated in '\(label)'"
+            )
+        }
+    }
+
+    func test_honeycombLensView_shouldRenderLensCanvas_hidesOnEmptySearchAndEmptyRunning() {
+        // Non-empty results always render the canvas regardless of query/filter.
+        for query in ["", "saf"] {
+            for runningOnly in [false, true] {
+                for count in [1, 12] {
+                    XCTAssertTrue(
+                        HoneycombLensView.shouldRenderLensCanvas(
+                            searchQuery: query,
+                            runningOnlyFilter: runningOnly,
+                            filteredCount: count
+                        ),
+                        "Expected canvas to render for query='\(query)', runningOnly=\(runningOnly), count=\(count)"
+                    )
+                }
+            }
+        }
+
+        // Zero filtered apps with no search and no running filter (e.g. initial/empty catalog) still renders.
+        XCTAssertTrue(
+            HoneycombLensView.shouldRenderLensCanvas(
+                searchQuery: "",
+                runningOnlyFilter: false,
+                filteredCount: 0
+            )
+        )
+
+        // Zero filtered apps during active search hides the canvas.
+        XCTAssertFalse(
+            HoneycombLensView.shouldRenderLensCanvas(
+                searchQuery: "zzz",
+                runningOnlyFilter: false,
+                filteredCount: 0
+            )
+        )
+
+        // Zero filtered apps under running-only filter (emptyRunningView) hides the canvas.
+        XCTAssertFalse(
+            HoneycombLensView.shouldRenderLensCanvas(
+                searchQuery: "",
+                runningOnlyFilter: true,
+                filteredCount: 0
+            )
+        )
+
+        // Zero filtered apps with both search query and running-only filter hides the canvas.
+        XCTAssertFalse(
+            HoneycombLensView.shouldRenderLensCanvas(
+                searchQuery: "zzz",
+                runningOnlyFilter: true,
+                filteredCount: 0
+            )
+        )
+    }
+
+    func test_appConstellationView_fallbackMonogramColor_highContrastAndDarkColorLift() throws {
+        // Dark constellation stage (#181B20) relative luminance.
+        let stageLuminance = IdentityColor.relativeLuminance(
+            srgbR: Double(0x18) / 255.0,
+            srgbG: Double(0x1B) / 255.0,
+            srgbB: Double(0x20) / 255.0
+        )
+
+        func srgbComponents(_ color: Color) throws -> (r: Double, g: Double, b: Double) {
+            let resolved = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB))
+            return (
+                Double(resolved.redComponent),
+                Double(resolved.greenComponent),
+                Double(resolved.blueComponent)
+            )
+        }
+
+        let darkNavy = IdentityColor(lightness: 0.24, chroma: 0.14, hue: 255)
+        let charcoal = IdentityColor(lightness: 0.18, chroma: 0.02, hue: 240)
+        let neutral = IdentityConflictResolver.neutral // lightness 0.65 < 0.72
+        let vividDarkRed = IdentityColor(lightness: 0.35, chroma: 0.24, hue: 25)
+        let brightAmber = IdentityColor(lightness: 0.84, chroma: 0.16, hue: 85)
+
+        // High Contrast always returns crisp white regardless of source color.
+        for sample in [darkNavy, charcoal, neutral, vividDarkRed, brightAmber] {
+            let hcColor = AppConstellationView.fallbackMonogramColor(for: sample, highContrast: true)
+            let hcRGB = try srgbComponents(hcColor)
+            XCTAssertEqual(hcRGB.r, 1.0, accuracy: 0.002)
+            XCTAssertEqual(hcRGB.g, 1.0, accuracy: 0.002)
+            XCTAssertEqual(hcRGB.b, 1.0, accuracy: 0.002)
+        }
+
+        // Standard mode measurably lifts dark navy, charcoal, neutral, and vivid dark colors
+        // to WCAG AA (>= 4.5:1) against the dark #181B20 stage while preserving hue.
+        for dark in [darkNavy, charcoal, neutral, vividDarkRed] {
+            let rawRGB = dark.toSRGB()
+            let rawLum = IdentityColor.relativeLuminance(srgbR: rawRGB.r, srgbG: rawRGB.g, srgbB: rawRGB.b)
+
+            let liftedColor = AppConstellationView.fallbackMonogramColor(for: dark, highContrast: false)
+            let liftedRGB = try srgbComponents(liftedColor)
+            let liftedLum = IdentityColor.relativeLuminance(
+                srgbR: liftedRGB.r,
+                srgbG: liftedRGB.g,
+                srgbB: liftedRGB.b
+            )
+            let contrast = IdentityColor.wcagContrastRatio(liftedLum, stageLuminance)
+
+            XCTAssertGreaterThan(
+                liftedLum,
+                rawLum,
+                "Expected lifted monogram luminance to exceed raw luminance for \(dark)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast,
+                4.5,
+                "Expected WCAG contrast >= 4.5:1 against #181B20 for \(dark) (got \(contrast))"
+            )
+        }
+
+        // Bright colors (lightness >= 0.72) pass through unchanged.
+        let brightColor = AppConstellationView.fallbackMonogramColor(for: brightAmber, highContrast: false)
+        let brightRGB = try srgbComponents(brightColor)
+        let expectedBrightRGB = brightAmber.toSRGB()
+        XCTAssertEqual(brightRGB.r, expectedBrightRGB.r, accuracy: 0.01)
+        XCTAssertEqual(brightRGB.g, expectedBrightRGB.g, accuracy: 0.01)
+        XCTAssertEqual(brightRGB.b, expectedBrightRGB.b, accuracy: 0.01)
+
+        // Non-finite channels mutated after init sanitize cleanly to finite, readable colors.
+        var nonFinite = IdentityColor(lightness: 0.5, chroma: 0.1, hue: 180)
+        nonFinite.lightness = .nan
+        nonFinite.chroma = .infinity
+        nonFinite.hue = -.infinity
+
+        let nonFiniteStdRGB = try srgbComponents(
+            AppConstellationView.fallbackMonogramColor(for: nonFinite, highContrast: false)
+        )
+        XCTAssertTrue(nonFiniteStdRGB.r.isFinite && nonFiniteStdRGB.g.isFinite && nonFiniteStdRGB.b.isFinite)
+        let nonFiniteStdLum = IdentityColor.relativeLuminance(
+            srgbR: nonFiniteStdRGB.r,
+            srgbG: nonFiniteStdRGB.g,
+            srgbB: nonFiniteStdRGB.b
+        )
+        XCTAssertGreaterThanOrEqual(
+            IdentityColor.wcagContrastRatio(nonFiniteStdLum, stageLuminance),
+            4.5,
+            "Sanitized non-finite fallback monogram must still achieve >= 4.5:1 contrast"
+        )
+
+        let nonFiniteHCRGB = try srgbComponents(
+            AppConstellationView.fallbackMonogramColor(for: nonFinite, highContrast: true)
+        )
+        XCTAssertEqual(nonFiniteHCRGB.r, 1.0, accuracy: 0.002)
+        XCTAssertEqual(nonFiniteHCRGB.g, 1.0, accuracy: 0.002)
+        XCTAssertEqual(nonFiniteHCRGB.b, 1.0, accuracy: 0.002)
+    }
 }

@@ -310,7 +310,7 @@ public struct AppConstellationView: View {
                 .fill(Color.black.opacity(0.38))
                 .frame(width: r * 2, height: r * 2)
 
-            starCore(node, color: color)
+            starCore(node)
 
             Circle()
                 .strokeBorder(color.opacity(isHovered ? 0.95 : 0.62), lineWidth: isHovered ? 1.6 : 1)
@@ -333,8 +333,30 @@ public struct AppConstellationView: View {
         return applyPinAccessibilityAction(to: base, node: node.input)
     }
 
+    /// Resolves the fallback monogram foreground colour drawn inside a dark
+    /// star disc before the app icon is cached. High Contrast uses crisp white;
+    /// standard mode lifts dark OKLCH colours (`lightness < 0.72`) while
+    /// preserving hue and capping chroma against neon clipping.
+    internal static func fallbackMonogramColor(
+        for identityColor: IdentityColor,
+        highContrast: Bool
+    ) -> Color {
+        if highContrast {
+            return .white
+        }
+        let safe = identityColor.sanitized()
+        if safe.lightness < 0.72 {
+            return IdentityColor(
+                lightness: max(0.76, safe.lightness),
+                chroma: min(safe.chroma, 0.14),
+                hue: safe.hue
+            ).swiftUIColor
+        }
+        return safe.swiftUIColor
+    }
+
     @ViewBuilder
-    private func starCore(_ node: ConstellationNodeLayout, color: Color) -> some View {
+    private func starCore(_ node: ConstellationNodeLayout) -> some View {
         let _ = iconCacheVersion
         let side = node.radius * 1.5
         if let icon = AppIconResolver.cachedIcon(for: node.input.id) {
@@ -346,7 +368,12 @@ public struct AppConstellationView: View {
         } else {
             Text(verbatim: initial(of: node.input.label))
                 .font(.system(size: node.radius * 0.9, weight: .semibold, design: .rounded))
-                .foregroundStyle(color)
+                .foregroundStyle(
+                    Self.fallbackMonogramColor(
+                        for: node.input.color,
+                        highContrast: isHighContrast
+                    )
+                )
         }
     }
 

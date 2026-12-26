@@ -20,6 +20,32 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         NSWorkspace.shared.open(url)
     }
 
+    /// Resolves symlinks once and returns the canonical URL only when `url` is
+    /// a file URL whose target exists on disk as a plain directory and is
+    /// definitively not a macOS package bundle (`isPackage == false`, failing
+    /// closed when `isPackage` is unavailable).
+    private static func resolvedPlainDirectoryURL(at url: URL) -> URL? {
+        guard url.isFileURL else { return nil }
+        let resolved = url.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+              values.isDirectory == true,
+              values.isPackage == false
+        else { return nil }
+        return resolved
+    }
+
+    internal static func isPlainDirectory(at url: URL) -> Bool {
+        resolvedPlainDirectoryURL(at: url) != nil
+    }
+
+    public func openFolder(_ url: URL) -> Bool {
+        guard let resolved = Self.resolvedPlainDirectoryURL(at: url) else {
+            HaloLog.switcher.info("action openFolder blocked: target is not a plain directory")
+            return false
+        }
+        return NSWorkspace.shared.open(resolved)
+    }
+
     internal static let keystrokeInitialDelay: TimeInterval = 0.08
     internal static let keystrokeRetryDelay: TimeInterval = 0.08
 

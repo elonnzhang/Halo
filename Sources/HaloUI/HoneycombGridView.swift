@@ -162,15 +162,18 @@ public struct HoneycombGridView: View {
                     loadingHint
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    let isEmptyRunning = gridState.runningOnlyFilter
+                        && gridState.searchQuery.isEmpty
+                        && gridState.filteredApps.isEmpty
                     HoneycombLensView(
                         gridState: gridState,
                         active: state.isGridMode,
                         topSafeInset: topSafeInset,
                         onCommit: { state.onCommit?() }
                     )
-                    if gridState.runningOnlyFilter
-                        && gridState.searchQuery.isEmpty
-                        && gridState.filteredApps.isEmpty {
+                    .allowsHitTesting(!isEmptyRunning)
+                    .accessibilityHidden(isEmptyRunning)
+                    if isEmptyRunning {
                         emptyRunningView
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }

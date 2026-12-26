@@ -236,6 +236,47 @@ final class ConfigDoctorTests: XCTestCase {
         XCTAssertFalse(checkedPaths.contains { $0.hasPrefix("~") })
     }
 
+    func test_diagnose_flagsRelativeTildeUserAndNulOpenFolderPayloadsAsBroken() {
+        let relativeDot = HaloAction(label: "Dot", kind: .openFolder, payload: ".")
+        let relativeName = HaloAction(label: "Relative", kind: .openFolder, payload: "Documents")
+        let otherUser = HaloAction(label: "RootHome", kind: .openFolder, payload: "~root")
+        let otherUserSub = HaloAction(label: "RootLib", kind: .openFolder, payload: "~root/Library")
+        let nulEmbedded = HaloAction(label: "Nul", kind: .openFolder, payload: "/Applications\0evil")
+        let validHome = HaloAction(label: "Home", kind: .openFolder, payload: "~")
+        let validApps = HaloAction(label: "Apps", kind: .openFolder, payload: "/Applications")
+
+        var checkedPaths: [String] = []
+        let report = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: [
+                "com.apple.Finder": [
+                    relativeDot,
+                    relativeName,
+                    otherUser,
+                    otherUserSub,
+                    nulEmbedded,
+                    validHome,
+                    validApps,
+                ]
+            ],
+            whitelist: [],
+            isAppInstalled: { _ in true },
+            doesPathExist: { path in
+                checkedPaths.append(path)
+                return true
+            }
+        )
+
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads), [
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: relativeDot.id, actionLabel: "Dot", kind: .openFolder),
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: relativeName.id, actionLabel: "Relative", kind: .openFolder),
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: otherUser.id, actionLabel: "RootHome", kind: .openFolder),
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: otherUserSub.id, actionLabel: "RootLib", kind: .openFolder),
+            .brokenActionPayload(bundleID: "com.apple.Finder", actionID: nulEmbedded.id, actionLabel: "Nul", kind: .openFolder),
+        ])
+        XCTAssertEqual(checkedPaths.count, 2, "Invalid folder payloads must fail before hitting doesPathExist")
+    }
+
     func test_diagnose_flagsInvalidOpenURL_andSkipsUninstalledApps() {
         let goodLink = HaloAction(label: "Site", kind: .openURL, payload: "https://example.com")
         let deepLink = HaloAction(label: "Vault", kind: .openURL, payload: "obsidian://open?vault=x")
