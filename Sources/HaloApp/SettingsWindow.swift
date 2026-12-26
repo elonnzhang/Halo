@@ -128,25 +128,13 @@ final class SettingsWindowController {
     }
 
     internal static func isShortcutsSheetCommand(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
-        if modifiers == .command {
-            let primary = event.characters
-            let chars = (primary?.isEmpty == false) ? primary : event.charactersIgnoringModifiers
-            if chars == "/" || event.charactersIgnoringModifiers == "/" {
-                return true
-            }
-            let isASCII = chars.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false
-            if !isASCII && Int(event.keyCode) == 44 {
-                return true
-            }
-        }
-        // On ISO layouts where `/` requires Shift (e.g. German/Swedish/Spanish `⌘⇧7`,
-        // French `⌘⇧:`), macOS sets `charactersIgnoringModifiers == "/"` while
-        // US `⌘?` (`⌘⇧/`) has `charactersIgnoringModifiers == "?"` — so matching
-        // `charactersIgnoringModifiers == "/"` supports ISO `⌘/` without hijacking US `⌘?`.
-        if modifiers == [.command, .shift], event.charactersIgnoringModifiers == "/" {
-            return true
-        }
-        return false
+        KeyboardLayoutResolver.isShortcutsSheetCommand(
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: Int(event.keyCode),
+            isPlainCommand: modifiers == .command,
+            isCommandShift: modifiers == [.command, .shift]
+        )
     }
 
     /// Focus the Actions tab and pre-select `bundleID`. Used by AppDelegate

@@ -288,21 +288,11 @@ final class GridModeController {
     /// layer keys. Falls back to ANSI hardware keyCodes only when the layout
     /// yields empty or non-ASCII characters (e.g. Cyrillic or non-Latin IME).
     static func commandShortcutLetter(for event: NSEvent) -> String? {
-        let primary = event.characters?.lowercased()
-        let chars = (primary?.isEmpty == false)
-            ? primary
-            : event.charactersIgnoringModifiers?.lowercased()
-        let hasASCIIChars = chars.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false
-        if hasASCIIChars {
-            return chars
-        }
-        switch Int(event.keyCode) {
-        case 37: return "l"
-        case 35: return "p"
-        case 15: return "r"
-        case 12: return "q"
-        default: return nil
-        }
+        KeyboardLayoutResolver.commandShortcutLetter(
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: Int(event.keyCode)
+        )
     }
 
     // MARK: - Input

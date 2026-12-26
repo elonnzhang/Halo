@@ -15,6 +15,7 @@ public struct AppConstellationView: View {
     public var canTogglePin: Bool = false
     public var pinnedBundleIDs: Set<String>? = nil
     public var onTogglePin: ((String) -> Void)? = nil
+    public var onSelectionChange: ((String?) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: String?
@@ -29,12 +30,14 @@ public struct AppConstellationView: View {
         nodes: [ConstellationNodeInput],
         canTogglePin: Bool = false,
         pinnedBundleIDs: Set<String>? = nil,
-        onTogglePin: ((String) -> Void)? = nil
+        onTogglePin: ((String) -> Void)? = nil,
+        onSelectionChange: ((String?) -> Void)? = nil
     ) {
         self.nodes = nodes
         self.canTogglePin = canTogglePin
         self.pinnedBundleIDs = pinnedBundleIDs
         self.onTogglePin = onTogglePin
+        self.onSelectionChange = onSelectionChange
     }
 
     public var body: some View {
@@ -52,6 +55,9 @@ public struct AppConstellationView: View {
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: hoveredID)
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: selectedID)
+        .compatOnChange(of: selectedID) { newID in
+            onSelectionChange?(newID)
+        }
         .compatOnChange(of: nodes) { newNodes in
             if let hoveredID, !newNodes.contains(where: { $0.id == hoveredID }) {
                 self.hoveredID = nil
@@ -59,6 +65,9 @@ public struct AppConstellationView: View {
             if let selectedID, !newNodes.contains(where: { $0.id == selectedID }) {
                 self.selectedID = nil
             }
+        }
+        .onDisappear {
+            onSelectionChange?(nil)
         }
     }
 
@@ -133,11 +142,34 @@ public struct AppConstellationView: View {
             .allowsHitTesting(false)
     }
 
+    private func isPinned(_ node: ConstellationNodeInput) -> Bool {
+        pinnedBundleIDs?.contains(node.id)
+            ?? (node.isSlotted && node.source == .pinned)
+    }
+
+    @ViewBuilder
+    private func applyPinAccessibilityAction<V: View>(
+        to view: V,
+        node: ConstellationNodeInput
+    ) -> some View {
+        if canTogglePin, let onTogglePin {
+            let pinned = isPinned(node)
+            let actionLabel = pinned
+                ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
+                : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
+            view.accessibilityAction(named: Text(verbatim: actionLabel)) {
+                onTogglePin(node.id)
+            }
+        } else {
+            view
+        }
+    }
+
     private func star(_ node: ConstellationNodeLayout, isHovered: Bool, isSelected: Bool) -> some View {
         let r = node.radius
         let color = node.input.color.swiftUIColor
         let lifted = isHovered && !reduceMotion
-        return ZStack {
+        let base = ZStack {
             Circle()
                 .fill(
                     RadialGradient(
@@ -180,6 +212,7 @@ public struct AppConstellationView: View {
         .accessibilityAction {
             selectedID = (node.id == selectedID) ? nil : node.id
         }
+        return applyPinAccessibilityAction(to: base, node: node.input)
     }
 
     @ViewBuilder
@@ -240,16 +273,15 @@ public struct AppConstellationView: View {
                 .background(Capsule().fill(sourceColor(for: node).opacity(0.16)))
                 .lineLimit(1)
             if canTogglePin, selectedID == node.id, let onTogglePin {
-                let isPinned = pinnedBundleIDs?.contains(node.id)
-                    ?? (node.isSlotted && node.source == .pinned)
+                let pinned = isPinned(node)
                 Button {
                     onTogglePin(node.id)
                 } label: {
                     Label(
-                        isPinned
+                        pinned
                             ? NSLocalizedString("Unpin", bundle: .main, comment: "Constellation action: unpin selected app")
                             : NSLocalizedString("Pin", bundle: .main, comment: "Constellation action: pin selected app"),
-                        systemImage: isPinned ? "pin.slash" : "pin.fill"
+                        systemImage: pinned ? "pin.slash" : "pin.fill"
                     )
                 }
                 .compatGlassButtonStyle()
@@ -257,7 +289,7 @@ public struct AppConstellationView: View {
                 .fixedSize()
                 .help(
                     Text(
-                        verbatim: isPinned
+                        verbatim: pinned
                             ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
                             : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
                     )

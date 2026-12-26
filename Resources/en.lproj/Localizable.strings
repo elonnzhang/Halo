@@ -972,3 +972,7 @@
 "Unpin" = "Unpin";
 "Pin to active profile" = "Pin to active profile";
 "Unpin from active profile" = "Unpin from active profile";
+
+/* Keyboard Shortcuts sheet sync for Constellation & Practice Arena */
+"Pin or unpin selected Constellation app" = "Pin or unpin selected Constellation app";
+"Switch practiced profile in Practice Arena" = "Switch practiced profile in Practice Arena";

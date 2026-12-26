@@ -173,7 +173,11 @@ final class InputMonitorCoordinator {
         // Uses the shared layout-aware shortcut resolver so Dvorak / Colemak /
         // AZERTY / QWERTZ follow the user's real Command layer keys.
         if Self.isPlainCommand(event),
-           GridModeController.commandShortcutLetter(for: event) == "p" {
+           KeyboardLayoutResolver.commandShortcutLetter(
+               characters: event.characters,
+               charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+               keyCode: keyCode
+           ) == "p" {
             togglePinUnderCursor()
             return nil
         }
@@ -205,31 +209,14 @@ final class InputMonitorCoordinator {
         //
         // While the Action Arc is up, chips were handled above; the
         // remaining 7–12 keys are swallowed so they never switch apps.
-        if prefs.numberKeyCommit {
-            let target: Int?
-            switch keyCode {
-            case 18: target = 0   // 1
-            case 19: target = 1   // 2
-            case 20: target = 2   // 3
-            case 21: target = 3   // 4
-            case 23: target = 4   // 5
-            case 22: target = 5   // 6
-            case 26: target = 6   // 7
-            case 28: target = 7   // 8
-            case 25: target = 8   // 9
-            case 29: target = 9   // 0
-            case 27: target = 10  // -
-            case 24: target = 11  // =
-            default: target = nil
-            }
-            if let target = target {
-                if state.activeArc != nil {
-                    return nil
-                } else if target < state.slotCount {
-                    state.phase = .previewing(target)
-                    handlers.commit()
-                    return nil
-                }
+        if prefs.numberKeyCommit,
+           let target = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode) {
+            if state.activeArc != nil {
+                return nil
+            } else if target < state.slotCount {
+                state.phase = .previewing(target)
+                handlers.commit()
+                return nil
             }
         }
         // Return / Space → commit whatever is highlighted (AppDelegate gives
@@ -263,15 +250,10 @@ final class InputMonitorCoordinator {
 
     /// Layout-stable keyCodes for the top-row digits `1`–`6`.
     private static func arcChipIndex(forKeyCode keyCode: Int) -> Int? {
-        switch keyCode {
-        case 18: return 0   // 1
-        case 19: return 1   // 2
-        case 20: return 2   // 3
-        case 21: return 3   // 4
-        case 23: return 4   // 5
-        case 22: return 5   // 6
-        default: return nil
-        }
+        guard let index = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode),
+              index < 6
+        else { return nil }
+        return index
     }
 
     // MARK: - Action Arc triggers

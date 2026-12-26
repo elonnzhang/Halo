@@ -220,6 +220,7 @@ final class SoftMistGlowTests: XCTestCase {
         for halo in edgeValues {
             for total in edgeValues {
                 let m = SoftMistHaloMetrics.resolve(haloDiameter: halo, totalDiameter: total)
+                XCTAssertTrue(m.totalDiameter.isFinite && m.totalDiameter >= 1)
                 XCTAssertTrue(m.primaryDiameter.isFinite && m.primaryDiameter >= 1)
                 XCTAssertTrue(m.secondaryDiameter.isFinite && m.secondaryDiameter >= 1)
                 XCTAssertTrue(m.tertiaryDiameter.isFinite && m.tertiaryDiameter >= 1)
@@ -359,6 +360,105 @@ final class SoftMistGlowTests: XCTestCase {
                     XCTAssertEqual(hosting.fittingSize.width, cardSize.width, accuracy: 1.0)
                     XCTAssertEqual(hosting.fittingSize.height, cardSize.height, accuracy: 1.0)
                 }
+            }
+        }
+    }
+
+    // MARK: - Zero-blur feathered lobe metrics & ImageRenderer smoke
+
+    func test_haloMetrics_featheredDiameter_isFiniteExpandedAndBoundedAcrossWheelScales() {
+        let baseDiameters: [CGFloat] = [280, 340, 380, 440, 560, 680]
+        let wheelScales: [CGFloat] = [0.80, 1.00, 1.25, 1.50]
+
+        for baseHalo in baseDiameters {
+            for scale in wheelScales {
+                let haloDiameter = baseHalo * scale
+                let totalDiameter = (baseHalo + 280) * scale
+                let metrics = SoftMistHaloMetrics.resolve(
+                    haloDiameter: haloDiameter,
+                    totalDiameter: totalDiameter
+                )
+
+                for (base, offset) in [
+                    (metrics.primaryDiameter, metrics.primaryBaseOffset),
+                    (metrics.secondaryDiameter, metrics.secondaryBaseOffset),
+                    (metrics.tertiaryDiameter, metrics.tertiaryBaseOffset),
+                ] {
+                    let feathered = metrics.featheredDiameter(for: base)
+                    XCTAssertTrue(feathered.isFinite, "Feathered diameter must stay finite")
+                    XCTAssertGreaterThan(
+                        feathered,
+                        base,
+                        "Feathered diameter must strictly exceed unexpanded core diameter"
+                    )
+                    XCTAssertEqual(
+                        feathered,
+                        base + metrics.blurRadius * 2,
+                        accuracy: 0.001
+                    )
+                    XCTAssertLessThan(
+                        feathered,
+                        metrics.totalDiameter,
+                        "Feathered lobe diameter must stay inside metrics.totalDiameter"
+                    )
+
+                    let outerReach = (feathered / 2
+                        + hypot(offset.x, offset.y)
+                        + metrics.driftAmplitude) * SoftMistBreathingSample.scaleRange.upperBound
+                    XCTAssertLessThan(
+                        outerReach,
+                        metrics.totalDiameter / 2,
+                        "Feathered lobe reach must stay safely inside totalDiameter/2 for halo=\(haloDiameter), scale=\(scale)"
+                    )
+                }
+            }
+        }
+
+        // Non-finite and extreme inputs stay finite and >= 1.
+        let extremeMetrics = SoftMistHaloMetrics.resolve(
+            haloDiameter: .greatestFiniteMagnitude,
+            totalDiameter: .greatestFiniteMagnitude
+        )
+        for badBase in [CGFloat.nan, .infinity, -.infinity, -10, 0, .greatestFiniteMagnitude] {
+            let feathered = extremeMetrics.featheredDiameter(for: badBase)
+            XCTAssertTrue(feathered.isFinite && feathered >= 1)
+        }
+    }
+
+    func test_softMistHaloView_imageRendererSmokeAcrossDarkLightAndReduceMotion() {
+        let total: CGFloat = 660
+        let sampleColor = IdentityColor(lightness: 0.64, chroma: 0.18, hue: 215)
+
+        let cases: [(isDark: Bool, reduceMotion: Bool, highContrast: Bool, color: IdentityColor?)] = [
+            (true, false, false, sampleColor),
+            (true, true, false, sampleColor),
+            (false, false, false, sampleColor),
+            (false, true, false, sampleColor),
+            (true, true, true, nil),
+            (false, true, true, nil),
+        ]
+
+        for c in cases {
+            let view = SoftMistHaloView(
+                identityColor: c.color,
+                isHovering: c.color != nil,
+                isPresented: true,
+                isDark: c.isDark,
+                highContrast: c.highContrast,
+                reduceMotion: c.reduceMotion,
+                haloDiameter: 380,
+                totalDiameter: total
+            )
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let cgImage = renderer.cgImage
+            XCTAssertNotNil(
+                cgImage,
+                "ImageRenderer should render SoftMistHaloView (isDark=\(c.isDark), reduceMotion=\(c.reduceMotion))"
+            )
+            if let cgImage {
+                XCTAssertEqual(cgImage.width, Int(total))
+                XCTAssertEqual(cgImage.height, Int(total))
             }
         }
     }

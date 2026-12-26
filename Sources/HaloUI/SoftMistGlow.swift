@@ -292,8 +292,8 @@ public struct SoftMistBreathingSample: Equatable, Sendable {
 
 // MARK: - Halo Wheel Mist Geometry
 
-/// Pure layout metrics for `SoftMistHaloView`, ensuring the blurred lobes stay
-/// comfortably inside the panel's `totalDiameter` without hard edge clipping.
+/// Pure layout metrics for `SoftMistHaloView`, ensuring the feathered mist lobes
+/// stay comfortably inside the panel's `totalDiameter` without hard edge clipping.
 public struct SoftMistHaloMetrics: Equatable, Sendable {
     public let primaryDiameter: CGFloat
     public let secondaryDiameter: CGFloat
@@ -301,8 +301,11 @@ public struct SoftMistHaloMetrics: Equatable, Sendable {
     public let primaryBaseOffset: SoftMistLobeOffset
     public let secondaryBaseOffset: SoftMistLobeOffset
     public let tertiaryBaseOffset: SoftMistLobeOffset
+    /// Per-lobe radial feather expansion radius (replaces an offscreen Gaussian
+    /// blur pass while preserving the same soft atmospheric envelope).
     public let blurRadius: CGFloat
     public let driftAmplitude: CGFloat
+    public let totalDiameter: CGFloat
 
     public static func resolve(
         haloDiameter: CGFloat,
@@ -335,8 +338,35 @@ public struct SoftMistHaloMetrics: Equatable, Sendable {
             secondaryBaseOffset: SoftMistLobeOffset(x: 20 * offsetScale, y: 14 * offsetScale),
             tertiaryBaseOffset: SoftMistLobeOffset(x: -18 * offsetScale, y: 16 * offsetScale),
             blurRadius: 22.0 * max(0.35, scaleCap),
-            driftAmplitude: SoftMistBreathingSample.defaultWheelDrift * scaleCap
+            driftAmplitude: SoftMistBreathingSample.defaultWheelDrift * scaleCap,
+            totalDiameter: safeTotal
         )
+    }
+
+    /// Expanded diameter for a lobe's zero-blur feathered `RadialGradient`.
+    /// Adds `2 * blurRadius` to `baseDiameter` so the smooth 6-stop falloff
+    /// reaches the same atmospheric envelope without an offscreen blur FBO.
+    public func featheredDiameter(for baseDiameter: CGFloat) -> CGFloat {
+        let safeBase: CGFloat = baseDiameter.isFinite ? max(1, baseDiameter) : 1
+        let safeFeather: CGFloat = blurRadius.isFinite ? max(0, blurRadius) : 0
+        let expanded = safeBase + safeFeather * 2
+        return expanded.isFinite ? expanded : safeBase
+    }
+}
+
+private enum SoftMistGradient {
+    /// Smooth 6-stop Gaussian-like falloff approximating a disk-convolved
+    /// Gaussian blur directly inside each lobe's `RadialGradient`.
+    static func stops(for lobe: SoftMistLobe) -> [Gradient.Stop] {
+        let base = lobe.color.swiftUIColor
+        return [
+            .init(color: base.opacity(lobe.opacity), location: 0.0),
+            .init(color: base.opacity(lobe.opacity * 0.78), location: 0.24),
+            .init(color: base.opacity(lobe.opacity * 0.44), location: 0.48),
+            .init(color: base.opacity(lobe.opacity * 0.16), location: 0.70),
+            .init(color: base.opacity(lobe.opacity * 0.03), location: 0.86),
+            .init(color: base.opacity(0.0), location: 1.0),
+        ]
     }
 }
 
@@ -443,41 +473,43 @@ public struct SoftMistHaloView: View {
         sample: SoftMistBreathingSample
     ) -> some View {
         ZStack {
-            mistLobeCircle(lobe: palette.tertiary, diameter: metrics.tertiaryDiameter)
-                .offset(
-                    x: metrics.tertiaryBaseOffset.x + sample.tertiaryOffset.x,
-                    y: metrics.tertiaryBaseOffset.y + sample.tertiaryOffset.y
-                )
+            mistLobeCircle(
+                lobe: palette.tertiary,
+                diameter: metrics.featheredDiameter(for: metrics.tertiaryDiameter)
+            )
+            .offset(
+                x: metrics.tertiaryBaseOffset.x + sample.tertiaryOffset.x,
+                y: metrics.tertiaryBaseOffset.y + sample.tertiaryOffset.y
+            )
 
-            mistLobeCircle(lobe: palette.secondary, diameter: metrics.secondaryDiameter)
-                .offset(
-                    x: metrics.secondaryBaseOffset.x + sample.secondaryOffset.x,
-                    y: metrics.secondaryBaseOffset.y + sample.secondaryOffset.y
-                )
+            mistLobeCircle(
+                lobe: palette.secondary,
+                diameter: metrics.featheredDiameter(for: metrics.secondaryDiameter)
+            )
+            .offset(
+                x: metrics.secondaryBaseOffset.x + sample.secondaryOffset.x,
+                y: metrics.secondaryBaseOffset.y + sample.secondaryOffset.y
+            )
 
-            mistLobeCircle(lobe: palette.primary, diameter: metrics.primaryDiameter)
-                .offset(
-                    x: metrics.primaryBaseOffset.x + sample.primaryOffset.x,
-                    y: metrics.primaryBaseOffset.y + sample.primaryOffset.y
-                )
+            mistLobeCircle(
+                lobe: palette.primary,
+                diameter: metrics.featheredDiameter(for: metrics.primaryDiameter)
+            )
+            .offset(
+                x: metrics.primaryBaseOffset.x + sample.primaryOffset.x,
+                y: metrics.primaryBaseOffset.y + sample.primaryOffset.y
+            )
         }
         .animation(colorTransition, value: palette)
-        .blur(radius: metrics.blurRadius)
         .scaleEffect(sample.scale)
         .opacity(sample.opacityFactor)
     }
 
     private func mistLobeCircle(lobe: SoftMistLobe, diameter: CGFloat) -> some View {
-        let base = lobe.color.swiftUIColor
-        return Circle()
+        Circle()
             .fill(
                 RadialGradient(
-                    stops: [
-                        .init(color: base.opacity(lobe.opacity), location: 0.0),
-                        .init(color: base.opacity(lobe.opacity * 0.56), location: 0.48),
-                        .init(color: base.opacity(lobe.opacity * 0.16), location: 0.78),
-                        .init(color: base.opacity(0.0), location: 1.0),
-                    ],
+                    stops: SoftMistGradient.stops(for: lobe),
                     center: .center,
                     startRadius: 0,
                     endRadius: max(1, diameter / 2)
@@ -536,8 +568,8 @@ public struct SoftMistWashView: View {
         let resolvedPalette = palette
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         GeometryReader { proxy in
-            let w = max(proxy.size.width, 1)
-            let h = max(proxy.size.height, 1)
+            let w = proxy.size.width.isFinite ? max(proxy.size.width, 1) : 1
+            let h = proxy.size.height.isFinite ? max(proxy.size.height, 1) : 1
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
                 let sample = SoftMistBreathingSample.evaluate(
                     at: context.date.timeIntervalSinceReferenceDate,
@@ -558,6 +590,9 @@ public struct SoftMistWashView: View {
         .accessibilityHidden(true)
     }
 
+    /// Per-lobe feather expansion radius replacing the former offscreen `.blur(radius: 34)` FBO pass.
+    private static let washFeatherRadius: CGFloat = 34
+
     private func washLobes(
         palette: SoftMistPalette,
         size: CGSize,
@@ -565,9 +600,10 @@ public struct SoftMistWashView: View {
     ) -> some View {
         let w = size.width
         let h = size.height
-        let primarySize = max(w * 0.62, 220)
-        let secondarySize = max(w * 0.56, 200)
-        let tertiarySize = max(w * 0.50, 180)
+        let featherExpansion = Self.washFeatherRadius * 2
+        let primarySize = max(w * 0.62, 220) + featherExpansion
+        let secondarySize = max(w * 0.56, 200) + featherExpansion
+        let tertiarySize = max(w * 0.50, 180) + featherExpansion
 
         return ZStack {
             // Tertiary bridge lobe softly linking leading and trailing crowns.
@@ -592,22 +628,15 @@ public struct SoftMistWashView: View {
                 )
         }
         .animation(Animation.Halo.surface(reduceMotion: reduceMotion), value: palette)
-        .blur(radius: 34)
         .scaleEffect(sample.scale, anchor: .top)
         .opacity(sample.opacityFactor)
     }
 
     private func washLobe(lobe: SoftMistLobe, diameter: CGFloat) -> some View {
-        let base = lobe.color.swiftUIColor
-        return Circle()
+        Circle()
             .fill(
                 RadialGradient(
-                    stops: [
-                        .init(color: base.opacity(lobe.opacity), location: 0.0),
-                        .init(color: base.opacity(lobe.opacity * 0.50), location: 0.45),
-                        .init(color: base.opacity(lobe.opacity * 0.14), location: 0.75),
-                        .init(color: base.opacity(0.0), location: 1.0),
-                    ],
+                    stops: SoftMistGradient.stops(for: lobe),
                     center: .center,
                     startRadius: 0,
                     endRadius: max(1, diameter / 2)

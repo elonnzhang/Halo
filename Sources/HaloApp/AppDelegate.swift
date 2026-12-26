@@ -928,28 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else { return nil }
             return (bid, app.launchDate)
         }
-
-        let sorted = candidates.sorted { lhs, rhs in
-            let lhsIsFinder = lhs.bundleID.lowercased() == "com.apple.finder"
-            let rhsIsFinder = rhs.bundleID.lowercased() == "com.apple.finder"
-            if lhsIsFinder != rhsIsFinder { return lhsIsFinder }
-
-            switch (lhs.launchDate, rhs.launchDate) {
-            case let (l?, r?) where l != r:
-                return l < r
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                return lhs.bundleID < rhs.bundleID
-            }
-        }
-
-        var seen: Set<String> = []
-        return sorted.compactMap { entry in
-            seen.insert(entry.bundleID).inserted ? entry.bundleID : nil
-        }
+        return RunningDockOrder.orderedBundleIDs(from: candidates)
     }
 
     private func handleActivation(bundleID bid: String, name: String) {

@@ -213,6 +213,11 @@ struct KeyboardShortcutsSheet: View {
                         action: "Focus log filter in Diagnostics"
                     ),
                     ShortcutItem(
+                        id: "diagnostics.pin",
+                        keyCaps: ["⌘P"],
+                        action: "Pin or unpin selected Constellation app"
+                    ),
+                    ShortcutItem(
                         id: "studio.petals",
                         keyCaps: ["⌘[", "⌘]"],
                         action: "Previous or next app petal in Studio"
@@ -221,6 +226,11 @@ struct KeyboardShortcutsSheet: View {
                         id: "practice.modes",
                         keyCaps: ["⌘1–⌘3"],
                         action: "Switch Practice mode"
+                    ),
+                    ShortcutItem(
+                        id: "practice.profiles",
+                        keyCaps: ["⌘[", "⌘]"],
+                        action: "Switch practiced profile in Practice Arena"
                     ),
                     ShortcutItem(
                         id: "practice.actions",

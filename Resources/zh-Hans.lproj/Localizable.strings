@@ -972,3 +972,7 @@
 "Unpin" = "取消固定";
 "Pin to active profile" = "固定到当前场景";
 "Unpin from active profile" = "从当前场景取消固定";
+
+/* 快捷键速查表同步：星图快捷固定与练习场场景切换 */
+"Pin or unpin selected Constellation app" = "固定或取消固定所选星图应用";
+"Switch practiced profile in Practice Arena" = "在练习场中切换练习场景";

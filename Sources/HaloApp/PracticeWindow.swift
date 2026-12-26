@@ -141,37 +141,24 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     }
 
     private static func modeShortcut(for event: NSEvent) -> PracticeMode? {
-        if let chars = event.charactersIgnoringModifiers?.lowercased() {
-            switch chars {
-            case "1": return .guided
-            case "2": return .speedDrill
-            case "3": return .colorMemory
-            default: break
-            }
-        }
-        switch Int(event.keyCode) {
-        case 18: return .guided
-        case 19: return .speedDrill
-        case 20: return .colorMemory
+        guard let index = KeyboardLayoutResolver.practiceModeIndex(
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: Int(event.keyCode)
+        ) else { return nil }
+        switch index {
+        case 0: return .guided
+        case 1: return .speedDrill
+        case 2: return .colorMemory
         default: return nil
         }
     }
 
     private static func profileCycleShortcut(for event: NSEvent) -> Int? {
-        if let chars = event.charactersIgnoringModifiers {
-            switch chars {
-            case "[": return -1
-            case "]": return 1
-            default: break
-            }
-        }
-        // Physical US-ANSI `[` (33) and `]` (30) fallback so European layouts
-        // (QWERTZ/AZERTY) and non-ASCII input sources can cycle symmetrically.
-        switch Int(event.keyCode) {
-        case 33: return -1
-        case 30: return 1
-        default: return nil
-        }
+        KeyboardLayoutResolver.profileCycleDelta(
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: Int(event.keyCode)
+        )
     }
 
     private func installMonitors(prefs: AppPreferences) {
@@ -203,9 +190,11 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                     }
                     return nil
                 }
-                let chars = event.charactersIgnoringModifiers?.lowercased()
-                let isNonASCIIChars = chars.map { $0.isEmpty || !$0.allSatisfy(\.isASCII) } ?? true
-                let isRestartKey = chars == "r" || (isNonASCIIChars && Int(event.keyCode) == 15)
+                let isRestartKey = KeyboardLayoutResolver.commandShortcutLetter(
+                    characters: event.characters,
+                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                    keyCode: Int(event.keyCode)
+                ) == "r"
                 if isRestartKey,
                    let model = self.model,
                    !model.showsSummary,
@@ -346,6 +335,10 @@ final class PracticeArenaModel: ObservableObject {
     private var rippleCounter = 0
     /// Guards against submitting the same completed session twice.
     private var didSubmitCurrentRun = false
+    /// Snapshot of the `BindingProfile` most recently applied by `start(mode:)`,
+    /// preventing redundant restarts when SwiftUI fires `syncPracticedProfileUpdate`
+    /// right after a local profile switch.
+    private var lastAppliedProfile: BindingProfile?
 
     init(
         prefs: AppPreferences,
@@ -452,6 +445,8 @@ final class PracticeArenaModel: ObservableObject {
         cancelFeedback()
         self.mode = mode
         let (name, tint, wheel) = resolveCurrentWheelSnapshot()
+        let appliedProfile = practicedProfile
+        lastAppliedProfile = appliedProfile
         profileName = name
         let (targets, slotVisuals, haloSlots) = Self.buildVisuals(from: wheel)
         visuals = slotVisuals
@@ -469,7 +464,7 @@ final class PracticeArenaModel: ObservableObject {
         wheelState.layoutEnvelopeSlotCount = safeSlots
         artworkTask?.cancel()
         artworkTask = nil
-        let targetProfileID = practicedProfile.id
+        let targetProfileID = appliedProfile.id
         if let delegate = NSApp.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
             wheelState.artwork = delegate.activeArtwork
         } else {
@@ -540,6 +535,9 @@ final class PracticeArenaModel: ObservableObject {
         }
         if profileName != updated.name {
             profileName = updated.name
+        }
+        if updated == lastAppliedProfile {
+            return
         }
         if !isMidRound {
             start(mode: mode)
@@ -705,21 +703,7 @@ final class PracticeArenaModel: ObservableObject {
     /// Same keyCode table as `InputMonitorCoordinator.handleKeyDown`:
     /// 1–9, 0, -, = map to slots 0…11.
     static func digitSlot(forKeyCode keyCode: Int) -> Int? {
-        switch keyCode {
-        case 18: return 0   // 1
-        case 19: return 1   // 2
-        case 20: return 2   // 3
-        case 21: return 3   // 4
-        case 23: return 4   // 5
-        case 22: return 5   // 6
-        case 26: return 6   // 7
-        case 28: return 7   // 8
-        case 25: return 8   // 9
-        case 29: return 9   // 0
-        case 27: return 10  // -
-        case 24: return 11  // =
-        default: return nil
-        }
+        KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode)
     }
 
     private static func randomSeed() -> UInt64 {
@@ -774,7 +758,11 @@ final class PracticeArenaModel: ObservableObject {
         let n = snapshot.displaySlotCount
         let emptySlotTitle = NSLocalizedString("Empty slot", comment: "Practice hub label for an empty wheel slot")
         let targets = snapshot.practiceTargets { _ in emptySlotTitle }
-        let runningIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let runningIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { !$0.isTerminated }
+                .compactMap(\.bundleIdentifier)
+        )
         let isMultiRing = n > 12
 
         let visuals = targets.map { target in

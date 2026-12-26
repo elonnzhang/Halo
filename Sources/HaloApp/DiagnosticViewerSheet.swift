@@ -50,6 +50,7 @@ struct DiagnosticViewerSheet: View {
     @State private var appNameCache: [String: CachedAppName] = [:]
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
+    @State private var selectedConstellationBundleID: String?
     @State private var constellationGeneration: UInt64 = 0
     @State private var constellationColorTask: Task<Void, Never>?
     /// Icon-extracted identity colours, kept across refreshes so stars don't
@@ -103,15 +104,27 @@ struct DiagnosticViewerSheet: View {
         }
         .frame(minWidth: 620, idealWidth: 700, minHeight: 460, idealHeight: 540)
         .background {
-            Button(action: {
-                focusLogSearch()
-            }) {
-                Color.clear.frame(width: 1, height: 1)
+            ZStack {
+                Button(action: {
+                    focusLogSearch()
+                }) {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                .keyboardShortcut(confirmingClearUsage ? nil : KeyboardShortcut("f", modifiers: .command))
+                .buttonStyle(.plain)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+                Button(action: {
+                    toggleSelectedConstellationPin()
+                }) {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                .keyboardShortcut(canToggleSelectedConstellationPin ? KeyboardShortcut("p", modifiers: .command) : nil)
+                .buttonStyle(.plain)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .keyboardShortcut(confirmingClearUsage ? nil : KeyboardShortcut("f", modifiers: .command))
-            .buttonStyle(.plain)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         .onAppear {
             refreshInsights()
@@ -128,7 +141,17 @@ struct DiagnosticViewerSheet: View {
             exportLogTask?.cancel()
             exportLogTask = nil
         }
-        .compatOnChange(of: selectedTab) { if $0 == .log { refreshLogs() } }
+        .compatOnChange(of: selectedTab) { tab in
+            if tab == .log {
+                selectedConstellationBundleID = nil
+                refreshLogs()
+            }
+        }
+        .compatOnChange(of: constellationExpanded) { expanded in
+            if !expanded {
+                selectedConstellationBundleID = nil
+            }
+        }
         .compatOnChange(of: prefs.activeProfileID) { _ in refreshInsights() }
         .compatOnChange(of: prefs.slotCount) { _ in refreshInsights() }
         .compatOnChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
@@ -356,6 +379,9 @@ struct DiagnosticViewerSheet: View {
                 pinnedBundleIDs: activePinnedBundleIDs,
                 onTogglePin: { bundleID in
                     prefs.togglePinInActiveProfile(bundleID: bundleID)
+                },
+                onSelectionChange: { bundleID in
+                    selectedConstellationBundleID = bundleID
                 }
             )
             .frame(height: 210)
@@ -901,6 +927,23 @@ struct DiagnosticViewerSheet: View {
         usageStore ?? (NSApp.delegate as? AppDelegate)?.sharedUsageStore ?? UsageStore()
     }
 
+    private var canToggleSelectedConstellationPin: Bool {
+        guard selectedTab == .insights,
+              constellationExpanded,
+              !confirmingClearUsage,
+              prefs.slotSource == .usageAndPins,
+              let selected = selectedConstellationBundleID
+        else { return false }
+        return constellationNodes.contains { $0.id == selected }
+    }
+
+    private func toggleSelectedConstellationPin() {
+        guard canToggleSelectedConstellationPin,
+              let bundleID = selectedConstellationBundleID
+        else { return }
+        prefs.togglePinInActiveProfile(bundleID: bundleID)
+    }
+
     private func focusLogSearch() {
         guard !confirmingClearUsage else { return }
         if selectedTab != .log {
@@ -980,6 +1023,7 @@ struct DiagnosticViewerSheet: View {
         constellationGeneration &+= 1
         guard let report, report.trackedAppCount > 0 else {
             constellationNodes = []
+            selectedConstellationBundleID = nil
             return
         }
 
@@ -1020,6 +1064,10 @@ struct DiagnosticViewerSheet: View {
             )
         }
         constellationNodes = nodes
+        if let selected = selectedConstellationBundleID,
+           !nodes.contains(where: { $0.id == selected }) {
+            selectedConstellationBundleID = nil
+        }
 
         let missing = nodes.map(\.id).filter { overrides[$0] == nil && extractedColorCache[$0] == nil }
         guard !missing.isEmpty else { return }

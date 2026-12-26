@@ -17,7 +17,7 @@
 | --- | --- |
 | `⌘⌥Space`（主快捷键，默认） | **按下即召唤**（无阈值）。Halo 在鼠标位置或屏幕中心淡入（约 120ms） |
 | 双击 `⌘`（单键第二入口） | 第一次 ⌘ 短按 ≤ 200ms 释放，第二次 ⌘ 按下需落在窗口内（默认 300ms，可在 Settings 中 0.15–0.50s 调整）；按下第二次 ⌘ 即召唤，松开提交 |
-| 菜单栏图标点击 → "Summon Halo" | Halo 在鼠标所在显示器中心显示，常驻直到点击瓣 / ESC / 外部点击 |
+| 菜单栏图标点击 → `Summon Halo (<shortcut>)` | 菜单栏顶部直显当前生效召唤快捷键提示，场景子菜单标题同步显示当前活跃场景名（`Profile · <Name>`）；点击召唤后 Halo 在鼠标所在显示器中心显示，常驻直到点击瓣 / ESC / 外部点击 |
 
 召唤位置策略：
 
@@ -289,7 +289,7 @@ ALL 使用 watchOS Launchpad 风格曲面蜂窝：中央视口平台保持大片
 
 **外观** — Halo Studio 入口 · 主题 · 背景不透明度 · 音效 · 触觉反馈 · 方向光束 · 可读性（常显应用名称 / 大号数字编号 / 高对比模式 / 演示模式）· **面板大小** 0.80–1.50× (默认 1.0x) · Halo 直径 280–440pt (默认 380pt) · 图标尺寸 36–64pt (默认 48pt) · 图标到圆心距离 (auto-clamp) · 重置轮盘布局; ALL 网格: 边缘倾角 · 椭圆比例 · 边缘透明度
 
-**系统** — 登录自启 (SMAppService) · 重播欢迎引导 · 重置首次提示蒙层 · 练习模式（Practice Arena，含个人最佳纪录与连击统计）· 配置体检（Config Doctor，含 Action Arc 2.0 失效路径/链接检测）· 导出诊断日志 · 语言 (跟随系统 / English / 简体中文, 重启生效)
+**系统** — 登录自启 (SMAppService) · 重播欢迎引导 · 重置首次提示蒙层 · 练习模式（Practice Arena，支持窗口内场景切换菜单与 `⌘[` / `⌘]` 循环切换任意场景及其 Studio 主题而不改动全局活跃场景，含个人最佳纪录与连击统计）· 配置体检（Config Doctor，含 Action Arc 2.0 失效路径/链接检测）· 导出诊断日志 · 语言 (跟随系统 / English / 简体中文, 重启生效)
 
 槽位数量 (4 / 6 / 8 / 10 / 12, 默认 8) 与频次模型 (MFU / 平衡 / MRU, 默认平衡) 随场景保存, 在「应用与场景」页编辑.
 
@@ -311,7 +311,7 @@ ALL 使用 watchOS Launchpad 风格曲面蜂窝：中央视口平台保持大片
 
 **关于**
 
-- 应用图标、版本号、GitHub / 许可证链接、运行时元数据、**诊断与排序洞察（Diagnostics & Insights）**（含活动日志、7 日排序洞察、7 日**应用星图 / App Constellation** 与查看器内 **Export Debug Snapshot…** 匿名调试快照导出）及 "导出诊断日志" 按钮
+- 应用图标、版本号、GitHub / 许可证链接、运行时元数据、**诊断与排序洞察（Diagnostics & Insights）**（含活动日志、7 日排序洞察、7 日**应用星图 / App Constellation**（`.usageAndPins` 模式下选中星点支持一键 **Pin / Unpin**、`⌘P` 与 VoiceOver 操作，与当前及溢出固定项同步）与查看器内 **Export Debug Snapshot…** 匿名调试快照导出）及 "导出诊断日志" 按钮
 
 **Accessibility 权限**: 两条触发路径都**不需要 AX**. 主组合键走 Carbon `RegisterEventHotKey`; 双击辅助路径由 `DoubleTapMonitor` 以 25 Hz 被动轮询硬件状态——左/右 Option（含修饰键冲突判定）从单次 `CGEventSource.flagsState(.combinedSessionState)` 原子快照读取，`⌘` / `⌃`（含修饰键冲突判定）从单次 `NSEvent.modifierFlags` 快照读取，中键读 `NSEvent.pressedMouseButtons` bitmask，计时统一采用单调时钟 `ProcessInfo.processInfo.systemUptime`. 三者均为被动状态查询，无需事件 tap 或辅助功能权限.
 
