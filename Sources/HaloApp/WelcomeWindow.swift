@@ -23,8 +23,13 @@ final class WelcomeWindowController {
     private var model: OnboardingModel?
     private var dismissGeneration: UInt = 0
     private var pendingDismissGeneration: UInt?
+    nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
 
     private var isDismissing: Bool { pendingDismissGeneration != nil }
+
+    deinit {
+        dismissDeadlineTask?.cancel()
+    }
 
     static var hasBeenShown: Bool {
         UserDefaults.standard.bool(forKey: defaultsKey)
@@ -45,6 +50,7 @@ final class WelcomeWindowController {
     }
 
     private func present() {
+        cancelDismissDeadline()
         dismissGeneration &+= 1
         let wasDismissing = pendingDismissGeneration != nil
         pendingDismissGeneration = nil
@@ -54,6 +60,7 @@ final class WelcomeWindowController {
         let targetFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         if let existing = window {
+            existing.ignoresMouseEvents = false
             if wasDismissing {
                 // Replayed mid-fade: the model was stopped in `dismiss()`,
                 // so re-arm its monitors (start/stop are idempotent).
@@ -136,6 +143,9 @@ final class WelcomeWindowController {
         dismissGeneration &+= 1
         let generation = dismissGeneration
         pendingDismissGeneration = generation
+        // Pass clicks straight through while the full-screen `.modalPanel`
+        // fades out so a dropped fade or mid-fade click never blocks the desktop.
+        closing.ignoresMouseEvents = true
         // Give hotkeys back right away; the fade is cosmetic. The model
         // itself is released in `finishDismiss(generation:)` so a mid-fade replay
         // can restart it.
@@ -150,19 +160,32 @@ final class WelcomeWindowController {
                 self?.finishDismiss(generation: generation)
             }
         })
+        cancelDismissDeadline()
+        dismissDeadlineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((duration + 0.06) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.finishDismiss(generation: generation)
+        }
     }
 
     private func finishDismiss(generation: UInt) {
         guard pendingDismissGeneration == generation, dismissGeneration == generation else { return }
+        cancelDismissDeadline()
         let closing = window
         closing?.orderOut(nil)
         closing?.alphaValue = 1
+        closing?.ignoresMouseEvents = false
         window = nil
         model = nil
         pendingDismissGeneration = nil
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
             NSApp.setActivationPolicy(.accessory)
         }
+    }
+
+    private func cancelDismissDeadline() {
+        dismissDeadlineTask?.cancel()
+        dismissDeadlineTask = nil
     }
 
     private func activateApp() {

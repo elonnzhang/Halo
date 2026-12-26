@@ -356,26 +356,37 @@ extension DoubleTapTrigger {
 // MARK: - Looping demo driver
 
 /// Runs `tick` every `interval` seconds while the view is on screen. The
-/// task is cancelled on disappear, so a demo only animates on its step.
+/// task is cancelled on disappear (or when `enabled` becomes `false`), so a
+/// demo only animates on its step and structured sleeps inside `tick` cancel
+/// immediately.
 struct DemoLoop: ViewModifier {
     let interval: Double
     let enabled: Bool
-    let tick: () -> Void
+    let tick: @MainActor () async -> Void
 
     func body(content: Content) -> some View {
         content.task(id: enabled) {
             guard enabled else { return }
+            let intervalNanos = UInt64(interval * 1_000_000_000)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                do {
+                    try await Task.sleep(nanoseconds: intervalNanos)
+                } catch {
+                    return
+                }
                 guard !Task.isCancelled else { return }
-                tick()
+                await tick()
             }
         }
     }
 }
 
 extension View {
-    func demoLoop(every interval: Double, enabled: Bool, _ tick: @escaping () -> Void) -> some View {
+    func demoLoop(
+        every interval: Double,
+        enabled: Bool,
+        _ tick: @escaping @MainActor () async -> Void
+    ) -> some View {
         modifier(DemoLoop(interval: interval, enabled: enabled, tick: tick))
     }
 }
@@ -418,13 +429,15 @@ struct AllGridDemo: View {
                 expanded = true
             }
         }
-        .demoLoop(every: 2.4, enabled: !reduceMotion) { toggle() }
+        .demoLoop(every: 2.4, enabled: !reduceMotion) { await toggle() }
     }
 
-    private func toggle() {
+    @MainActor
+    private func toggle() async {
         tabDown = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { tabDown = false }
+        defer { tabDown = false }
         withAnimation(.spring(response: 0.55, dampingFraction: 0.8)) { expanded.toggle() }
+        try? await Task.sleep(nanoseconds: 160_000_000)
     }
 
     private var miniWheel: some View {
@@ -525,13 +538,15 @@ struct ActionArcDemo: View {
                 open = true
             }
         }
-        .demoLoop(every: 2.4, enabled: !reduceMotion) { toggle() }
+        .demoLoop(every: 2.4, enabled: !reduceMotion) { await toggle() }
     }
 
-    private func toggle() {
+    @MainActor
+    private func toggle() async {
         shiftDown = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { shiftDown = false }
+        defer { shiftDown = false }
         open.toggle()
+        try? await Task.sleep(nanoseconds: 160_000_000)
     }
 
     private func chipView(icon: String, title: LocalizedStringKey) -> some View {

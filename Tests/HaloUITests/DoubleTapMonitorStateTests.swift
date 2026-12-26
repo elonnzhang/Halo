@@ -275,6 +275,18 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(log.value.triggers, 0)
     }
 
+    func test_deinit_invalidatesRunningTimerWithoutCallingStop() throws {
+        var monitor: DoubleTapMonitor? = DoubleTapMonitor(trigger: .command, gap: 0.30)
+        monitor?.start()
+        let runningTimer = try XCTUnwrap(monitor?.activeTimer)
+        defer { runningTimer.invalidate() }
+        XCTAssertTrue(runningTimer.isValid, "start() should schedule a valid polling timer")
+
+        // Release without calling stop(); deinit must invalidate the timer.
+        monitor = nil
+        XCTAssertFalse(runningTimer.isValid, "deinit must invalidate the polling timer even if stop() was not called")
+    }
+
     // MARK: helpers
 
     private struct CallLog {

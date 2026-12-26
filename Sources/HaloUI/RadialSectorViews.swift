@@ -389,36 +389,38 @@ extension RadialView {
         // hover-only so the resting wheel reads as direction + colour + icon.
         if state.activeArc == nil {
             let spatialFocus = prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
-            if prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !layout.isMultiRing {
-                ZStack {
+            let showCompactLabels = prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !layout.isMultiRing
+            ZStack {
+                if showCompactLabels {
                     ForEach(state.slots) { slot in
                         if slot.app != nil, !isIdentityHidden(for: slot.id), hoveredSlot?.id != slot.id {
                             compactSlotLabel(for: slot, layout: layout)
                         }
                     }
-                    if let slot = hoveredSlot,
-                       slot.app != nil,
-                       !isIdentityHidden(for: slot.id) {
-                        if #available(macOS 26.0, *) {
-                            GlassEffectContainer {
-                                labelChip(for: slot, layout: layout)
-                            }
-                        } else {
-                            labelChip(for: slot, layout: layout)
-                        }
-                    }
                 }
-            } else if let slot = hoveredSlot,
-                      slot.app != nil,
-                      !isIdentityHidden(for: slot.id) {
-                if #available(macOS 26.0, *) {
-                    GlassEffectContainer {
-                        labelChip(for: slot, layout: layout)
-                    }
-                } else {
+                hoveredLabelChipContainer(layout: layout)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// Keeps `GlassEffectContainer` stably mounted on macOS 26+ while the
+    /// pointer sweeps across the deadzone or empty slots so hovered label
+    /// chips morph smoothly between slots via `glassEffectID`.
+    @ViewBuilder
+    private func hoveredLabelChipContainer(layout: RadialRingLayout) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer {
+                if let slot = hoveredSlot,
+                   slot.app != nil,
+                   !isIdentityHidden(for: slot.id) {
                     labelChip(for: slot, layout: layout)
                 }
             }
+        } else if let slot = hoveredSlot,
+                  slot.app != nil,
+                  !isIdentityHidden(for: slot.id) {
+            labelChip(for: slot, layout: layout)
         }
     }
 
@@ -515,7 +517,11 @@ extension RadialView {
             if let subtitle {
                 Text(subtitle)
                     .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(slot.runState == .failed ? Color.red : chrome.labelText.opacity(0.75))
+                    .foregroundStyle(
+                        slot.runState == .failed
+                            ? Color.red
+                            : chrome.labelText.opacity(isHighContrast ? 0.90 : 0.75)
+                    )
                     .lineLimit(1)
             }
         }
@@ -523,13 +529,14 @@ extension RadialView {
         .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
         .padding(.horizontal, 14)
         .padding(.vertical, subtitle == nil ? 7 : 5)
-        .modifier(GlassChipBackground(namespace: glassNamespace, slotID: slot.id, isPracticeMode: isPracticeMode))
-        .overlay {
-            if isHighContrast {
-                Capsule(style: .continuous)
-                    .strokeBorder(chrome.highContrastRim, lineWidth: 1.2)
-            }
-        }
+        .modifier(
+            GlassChipBackground(
+                namespace: glassNamespace,
+                slotID: slot.id,
+                isPracticeMode: isPracticeMode,
+                isHighContrast: isHighContrast
+            )
+        )
         .shadow(color: .black.opacity(0.38), radius: 10, x: 0, y: 5)
         .frame(maxWidth: HaloUI.Geometry.labelMaxWidth)
         .fixedSize(horizontal: false, vertical: true)
@@ -961,21 +968,76 @@ private struct PracticeGuidedPulse: View {
 /// `glassEffect` + `glassEffectID` so the chip morphs between slots inside
 /// the shared `GlassEffectContainer`. Older systems fall back to the manual
 /// `VisualEffectBackground` + capsule rim composition.
-private struct GlassChipBackground: ViewModifier {
+struct GlassChipBackground: ViewModifier {
+    struct ChromeStyle: Equatable, Sendable {
+        let glassBackingOpacity: Double
+        let legacyBackingOpacity: Double
+        let backingIsDark: Bool
+        let rimTopOpacity: Double
+        let rimBottomOpacity: Double
+        let legacyRimTopOpacity: Double
+        let legacyRimBottomOpacity: Double
+        let borderWidth: CGFloat
+    }
+
     let namespace: Namespace.ID
     let slotID: Int
     let isPracticeMode: Bool
+    var isHighContrast: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
+    /// Resolves backing opacity and rim stroke tokens for the floating label
+    /// chip across Liquid Glass (macOS 26+) and `VisualEffectBackground`
+    /// (macOS 13–25). Under High Contrast, raises backing legibility to match
+    /// or exceed resting `compactSlotLabel` (`0.82` dark / `0.92` light).
+    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+        if !highContrast {
+            return ChromeStyle(
+                glassBackingOpacity: 0.0,
+                legacyBackingOpacity: isDark ? 0.06 : 0.05,
+                backingIsDark: !isDark,
+                rimTopOpacity: isDark ? 0.26 : 0.16,
+                rimBottomOpacity: isDark ? 0.06 : 0.04,
+                legacyRimTopOpacity: isDark ? 0.28 : 0.20,
+                legacyRimBottomOpacity: 0.04,
+                borderWidth: 0.6
+            )
+        }
+        return ChromeStyle(
+            glassBackingOpacity: isDark ? 0.82 : 0.92,
+            legacyBackingOpacity: isDark ? 0.84 : 0.92,
+            backingIsDark: isDark,
+            rimTopOpacity: isDark ? 0.65 : 0.48,
+            rimBottomOpacity: isDark ? 0.55 : 0.42,
+            legacyRimTopOpacity: isDark ? 0.65 : 0.48,
+            legacyRimBottomOpacity: isDark ? 0.55 : 0.42,
+            borderWidth: 1.25
+        )
+    }
+
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        let style = Self.chromeStyle(highContrast: isHighContrast, isDark: isDark)
         if #available(macOS 26.0, *) {
-            let isDark = colorScheme == .dark
-            let rimTop: Color = isDark ? .white.opacity(0.26) : .black.opacity(0.16)
-            let rimBot: Color = isDark ? .white.opacity(0.06) : .black.opacity(0.04)
+            let rimBase: Color = isDark ? .white : .black
+            let rimTop = rimBase.opacity(style.rimTopOpacity)
+            let rimBot = rimBase.opacity(style.rimBottomOpacity)
+            let backingColor: Color = style.backingIsDark ? .black : .white
             content
-                .glassEffect(.regular, in: Capsule(style: .continuous))
-                .glassEffectID("halo.label.\(slotID)", in: namespace)
+                .background {
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(.clear)
+                            .glassEffect(.regular, in: Capsule(style: .continuous))
+                            .glassEffectID("halo.label.\(slotID)", in: namespace)
+                        if style.glassBackingOpacity > 0 {
+                            Capsule(style: .continuous)
+                                .fill(backingColor.opacity(style.glassBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
                 .overlay {
                     Capsule(style: .continuous)
                         .strokeBorder(
@@ -984,45 +1046,46 @@ private struct GlassChipBackground: ViewModifier {
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
-                            lineWidth: 0.6
+                            lineWidth: style.borderWidth
                         )
                         .allowsHitTesting(false)
                 }
         } else {
-            legacyChip(content)
+            legacyChip(content, style: style, isDark: isDark)
         }
     }
 
     @ViewBuilder
-    private func legacyChip(_ content: Content) -> some View {
-        let isDark = colorScheme == .dark
-        // White-on-glass works in dark; in light a black tint reads better
-        // since the chip is sampling a brighter underlying disc.
-        let tintFill: Color = isDark ? .white.opacity(0.06) : .black.opacity(0.05)
-        let rimTop:   Color = isDark ? .white.opacity(0.28) : .black.opacity(0.20)
-        let rimBot:   Color = isDark ? .white.opacity(0.04) : .black.opacity(0.04)
+    private func legacyChip(_ content: Content, style: ChromeStyle, isDark: Bool) -> some View {
+        let backingColor: Color = style.backingIsDark ? .black : .white
+        let tintFill: Color = backingColor.opacity(style.legacyBackingOpacity)
+        let rimBase: Color = isDark ? .white : .black
+        let rimTop: Color = rimBase.opacity(style.legacyRimTopOpacity)
+        let rimBot: Color = rimBase.opacity(style.legacyRimBottomOpacity)
         content.background {
-            Capsule(style: .continuous)
-                .fill(tintFill)
-                .background(
-                    VisualEffectBackground(
-                        material: .hudWindow,
-                        blendingMode: isPracticeMode ? .withinWindow : .behindWindow,
-                        state: .active
-                    )
-                    .clipShape(Capsule(style: .continuous))
+            ZStack {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: isPracticeMode ? .withinWindow : .behindWindow,
+                    state: .active
                 )
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [rimTop, rimBot],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.6
-                        )
-                }
+                .clipShape(Capsule(style: .continuous))
+                Capsule(style: .continuous)
+                    .fill(tintFill)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [rimTop, rimBot],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: style.borderWidth
+                    )
+                    .allowsHitTesting(false)
+            }
         }
     }
 }

@@ -120,6 +120,11 @@ final class StudioTools: ObservableObject {
         }
     }
 
+    func detectIfNeeded(_ tool: StudioProvider) {
+        guard detected[tool] == nil, probes[tool] == nil else { return }
+        detect(tool)
+    }
+
     func cancelAllProbes() {
         for (tool, task) in probes {
             cancelledProbes.insert(tool)
@@ -131,8 +136,8 @@ final class StudioTools: ObservableObject {
     func resumeCancelledProbes() {
         let pending = cancelledProbes
         cancelledProbes.removeAll()
-        for tool in pending where detected[tool] == nil && probes[tool] == nil {
-            detect(tool)
+        for tool in pending {
+            detectIfNeeded(tool)
         }
     }
 }
@@ -251,7 +256,9 @@ struct StudioToolSettings: View {
             .accessibilityHidden(true)
         }
         .onAppear {
-            for tool in StudioProvider.allCases where tools.detected[tool] == nil { tools.detect(tool) }
+            for tool in StudioProvider.allCases {
+                tools.detectIfNeeded(tool)
+            }
         }
         .onExitCommand(perform: handleEscape)
     }

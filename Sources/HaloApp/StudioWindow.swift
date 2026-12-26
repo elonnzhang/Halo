@@ -340,7 +340,7 @@ private struct StudioComposer: View {
         }
         .padding(14)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
-        .onAppear { if tools.detected[tools.provider] == nil { tools.detect(tools.provider) } }
+        .onAppear { tools.detectIfNeeded(tools.provider) }
     }
 
     private var toolButtons: some View {

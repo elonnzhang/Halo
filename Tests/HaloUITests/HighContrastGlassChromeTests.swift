@@ -1,0 +1,188 @@
+import XCTest
+import SwiftUI
+@testable import HaloUI
+
+@MainActor
+final class HighContrastGlassChromeTests: XCTestCase {
+    // MARK: - ProfileTabBar.chromeStyle
+
+    func test_profileTabBar_chromeStyle_preservesDefaultsWhenHighContrastOff() {
+        let dark = ProfileTabBar.chromeStyle(highContrast: false, isDark: true)
+        XCTAssertEqual(dark.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(dark.fallbackBackingOpacity, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(dark.borderOpacity, 0.10, accuracy: 0.0001)
+        XCTAssertEqual(dark.borderWidth, 0.6, accuracy: 0.0001)
+        XCTAssertTrue(dark.borderUsesLightInk)
+        XCTAssertEqual(dark.inactiveLabelOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(dark.defaultActiveTintOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(dark.activePillBorderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(dark.activePillBorderOpacity, 0.0, accuracy: 0.0001)
+
+        let light = ProfileTabBar.chromeStyle(highContrast: false, isDark: false)
+        XCTAssertEqual(light.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(light.fallbackBackingOpacity, 0.46, accuracy: 0.0001)
+        XCTAssertEqual(light.borderOpacity, 0.32, accuracy: 0.0001)
+        XCTAssertEqual(light.borderWidth, 0.6, accuracy: 0.0001)
+        XCTAssertTrue(light.borderUsesLightInk)
+        XCTAssertEqual(light.inactiveLabelOpacity, 0.62, accuracy: 0.0001)
+        XCTAssertEqual(light.defaultActiveTintOpacity, 0.78, accuracy: 0.0001)
+        XCTAssertEqual(light.activePillBorderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(light.activePillBorderOpacity, 0.0, accuracy: 0.0001)
+    }
+
+    func test_profileTabBar_chromeStyle_highContrastBoostsBackingBorderAndInactiveInk() {
+        for isDark in [true, false] {
+            let standard = ProfileTabBar.chromeStyle(highContrast: false, isDark: isDark)
+            let hc = ProfileTabBar.chromeStyle(highContrast: true, isDark: isDark)
+
+            XCTAssertGreaterThan(
+                hc.glassBackingOpacity,
+                standard.glassBackingOpacity,
+                "High Contrast ProfileTabBar must add a sibling backing plate on Liquid Glass (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThanOrEqual(hc.glassBackingOpacity, 0.70)
+            XCTAssertGreaterThan(
+                hc.fallbackBackingOpacity,
+                standard.fallbackBackingOpacity,
+                "High Contrast ProfileTabBar must strengthen fallback backing opacity (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThanOrEqual(hc.fallbackBackingOpacity, 0.75)
+
+            XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+            XCTAssertGreaterThanOrEqual(hc.borderWidth, 1.25)
+            XCTAssertLessThanOrEqual(hc.borderWidth, 1.5)
+            XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+            XCTAssertEqual(
+                hc.borderUsesLightInk,
+                isDark,
+                "High Contrast ProfileTabBar border ink must contrast against its backing (isDark=\(isDark))"
+            )
+
+            XCTAssertGreaterThan(
+                hc.inactiveLabelOpacity,
+                standard.inactiveLabelOpacity,
+                "High Contrast ProfileTabBar must boost inactive pill text contrast (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThanOrEqual(hc.inactiveLabelOpacity, 0.88)
+
+            XCTAssertGreaterThan(hc.defaultActiveTintOpacity, standard.defaultActiveTintOpacity)
+            XCTAssertGreaterThan(hc.activePillBorderWidth, standard.activePillBorderWidth)
+            XCTAssertGreaterThan(hc.activePillBorderOpacity, standard.activePillBorderOpacity)
+        }
+    }
+
+    // MARK: - GlassChipBackground.chromeStyle
+
+    func test_glassChipBackground_chromeStyle_preservesDefaultsWhenHighContrastOff() {
+        let dark = GlassChipBackground.chromeStyle(highContrast: false, isDark: true)
+        XCTAssertEqual(dark.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(dark.legacyBackingOpacity, 0.06, accuracy: 0.0001)
+        XCTAssertFalse(dark.backingIsDark)
+        XCTAssertEqual(dark.rimTopOpacity, 0.26, accuracy: 0.0001)
+        XCTAssertEqual(dark.rimBottomOpacity, 0.06, accuracy: 0.0001)
+        XCTAssertEqual(dark.legacyRimTopOpacity, 0.28, accuracy: 0.0001)
+        XCTAssertEqual(dark.legacyRimBottomOpacity, 0.04, accuracy: 0.0001)
+        XCTAssertEqual(dark.borderWidth, 0.6, accuracy: 0.0001)
+
+        let light = GlassChipBackground.chromeStyle(highContrast: false, isDark: false)
+        XCTAssertEqual(light.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(light.legacyBackingOpacity, 0.05, accuracy: 0.0001)
+        XCTAssertTrue(light.backingIsDark)
+        XCTAssertEqual(light.rimTopOpacity, 0.16, accuracy: 0.0001)
+        XCTAssertEqual(light.rimBottomOpacity, 0.04, accuracy: 0.0001)
+        XCTAssertEqual(light.legacyRimTopOpacity, 0.20, accuracy: 0.0001)
+        XCTAssertEqual(light.legacyRimBottomOpacity, 0.04, accuracy: 0.0001)
+        XCTAssertEqual(light.borderWidth, 0.6, accuracy: 0.0001)
+    }
+
+    func test_glassChipBackground_chromeStyle_highContrastBoostsGlassAndLegacyBacking() {
+        for isDark in [true, false] {
+            let standard = GlassChipBackground.chromeStyle(highContrast: false, isDark: isDark)
+            let hc = GlassChipBackground.chromeStyle(highContrast: true, isDark: isDark)
+            let compactRestingFloor: Double = isDark ? 0.82 : 0.92
+
+            XCTAssertEqual(
+                hc.backingIsDark,
+                isDark,
+                "High Contrast label chip backing must match dark/light ink polarity (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThan(hc.glassBackingOpacity, standard.glassBackingOpacity)
+            XCTAssertGreaterThanOrEqual(
+                hc.glassBackingOpacity,
+                compactRestingFloor,
+                "Hovered High Contrast Liquid Glass labelChip must be at least as readable as resting compactSlotLabel (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThan(hc.legacyBackingOpacity, standard.legacyBackingOpacity)
+            XCTAssertGreaterThanOrEqual(
+                hc.legacyBackingOpacity,
+                compactRestingFloor,
+                "Hovered High Contrast legacy labelChip must be at least as readable as resting compactSlotLabel (isDark=\(isDark))"
+            )
+
+            XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+            XCTAssertGreaterThanOrEqual(hc.borderWidth, 1.2)
+            XCTAssertGreaterThan(hc.rimTopOpacity, standard.rimTopOpacity)
+            XCTAssertGreaterThan(hc.rimBottomOpacity, standard.rimBottomOpacity)
+            XCTAssertGreaterThan(hc.legacyRimTopOpacity, standard.legacyRimTopOpacity)
+            XCTAssertGreaterThan(hc.legacyRimBottomOpacity, standard.legacyRimBottomOpacity)
+        }
+    }
+
+    // MARK: - HoneycombLensView.emptyStateChromeStyle
+
+    func test_honeycombLensView_emptyStateChromeStyle_preservesDefaultsWhenHighContrastOff() {
+        for isDark in [true, false] {
+            let standard = HoneycombLensView.emptyStateChromeStyle(highContrast: false, isDark: isDark)
+            XCTAssertEqual(standard.iconOpacity, 0.38, accuracy: 0.0001)
+            XCTAssertEqual(standard.titleOpacity, 0.86, accuracy: 0.0001)
+            XCTAssertEqual(standard.queryOpacity, 0.68, accuracy: 0.0001)
+            XCTAssertEqual(standard.secondaryMessageOpacity, 0.48, accuracy: 0.0001)
+            XCTAssertEqual(standard.actionForegroundOpacity, 0.92, accuracy: 0.0001)
+            XCTAssertEqual(standard.shortcutBadgeInkOpacity, 0.62, accuracy: 0.0001)
+            XCTAssertEqual(standard.shortcutBadgeFillOpacity, 0.12, accuracy: 0.0001)
+            XCTAssertEqual(standard.actionGlassBackingOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(standard.actionFallbackBackingOpacity, 0.12, accuracy: 0.0001)
+            XCTAssertEqual(standard.actionBorderOpacity, 0.18, accuracy: 0.0001)
+            XCTAssertEqual(standard.actionBorderWidth, 0.6, accuracy: 0.0001)
+        }
+    }
+
+    func test_honeycombLensView_emptyStateChromeStyle_highContrastBoostsInkAndAlignsWithCapsuleChrome() {
+        for isDark in [true, false] {
+            let standard = HoneycombLensView.emptyStateChromeStyle(highContrast: false, isDark: isDark)
+            let hc = HoneycombLensView.emptyStateChromeStyle(highContrast: true, isDark: isDark)
+            let capsule = HoneycombGridView.capsuleChromeStyle(
+                highContrast: true,
+                isDark: isDark,
+                isActive: true
+            )
+
+            XCTAssertGreaterThan(hc.iconOpacity, standard.iconOpacity)
+            XCTAssertGreaterThan(hc.titleOpacity, standard.titleOpacity)
+            XCTAssertGreaterThan(hc.queryOpacity, standard.queryOpacity)
+            XCTAssertGreaterThan(hc.secondaryMessageOpacity, standard.secondaryMessageOpacity)
+            XCTAssertGreaterThanOrEqual(
+                hc.secondaryMessageOpacity,
+                0.85,
+                "High Contrast empty-search secondary message must never drop to faint ink (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThan(hc.actionForegroundOpacity, standard.actionForegroundOpacity)
+            XCTAssertGreaterThan(hc.shortcutBadgeInkOpacity, standard.shortcutBadgeInkOpacity)
+            XCTAssertGreaterThanOrEqual(
+                hc.shortcutBadgeInkOpacity,
+                0.85,
+                "High Contrast empty-search shortcut keycap must stay crisp (isDark=\(isDark))"
+            )
+            XCTAssertGreaterThan(hc.shortcutBadgeFillOpacity, standard.shortcutBadgeFillOpacity)
+
+            XCTAssertEqual(hc.actionGlassBackingOpacity, capsule.glassBackingOpacity, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.actionGlassBackingOpacity, standard.actionGlassBackingOpacity)
+            XCTAssertEqual(hc.actionFallbackBackingOpacity, capsule.fallbackBackingOpacity, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.actionFallbackBackingOpacity, standard.actionFallbackBackingOpacity)
+            XCTAssertEqual(hc.actionBorderOpacity, capsule.borderOpacity, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.actionBorderOpacity, standard.actionBorderOpacity)
+            XCTAssertEqual(hc.actionBorderWidth, capsule.borderWidth, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.actionBorderWidth, standard.actionBorderWidth)
+        }
+    }
+}

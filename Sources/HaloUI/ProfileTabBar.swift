@@ -13,6 +13,19 @@ import HaloCore
 /// strip is centred horizontally and sits just above the wheel's
 /// outer glow.
 struct ProfileTabBar: View {
+    /// Appearance and High Contrast chrome tokens for `ProfileTabBar`.
+    internal struct ChromeStyle: Equatable, Sendable {
+        let glassBackingOpacity: Double
+        let fallbackBackingOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let borderUsesLightInk: Bool
+        let inactiveLabelOpacity: Double
+        let defaultActiveTintOpacity: Double
+        let activePillBorderWidth: CGFloat
+        let activePillBorderOpacity: Double
+    }
+
     let pills: [ProfilePill]
     let activeID: UUID?
     let onSwitch: (UUID) -> Void
@@ -23,10 +36,65 @@ struct ProfileTabBar: View {
     /// profiles with long names truncate evenly instead of overflowing the
     /// wheel panel.
     var maxWidth: CGFloat? = nil
+    /// Optional deterministic High Contrast override for tests and previews.
+    var highContrastOverride: Bool? = nil
 
+    @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var pillNamespace
+
+    init(
+        pills: [ProfilePill],
+        activeID: UUID?,
+        onSwitch: @escaping (UUID) -> Void,
+        onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil,
+        maxWidth: CGFloat? = nil,
+        highContrastOverride: Bool? = nil
+    ) {
+        self.pills = pills
+        self.activeID = activeID
+        self.onSwitch = onSwitch
+        self.onSecondaryClick = onSecondaryClick
+        self.maxWidth = maxWidth
+        self.highContrastOverride = highContrastOverride
+    }
+
+    private var effectiveHighContrast: Bool {
+        highContrastOverride ?? (prefs.highContrastWheel || colorSchemeContrast == .increased)
+    }
+
+    /// Resolves container backing, rim stroke, inactive label ink, and active
+    /// pill contrast tokens. Preserves the default refined glass look when
+    /// `highContrast == false` and matches Wheel / Action Arc / ALL High
+    /// Contrast legibility when `highContrast == true`.
+    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+        if !highContrast {
+            return ChromeStyle(
+                glassBackingOpacity: 0.0,
+                fallbackBackingOpacity: isDark ? 0.38 : 0.46,
+                borderOpacity: isDark ? 0.10 : 0.32,
+                borderWidth: 0.6,
+                borderUsesLightInk: true,
+                inactiveLabelOpacity: isDark ? 0.72 : 0.62,
+                defaultActiveTintOpacity: isDark ? 0.85 : 0.78,
+                activePillBorderWidth: 0.0,
+                activePillBorderOpacity: 0.0
+            )
+        }
+        return ChromeStyle(
+            glassBackingOpacity: isDark ? 0.72 : 0.86,
+            fallbackBackingOpacity: isDark ? 0.78 : 0.90,
+            borderOpacity: isDark ? 0.65 : 0.52,
+            borderWidth: 1.5,
+            borderUsesLightInk: isDark,
+            inactiveLabelOpacity: isDark ? 0.94 : 0.90,
+            defaultActiveTintOpacity: isDark ? 0.96 : 0.92,
+            activePillBorderWidth: 1.0,
+            activePillBorderOpacity: isDark ? 0.55 : 0.45
+        )
+    }
 
     var body: some View {
         // Single profile: no switcher to show. The Tab shortcut is
@@ -34,6 +102,8 @@ struct ProfileTabBar: View {
         if pills.count <= 1 {
             EmptyView()
         } else {
+            let isDark = colorScheme == .dark
+            let style = Self.chromeStyle(highContrast: effectiveHighContrast, isDark: isDark)
             let activePill = pills.first { $0.id == activeID }
             let hasAll = pills.contains { $0.id == GridProfile.id }
             let namedProfileCount = pills.count - (hasAll ? 1 : 0)
@@ -45,7 +115,7 @@ struct ProfileTabBar: View {
 
             HStack(spacing: 4) {
                 ForEach(pills) { pill in
-                    pillView(pill, maxLabelWidth: maxLabelWidth)
+                    pillView(pill, maxLabelWidth: maxLabelWidth, style: style, isDark: isDark)
                 }
             }
             .background {
@@ -55,20 +125,23 @@ struct ProfileTabBar: View {
                 // Under Reduce Motion, per-pill opacity fade handles the
                 // highlight instead (no horizontal translation).
                 if !reduceMotion, let activePill {
-                    Capsule(style: .continuous)
-                        .fill(activePill.tint?.swiftUIColor ?? defaultTint)
-                        .matchedGeometryEffect(
-                            id: "activeProfilePill",
-                            in: pillNamespace,
-                            isSource: false
-                        )
+                    activePillCapsule(
+                        fill: activePill.tint?.swiftUIColor ?? defaultTint(style: style, isDark: isDark),
+                        style: style,
+                        isDark: isDark
+                    )
+                    .matchedGeometryEffect(
+                        id: "activeProfilePill",
+                        in: pillNamespace,
+                        isSource: false
+                    )
                 }
             }
             .padding(4)
-            .background(stripBackground)
+            .background(stripBackground(style: style, isDark: isDark))
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 0.6)
+                    .strokeBorder(strokeColor(style: style), lineWidth: style.borderWidth)
             )
             .animation(
                 Animation.Halo.pillSlide(reduceMotion: reduceMotion),
@@ -78,17 +151,37 @@ struct ProfileTabBar: View {
     }
 
     @ViewBuilder
-    private func pillView(_ pill: ProfilePill, maxLabelWidth: CGFloat) -> some View {
+    private func activePillCapsule(fill: Color, style: ChromeStyle, isDark: Bool) -> some View {
+        Capsule(style: .continuous)
+            .fill(fill)
+            .overlay {
+                if style.activePillBorderWidth > 0 {
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            (isDark ? Color.white : Color.black).opacity(style.activePillBorderOpacity),
+                            lineWidth: style.activePillBorderWidth
+                        )
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func pillView(
+        _ pill: ProfilePill,
+        maxLabelWidth: CGFloat,
+        style: ChromeStyle,
+        isDark: Bool
+    ) -> some View {
         let isActive = pill.id == activeID
         let isAll = pill.id == GridProfile.id
-        let tintColor = pill.tint?.swiftUIColor ?? defaultTint
+        let tintColor = pill.tint?.swiftUIColor ?? defaultTint(style: style, isDark: isDark)
         let foreground: Color = isActive
-            ? (Self.activeForegroundIsLight(for: pill.tint, isDark: colorScheme == .dark)
+            ? (Self.activeForegroundIsLight(for: pill.tint, isDark: isDark)
                 ? Color.white
                 : Color(white: 0.06))
-            : (colorScheme == .dark
-                ? Color.white.opacity(0.72)
-                : Color.black.opacity(0.62))
+            : (isDark
+                ? Color.white.opacity(style.inactiveLabelOpacity)
+                : Color.black.opacity(style.inactiveLabelOpacity))
 
         Button {
             onSwitch(pill.id)
@@ -127,8 +220,11 @@ struct ProfileTabBar: View {
             .foregroundStyle(foreground)
             .background {
                 if reduceMotion {
-                    Capsule(style: .continuous)
-                        .fill(isActive ? tintColor : Color.clear)
+                    if isActive {
+                        activePillCapsule(fill: tintColor, style: style, isDark: isDark)
+                    } else {
+                        Color.clear
+                    }
                 } else if isActive {
                     Color.clear
                         .matchedGeometryEffect(
@@ -156,42 +252,47 @@ struct ProfileTabBar: View {
         .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : [.isButton])
     }
 
-    private var stripBackground: some View {
-        Group {
+    private func stripBackground(style: ChromeStyle, isDark: Bool) -> some View {
+        let backingColor = isDark ? Color.black : Color.white
+        return Group {
             if #available(macOS 26.0, *) {
-                Capsule(style: .continuous)
-                    .fill(.clear)
-                    .glassEffect(.regular, in: Capsule(style: .continuous))
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(.clear)
+                        .glassEffect(.regular, in: Capsule(style: .continuous))
+                    if style.glassBackingOpacity > 0 {
+                        Capsule(style: .continuous)
+                            .fill(backingColor.opacity(style.glassBackingOpacity))
+                            .allowsHitTesting(false)
+                    }
+                }
             } else {
-                Capsule(style: .continuous)
-                    .fill(colorScheme == .dark
-                        ? Color.black.opacity(0.38)
-                        : Color.white.opacity(0.46))
-                    .background(
-                        VisualEffectBackground(
-                            material: .hudWindow,
-                            blendingMode: .behindWindow,
-                            state: .active
-                        )
-                        .clipShape(Capsule(style: .continuous))
+                ZStack {
+                    VisualEffectBackground(
+                        material: .hudWindow,
+                        blendingMode: .behindWindow,
+                        state: .active
                     )
+                    .clipShape(Capsule(style: .continuous))
+                    Capsule(style: .continuous)
+                        .fill(backingColor.opacity(style.fallbackBackingOpacity))
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
 
-    private var strokeColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.10)
-            : Color.white.opacity(0.32)
+    private func strokeColor(style: ChromeStyle) -> Color {
+        (style.borderUsesLightInk ? Color.white : Color.black).opacity(style.borderOpacity)
     }
 
     /// Fallback pill tint when the profile has no user-chosen colour.
     /// Neutral light grey reads on the glass capsule without claiming
     /// an identity colour for the profile.
-    private var defaultTint: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.85)
-            : Color.black.opacity(0.78)
+    private func defaultTint(style: ChromeStyle, isDark: Bool) -> Color {
+        isDark
+            ? Color.white.opacity(style.defaultActiveTintOpacity)
+            : Color.black.opacity(style.defaultActiveTintOpacity)
     }
 
     /// Fair per-pill text width cap so multi-profile strips with long names

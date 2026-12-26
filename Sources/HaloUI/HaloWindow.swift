@@ -38,6 +38,8 @@ public final class HaloWindow {
     /// summoned again must neither hide the new wheel nor collapse its
     /// summon animation back to the hub.
     private var presentation: UInt = 0
+    private var pendingDismissPresentation: UInt?
+    nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
     internal let backdrop = StudioBackdropPanel()
     /// Original un-clamped anchor and edge-anchor captured at summon time so
     /// switching between profiles with different wheel scales or slot counts
@@ -58,6 +60,9 @@ public final class HaloWindow {
     private var lastHapticArcChip: Int?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
+    internal var hasActiveDismissDeadlineTask: Bool {
+        dismissDeadlineTask != nil
+    }
     /// Test hook mirroring `StudioBackdropPanel.reduceMotionOverride` so unit
     /// tests can exercise both normal and Reduce Motion paths deterministically.
     internal var reduceMotionOverride: Bool?
@@ -189,6 +194,7 @@ public final class HaloWindow {
     }
 
     deinit {
+        dismissDeadlineTask?.cancel()
         guard let timer = cursorTimer else { return }
         let handle = TimerHandle(timer: timer)
         let cleanup: @MainActor () -> Void = {
@@ -285,7 +291,10 @@ public final class HaloWindow {
         state.summonProgress = reduceMotion ? 1 : 0
         state.dismissProgress = 0
 
+        cancelDismissDeadline()
+        pendingDismissPresentation = nil
         presentation &+= 1
+        panel.ignoresMouseEvents = false
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         presentBackdrop(on: screen, measureSignpost: true)
@@ -358,9 +367,12 @@ public final class HaloWindow {
         hiddenForSummon.removeAll()
 
         if animated {
+            panel.ignoresMouseEvents = true
             presentation &+= 1
             let presentation = self.presentation
+            pendingDismissPresentation = presentation
             let reduceMotion = self.reduceMotion
+            let duration = Self.dismissFadeDuration(reduceMotion: reduceMotion)
             // Motion ⑤: SwiftUI-side scale-up + fade-out runs in parallel
             // with the panel's alpha animation. The state-driven curve
             // is the visible part (wheel flies outward 1.00→1.55, opacity
@@ -376,7 +388,7 @@ public final class HaloWindow {
             }
             let fadingPanel = self.panel
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = Self.dismissFadeDuration(reduceMotion: reduceMotion)
+                ctx.duration = duration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 fadingPanel.animator().alphaValue = 0
             }, completionHandler: { [weak self, weak fadingPanel] in
@@ -387,19 +399,22 @@ public final class HaloWindow {
                         fadingPanel?.orderOut(nil)
                         return
                     }
-                    guard self.presentation == presentation else { return }
-                    self.panel.orderOut(nil)
-                    self.panel.alphaValue = 1
-                    // Reset both progress knobs so the next summon
-                    // starts from a clean "collapsed at centre" pose.
-                    self.state.summonProgress = 0
-                    self.state.dismissProgress = 0
+                    self.finishDismiss(presentation: presentation)
                 }
             })
+            cancelDismissDeadline()
+            dismissDeadlineTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64((duration + 0.06) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.finishDismiss(presentation: presentation)
+            }
         } else {
             // Bump presentation first so any in-flight animated dismiss
             // completion handler is invalidated before cancelling its fade.
+            cancelDismissDeadline()
+            pendingDismissPresentation = nil
             presentation &+= 1
+            panel.ignoresMouseEvents = true
             panel.orderOut(nil)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0
@@ -413,6 +428,27 @@ public final class HaloWindow {
         if let app = restore, !app.isTerminated {
             app.activate(options: [])
         }
+    }
+
+    private func finishDismiss(presentation: UInt) {
+        guard pendingDismissPresentation == presentation, self.presentation == presentation else { return }
+        pendingDismissPresentation = nil
+        cancelDismissDeadline()
+        panel.orderOut(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = 1
+        }
+        panel.alphaValue = 1
+        // Reset both progress knobs so the next summon
+        // starts from a clean "collapsed at centre" pose.
+        state.summonProgress = 0
+        state.dismissProgress = 0
+    }
+
+    private func cancelDismissDeadline() {
+        dismissDeadlineTask?.cancel()
+        dismissDeadlineTask = nil
     }
 
     // MARK: - Ripple
@@ -500,6 +536,7 @@ public final class HaloWindow {
             hideBackdrop(animated: false)
             return
         }
+        panel.ignoresMouseEvents = false
         if let screen = activeScreen(for: currentAnchorPoint()) {
             syncVisiblePresentation(on: screen)
         } else {

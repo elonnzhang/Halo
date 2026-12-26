@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import AppKit
+import HaloCore
 @testable import HaloUI
 
 @MainActor
@@ -1117,5 +1118,184 @@ final class GridStateTests: XCTestCase {
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         XCTAssertLessThan(elapsed, 2.0, "200-app repeated search workload exceeded 2.0s (\(elapsed)s)")
+    }
+
+    // MARK: - loadApps concurrency, coalescing, generation guard & deinit
+
+    private actor ControlledScanner {
+        private var continuations: [CheckedContinuation<[GridState.GridApp], Never>?] = []
+        private var waiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
+        private(set) var scanCount = 0
+
+        func scan() async -> [GridState.GridApp] {
+            scanCount += 1
+            let currentCount = scanCount
+            let matching = waiters.filter { $0.count <= currentCount }
+            waiters.removeAll { $0.count <= currentCount }
+            for waiter in matching {
+                waiter.cont.resume()
+            }
+            return await withCheckedContinuation { continuation in
+                continuations.append(continuation)
+            }
+        }
+
+        func waitForScanCount(_ target: Int) async {
+            if scanCount >= target { return }
+            await withCheckedContinuation { continuation in
+                waiters.append((target, continuation))
+            }
+        }
+
+        func resumeScan(at index: Int, with apps: [GridState.GridApp]) {
+            guard continuations.indices.contains(index), let continuation = continuations[index] else { return }
+            continuations[index] = nil
+            continuation.resume(returning: apps)
+        }
+
+        func resumeAllPending() {
+            for index in continuations.indices {
+                if let continuation = continuations[index] {
+                    continuations[index] = nil
+                    continuation.resume(returning: [])
+                }
+            }
+            let pendingWaiters = waiters
+            waiters.removeAll()
+            for waiter in pendingWaiters {
+                waiter.cont.resume()
+            }
+        }
+    }
+
+    private actor CancellationFlag {
+        private(set) var cancelled = false
+
+        func markCancelled() {
+            cancelled = true
+        }
+
+        func waitUntilCancelled(timeout: Duration = .seconds(2)) async -> Bool {
+            let deadline = ContinuousClock.now + timeout
+            while !cancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return cancelled
+        }
+    }
+
+    func test_loadApps_coalescesOverlappingNonForcedLoad_andAppliesLatestRunningAndUsage() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+
+        let alpha = app("com.example.a", "Alpha")
+        let beta = app("com.example.b", "Beta")
+        let gamma = app("com.example.c", "Gamma")
+
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        XCTAssertTrue(state.isLoading)
+
+        // Second non-forced load while the initial scan is still in flight must
+        // not launch a duplicate scan, and must update usage + running sets.
+        let betaUsage = UsageRecord(
+            app: AppRef(bundleID: beta.bundleID, name: beta.name),
+            activations: 42,
+            lastUsed: Date()
+        )
+        state.loadApps(force: false, usageRecords: [betaUsage], runningBundleIDs: [beta.bundleID])
+        // Concurrent running-app update while scan is still in flight.
+        state.runningBundleIDs.insert(gamma.bundleID)
+
+        let countBeforeFinish = await scanner.scanCount
+        XCTAssertEqual(countBeforeFinish, 1, "overlapping non-forced load must coalesce onto the in-flight scan")
+
+        await scanner.resumeScan(at: 0, with: [alpha, beta, gamma])
+        await waitUntil { !state.isLoading }
+
+        XCTAssertEqual(state.apps.first?.bundleID, beta.bundleID, "in-flight scan must commit using latest usageRecords")
+        XCTAssertEqual(
+            state.runningBundleIDs,
+            [beta.bundleID, gamma.bundleID],
+            "committing initial scan must preserve concurrent runningBundleIDs updates"
+        )
+        XCTAssertEqual(state.runningAppsCount, 2)
+    }
+
+    func test_loadApps_forcedReloadGenerationGuard_blocksStaleCommitAndPreservesIsLoading() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+
+        let staleApp = app("com.example.stale", "Stale")
+        let freshApp = app("com.example.fresh", "Fresh")
+
+        // Scan 0 starts.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(1)
+        XCTAssertTrue(state.isLoading)
+
+        // Forced reload starts scan 1 and supersedes scan 0.
+        state.loadApps(force: true, usageRecords: [], runningBundleIDs: [freshApp.bundleID])
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isLoading)
+
+        // Scan 0 completes first (simulating a scanner that finishes after cancellation):
+        // must neither write stale apps nor clear isLoading while scan 1 is still active.
+        await scanner.resumeScan(at: 0, with: [staleApp])
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(state.isLoading, "stale scan completion must not clear isLoading for a newer forced scan")
+        XCTAssertTrue(state.apps.isEmpty, "stale scan must not overwrite apps")
+
+        // Scan 1 completes and commits fresh catalog cleanly.
+        await scanner.resumeScan(at: 1, with: [freshApp])
+        await waitUntil { !state.isLoading }
+        XCTAssertEqual(state.apps.map(\.bundleID), [freshApp.bundleID])
+        XCTAssertEqual(state.runningBundleIDs, [freshApp.bundleID])
+
+        // Second scenario: scan 2 starts, then scan 3 forces reload and finishes BEFORE scan 2.
+        let olderApp = app("com.example.older", "Older")
+        let newestApp = app("com.example.newest", "Newest")
+
+        state.loadApps(force: true, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(3)
+        state.loadApps(force: true, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(4)
+
+        await scanner.resumeScan(at: 3, with: [newestApp])
+        await waitUntil { !state.isLoading }
+        XCTAssertEqual(state.apps.map(\.bundleID), [newestApp.bundleID])
+
+        // Late completion of superseded scan 2 must never clobber scan 3's result.
+        await scanner.resumeScan(at: 2, with: [olderApp])
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(state.isLoading)
+        XCTAssertEqual(state.apps.map(\.bundleID), [newestApp.bundleID])
+    }
+
+    func test_gridState_deinit_cancelsInFlightLoadTask() async {
+        let flag = CancellationFlag()
+        let started = ControlledScanner()
+        defer { Task { await started.resumeAllPending() } }
+
+        do {
+            let state = GridState()
+            state.appScannerOverride = {
+                await withTaskCancellationHandler {
+                    await started.scan()
+                } onCancel: {
+                    Task { await flag.markCancelled() }
+                }
+            }
+            state.loadApps(force: true)
+            await started.waitForScanCount(1)
+        }
+
+        let wasCancelled = await flag.waitUntilCancelled(timeout: .seconds(2))
+        XCTAssertTrue(wasCancelled, "deallocating GridState must cancel its in-flight loadTask")
+        await started.resumeScan(at: 0, with: [])
     }
 }

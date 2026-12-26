@@ -321,7 +321,7 @@ final class PracticeArenaModel: ObservableObject {
     private let extractor = DominantColorExtractor()
     private let snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))?
     private var roundStartedAt = ProcessInfo.processInfo.systemUptime
-    private var feedbackTask: Task<Void, Never>?
+    private nonisolated(unsafe) var feedbackTask: Task<Void, Never>?
     private var rippleCounter = 0
     /// Guards against submitting the same completed session twice.
     private var didSubmitCurrentRun = false
@@ -350,6 +350,7 @@ final class PracticeArenaModel: ObservableObject {
     private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
 
     deinit {
+        feedbackTask?.cancel()
         artworkTask?.cancel()
     }
 

@@ -737,4 +737,118 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertEqual(globalActivity.tool, "")
         XCTAssertNil(globalActivity.entry(for: nil))
     }
+
+    // MARK: - Fade-out click-through & dismiss deadline fallback
+
+    @MainActor
+    func test_haloWindow_animatedDismissSetsClickThroughAndDeadline_andResummonRestoresInteractivity() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        // Prevent `HaloWindow.summon` from warping the host's physical mouse cursor.
+        let priorVirtualPointer = getenv("HALO_VIRTUAL_POINTER").map { String(cString: $0) }
+        setenv("HALO_VIRTUAL_POINTER", "1", 1)
+        addTeardownBlock {
+            if let priorVirtualPointer {
+                setenv("HALO_VIRTUAL_POINTER", priorVirtualPointer, 1)
+            } else {
+                unsetenv("HALO_VIRTUAL_POINTER")
+            }
+        }
+
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let anchor = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        window.summon(at: anchor)
+        XCTAssertTrue(window.panel.isVisible)
+        XCTAssertFalse(window.panel.ignoresMouseEvents, "summoned wheel must accept mouse events")
+        XCTAssertFalse(window.hasActiveDismissDeadlineTask)
+
+        // Animated dismiss immediately passes clicks through and arms the deadline fallback.
+        window.dismiss(animated: true)
+        XCTAssertTrue(window.panel.ignoresMouseEvents, "fading wheel must immediately ignore mouse events")
+        XCTAssertTrue(window.hasActiveDismissDeadlineTask)
+
+        // Rapid re-summon interrupts the fade, cancels the deadline, and restores interactivity.
+        window.summon(at: anchor)
+        XCTAssertFalse(window.panel.ignoresMouseEvents, "re-summon must restore mouse interactivity")
+        XCTAssertFalse(window.hasActiveDismissDeadlineTask, "re-summon must cancel stale dismiss deadline")
+        XCTAssertTrue(window.panel.isVisible)
+
+        // Wait past the superseded 50ms fade + 60ms deadline to ensure stale callbacks are no-ops.
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertTrue(window.panel.isVisible, "stale dismiss must not orderOut re-summoned wheel")
+        XCTAssertFalse(window.panel.ignoresMouseEvents)
+
+        // Returning from grid mode restores interactivity on resumeCursorTracking.
+        window.panel.ignoresMouseEvents = true
+        window.resumeCursorTracking()
+        XCTAssertFalse(window.panel.ignoresMouseEvents)
+
+        // Animated dismiss finishes cleanly, clears deadline task, and resets alpha/progress.
+        window.dismiss(animated: true)
+        XCTAssertTrue(window.panel.ignoresMouseEvents)
+        XCTAssertTrue(window.hasActiveDismissDeadlineTask)
+
+        let dismissed = try await waitUntil {
+            !window.panel.isVisible && !window.hasActiveDismissDeadlineTask
+        }
+        XCTAssertTrue(dismissed, "animated wheel dismiss should complete before timeout")
+        XCTAssertEqual(window.panel.alphaValue, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(state.summonProgress, 0, accuracy: 0.0001)
+        XCTAssertEqual(state.dismissProgress, 0, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func test_gridWindow_animatedDismissSetsClickThroughAndDeadline_andResummonCancelsCleanly() async throws {
+        _ = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let gridWindow = HaloGridWindow(state: state)
+        gridWindow.reduceMotionOverride = true
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+
+        gridWindow.summon()
+        XCTAssertTrue(gridWindow.panel.isVisible)
+        XCTAssertFalse(gridWindow.panel.ignoresMouseEvents)
+        XCTAssertFalse(gridWindow.hasActiveDismissDeadlineTask)
+
+        // Animated dismiss immediately passes clicks through and arms the deadline fallback.
+        gridWindow.dismiss(animated: true)
+        XCTAssertTrue(gridWindow.panel.ignoresMouseEvents)
+        XCTAssertTrue(gridWindow.hasActiveDismissDeadlineTask)
+
+        // Rapid re-summon interrupts the fade, cancels the deadline, and restores mouse events.
+        gridWindow.summon()
+        XCTAssertFalse(gridWindow.panel.ignoresMouseEvents)
+        XCTAssertFalse(gridWindow.hasActiveDismissDeadlineTask)
+        XCTAssertTrue(gridWindow.panel.isVisible)
+
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertTrue(gridWindow.panel.isVisible, "stale dismiss must not orderOut re-summoned grid")
+        XCTAssertFalse(gridWindow.panel.ignoresMouseEvents)
+
+        // Immediate non-animated dismiss cancels any in-flight deadline synchronously.
+        gridWindow.dismiss(animated: true)
+        XCTAssertTrue(gridWindow.hasActiveDismissDeadlineTask)
+        gridWindow.dismiss(animated: false)
+        XCTAssertFalse(gridWindow.hasActiveDismissDeadlineTask)
+        XCTAssertFalse(gridWindow.panel.isVisible)
+
+        // Full animated dismiss completes cleanly and resets alpha.
+        gridWindow.summon()
+        gridWindow.dismiss(animated: true)
+        let dismissed = try await waitUntil {
+            !gridWindow.panel.isVisible && !gridWindow.hasActiveDismissDeadlineTask
+        }
+        XCTAssertTrue(dismissed, "animated grid dismiss should complete before timeout")
+        XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.0001)
+    }
 }

@@ -1,16 +1,20 @@
 import AppKit
+import Combine
 import HaloCore
 import HaloUI
 
-/// Owns the five `NSEvent` monitors that drive Halo while it is on screen
-/// (key, ⇧ flagsChanged, right-click, scroll, global click-outside) and the
-/// transient per-summon input state they share.
+/// Owns the `NSEvent` monitors that drive Halo while it is on screen
+/// (local key, ⇧ flagsChanged, right-click, scroll, magnify; plus demand-mounted
+/// global click-outside and grid-gesture monitors) and the transient per-summon
+/// input state they share.
 ///
-/// Every monitor is inert while `state.phase == .hidden` and passes the
-/// event through unchanged. Grid-mode input is forwarded to
-/// `GridModeController`, Action Arc toggles to `ActionArcController`, and
-/// the summon-level actions (cancel, commit, Tab profile cycle) go back to
-/// `AppDelegate` through `Handlers`.
+/// Local monitors are inert while `state.phase == .hidden` and pass events
+/// through unchanged. Global monitors are installed only while Halo needs them
+/// (wheel visible for click-outside, ALL grid visible for trackpad gestures) so
+/// Halo generates zero WindowServer global-monitor IPC while hidden. Grid-mode
+/// input is forwarded to `GridModeController`, Action Arc toggles to
+/// `ActionArcController`, and the summon-level actions (cancel, commit, Tab
+/// profile cycle) go back to `AppDelegate` through `Handlers`.
 @MainActor
 final class InputMonitorCoordinator {
     /// Summon-level actions owned by `AppDelegate`. Callers should capture
@@ -35,6 +39,8 @@ final class InputMonitorCoordinator {
     nonisolated(unsafe) private var scrollMonitor: Any?
     nonisolated(unsafe) private var magnifyMonitor: Any?
     nonisolated(unsafe) private var gridGestureGlobalMonitor: Any?
+    nonisolated(unsafe) private var globalMonitorObserver: AnyCancellable?
+    private var isInstalled = false
     private var lastGridScrollTimestamp: TimeInterval = -1
     private var lastGridMagnifyTimestamp: TimeInterval = -1
     private var scrollAccumDelta: Double = 0
@@ -62,6 +68,7 @@ final class InputMonitorCoordinator {
     }
 
     deinit {
+        globalMonitorObserver?.cancel()
         let monitors = [
             keyMonitor,
             flagsMonitor,
@@ -90,19 +97,20 @@ final class InputMonitorCoordinator {
 
     func install() {
         uninstall()
+        isInstalled = true
         installKeyMonitor()
         installFlagsMonitor()
         installRightMouseMonitor()
-        installClickOutsideMonitor()
         installScrollMonitor()
         installMagnifyMonitor()
-        installGridGestureGlobalMonitor()
+        observeGlobalMonitorDemand()
     }
 
-    /// Removes every installed monitor. Halo keeps its monitors for the
-    /// whole process lifetime today; this exists for symmetry with
-    /// `install()`.
+    /// Removes every installed monitor and cancels demand observation.
     func uninstall() {
+        isInstalled = false
+        globalMonitorObserver?.cancel()
+        globalMonitorObserver = nil
         for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, clickOutsideMonitor, scrollMonitor, magnifyMonitor, gridGestureGlobalMonitor] {
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
@@ -112,6 +120,57 @@ final class InputMonitorCoordinator {
         clickOutsideMonitor = nil
         scrollMonitor = nil
         magnifyMonitor = nil
+        gridGestureGlobalMonitor = nil
+    }
+
+    /// Demand-mounts the two global `NSEvent` monitors only when Halo is on
+    /// screen, eliminating idle WindowServer IPC and per-event `Task`
+    /// allocations while Halo is hidden.
+    ///
+    /// `@Published` delivers changes synchronously on `@MainActor`, so the
+    /// monitor is installed on the exact turn `phase` leaves `.hidden` or
+    /// `isGridMode` turns on.
+    private func observeGlobalMonitorDemand() {
+        globalMonitorObserver = Publishers.CombineLatest(
+            state.$phase.map { $0 != .hidden }.removeDuplicates(),
+            state.$isGridMode.removeDuplicates()
+        )
+        .sink { [weak self] isVisible, isGridMode in
+            MainActor.assumeIsolated {
+                self?.syncGlobalMonitors(isVisible: isVisible, isGridMode: isGridMode)
+            }
+        }
+    }
+
+    private func syncGlobalMonitors(isVisible: Bool, isGridMode: Bool) {
+        let needsClickOutside = isInstalled && isVisible && !isGridMode
+        if needsClickOutside {
+            if clickOutsideMonitor == nil {
+                installClickOutsideMonitor()
+            }
+        } else {
+            removeClickOutsideMonitor()
+        }
+
+        let needsGridGesture = isInstalled && isGridMode
+        if needsGridGesture {
+            if gridGestureGlobalMonitor == nil {
+                installGridGestureGlobalMonitor()
+            }
+        } else {
+            removeGridGestureGlobalMonitor()
+        }
+    }
+
+    private func removeClickOutsideMonitor() {
+        guard let monitor = clickOutsideMonitor else { return }
+        NSEvent.removeMonitor(monitor)
+        clickOutsideMonitor = nil
+    }
+
+    private func removeGridGestureGlobalMonitor() {
+        guard let monitor = gridGestureGlobalMonitor else { return }
+        NSEvent.removeMonitor(monitor)
         gridGestureGlobalMonitor = nil
     }
 

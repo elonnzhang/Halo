@@ -94,15 +94,36 @@ internal final class StudioBackdropModel: ObservableObject {
 /// and themed states, and between two themes, animate smoothly without races.
 @MainActor
 final class StudioBackdropPanel {
-    private var panel: NSPanel?
+    nonisolated(unsafe) private var panel: NSPanel?
     private var host: NSHostingView<StudioBackdropRootView>?
-    private var hideDeadlineTask: Task<Void, Never>?
+    nonisolated(unsafe) private var hideDeadlineTask: Task<Void, Never>?
     internal let model = StudioBackdropModel()
     internal private(set) var transitionGeneration: UInt = 0
     internal private(set) var isHiding = false
     /// Test hook to exercise Reduce Motion branches deterministically without
     /// mutating system accessibility settings.
     internal var reduceMotionOverride: Bool?
+
+    private struct PanelHandle: @unchecked Sendable {
+        let panel: NSPanel
+    }
+
+    deinit {
+        hideDeadlineTask?.cancel()
+        guard let panel else { return }
+        let handle = PanelHandle(panel: panel)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handle.panel.orderOut(nil)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    handle.panel.orderOut(nil)
+                }
+            }
+        }
+    }
 
     internal var hasActiveHideDeadlineTask: Bool {
         hideDeadlineTask != nil

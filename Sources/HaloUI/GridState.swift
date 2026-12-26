@@ -217,7 +217,13 @@ public final class GridState: ObservableObject {
     private var iconDecodeFailed: Set<String> = []
     /// Remaining usage-ordered warm-up requests from `scheduleGentleIconPrefetch`.
     private var prefetchIconQueue: [IconRequest] = []
-    private var iconDecodeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var iconDecodeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var loadTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
+    private var latestUsageRecords: [UsageRecord] = []
+    /// Test seam allowing unit tests to inject a deterministic async scanner
+    /// instead of touching the filesystem. Defaults to `Self.scanInstalledApps()`.
+    internal var appScannerOverride: (@Sendable () async -> [GridApp])?
     static let iconDecodeBatchSize = 6
 
     /// Queue a background decode for an icon missing from
@@ -253,7 +259,7 @@ public final class GridState: ObservableObject {
     private func startIconDecodeLoopIfNeeded() {
         guard iconDecodeTask == nil else { return }
         iconDecodeTask = Task { @MainActor [weak self] in
-            while true {
+            while !Task.isCancelled {
                 guard let self else { return }
                 let batch = self.nextIconBatch()
                 guard !batch.isEmpty else {
@@ -265,6 +271,7 @@ public final class GridState: ObservableObject {
                         Self.decodeIcons(batch)
                     }
                 }.value
+                guard !Task.isCancelled else { return }
                 for request in batch {
                     self.urgentIconInFlight.remove(request.bundleID)
                 }
@@ -692,6 +699,11 @@ public final class GridState: ObservableObject {
 
     public init() {}
 
+    deinit {
+        loadTask?.cancel()
+        iconDecodeTask?.cancel()
+    }
+
     // MARK: - App loading & ordering
 
     public func loadApps(
@@ -700,31 +712,53 @@ public final class GridState: ObservableObject {
         runningBundleIDs: Set<String> = []
     ) {
         self.runningBundleIDs = runningBundleIDs
-        guard force || apps.isEmpty else {
-            if !usageRecords.isEmpty || !runningBundleIDs.isEmpty {
-                applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
+        self.latestUsageRecords = usageRecords
+        if !force {
+            if !apps.isEmpty {
+                if !usageRecords.isEmpty || !runningBundleIDs.isEmpty {
+                    applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
+                }
+                return
             }
-            return
+            if isLoading && loadTask != nil {
+                // Coalesce overlapping non-forced loads onto the in-flight scan;
+                // it will commit against the freshest `latestUsageRecords` and
+                // `runningBundleIDs` once the scan finishes.
+                return
+            }
+        } else {
+            loadTask?.cancel()
+            loadTask = nil
         }
+
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         urgentIconInFlight.removeAll()
         iconDecodeFailed.removeAll()
         resetViewport()
-        self.runningBundleIDs = runningBundleIDs
 
-        Task.detached(priority: .userInitiated) {
-            let scanned = PerfSignpost.measure("GridState.scanInstalledApps") {
-                Self.scanInstalledApps()
+        let scanner = appScannerOverride
+        loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let scanned: [GridApp]
+            if let scanner {
+                scanned = await scanner()
+            } else {
+                scanned = PerfSignpost.measure("GridState.scanInstalledApps") {
+                    Self.scanInstalledApps()
+                }
             }
-            let ordered = Self.orderApps(
-                scanned,
-                usageRecords: usageRecords,
-                runningBundleIDs: runningBundleIDs
-            )
+            guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
+                let ordered = Self.orderApps(
+                    scanned,
+                    usageRecords: self.latestUsageRecords,
+                    runningBundleIDs: self.runningBundleIDs
+                )
                 self.apps = ordered
                 self.isLoading = false
+                self.loadTask = nil
                 self.iconCacheRevision &+= 1
                 self.scheduleGentleIconPrefetch(ordered)
             }
@@ -749,6 +783,7 @@ public final class GridState: ObservableObject {
     }
 
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {
+        self.latestUsageRecords = records
         self.runningBundleIDs = runningBundleIDs
         apps = Self.orderApps(apps, usageRecords: records, runningBundleIDs: runningBundleIDs)
     }

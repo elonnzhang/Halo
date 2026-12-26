@@ -172,9 +172,9 @@ final class GridModeController {
     /// focus back there, as ESC on the wheel does.
     func cancel() {
         wheelFadeGeneration &+= 1
+        state.phase = .hidden
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
-        state.phase = .hidden
         state.gridState.endVisit()
         gridWindow.dismiss(animated: true, restoreHiddenWindows: true)
         wheel.dismiss(animated: false, restorePreviousFront: true)

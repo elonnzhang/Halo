@@ -18,6 +18,71 @@ struct HoneycombLensView: View {
     let onCommit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    /// High Contrast and appearance tokens for the ALL empty search results
+    /// state and its interactive action capsules.
+    internal struct EmptyStateChromeStyle: Equatable, Sendable {
+        let iconOpacity: Double
+        let titleOpacity: Double
+        let queryOpacity: Double
+        let secondaryMessageOpacity: Double
+        let actionForegroundOpacity: Double
+        let shortcutBadgeInkOpacity: Double
+        let shortcutBadgeFillOpacity: Double
+        let actionGlassBackingOpacity: Double
+        let actionFallbackBackingOpacity: Double
+        let actionBorderOpacity: Double
+        let actionBorderWidth: CGFloat
+    }
+
+    /// Resolves foreground ink, shortcut keycap contrast, and action capsule
+    /// backing/border tokens for `emptySearchView`. Preserves the default
+    /// appearance when `highContrast == false` and aligns with
+    /// `HoneycombGridView.capsuleChromeStyle` when `highContrast == true`.
+    internal static func emptyStateChromeStyle(
+        highContrast: Bool,
+        isDark: Bool
+    ) -> EmptyStateChromeStyle {
+        if !highContrast {
+            return EmptyStateChromeStyle(
+                iconOpacity: 0.38,
+                titleOpacity: 0.86,
+                queryOpacity: 0.68,
+                secondaryMessageOpacity: 0.48,
+                actionForegroundOpacity: 0.92,
+                shortcutBadgeInkOpacity: 0.62,
+                shortcutBadgeFillOpacity: 0.12,
+                actionGlassBackingOpacity: 0.0,
+                actionFallbackBackingOpacity: 0.12,
+                actionBorderOpacity: 0.18,
+                actionBorderWidth: 0.6
+            )
+        }
+        let capsule = HoneycombGridView.capsuleChromeStyle(
+            highContrast: true,
+            isDark: isDark,
+            isActive: true
+        )
+        return EmptyStateChromeStyle(
+            iconOpacity: 0.82,
+            titleOpacity: capsule.primaryInkOpacity,
+            queryOpacity: 0.94,
+            secondaryMessageOpacity: capsule.secondaryInkOpacity,
+            actionForegroundOpacity: capsule.primaryInkOpacity,
+            shortcutBadgeInkOpacity: capsule.secondaryInkOpacity,
+            shortcutBadgeFillOpacity: 0.22,
+            actionGlassBackingOpacity: capsule.glassBackingOpacity,
+            actionFallbackBackingOpacity: capsule.fallbackBackingOpacity,
+            actionBorderOpacity: capsule.borderOpacity,
+            actionBorderWidth: capsule.borderWidth
+        )
+    }
+
+    private var isHighContrast: Bool {
+        prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
 
     init(
         gridState: GridState,
@@ -100,87 +165,126 @@ struct HoneycombLensView: View {
 
     @ViewBuilder
     private var emptySearchView: some View {
+        let highContrast = isHighContrast
+        let style = Self.emptyStateChromeStyle(
+            highContrast: highContrast,
+            isDark: colorScheme == .dark
+        )
         VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 26, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.38))
+                .foregroundStyle(Color.white.opacity(style.iconOpacity))
             VStack(spacing: 4) {
                 Text("No matching apps")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
+                    .foregroundStyle(Color.white.opacity(style.titleOpacity))
                 Text(verbatim: "“\(gridState.searchQuery)”")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                    .foregroundStyle(Color.white.opacity(style.queryOpacity))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 280)
                 Text("Try a different name or initials")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.48))
+                    .foregroundStyle(Color.white.opacity(style.secondaryMessageOpacity))
             }
 
             HStack(spacing: 8) {
-                Button {
+                emptyStateActionButton(
+                    title: "Clear search",
+                    shortcut: "⌘⌫",
+                    style: style,
+                    highContrast: highContrast
+                ) {
                     gridState.clearSearch()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Clear search")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(verbatim: "⌘⌫")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.62))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.white.opacity(0.12))
-                            )
-                    }
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                    )
-                    .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
 
                 if gridState.runningOnlyFilter {
-                    Button {
+                    emptyStateActionButton(
+                        title: "All applications",
+                        shortcut: "⌘L",
+                        style: style,
+                        highContrast: highContrast
+                    ) {
                         gridState.toggleRunningOnlyFilter()
                         LiveCurationFeedback.selectionTick()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("All applications")
-                                .font(.system(size: 12, weight: .medium))
-                            Text(verbatim: "⌘L")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.white.opacity(0.62))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color.white.opacity(0.12))
-                                )
-                        }
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                        )
-                        .contentShape(Capsule(style: .continuous))
                     }
-                    .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
                 }
             }
             .compatGlassEffectContainer(spacing: 8)
             .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func emptyStateActionButton(
+        title: LocalizedStringKey,
+        shortcut: String,
+        style: EmptyStateChromeStyle,
+        highContrast: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                Text(verbatim: shortcut)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(style.shortcutBadgeInkOpacity))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(style.shortcutBadgeFillOpacity))
+                    )
+            }
+            .foregroundStyle(Color.white.opacity(style.actionForegroundOpacity))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(emptyStateCapsuleBackground(style: style, highContrast: highContrast))
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        Color.white.opacity(style.actionBorderOpacity),
+                        lineWidth: style.actionBorderWidth
+                    )
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
+    }
+
+    @ViewBuilder
+    private func emptyStateCapsuleBackground(
+        style: EmptyStateChromeStyle,
+        highContrast: Bool
+    ) -> some View {
+        let shape = Capsule(style: .continuous)
+        if #available(macOS 26.0, *) {
+            ZStack {
+                shape
+                    .fill(.clear)
+                    .glassEffect(.regular.interactive(true), in: shape)
+                if style.actionGlassBackingOpacity > 0 {
+                    shape
+                        .fill(Color.black.opacity(style.actionGlassBackingOpacity))
+                        .allowsHitTesting(false)
+                }
+            }
+        } else if highContrast {
+            ZStack {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: .behindWindow,
+                    state: .active
+                )
+                .clipShape(shape)
+                shape
+                    .fill(Color.black.opacity(style.actionFallbackBackingOpacity))
+                    .allowsHitTesting(false)
+            }
+        } else {
+            shape.fill(Color.white.opacity(style.actionFallbackBackingOpacity))
         }
     }
 

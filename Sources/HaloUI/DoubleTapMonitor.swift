@@ -56,7 +56,11 @@ public final class DoubleTapMonitor {
     }
     var state: State = .idle
 
-    private var timer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
+
+    /// Test seam exposing the active polling timer so teardown tests can verify
+    /// invalidation on `deinit` without calling `stop()`.
+    internal var activeTimer: Timer? { timer }
 
     /// `NSEvent.pressedMouseButtons` bit position for the middle button
     /// (Mouse 3). Bit 0 = left, 1 = right, 2 = middle.
@@ -65,6 +69,22 @@ public final class DoubleTapMonitor {
     public init(trigger: DoubleTapTrigger, gap: TimeInterval) {
         self.trigger = trigger
         self.gap = gap
+    }
+
+    private struct TimerHandle: @unchecked Sendable {
+        let timer: Timer
+    }
+
+    deinit {
+        guard let timer else { return }
+        let handle = TimerHandle(timer: timer)
+        if Thread.isMainThread {
+            handle.timer.invalidate()
+        } else {
+            DispatchQueue.main.async {
+                handle.timer.invalidate()
+            }
+        }
     }
 
     public func start() {

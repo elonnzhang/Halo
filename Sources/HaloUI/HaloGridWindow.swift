@@ -28,6 +28,18 @@ public final class HaloGridWindow {
     /// grid was summoned again or dismissed immediately must not order out
     /// the new presentation.
     private var presentation: UInt = 0
+    private var pendingDismissPresentation: UInt?
+    nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
+    internal var hasActiveDismissDeadlineTask: Bool {
+        dismissDeadlineTask != nil
+    }
+    /// Test hook mirroring `HaloWindow.reduceMotionOverride` so unit tests can
+    /// exercise both normal and Reduce Motion paths deterministically.
+    internal var reduceMotionOverride: Bool?
+
+    private var reduceMotion: Bool {
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
     /// 60 fps cursor poll that drives the hovered-app selection while the
     /// grid is up. SwiftUI `.onHover` inside the borderless panel is
     /// shadowed by the full-frame pan gesture, so we resolve hover the same
@@ -80,6 +92,7 @@ public final class HaloGridWindow {
     }
 
     deinit {
+        dismissDeadlineTask?.cancel()
         guard let timer = hoverTimer else { return }
         let handle = TimerHandle(timer: timer)
         let cleanup: @MainActor () -> Void = {
@@ -123,6 +136,8 @@ public final class HaloGridWindow {
         }
         panel.setFrame(frame, display: true)
 
+        cancelDismissDeadline()
+        pendingDismissPresentation = nil
         presentation &+= 1
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
@@ -145,7 +160,7 @@ public final class HaloGridWindow {
         startHoverTimer()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
+            ctx.duration = reduceMotion ? 0.05 : 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
@@ -217,9 +232,11 @@ public final class HaloGridWindow {
         if animated {
             presentation &+= 1
             let presentation = self.presentation
+            pendingDismissPresentation = presentation
+            let duration: TimeInterval = reduceMotion ? 0.05 : 0.16
             let fadingPanel = self.panel
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
+                ctx.duration = duration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 fadingPanel.animator().alphaValue = 0
             }, completionHandler: { [weak self, weak fadingPanel] in
@@ -228,19 +245,20 @@ public final class HaloGridWindow {
                         fadingPanel?.orderOut(nil)
                         return
                     }
-                    // Tab out of ALL and straight back in: the new summon
-                    // owns the panel now.
-                    guard self.presentation == presentation else { return }
-                    self.panel.orderOut(nil)
-                    self.panel.alphaValue = 1
-                    if !self.state.isGridMode {
-                        self.state.gridState.endVisit()
-                    }
+                    self.finishDismiss(presentation: presentation)
                 }
             })
+            cancelDismissDeadline()
+            dismissDeadlineTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64((duration + 0.06) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.finishDismiss(presentation: presentation)
+            }
         } else {
             // Bump presentation first so any in-flight animated dismiss
             // completion handler is invalidated before cancelling its fade.
+            cancelDismissDeadline()
+            pendingDismissPresentation = nil
             presentation &+= 1
             panel.orderOut(nil)
             NSAnimationContext.runAnimationGroup { ctx in
@@ -259,5 +277,27 @@ public final class HaloGridWindow {
             for win in hiddenForSummon { win.orderFront(nil) }
         }
         hiddenForSummon.removeAll()
+    }
+
+    private func finishDismiss(presentation: UInt) {
+        // Tab out of ALL and straight back in: the new summon
+        // owns the panel now.
+        guard pendingDismissPresentation == presentation, self.presentation == presentation else { return }
+        pendingDismissPresentation = nil
+        cancelDismissDeadline()
+        panel.orderOut(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = 1
+        }
+        panel.alphaValue = 1
+        if !state.isGridMode {
+            state.gridState.endVisit()
+        }
+    }
+
+    private func cancelDismissDeadline() {
+        dismissDeadlineTask?.cancel()
+        dismissDeadlineTask = nil
     }
 }

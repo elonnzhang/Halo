@@ -617,6 +617,8 @@ final class SettingsToastCenter: ObservableObject {
 struct SettingsToastOverlay: View {
     @ObservedObject var center: SettingsToastCenter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         Group {
@@ -644,6 +646,14 @@ struct SettingsToastOverlay: View {
     @ViewBuilder
     private func toastCard(_ toast: SettingsToastItem) -> some View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let backingColor: Color = isDark ? .black : .white
+        let borderColor: Color = isIncreasedContrast
+            ? (isDark ? .white.opacity(0.60) : .black.opacity(0.48))
+            : SettingsLayout.groupStroke
+        let shadowOpacity: Double = isIncreasedContrast ? 0.24 : 0.14
+
         let content = HStack(spacing: 10) {
             Image(systemName: toast.systemImage)
                 .font(.system(size: 13, weight: .semibold))
@@ -669,7 +679,7 @@ struct SettingsToastOverlay: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isIncreasedContrast ? .primary : .secondary)
                     .frame(width: 18, height: 18)
                     .contentShape(Circle())
             }
@@ -684,14 +694,40 @@ struct SettingsToastOverlay: View {
 
         if #available(macOS 26.0, *) {
             content
-                .glassEffect(.regular, in: shape)
-                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .background {
+                    ZStack {
+                        shape
+                            .fill(.clear)
+                            .glassEffect(.regular, in: shape)
+                        if isIncreasedContrast {
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.5 : 0.75)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
         } else {
             content
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 1))
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .background {
+                    ZStack {
+                        shape.fill(.regularMaterial)
+                        if isIncreasedContrast {
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.78 : 0.90))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.5 : 1)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
         }
     }
 
@@ -699,7 +735,7 @@ struct SettingsToastOverlay: View {
         switch tone {
         case .neutral: .accentColor
         case .success: .green
-        case .warning: .orange
+        case .warning: SettingsLayout.warningInk
         }
     }
 }
