@@ -835,4 +835,70 @@ final class LauncherUIPolishTests: XCTestCase {
             "\(running), \(pinned)"
         )
     }
+
+    // MARK: - ActionArcView custom SF Symbol fallback (macOS 13 safety)
+
+    func test_actionArcView_resolvedCustomSymbolName_usesAvailableOverrideAndFallsBackToKindDefault() {
+        for kind in HaloActionKind.allCases {
+            let noOverride = HaloAction(label: "Act", kind: kind, payload: "x", sfSymbol: nil)
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: noOverride, isAvailable: { _ in false }),
+                kind.defaultSFSymbol
+            )
+
+            let emptyOverride = HaloAction(label: "Act", kind: kind, payload: "x", sfSymbol: "")
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: emptyOverride, isAvailable: { _ in false }),
+                kind.defaultSFSymbol
+            )
+
+            let whitespaceOverride = HaloAction(label: "Act", kind: kind, payload: "x", sfSymbol: "   ")
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: whitespaceOverride, isAvailable: { _ in true }),
+                kind.defaultSFSymbol
+            )
+
+            let availableOverride = HaloAction(label: "Act", kind: kind, payload: "x", sfSymbol: "sparkles")
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: availableOverride, isAvailable: { $0 == "sparkles" }),
+                "sparkles"
+            )
+
+            let paddedOverride = HaloAction(label: "Act", kind: kind, payload: "x", sfSymbol: " star.fill ")
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: paddedOverride, isAvailable: { $0 == "star.fill" }),
+                "star.fill"
+            )
+
+            let missingOverride = HaloAction(
+                label: "Act",
+                kind: kind,
+                payload: "x",
+                sfSymbol: "com.halo.future.symbol.unavailable"
+            )
+            XCTAssertEqual(
+                ActionArcView.resolvedCustomSymbolName(for: missingOverride, isAvailable: { _ in false }),
+                kind.defaultSFSymbol
+            )
+        }
+
+        // Exercise the default AppKit `NSImage(systemSymbolName:)` probe against
+        // a guaranteed macOS 13+ symbol (including trimmed padding) and a bogus symbol name.
+        let realAction = HaloAction(label: "Star", kind: .openURL, payload: "https://example.com", sfSymbol: "star.fill")
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: realAction), "star.fill")
+
+        let paddedRealAction = HaloAction(label: "Star", kind: .openURL, payload: "https://example.com", sfSymbol: " star.fill ")
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: paddedRealAction), "star.fill")
+
+        let whitespaceRealAction = HaloAction(label: "Space", kind: .openFolder, payload: "~", sfSymbol: "   ")
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: whitespaceRealAction), HaloActionKind.openFolder.defaultSFSymbol)
+
+        let bogusAction = HaloAction(
+            label: "Missing",
+            kind: .openFolder,
+            payload: "~",
+            sfSymbol: "com.halo.nonexistent.sf.symbol.v99"
+        )
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: bogusAction), HaloActionKind.openFolder.defaultSFSymbol)
+    }
 }

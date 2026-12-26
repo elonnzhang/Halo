@@ -6,6 +6,7 @@ import HaloUI
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
     var escapeEnabled: Bool = true
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var forgeHue: Double = 0
     @State private var forgeMood: StudioForgeMood = .vibrant
     /// Tracks the last hex colour forged so switching moods back and forth
@@ -127,6 +128,7 @@ struct StudioInspector: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 4) {
+                let isIncreasedContrast = colorSchemeContrast == .increased
                 ForEach(StudioForgeMood.allCases, id: \.self) { mood in
                     let isActive = forgeMood == mood && theme.color == lastForgedColor
                     Button {
@@ -139,13 +141,13 @@ struct StudioInspector: View {
                             .padding(.vertical, 4)
                             .background(
                                 RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
-                                    .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                                    .fill(isActive ? Color.accentColor.opacity(isIncreasedContrast ? 0.28 : 0.18) : SettingsLayout.controlFill)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
                                     .strokeBorder(
-                                        isActive ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10),
-                                        lineWidth: 0.75
+                                        isActive ? (isIncreasedContrast ? Color.accentColor : Color.accentColor.opacity(0.55)) : SettingsLayout.groupStroke,
+                                        lineWidth: isActive ? (isIncreasedContrast ? 1.5 : 1.0) : 0.75
                                     )
                             )
                             .contentShape(RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous))

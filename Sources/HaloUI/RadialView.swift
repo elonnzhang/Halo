@@ -163,7 +163,12 @@ public struct RadialView: View {
                     ringLayout: layout,
                     isHighContrast: isHighContrast,
                     visibleBounds: state.visibleCanvasBounds,
-                    selectedWindowIndex: state.arcSelectedWindowIndex
+                    selectedWindowIndex: state.arcSelectedWindowIndex,
+                    onSelectChip: { idx in
+                        state.arcSelectedWindowIndex = nil
+                        state.arcHoverChip = idx
+                        state.onCommit?()
+                    }
                 )
             }
             // Profile tab strip — sits above the wheel inside the

@@ -172,26 +172,25 @@ private struct TriggerAppChip: View {
     let onRemove: () -> Void
 
     @State private var icon: NSImage?
+    @State private var resolvedName: String?
+    @State private var resolvedBundleID: String?
 
-    private var displayName: String {
-        ProfileTransferUI.displayName(for: bundleID)
-    }
-
-    private var removeLabel: String {
-        String(
+    var body: some View {
+        let isCurrent = resolvedBundleID == bundleID
+        let label = (isCurrent ? resolvedName : nil) ?? bundleID
+        let displayIcon = isCurrent ? icon : nil
+        let removeLabel = String(
             format: NSLocalizedString(
                 "Remove %@ from auto-switch",
                 comment: "Remove auto-switch trigger app"
             ),
-            displayName
+            label
         )
-    }
 
-    var body: some View {
         HStack(spacing: 6) {
             Group {
-                if let icon {
-                    Image(nsImage: icon)
+                if let displayIcon {
+                    Image(nsImage: displayIcon)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
@@ -203,8 +202,9 @@ private struct TriggerAppChip: View {
             }
             .frame(width: 16, height: 16)
             .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous))
+            .accessibilityHidden(true)
 
-            Text(displayName)
+            Text(label)
                 .font(HaloFont.captionMedium)
                 .lineLimit(1)
 
@@ -232,7 +232,12 @@ private struct TriggerAppChip: View {
         )
         .opacity(isDimmed ? 0.55 : 1)
         .task(id: bundleID) {
-            icon = AppIconResolver.icon(for: bundleID)
+            let target = bundleID
+            let name = ProfileTransferUI.displayName(for: target)
+            let loadedIcon = AppIconResolver.icon(for: target)
+            resolvedName = name
+            icon = loadedIcon
+            resolvedBundleID = target
         }
     }
 }

@@ -17,6 +17,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     private var scrollAccumDelta: Double = 0
+    private var pendingInitialAnnouncement = false
 
     private static let preferredContentSize = CGSize(width: 640, height: 780)
     private static let minimumContentSize = CGSize(width: 480, height: 360)
@@ -39,7 +40,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func show(prefs: AppPreferences) {
         if let window {
             // Reopening picks up latest wheel state unless a run is mid-way.
-            model?.refreshIfNotMidRound()
+            model?.refreshIfNotMidRound(announce: false)
             NSApp.setActivationPolicy(.regular)
             if window.isMiniaturized {
                 window.deminiaturize(nil)
@@ -47,6 +48,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             Self.clampWindowToScreenIfNeeded(window)
             window.makeKeyAndOrderFront(nil)
             activateApp()
+            announceInitialTargetWhenReady()
             return
         }
 
@@ -76,6 +78,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
 
         let model = PracticeArenaModel(prefs: prefs)
+        model.canAnnounce = { [weak self] in
+            self?.window?.isKeyWindow == true && NSApp.isActive
+        }
         let host = NSHostingController(rootView: PracticeArenaView(model: model, prefs: prefs))
         host.sizingOptions = []
         let w = NSWindow(
@@ -102,15 +107,36 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
         activateApp()
+        announceInitialTargetWhenReady()
+    }
+
+    private func announceInitialTargetWhenReady() {
+        if model?.canAnnounce() == true {
+            pendingInitialAnnouncement = false
+            model?.announceCurrentTarget(priority: .medium)
+        } else {
+            pendingInitialAnnouncement = true
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard pendingInitialAnnouncement,
+              let keyWindow = notification.object as? NSWindow,
+              keyWindow === window
+        else { return }
+        pendingInitialAnnouncement = false
+        model?.announceCurrentTarget(priority: .medium)
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
+        pendingInitialAnnouncement = false
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil
         scrollMonitor = nil
         scrollAccumDelta = 0
+        model?.canAnnounce = { false }
         model?.stop()
         model = nil
         window = nil
@@ -149,6 +175,16 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             keyCode: Int(event.keyCode)
         )
+    }
+
+    private static func isFocusedInteractiveControl(_ responder: NSResponder?) -> Bool {
+        if let control = responder as? NSControl {
+            return control.isEnabled && !control.isHiddenOrHasHiddenAncestor
+        }
+        if let textView = responder as? NSTextView {
+            return !textView.isHiddenOrHasHiddenAncestor
+        }
+        return false
     }
 
     private func installMonitors(prefs: AppPreferences) {
@@ -203,12 +239,23 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             // (⌃Space, ⌃←/→, ⌥←/→, ⌥1, ⇧Space, etc.).
             guard mods.isEmpty else { return event }
 
-            if Int(event.keyCode) == 53 { // Esc
+            let keyCode = Int(event.keyCode)
+            if keyCode == 53 { // Esc
                 window.performClose(nil)
                 return nil
             }
 
-            return self.model?.handleKey(keyCode: Int(event.keyCode)) == true ? nil : event
+            // Under Full Keyboard Access, let AppKit handle activation and
+            // navigation keys when a control (segmented picker, button, menu,
+            // text view) has keyboard focus instead of hijacking them for wheel
+            // navigation or play-again.
+            let isControlKey = keyCode == 36 || keyCode == 76 || keyCode == 49
+                || (123...126).contains(keyCode)
+            if isControlKey, Self.isFocusedInteractiveControl(window.firstResponder) {
+                return event
+            }
+
+            return self.model?.handleKey(keyCode: keyCode) == true ? nil : event
         }
 
         // Scroll wheel slot cycling — mirrors `InputMonitorCoordinator`'s exact
@@ -316,6 +363,10 @@ final class PracticeArenaModel: ObservableObject {
     /// Practice Arena — never shares state with live `AppDelegate`.
     let wheelState = HaloState()
 
+    /// VoiceOver announcements only fire while Practice Arena owns the active
+    /// key window so background profile edits from Settings never intrude.
+    var canAnnounce: () -> Bool = { false }
+
     private let prefs: AppPreferences
     private let statsStore: PracticeStatsStore
     private let extractor = DominantColorExtractor()
@@ -343,7 +394,7 @@ final class PracticeArenaModel: ObservableObject {
         self.wheelState.onCommit = { [weak self] in
             self?.commitHoveredWheelSlot()
         }
-        start(mode: .guided)
+        start(mode: .guided, announce: false)
     }
 
     private let studioStorage = StudioStorage()
@@ -432,7 +483,7 @@ final class PracticeArenaModel: ObservableObject {
 
     /// Start a run in `mode`, taking a fresh snapshot of the active profile's
     /// real wheel. Within the run the snapshot stays stable.
-    func start(mode: PracticeMode) {
+    func start(mode: PracticeMode, announce shouldAnnounce: Bool = true) {
         cancelFeedback()
         self.mode = mode
         let (name, tint, wheel) = resolveCurrentWheelSnapshot()
@@ -485,6 +536,9 @@ final class PracticeArenaModel: ObservableObject {
         animateWheelSummon()
 
         resetRoundState()
+        if shouldAnnounce {
+            announceCurrentTarget()
+        }
     }
 
     /// Practice a specific profile's wheel without changing Halo's global
@@ -537,9 +591,9 @@ final class PracticeArenaModel: ObservableObject {
 
     /// Refresh snapshot when reopening the Practice window unless a run is
     /// already mid-progress.
-    func refreshIfNotMidRound() {
+    func refreshIfNotMidRound(announce shouldAnnounce: Bool = true) {
         guard !isMidRound else { return }
-        start(mode: mode)
+        start(mode: mode, announce: shouldAnnounce)
     }
 
     func openAppsSettings() {
@@ -589,11 +643,19 @@ final class PracticeArenaModel: ObservableObject {
                 rippleCounter &+= 1
                 rippleBurst = PracticeRippleBurst(id: rippleCounter, color: color)
             }
+            announce(String(
+                format: NSLocalizedString("Hit · %d ms", comment: "Practice hit feedback"),
+                attempt.reactionTimeMs
+            ))
         } else {
             wheelState.phase = .idle
             if !reduceMotion {
                 withAnimation(.linear(duration: 0.42)) { missCount += 1 }
             }
+            announce(NSLocalizedString(
+                "Missed. The glowing slot was the target.",
+                comment: "Practice miss feedback"
+            ))
         }
         if reduceMotion {
             feedback = PracticeFeedback(attempt: attempt)
@@ -617,6 +679,17 @@ final class PracticeArenaModel: ObservableObject {
                 }
             }
             self.roundStartedAt = ProcessInfo.processInfo.systemUptime
+            if self.session.isCompleted {
+                self.announce(
+                    NSLocalizedString(
+                        "Practice complete",
+                        comment: "Practice completion VoiceOver announcement"
+                    ),
+                    priority: .medium
+                )
+            } else {
+                self.announceCurrentTarget(priority: .medium)
+            }
         }
     }
 
@@ -688,6 +761,39 @@ final class PracticeArenaModel: ObservableObject {
         feedbackTask?.cancel()
         feedbackTask = nil
         feedback = nil
+    }
+
+    func announceCurrentTarget(priority: NSAccessibilityPriorityLevel = .high) {
+        guard !session.isCompleted, !session.isUnavailable, let target = session.currentTarget else {
+            return
+        }
+        let message: String
+        switch mode {
+        case .guided:
+            let direction = directionLabels[target.slotIndex] ?? "\(target.slotIndex + 1)"
+            message = String(
+                format: NSLocalizedString("Point to %@", comment: "Guided practice prompt"),
+                direction
+            )
+        case .speedDrill, .colorMemory:
+            message = String(
+                format: NSLocalizedString("Hit %@", comment: "Practice target prompt"),
+                target.appName
+            )
+        }
+        announce(message, priority: priority)
+    }
+
+    private func announce(_ message: String, priority: NSAccessibilityPriorityLevel = .high) {
+        guard canAnnounce(), !message.isEmpty, let app = NSApp else { return }
+        NSAccessibility.post(
+            element: app,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: priority.rawValue,
+            ]
+        )
     }
 
     // MARK: Helpers
@@ -1186,6 +1292,7 @@ private struct PracticeTargetCard: View {
         HStack(spacing: 14) {
             badge
                 .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: headline)
                     .font(HaloFont.sheetTitle)
@@ -1206,6 +1313,7 @@ private struct PracticeTargetCard: View {
                     .allowsHitTesting(false)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var target: PracticeTarget? { model.displayedTarget }

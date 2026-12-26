@@ -295,8 +295,22 @@ extension RadialView {
         let hiddenIdentity = isIdentityHidden(for: slot.id)
         let directionLabel = practice?.directionLabels[slot.id] ?? "\(slot.id + 1)"
         let compactDot = effectiveIconSize < 38
+        let slotActivate: (() -> Void)? = (practice == nil || practice?.interactive == true)
+            ? { [state] in
+                RadialView.clearStaleArcSelectionForSlotCommit(on: state)
+                state.phase = .previewing(slot.id)
+                state.onCommit?()
+            }
+            : nil
         return ZStack {
             if hiddenIdentity {
+                let slotTitle = String(
+                    format: NSLocalizedString("Slot %d", comment: "Color Memory blind slot VoiceOver label"),
+                    slot.id + 1
+                )
+                let hiddenSlotLabel = directionLabel == "\(slot.id + 1)"
+                    ? slotTitle
+                    : "\(slotTitle), \(directionLabel)"
                 Text(verbatim: directionLabel)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(isActive ? chrome.keyHintActive : chrome.emptyMarkTextActive)
@@ -305,13 +319,18 @@ extension RadialView {
                     .frame(width: effectiveIconSize,
                            height: effectiveIconSize)
                     .offset(x: iconCenter.x, y: -iconCenter.y)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: hiddenSlotLabel))
+                    .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+                    .modifier(OptionalAccessibilityActivate(action: slotActivate))
             } else {
                 SlotContent(
                     slot: slot,
                     isActive: isActive,
                     accent: accent,
                     wheelHovered: state.currentHoverSlot != nil,
-                    iconSize: effectiveIconSize
+                    iconSize: effectiveIconSize,
+                    onActivate: slotActivate
                 )
                     .frame(width: effectiveIconSize,
                            height: effectiveIconSize)
@@ -652,6 +671,18 @@ struct DirectionalBeam: View {
 
 // MARK: - Slot content (icon / empty mark / status)
 
+struct OptionalAccessibilityActivate: ViewModifier {
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction { action() }
+        } else {
+            content
+        }
+    }
+}
+
 private struct SlotContent: View {
     let slot: HaloSlot
     let isActive: Bool
@@ -661,6 +692,7 @@ private struct SlotContent: View {
     /// CPU for no reason while Halo sits idle on screen.
     let wheelHovered: Bool
     let iconSize: CGFloat
+    var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -694,7 +726,8 @@ private struct SlotContent: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))
             .accessibilityValue(slot.isPinned ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+            .modifier(OptionalAccessibilityActivate(action: onActivate))
     }
 
     @ViewBuilder

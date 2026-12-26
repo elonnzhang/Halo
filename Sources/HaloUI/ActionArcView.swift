@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HaloCore
 
@@ -17,6 +18,7 @@ public struct ActionArcView: View {
     private let isHighContrastOverride: Bool?
     private let visibleBounds: CGRect?
     private let onSelectWindowOverride: ((Int, String) -> Void)?
+    private let onSelectChip: ((Int) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -53,7 +55,8 @@ public struct ActionArcView: View {
         isHighContrast: Bool? = nil,
         visibleBounds: CGRect? = nil,
         selectedWindowIndex: Int? = nil,
-        onSelectWindow: ((Int, String) -> Void)? = nil
+        onSelectWindow: ((Int, String) -> Void)? = nil,
+        onSelectChip: ((Int) -> Void)? = nil
     ) {
         self.arc = arc
         self.hoverChip = hoverChip
@@ -63,6 +66,7 @@ public struct ActionArcView: View {
         self.isHighContrastOverride = isHighContrast
         self.visibleBounds = visibleBounds
         self.onSelectWindowOverride = onSelectWindow
+        self.onSelectChip = onSelectChip
     }
 
     public var body: some View {
@@ -276,6 +280,7 @@ public struct ActionArcView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(isHovered ? [.isButton, .isSelected] : .isButton)
+        .modifier(OptionalAccessibilityActivate(action: onSelectChip.map { cb in { cb(idx) } }))
         .accessibilityHint(
             gated
                 ? Text(verbatim: NSLocalizedString(
@@ -455,6 +460,23 @@ public struct ActionArcView: View {
         }
     }
 
+    /// Resolves a custom action's SF Symbol name, falling back to its kind's
+    /// guaranteed macOS 13+ default symbol when an imported `.haloprofile`
+    /// references a symbol unavailable on the running macOS version.
+    static func resolvedCustomSymbolName(
+        for action: HaloAction,
+        isAvailable: (String) -> Bool = { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
+    ) -> String {
+        let trimmed = action.effectiveSFSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return action.kind.defaultSFSymbol
+        }
+        if trimmed == action.kind.defaultSFSymbol {
+            return trimmed
+        }
+        return isAvailable(trimmed) ? trimmed : action.kind.defaultSFSymbol
+    }
+
     private func glyphFor(_ chip: ArcChip) -> String {
         switch chip {
         case .builtin(let kind):
@@ -463,7 +485,7 @@ public struct ActionArcView: View {
             }
             return kind.sfSymbol
         case .custom(let action):
-            return action.effectiveSFSymbol
+            return Self.resolvedCustomSymbolName(for: action)
         case .emptyCustom:
             return "plus"
         }
@@ -829,7 +851,35 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
 /// One clickable window capsule. The title is transient display text and
 /// rendered verbatim (never used as a localization key). Pointer hover and
 /// keyboard focus (`isSelected`, `↑`/`↓`) share the same active styling.
-private struct ArcWindowCapsule: View {
+struct ArcWindowCapsule: View {
+    struct ChromeStyle: Equatable, Sendable {
+        let borderWidth: CGFloat
+        let foregroundOpacity: Double
+    }
+
+    static func chromeStyle(
+        highContrast: Bool,
+        isSelected: Bool,
+        isMinimized: Bool
+    ) -> ChromeStyle {
+        let borderWidth: CGFloat
+        if highContrast {
+            borderWidth = isSelected ? 1.5 : 1.25
+        } else {
+            borderWidth = isSelected ? 1.2 : 0.75
+        }
+        let foregroundOpacity: Double
+        if isMinimized && !isSelected {
+            foregroundOpacity = highContrast ? 0.90 : 0.72
+        } else {
+            foregroundOpacity = 1.0
+        }
+        return ChromeStyle(
+            borderWidth: borderWidth,
+            foregroundOpacity: foregroundOpacity
+        )
+    }
+
     let window: AppWindowSummary
     let chrome: ArcChipChrome
     let isSelected: Bool
@@ -842,17 +892,23 @@ private struct ArcWindowCapsule: View {
 
     var body: some View {
         let shape = Capsule(style: .circular)
+        let style = Self.chromeStyle(
+            highContrast: chrome.highContrast,
+            isSelected: isActive,
+            isMinimized: window.isMinimized
+        )
         let label = HStack(spacing: 5) {
             Image(systemName: window.isMinimized ? "minus.rectangle" : "macwindow")
                 .font(.system(size: 10, weight: .semibold))
                 .frame(width: 13)
+                .accessibilityHidden(true)
             Text(verbatim: window.title)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
         .foregroundStyle(isActive ? chrome.labelActive : chrome.labelIdle)
-        .opacity(window.isMinimized && !isActive ? 0.72 : 1)
+        .opacity(style.foregroundOpacity)
         .padding(.horizontal, 9)
         .frame(height: ArcWindowShelfLayout.capsuleHeight)
 
@@ -879,7 +935,7 @@ private struct ArcWindowCapsule: View {
             .overlay(
                 shape.strokeBorder(
                     isActive ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
-                    lineWidth: isActive ? 1.2 : 0.75
+                    lineWidth: style.borderWidth
                 )
             )
             .shadow(color: isActive ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)

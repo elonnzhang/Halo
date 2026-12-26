@@ -473,7 +473,11 @@ final class StudioModel: ObservableObject {
 
     func refreshSlots(_ profile: BindingProfile) {
         let current = snapshot(profile)
-        let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let runningBundleIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { !$0.isTerminated }
+                .compactMap(\.bundleIdentifier)
+        )
         sourceSlots = current.slots.map { slot in
             let runState: HaloSlot.RunState
             if let bundleID = slot.app?.bundleID {

@@ -247,4 +247,81 @@ final class HighContrastGlassChromeTests: XCTestCase {
             XCTAssertEqual(hc.runnerUpColorOpacity, 0.78, accuracy: 0.0001)
         }
     }
+
+    // MARK: - ArcWindowCapsule.chromeStyle
+
+    func test_arcWindowCapsule_chromeStyle_preservesDefaultsWhenHighContrastOff() {
+        let idleNormal = ArcWindowCapsule.chromeStyle(
+            highContrast: false,
+            isSelected: false,
+            isMinimized: false
+        )
+        XCTAssertEqual(idleNormal.borderWidth, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(idleNormal.foregroundOpacity, 1.0, accuracy: 0.0001)
+
+        let selectedNormal = ArcWindowCapsule.chromeStyle(
+            highContrast: false,
+            isSelected: true,
+            isMinimized: false
+        )
+        XCTAssertEqual(selectedNormal.borderWidth, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(selectedNormal.foregroundOpacity, 1.0, accuracy: 0.0001)
+
+        let idleMinimized = ArcWindowCapsule.chromeStyle(
+            highContrast: false,
+            isSelected: false,
+            isMinimized: true
+        )
+        XCTAssertEqual(idleMinimized.borderWidth, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(idleMinimized.foregroundOpacity, 0.72, accuracy: 0.0001)
+
+        let selectedMinimized = ArcWindowCapsule.chromeStyle(
+            highContrast: false,
+            isSelected: true,
+            isMinimized: true
+        )
+        XCTAssertEqual(selectedMinimized.borderWidth, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(selectedMinimized.foregroundOpacity, 1.0, accuracy: 0.0001)
+    }
+
+    func test_arcWindowCapsule_chromeStyle_highContrastStrengthensBordersAndMinimizedOpacity() {
+        let hcIdleNormal = ArcWindowCapsule.chromeStyle(
+            highContrast: true,
+            isSelected: false,
+            isMinimized: false
+        )
+        XCTAssertEqual(hcIdleNormal.borderWidth, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(hcIdleNormal.foregroundOpacity, 1.0, accuracy: 0.0001)
+
+        let hcSelectedNormal = ArcWindowCapsule.chromeStyle(
+            highContrast: true,
+            isSelected: true,
+            isMinimized: false
+        )
+        XCTAssertEqual(hcSelectedNormal.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hcSelectedNormal.foregroundOpacity, 1.0, accuracy: 0.0001)
+
+        let stdIdleMinimized = ArcWindowCapsule.chromeStyle(
+            highContrast: false,
+            isSelected: false,
+            isMinimized: true
+        )
+        let hcIdleMinimized = ArcWindowCapsule.chromeStyle(
+            highContrast: true,
+            isSelected: false,
+            isMinimized: true
+        )
+        XCTAssertEqual(hcIdleMinimized.borderWidth, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(hcIdleMinimized.foregroundOpacity, 0.90, accuracy: 0.0001)
+        XCTAssertGreaterThan(hcIdleMinimized.foregroundOpacity, stdIdleMinimized.foregroundOpacity)
+        XCTAssertGreaterThan(hcIdleMinimized.borderWidth, stdIdleMinimized.borderWidth)
+
+        let hcSelectedMinimized = ArcWindowCapsule.chromeStyle(
+            highContrast: true,
+            isSelected: true,
+            isMinimized: true
+        )
+        XCTAssertEqual(hcSelectedMinimized.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hcSelectedMinimized.foregroundOpacity, 1.0, accuracy: 0.0001)
+    }
 }

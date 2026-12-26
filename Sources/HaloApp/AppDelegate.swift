@@ -929,6 +929,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.phase != .hidden || state.isGridMode {
             cancel()
         }
+        accessibilityGuide.cancel()
         doubleTapMonitor?.resetState()
         hotkey?.resetHoldState()
     }
@@ -1173,7 +1174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // profiles, targeted per-slot `runningApplications(withBundleIdentifier:)`
         // lookups (~155 µs) stay ~30× faster than scanning every process (~4.8 ms).
         let liveRunningIDs = runningAppsSnapshot.map { Self.liveRunningBundleIDs(from: $0) }
-        state.slots = snapshot.slots.map { slot in
+        let nextSlots: [HaloSlot] = snapshot.slots.map { slot in
             if let app = slot.app {
                 let isRunning: Bool
                 if let liveRunningIDs {
@@ -1192,6 +1193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
+        }
+        if state.slots != nextSlots {
+            state.slots = nextSlots
         }
     }
 

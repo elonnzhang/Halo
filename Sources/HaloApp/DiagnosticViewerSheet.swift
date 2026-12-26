@@ -337,12 +337,14 @@ struct DiagnosticViewerSheet: View {
             Text(value)
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var emptyUsageBanner: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "chart.bar.xaxis")
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("No usage recorded in the last 7 days yet.")
                     .font(.system(size: 12, weight: .medium))
@@ -467,6 +469,7 @@ struct DiagnosticViewerSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
     }
 
     private func runnerUpsSection(_ report: UsageInsightsReport) -> some View {
@@ -529,27 +532,31 @@ struct DiagnosticViewerSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
     private func appIconView(bundleID: String?, size: CGFloat) -> some View {
-        if let bundleID, let icon = AppIconResolver.icon(for: bundleID) {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
+        Group {
+            if let bundleID, let icon = AppIconResolver.icon(for: bundleID) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    Image(systemName: bundleID == nil ? "plus" : "app")
+                        .font(.system(size: size * 0.45))
+                        .foregroundStyle(.tertiary)
+                }
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-        } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                Image(systemName: bundleID == nil ? "plus" : "app")
-                    .font(.system(size: size * 0.45))
-                    .foregroundStyle(.tertiary)
             }
-            .frame(width: size, height: size)
         }
+        .accessibilityHidden(true)
     }
 
     private func sourceBadge(_ source: SlotSource) -> some View {
@@ -579,6 +586,7 @@ struct DiagnosticViewerSheet: View {
                 }
             }
         }
+        .accessibilityHidden(true)
     }
 
     private func sourceColor(_ source: SlotSource) -> Color {
@@ -815,7 +823,7 @@ struct DiagnosticViewerSheet: View {
             }
 
             Text(entry.message)
-                .foregroundStyle(entry.level == .error ? Color.red : Color.primary)
+                .foregroundStyle(entry.level == .error ? errorBadgeInk(isActive: false) : Color.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -826,6 +834,7 @@ struct DiagnosticViewerSheet: View {
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(entry.level == .error ? Color.red.opacity(0.08) : Color.clear)
         )
+        .accessibilityElement(children: .combine)
     }
 
     private func logFooterBar(filtered: [DiagnosticLogEntry]) -> some View {
@@ -896,26 +905,32 @@ struct DiagnosticViewerSheet: View {
 
             Spacer()
 
-            Button {
-                refreshLogs()
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-            .controlSize(.small)
+            HStack(spacing: 8) {
+                Button {
+                    refreshLogs()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
 
-            Button {
-                copyFilteredLogs(filtered)
-            } label: {
-                Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
-            }
-            .controlSize(.small)
-            .disabled(filtered.isEmpty)
+                Button {
+                    copyFilteredLogs(filtered)
+                } label: {
+                    Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+                .disabled(filtered.isEmpty)
 
-            Button("Export…") {
-                exportFullLog()
+                Button("Export…") {
+                    exportFullLog()
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+                .disabled(exportLogTask != nil)
             }
-            .controlSize(.small)
-            .disabled(exportLogTask != nil)
+            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -1253,7 +1268,7 @@ struct DiagnosticViewerSheet: View {
         case .debug:   return .secondary
         case .info:    return .accentColor
         case .warning: return .orange
-        case .error:   return .red
+        case .error:   return errorBadgeInk(isActive: false)
         case .unknown: return .secondary
         }
     }

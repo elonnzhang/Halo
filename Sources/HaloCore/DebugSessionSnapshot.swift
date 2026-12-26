@@ -195,7 +195,7 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         self.highContrastWheel = highContrastWheel
         self.scrollToSwitch = scrollToSwitch
         self.numberKeyCommit = numberKeyCommit
-        self.whitelistCount = whitelistCount
+        self.whitelistCount = max(0, whitelistCount)
     }
 
     public init(from decoder: Decoder) throws {
@@ -229,7 +229,7 @@ public struct SnapshotSettings: Codable, Equatable, Sendable {
         self.highContrastWheel = try c.decodeIfPresent(Bool.self, forKey: .highContrastWheel) ?? false
         self.scrollToSwitch = try c.decodeIfPresent(Bool.self, forKey: .scrollToSwitch) ?? true
         self.numberKeyCommit = try c.decodeIfPresent(Bool.self, forKey: .numberKeyCommit) ?? true
-        self.whitelistCount = try c.decodeIfPresent(Int.self, forKey: .whitelistCount) ?? 0
+        self.whitelistCount = max(0, try c.decodeIfPresent(Int.self, forKey: .whitelistCount) ?? 0)
     }
 
     @MainActor
@@ -315,15 +315,22 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         macOSVersion: String = DebugSessionSnapshot.currentMacOSVersion()
     ) -> DebugSessionSnapshot {
         var tokenizer = AppTokenizer(anonymize: anonymize)
+        var actionCountByBundleID: [String: Int] = [:]
+        for (rawBundleID, boundActions) in actions {
+            guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
+            actionCountByBundleID[bundleID, default: 0] += boundActions.count
+        }
 
         let profiles = sourceProfiles.enumerated().map { index, profile -> SnapshotProfile in
-            let pinnedSlots = profile.pinnedBundleIDs.map { $0.map { tokenizer.token(for: $0) } }
-            for bundleID in profile.overflowPinnedBundleIDs {
+            let normalizedPinned = profile.pinnedBundleIDs.map { $0.flatMap(normalizedBundleID) }
+            let pinnedSlots = normalizedPinned.map { $0.map { tokenizer.token(for: $0) } }
+            let normalizedOverflow = profile.overflowPinnedBundleIDs.compactMap(normalizedBundleID)
+            for bundleID in normalizedOverflow {
                 _ = tokenizer.token(for: bundleID)
             }
-            let referencedApps = Set(profile.pinnedBundleIDs.compactMap { $0 })
-                .union(profile.overflowPinnedBundleIDs)
-            let customActionCount = referencedApps.reduce(0) { $0 + (actions[$1]?.count ?? 0) }
+            let referencedApps = Set(normalizedPinned.compactMap { $0 })
+                .union(normalizedOverflow)
+            let customActionCount = referencedApps.reduce(0) { $0 + (actionCountByBundleID[$1] ?? 0) }
             return SnapshotProfile(
                 label: anonymize ? "Profile \(index + 1)" : profile.name,
                 slotCount: profile.slotCount,
@@ -331,8 +338,8 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
                 frequencyProfile: profile.frequencyProfile,
                 displayTrigger: profile.displayTrigger,
                 pinnedSlots: pinnedSlots,
-                overflowPinCount: profile.overflowPinnedBundleIDs.count,
-                triggerAppCount: profile.triggerBundleIDs.count,
+                overflowPinCount: normalizedOverflow.count,
+                triggerAppCount: Set(profile.triggerBundleIDs.compactMap(normalizedBundleID)).count,
                 customActionCount: customActionCount,
                 spatialMemoryMode: profile.spatialMemoryMode
             )
@@ -406,12 +413,17 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         var lastUsed: Date
     }
 
+    private static func normalizedBundleID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Merges records sharing a bundle ID, then keeps the busiest
     /// `usageEntryLimit` apps (ties: most recent first, then bundle ID).
     private static func topUsage(_ records: [UsageRecord]) -> [AggregatedUsage] {
         var byBundleID: [String: AggregatedUsage] = [:]
         for record in records {
-            let bundleID = record.app.bundleID
+            guard let bundleID = normalizedBundleID(record.app.bundleID) else { continue }
             let activations = max(0, record.activations)
             if var existing = byBundleID[bundleID] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)

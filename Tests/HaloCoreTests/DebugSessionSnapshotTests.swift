@@ -589,4 +589,135 @@ final class DebugSessionSnapshotTests: XCTestCase {
         let decoded = try DebugSessionSnapshot.decode(from: data)
         XCTAssertEqual(decoded, snapshot)
     }
+
+    func test_bundleIDNormalization_dropsBlanksAndMergesTrimmedDuplicatesAcrossProfilesActionsAndUsage() throws {
+        let work = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: ["", "  \t\n ", " com.apple.Safari ", "com.acme.Tool\n"],
+            overflowPinnedBundleIDs: ["", "   ", " com.apple.Notes "],
+            slotCount: 4,
+            triggerBundleIDs: ["", "   \n ", " com.apple.Safari ", "com.apple.Safari\n", "com.acme.Tool"]
+        )
+        let home = BindingProfile(
+            name: "Home",
+            pinnedBundleIDs: ["com.apple.Notes", "com.apple.Safari", nil, " "],
+            slotCount: 4
+        )
+        let actions: [String: [HaloAction]] = [
+            " com.apple.Safari ": [
+                HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs"),
+            ],
+            "com.apple.Safari": [
+                HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads"),
+            ],
+            "\t ": [
+                HaloAction(label: "Blank", kind: .openFolder, payload: "~/Desktop"),
+            ],
+            "com.apple.Notes\n": [
+                HaloAction(label: "Notes", kind: .openFolder, payload: "~/Documents"),
+            ],
+        ]
+        let usage = [
+            record("", name: "Empty", activations: 99, ageSeconds: 10),
+            record("   \n\t ", name: "Whitespace", activations: 88, ageSeconds: 20),
+            record(" com.apple.Safari ", name: "Safari", activations: 7, ageSeconds: 300),
+            record("com.apple.Safari\n", name: "Safari Trimmed", activations: 5, ageSeconds: 100),
+            record("  com.example.Extra  ", name: "Extra", activations: 3, ageSeconds: 500),
+        ]
+
+        let anon = DebugSessionSnapshot.make(
+            profiles: [work, home],
+            activeProfileID: work.id,
+            actions: actions,
+            usageRecords: usage,
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        // Blank/whitespace pins become nil (no fake tokens); trimmed duplicates share one token.
+        XCTAssertEqual(anon.profiles[0].pinnedSlots, [nil, nil, "app-01", "app-02"])
+        XCTAssertEqual(anon.profiles[0].overflowPinCount, 1)
+        XCTAssertEqual(anon.profiles[0].triggerAppCount, 2)
+        XCTAssertEqual(anon.profiles[0].customActionCount, 3)
+        XCTAssertEqual(anon.profiles[1].pinnedSlots, ["app-03", "app-01", nil, nil])
+        XCTAssertEqual(anon.profiles[1].customActionCount, 3)
+
+        XCTAssertEqual(anon.usageSummary.count, 2)
+        XCTAssertEqual(anon.usageSummary[0], SnapshotUsageEntry(appToken: "app-01", activations7d: 12, lastUsedBucket: .underOneHour))
+        XCTAssertEqual(anon.usageSummary[1], SnapshotUsageEntry(appToken: "app-04", activations7d: 3, lastUsedBucket: .underOneHour))
+
+        // Non-anonymized output preserves trimmed canonical IDs and merges cleanly.
+        let plain = DebugSessionSnapshot.make(
+            profiles: [work, home],
+            activeProfileID: work.id,
+            actions: actions,
+            usageRecords: usage,
+            settings: settings,
+            anonymize: false,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(plain.profiles[0].pinnedSlots, [nil, nil, "com.apple.Safari", "com.acme.Tool"])
+        XCTAssertEqual(plain.profiles[0].triggerAppCount, 2)
+        XCTAssertEqual(plain.profiles[1].pinnedSlots, ["com.apple.Notes", "com.apple.Safari", nil, nil])
+        XCTAssertEqual(plain.usageSummary.map(\.appToken), ["com.apple.Safari", "com.example.Extra"])
+        XCTAssertEqual(plain.usageSummary.map(\.activations7d), [12, 3])
+
+        let data = try anon.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: data)
+        XCTAssertEqual(decoded, anon)
+    }
+
+    func test_snapshotSettings_clampsNegativeWhitelistCount_onInitAndDecode() throws {
+        let negativeInit = SnapshotSettings(
+            summonPosition: .mouse,
+            doubleTapTrigger: .command,
+            panelScale: 1.0,
+            iconSize: 48,
+            hudDiameter: 380,
+            showAllProfile: true,
+            autoSwitchEnabled: false,
+            hapticFeedbackEnabled: true,
+            directionalBeamEnabled: false,
+            whitelistCount: -7
+        )
+        XCTAssertEqual(negativeInit.whitelistCount, 0)
+
+        let negativeJSON = """
+        {
+          "autoSwitchEnabled" : false,
+          "directionalBeamEnabled" : false,
+          "doubleTapTrigger" : "command",
+          "hapticFeedbackEnabled" : true,
+          "hudDiameter" : 380,
+          "iconSize" : 48,
+          "panelScale" : 1,
+          "showAllProfile" : true,
+          "summonPosition" : "mouse",
+          "whitelistCount" : -42
+        }
+        """
+        let decoded = try JSONDecoder().decode(SnapshotSettings.self, from: Data(negativeJSON.utf8))
+        XCTAssertEqual(decoded.whitelistCount, 0)
+
+        let positive = SnapshotSettings(
+            summonPosition: .mouse,
+            doubleTapTrigger: .command,
+            panelScale: 1.0,
+            iconSize: 48,
+            hudDiameter: 380,
+            showAllProfile: true,
+            autoSwitchEnabled: false,
+            hapticFeedbackEnabled: true,
+            directionalBeamEnabled: false,
+            whitelistCount: 5
+        )
+        XCTAssertEqual(positive.whitelistCount, 5)
+        let roundTripped = try JSONDecoder().decode(SnapshotSettings.self, from: try JSONEncoder().encode(positive))
+        XCTAssertEqual(roundTripped.whitelistCount, 5)
+    }
 }

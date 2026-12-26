@@ -76,7 +76,7 @@ The `halo.studio.` defaults keys hold the chosen tool, executable paths and loca
 | `halo.log` | Plain-text activity log. ISO-8601 timestamp + category + message — hotkey registrations, summon / commit / cancel, switcher results, identity-colour extraction, settings mutations. Includes bundle identifiers of the apps you switch to. No app contents, keystrokes, window titles, or screenshots. |
 | `halo.log.1` | Rotated previous file (rolls over at 5 MB). |
 
-`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log. Live log appends (`HaloLog`/`LogFile`) open `halo.log` atomically with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (`0600`, tightening pre-existing regular log files via `fchmod`), rotate atomically via POSIX `rename` (`S_IFREG`-verified), and collapse ASCII/Unicode line breaks (`\r`/`\n`/VT/FF/NEL/LS/PS) to spaces so every entry stays single-line. Both log export (`DiagnosticLog.export`, capped at 6 MiB per log file, written `0600`, and run off the main actor) and in-app tail reading (`DiagnosticLogParser.readTail`) open files atomically with `O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` so symlinks and non-regular files fail closed.
+`HALO_LOG_DIR=<dir>` in the launch environment writes both files to `<dir>` instead; `make smoke` uses this so test runs stay out of your log. Live log appends (`HaloLog`/`LogFile`) open `halo.log` atomically with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (`0600`, tightening pre-existing regular log files via `fchmod`), rotate atomically via POSIX `rename` (`S_IFREG`-verified), and collapse ASCII/Unicode line breaks (`\r`/`\n`/VT/FF/NEL/LS/PS) to spaces so every entry stays single-line. Both log export (`DiagnosticLog.export`, capped at 6 MiB per log file, run off the main actor, and written atomically via an `O_CREAT | O_EXCL | O_NOFOLLOW` `0600` temp file published without overwriting existing files—appending `-2.log`, `-3.log`, … on same-second collisions) and in-app tail reading (`DiagnosticLogParser.readTail`) open files atomically with `O_NOFOLLOW | O_NONBLOCK` + `fstat(S_IFREG)` so symlinks and non-regular files fail closed.
 
 ### Anonymous debug snapshot (`DebugSessionSnapshot`)
 
@@ -90,6 +90,7 @@ From the diagnostic viewer (**Export Debug Snapshot…**), Halo can export a loc
 
 **Launch Halo at login** uses Apple's macOS 13+ `SMAppService.mainApp` API (via `LoginItemManager.apply(enabled:)`), registering Halo as a native macOS Login Item rather than writing a plist to `~/Library/LaunchAgents/`.
 
+- **Live status sync & recovery:** **Settings → System** syncs the toggle against `SMAppService.mainApp.status` whenever the tab opens or the window regains key focus (reflecting external changes made in macOS System Settings). If registration or unregistration fails, the toggle rolls back to the real system state and displays a warning toast; if macOS reports `.requiresApproval`, an inline warning with an **Open Login Items…** button opens System Settings → General → Login Items directly.
 - **Disable:** toggle **Launch Halo at login** off in **Settings → System**, or disable Halo in macOS **System Settings → General → Login Items & Extensions**.
 - **Legacy v1.0–v1.2 cleanup:** earlier releases wrote a LaunchAgent plist at `~/Library/LaunchAgents/com.halo.launcher.plist`. If you upgraded from v1.0–v1.2 with autostart enabled, remove any leftover plist with `rm -f ~/Library/LaunchAgents/com.halo.launcher.plist`.
 
@@ -139,7 +140,7 @@ tail -F ~/Library/Logs/Halo/halo.log
 log stream --predicate 'subsystem == "com.halo.launcher"' --level debug
 ```
 
-**Settings → System → Diagnostics → Export…** bundles `halo.log` + `halo.log.1` plus a header (Halo version, macOS version, hardware model, and log path) into `~/Downloads/Halo-diagnostic-<timestamp>.log` for sharing on a bug report. The exported header redacts the local home directory prefix to `~` via `DiagnosticLog.redactedPath` so `/Users/<username>/…` is never exposed, and Halo records only the exported filename in its own activity log rather than the full destination path.
+**Settings → System → Diagnostics → Export…** bundles `halo.log` + `halo.log.1` plus a header (Halo version, macOS version, hardware model, and log path) into a `0600` file at `~/Downloads/Halo-diagnostic-<timestamp>.log` (atomically incrementing to `-2.log`, `-3.log`, … on collision so existing exports are never overwritten) for sharing on a bug report. The exported header redacts the local home directory prefix to `~` via `DiagnosticLog.redactedPath` so `/Users/<username>/…` is never exposed, and Halo records only the exported filename in its own activity log rather than the full destination path.
 
 ## Perf instrumentation
 
