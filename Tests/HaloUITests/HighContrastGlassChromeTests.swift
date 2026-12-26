@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import SwiftUI
 @testable import HaloUI
 
@@ -358,5 +359,83 @@ final class HighContrastGlassChromeTests: XCTestCase {
         XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
         XCTAssertGreaterThan(hc.statusTextOpacity, standard.statusTextOpacity)
         XCTAssertGreaterThanOrEqual(hc.statusTextOpacity, 0.94)
+    }
+
+    // MARK: - HoneycombLensView.microLabelChromeStyle
+
+    func test_honeycombLensView_microLabelChromeStyle_preservesDefaultsWhenHighContrastOff() {
+        let standard = HoneycombLensView.microLabelChromeStyle(highContrast: false)
+        XCTAssertEqual(standard.backingOpacity, 0.52, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.textOpacity, 0.96, accuracy: 0.0001)
+    }
+
+    func test_honeycombLensView_microLabelChromeStyle_highContrastBoostsBackingBorderAndInk() {
+        let standard = HoneycombLensView.microLabelChromeStyle(highContrast: false)
+        let hc = HoneycombLensView.microLabelChromeStyle(highContrast: true)
+
+        XCTAssertEqual(hc.backingOpacity, 0.86, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderOpacity, 0.58, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(hc.textOpacity, 1.0, accuracy: 0.0001)
+
+        XCTAssertGreaterThan(hc.backingOpacity, standard.backingOpacity)
+        XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+        XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(hc.textOpacity, standard.textOpacity)
+    }
+
+    // MARK: - EmptySlotMark & WheelChrome empty-slot tokens
+
+    func test_emptySlotMark_strokeWidthAndWheelChromeEmptyTokens_highContrastBoostInDarkAndLightModes() {
+        XCTAssertEqual(EmptySlotMark.strokeWidth(highContrast: false), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(EmptySlotMark.strokeWidth(highContrast: true), 1.35, accuracy: 0.0001)
+        XCTAssertGreaterThan(
+            EmptySlotMark.strokeWidth(highContrast: true),
+            EmptySlotMark.strokeWidth(highContrast: false)
+        )
+
+        func sRGB(_ color: Color) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+            let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor(color)
+            return (ns.redComponent, ns.greenComponent, ns.blueComponent, ns.alphaComponent)
+        }
+
+        for isDark in [true, false] {
+            let standard = WheelChrome(isDark: isDark, highContrast: false)
+            let hc = WheelChrome(isDark: isDark, highContrast: true)
+
+            let stdStroke = sRGB(standard.emptyMarkStroke)
+            let hcStroke = sRGB(hc.emptyMarkStroke)
+            let stdStrokeActive = sRGB(standard.emptyMarkStrokeActive)
+            let hcStrokeActive = sRGB(hc.emptyMarkStrokeActive)
+            let stdText = sRGB(standard.emptyMarkText)
+            let hcText = sRGB(hc.emptyMarkText)
+            let stdTextActive = sRGB(standard.emptyMarkTextActive)
+            let hcTextActive = sRGB(hc.emptyMarkTextActive)
+
+            let expectedInk: CGFloat = isDark ? 1.0 : 0.0
+            for sample in [stdStroke, hcStroke, stdStrokeActive, hcStrokeActive, stdText, hcText, stdTextActive, hcTextActive] {
+                XCTAssertEqual(sample.r, expectedInk, accuracy: 0.01, "ink polarity mismatch (isDark=\(isDark))")
+                XCTAssertEqual(sample.g, expectedInk, accuracy: 0.01, "ink polarity mismatch (isDark=\(isDark))")
+                XCTAssertEqual(sample.b, expectedInk, accuracy: 0.01, "ink polarity mismatch (isDark=\(isDark))")
+            }
+
+            XCTAssertEqual(stdStroke.a, isDark ? 0.24 : 0.32, accuracy: 0.01)
+            XCTAssertEqual(hcStroke.a, 0.55, accuracy: 0.01)
+            XCTAssertGreaterThan(hcStroke.a, stdStroke.a)
+
+            XCTAssertEqual(stdStrokeActive.a, isDark ? 0.42 : 0.50, accuracy: 0.01)
+            XCTAssertEqual(hcStrokeActive.a, 0.85, accuracy: 0.01)
+            XCTAssertGreaterThan(hcStrokeActive.a, stdStrokeActive.a)
+
+            XCTAssertEqual(stdText.a, isDark ? 0.42 : 0.45, accuracy: 0.01)
+            XCTAssertEqual(hcText.a, 0.72, accuracy: 0.01)
+            XCTAssertGreaterThan(hcText.a, stdText.a)
+
+            XCTAssertEqual(stdTextActive.a, isDark ? 0.68 : 0.70, accuracy: 0.01)
+            XCTAssertEqual(hcTextActive.a, 0.95, accuracy: 0.01)
+            XCTAssertGreaterThan(hcTextActive.a, stdTextActive.a)
+        }
     }
 }

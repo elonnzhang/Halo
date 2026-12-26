@@ -813,37 +813,28 @@ public final class GridState: ObservableObject {
         runningBundleIDs: Set<String> = []
     ) -> [GridApp] {
         guard !apps.isEmpty else { return [] }
-        var usageByID: [String: UsageRecord] = [:]
-        for record in usageRecords {
-            let id = record.app.bundleID
-            let safeActivations = max(0, record.activations)
-            if let existing = usageByID[id] {
-                let (sum, overflow) = existing.activations.addingReportingOverflow(safeActivations)
-                usageByID[id] = UsageRecord(
-                    app: record.lastUsed >= existing.lastUsed ? record.app : existing.app,
-                    activations: overflow ? Int.max : sum,
-                    lastUsed: max(existing.lastUsed, record.lastUsed)
-                )
-            } else {
-                usageByID[id] = UsageRecord(
-                    app: record.app,
-                    activations: safeActivations,
-                    lastUsed: record.lastUsed
-                )
-            }
-        }
+        let usageByID = Dictionary(
+            uniqueKeysWithValues: HaloEngine.canonicalise(usageRecords).map { ($0.app.bundleID, $0) }
+        )
         let now = Date()
         let scored = apps.map { app -> (GridApp, Double) in
             let runningBonus = runningBundleIDs.contains(app.bundleID) ? 1.35 : 0
             guard let usage = usageByID[app.bundleID] else { return (app, runningBonus) }
+            guard usage.lastUsed.timeIntervalSinceReferenceDate.isFinite else {
+                return (app, runningBonus)
+            }
             let ageHours = max(0, now.timeIntervalSince(usage.lastUsed) / 3600)
+            guard ageHours.isFinite else { return (app, runningBonus) }
             let recency = 1 / (1 + ageHours / 24)
             let frequency = log(Double(max(0, usage.activations)) + 1)
-            return (app, recency * 3 + frequency + runningBonus)
+            let score = recency * 3 + frequency + runningBonus
+            return (app, score.isFinite ? score : runningBonus)
         }
         let sorted = scored.sorted { lhs, rhs in
             if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            return lhs.0.name.localizedCaseInsensitiveCompare(rhs.0.name) == .orderedAscending
+            let nameOrder = lhs.0.name.localizedCaseInsensitiveCompare(rhs.0.name)
+            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+            return lhs.0.bundleID < rhs.0.bundleID
         }
         return sorted.enumerated().map { rank, pair in
             GridApp(

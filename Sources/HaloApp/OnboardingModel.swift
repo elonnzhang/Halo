@@ -484,8 +484,27 @@ final class OnboardingModel: ObservableObject {
         return !hasInteractiveChild
     }
 
-    private func isFocusedInteractiveControl(_ responder: NSResponder?) -> Bool {
-        responder is NSControl || responder is NSTextView
+    private static func isFocusedInteractiveControl(_ responder: NSResponder?) -> Bool {
+        if let control = responder as? NSControl {
+            return control.isEnabled && !control.isHiddenOrHasHiddenAncestor
+        }
+        if let textView = responder as? NSTextView {
+            return !textView.isHiddenOrHasHiddenAncestor
+        }
+        return false
+    }
+
+    private static func isFocusedArrowNavigableControl(_ responder: NSResponder?) -> Bool {
+        if let segmented = responder as? NSSegmentedControl {
+            return segmented.isEnabled && !segmented.isHiddenOrHasHiddenAncestor
+        }
+        if let popUp = responder as? NSPopUpButton {
+            return popUp.isEnabled && !popUp.isHiddenOrHasHiddenAncestor
+        }
+        if let textView = responder as? NSTextView {
+            return !textView.isHiddenOrHasHiddenAncestor
+        }
+        return false
     }
 
     /// Returns true when the key was consumed.
@@ -494,11 +513,17 @@ final class OnboardingModel: ObservableObject {
         let hasCommand = event.modifierFlags.contains(.command)
         let hasOtherModifiers = !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty
         // Under Full Keyboard Access, let AppKit activate a focused button or
-        // control when plain Return/Enter (or Space on `.aim`) is pressed
-        // instead of advancing pages or stealing button activation.
+        // control when plain Return/Enter (or Space on `.aim`) is pressed, and
+        // pass ←/→ through to arrow-navigable controls (segmented pickers,
+        // pop-ups, text views) instead of hijacking them for step/wheel navigation.
+        let responder = hostWindow?.firstResponder
         let activatesFocusedControl = (code == 36 || code == 76) || (flow.step == .aim && code == 49)
         if activatesFocusedControl, !hasCommand, !hasOtherModifiers,
-           isFocusedInteractiveControl(hostWindow?.firstResponder) {
+           Self.isFocusedInteractiveControl(responder) {
+            return false
+        }
+        if (code == 123 || code == 124), !hasCommand, !hasOtherModifiers,
+           Self.isFocusedArrowNavigableControl(responder) {
             return false
         }
         let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)

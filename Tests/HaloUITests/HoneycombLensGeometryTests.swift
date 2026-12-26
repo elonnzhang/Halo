@@ -1337,4 +1337,129 @@ final class HoneycombLensGeometryTests: XCTestCase {
             await task.value
         }
     }
+
+    // MARK: - Inline micro-label geometry & VoiceOver value
+
+    func testMicroLabelRects_clampsLongWidthAndKeepsTextStrictlyInsidePill() {
+        let short = HoneycombLensView.microLabelRects(
+            textSize: CGSize(width: 48, height: 14),
+            center: CGPoint(x: 320, y: 200),
+            labelY: 250
+        )
+        XCTAssertEqual(short.pillRect.midX, 320, accuracy: 0.001)
+        XCTAssertEqual(short.pillRect.midY, 250, accuracy: 0.001)
+        XCTAssertEqual(short.pillRect.width, 62, accuracy: 0.001)
+        XCTAssertEqual(short.pillRect.height, 19, accuracy: 0.001)
+        XCTAssertEqual(short.textRect.midX, 320, accuracy: 0.001)
+        XCTAssertEqual(short.textRect.midY, 250, accuracy: 0.001)
+        XCTAssertEqual(short.textRect.width, 48, accuracy: 0.001)
+        XCTAssertEqual(short.textRect.height, 14, accuracy: 0.001)
+        XCTAssertTrue(short.pillRect.contains(short.textRect))
+
+        // Fractional CoreText measurements round up with ceil() and never lose
+        // ULP width (which could trigger false tail ellipsis on short names).
+        let fractional = HoneycombLensView.microLabelRects(
+            textSize: CGSize(width: 48.3, height: 13.4),
+            center: CGPoint(x: 320.7, y: 200),
+            labelY: 250.3
+        )
+        XCTAssertGreaterThanOrEqual(fractional.textRect.width, 48.3)
+        XCTAssertEqual(fractional.textRect.width, 49, accuracy: 0.0001)
+        XCTAssertEqual(fractional.textRect.height, 14, accuracy: 0.0001)
+        XCTAssertEqual(fractional.pillRect.width, 63, accuracy: 0.0001)
+        XCTAssertEqual(fractional.pillRect.height, 19, accuracy: 0.0001)
+        XCTAssertEqual(fractional.textRect.midX, fractional.pillRect.midX, accuracy: 0.0001)
+        XCTAssertEqual(fractional.textRect.midY, fractional.pillRect.midY, accuracy: 0.0001)
+        XCTAssertTrue(fractional.pillRect.contains(fractional.textRect))
+
+        // Long app names (e.g. "Visual Studio Code - Insiders") must clamp to maxTextWidth.
+        let long = HoneycombLensView.microLabelRects(
+            textSize: CGSize(width: 280, height: 14),
+            center: CGPoint(x: 500, y: 300),
+            labelY: 360
+        )
+        XCTAssertEqual(long.textRect.width, 136, accuracy: 0.001)
+        XCTAssertEqual(long.pillRect.width, 150, accuracy: 0.001)
+        XCTAssertEqual(long.pillRect.height, 19, accuracy: 0.001)
+        XCTAssertTrue(long.pillRect.contains(long.textRect))
+
+        // Tiny text heights keep the 16pt pill floor while vertically centering textRect.
+        let tiny = HoneycombLensView.microLabelRects(
+            textSize: CGSize(width: 20, height: 4),
+            center: CGPoint(x: 100, y: 100),
+            labelY: 140
+        )
+        XCTAssertEqual(tiny.pillRect.height, 16, accuracy: 0.001)
+        XCTAssertEqual(tiny.textRect.height, 4, accuracy: 0.001)
+        XCTAssertEqual(tiny.textRect.midY, 140, accuracy: 0.001)
+        XCTAssertEqual(tiny.textRect.midY, tiny.pillRect.midY, accuracy: 0.001)
+        XCTAssertTrue(tiny.pillRect.contains(tiny.textRect))
+
+        // Custom maxTextWidth is respected.
+        let custom = HoneycombLensView.microLabelRects(
+            textSize: CGSize(width: 220, height: 14),
+            center: CGPoint(x: 400, y: 200),
+            labelY: 260,
+            maxTextWidth: 96
+        )
+        XCTAssertEqual(custom.textRect.width, 96, accuracy: 0.001)
+        XCTAssertEqual(custom.pillRect.width, 110, accuracy: 0.001)
+        XCTAssertTrue(custom.pillRect.contains(custom.textRect))
+    }
+
+    func testMicroLabelRects_sanitizesNonFiniteAndNegativeInputs() {
+        let cases: [(CGSize, CGPoint, CGFloat, CGFloat)] = [
+            (CGSize(width: CGFloat.nan, height: CGFloat.nan), CGPoint(x: CGFloat.nan, y: CGFloat.nan), .nan, 136),
+            (CGSize(width: CGFloat.infinity, height: CGFloat.infinity), CGPoint(x: CGFloat.infinity, y: -CGFloat.infinity), .infinity, .infinity),
+            (CGSize(width: -CGFloat.infinity, height: -CGFloat.infinity), CGPoint(x: -CGFloat.infinity, y: 0), -.infinity, -.infinity),
+            (CGSize(width: -40, height: -12), CGPoint(x: 200, y: 100), 150, -20),
+            (CGSize(width: 100, height: CGFloat.greatestFiniteMagnitude), CGPoint(x: 100, y: 100), 150, .nan),
+            (CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude), CGPoint(x: CGFloat.greatestFiniteMagnitude, y: CGFloat.greatestFiniteMagnitude), .greatestFiniteMagnitude, .greatestFiniteMagnitude),
+            (CGSize(width: 60, height: 14), CGPoint(x: -CGFloat.greatestFiniteMagnitude, y: 0), -CGFloat.greatestFiniteMagnitude, 136),
+        ]
+
+        for (size, center, labelY, maxWidth) in cases {
+            let (pillRect, textRect) = HoneycombLensView.microLabelRects(
+                textSize: size,
+                center: center,
+                labelY: labelY,
+                maxTextWidth: maxWidth
+            )
+            XCTAssertTrue(pillRect.origin.x.isFinite && pillRect.origin.y.isFinite)
+            XCTAssertTrue(pillRect.width.isFinite && pillRect.height.isFinite)
+            XCTAssertTrue(pillRect.maxX.isFinite && pillRect.maxY.isFinite)
+            XCTAssertTrue(textRect.origin.x.isFinite && textRect.origin.y.isFinite)
+            XCTAssertTrue(textRect.width.isFinite && textRect.height.isFinite)
+            XCTAssertTrue(textRect.maxX.isFinite && textRect.maxY.isFinite)
+            XCTAssertGreaterThanOrEqual(pillRect.width, 14)
+            XCTAssertGreaterThanOrEqual(pillRect.height, 16)
+            XCTAssertGreaterThanOrEqual(textRect.width, 0)
+            XCTAssertGreaterThanOrEqual(textRect.height, 0)
+            let expectedMaxWidth = maxWidth.isFinite ? max(0, maxWidth) : 136
+            XCTAssertLessThanOrEqual(textRect.width, expectedMaxWidth)
+            XCTAssertTrue(pillRect.contains(textRect))
+        }
+    }
+
+    func testCanvasAccessibilityValue_announcesRunningAndPinned() {
+        let running = NSLocalizedString("Running", comment: "")
+        let pinned = NSLocalizedString("Pinned", comment: "")
+
+        XCTAssertEqual(
+            HoneycombLensView.canvasAccessibilityValue(appName: "Safari", isRunning: false, isPinned: false),
+            "Safari"
+        )
+        XCTAssertEqual(
+            HoneycombLensView.canvasAccessibilityValue(appName: "Safari", isRunning: true, isPinned: false),
+            "Safari, \(running)"
+        )
+        XCTAssertEqual(
+            HoneycombLensView.canvasAccessibilityValue(appName: "Safari", isRunning: false, isPinned: true),
+            "Safari, \(pinned)"
+        )
+        XCTAssertEqual(
+            HoneycombLensView.canvasAccessibilityValue(appName: "Safari", isRunning: true, isPinned: true),
+            "Safari, \(running), \(pinned)"
+        )
+    }
 }

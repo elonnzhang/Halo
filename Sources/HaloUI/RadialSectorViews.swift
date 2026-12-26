@@ -330,6 +330,7 @@ extension RadialView {
                     accent: accent,
                     wheelHovered: state.currentHoverSlot != nil,
                     iconSize: effectiveIconSize,
+                    highContrast: isHighContrast,
                     onActivate: slotActivate
                 )
                     .frame(width: effectiveIconSize,
@@ -692,6 +693,7 @@ private struct SlotContent: View {
     /// CPU for no reason while Halo sits idle on screen.
     let wheelHovered: Bool
     let iconSize: CGFloat
+    let highContrast: Bool
     var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -768,7 +770,7 @@ private struct SlotContent: View {
             // Match the on-screen size of real app icons (iconCanvas above
             // draws into `iconSize - 6`) so the dashed placeholder shares
             // the wheel's visual rhythm.
-            EmptySlotMark(active: wheelHovered)
+            EmptySlotMark(active: wheelHovered, highContrast: highContrast)
                 .frame(width: drawnIconSize,
                        height: drawnIconSize)
         }
@@ -888,12 +890,13 @@ private struct StatusDot: View {
     }
 }
 
-private struct EmptySlotMark: View {
+internal struct EmptySlotMark: View {
     /// True while the wheel is being hovered. The dashed-border / glyph
     /// breathing animation only runs in this state — when Halo is idle on
     /// screen the placeholder stays fully static, so we don't drive a
     /// `repeatForever` animation per empty slot for nothing.
     let active: Bool
+    let highContrast: Bool
 
     @State private var animating = false
     @Environment(\.colorScheme) private var colorScheme
@@ -905,14 +908,18 @@ private struct EmptySlotMark: View {
     /// `iconCanvas` for apps whose icon failed to resolve.
     private let cornerRadius: CGFloat = 11
 
+    internal static func strokeWidth(highContrast: Bool) -> CGFloat {
+        highContrast ? 1.35 : 1.0
+    }
+
     var body: some View {
-        let chrome = WheelChrome(isDark: colorScheme == .dark)
+        let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
         let highlighted = reduceMotion ? active : animating
         return ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
                     highlighted ? chrome.emptyMarkStrokeActive : chrome.emptyMarkStroke,
-                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                    style: StrokeStyle(lineWidth: Self.strokeWidth(highContrast: highContrast), dash: [3, 3])
                 )
             Text("+")
                 .font(.system(size: 20, weight: .light, design: .rounded))

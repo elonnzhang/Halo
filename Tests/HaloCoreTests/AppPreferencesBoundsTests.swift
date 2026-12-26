@@ -54,6 +54,22 @@ final class AppPreferencesBoundsTests: XCTestCase {
         XCTAssertLessThan(narrowBounds.max, wideBounds.max)
     }
 
+    func test_iconRadiusBounds_degenerateAtMinDiameterAndMaxIconSize() {
+        let prefs = AppPreferences(defaults: freshDefaults())
+        prefs.haloDiameter = 280
+        prefs.iconSize = 64
+
+        let bounds = prefs.iconRadiusBounds
+        XCTAssertEqual(bounds.min, 92, accuracy: 0.01)
+        XCTAssertEqual(bounds.max, 92, accuracy: 0.01)
+        XCTAssertEqual(bounds.min, bounds.max, accuracy: 0.001)
+
+        prefs.iconRadius = 60
+        XCTAssertEqual(prefs.iconRadius, 92, accuracy: 0.01)
+        prefs.iconRadius = 140
+        XCTAssertEqual(prefs.iconRadius, 92, accuracy: 0.01)
+    }
+
     // MARK: cmdDoubleTapGap clamp
 
     func test_cmdDoubleTapGap_clamps() {

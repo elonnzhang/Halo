@@ -21,6 +21,8 @@ struct ProfileCardSheet: View {
     @State private var copiedResetTask: Task<Void, Never>?
     @State private var savedFeedback = false
     @State private var savedResetTask: Task<Void, Never>?
+    @State private var isSaving = false
+    @State private var isSheetVisible = true
 
     private let previewWidth: CGFloat = 672
     private var previewScale: CGFloat {
@@ -119,15 +121,20 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassProminentButtonStyle()
+                    .disabled(isSaving)
                     .keyboardShortcut(.defaultAction)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: previewWidth + 36)
-        .onAppear { rebuildCardSnapshot() }
+        .onAppear {
+            isSheetVisible = true
+            rebuildCardSnapshot()
+        }
         .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
         .onDisappear {
+            isSheetVisible = false
             copiedResetTask?.cancel()
             savedResetTask?.cancel()
         }
@@ -300,13 +307,8 @@ struct ProfileCardSheet: View {
     }
 
     private func saveCardAsPNG() {
-        guard let rendered = renderRetinaCard() else {
-            presentErrorAlert(
-                title: NSLocalizedString("Could not export profile card", comment: ""),
-                message: NSLocalizedString("Could not render the profile card image.", comment: "")
-            )
-            return
-        }
+        guard !isSaving else { return }
+        isSaving = true
 
         let panel = NSSavePanel()
         panel.title = NSLocalizedString("Save Profile Card", comment: "")
@@ -314,17 +316,46 @@ struct ProfileCardSheet: View {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(sanitizedFilename(currentProfile.name))-halo-card.png"
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            isSaving = false
+            return
+        }
 
-        do {
-            try rendered.pngData.write(to: url, options: .atomic)
-            HaloLog.settings.info("Saved profile card PNG")
-            showSavedConfirmation()
-        } catch {
+        guard let rendered = renderRetinaCard() else {
+            isSaving = false
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile card", comment: ""),
-                message: error.localizedDescription
+                message: NSLocalizedString("Could not render the profile card image.", comment: "")
             )
+            return
+        }
+
+        let pngData = rendered.pngData
+        Task { @MainActor in
+            let writeError: Error? = await Task.detached(priority: .userInitiated) {
+                do {
+                    try pngData.write(to: url, options: .atomic)
+                    return nil
+                } catch {
+                    return error
+                }
+            }.value
+            isSaving = false
+            if let writeError {
+                let nsError = writeError as NSError
+                HaloLog.settings.error(
+                    "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: writeError.localizedDescription
+                )
+            } else {
+                HaloLog.settings.info("Saved profile card PNG")
+                if isSheetVisible {
+                    showSavedConfirmation()
+                }
+            }
         }
     }
 

@@ -307,8 +307,15 @@ struct AppearanceSettings: View {
                 sliderRow("Icon size", value: $prefs.iconSize, range: 36...64,
                           step: 2, display: "\(Int(prefs.iconSize)) pt")
                 let bounds = prefs.iconRadiusBounds
-                sliderRow("Icon distance", value: $prefs.iconRadius, range: bounds.min...bounds.max,
-                          step: 2, display: "\(Int(prefs.iconRadius)) pt")
+                let isIconRadiusLocked = bounds.max <= bounds.min
+                sliderRow(
+                    "Icon distance",
+                    value: $prefs.iconRadius,
+                    range: isIconRadiusLocked ? bounds.min...(bounds.min + 1) : bounds.min...bounds.max,
+                    step: isIconRadiusLocked ? 1 : min(2, bounds.max - bounds.min),
+                    display: "\(Int(prefs.iconRadius)) pt",
+                    disabled: isIconRadiusLocked
+                )
             } header: {
                 HStack {
                     Text("Wheel layout")
@@ -369,11 +376,13 @@ private func sliderRow<Value: BinaryFloatingPoint>(
     value: Binding<Value>,
     range: ClosedRange<Value>,
     step: Value.Stride,
-    display: String
+    display: String,
+    disabled: Bool = false
 ) -> some View where Value.Stride: BinaryFloatingPoint {
     LabeledContent(title) {
         HStack(spacing: 12) {
             Slider(value: value, in: range, step: step)
+                .disabled(disabled)
                 .accessibilityLabel(Text(title))
                 .accessibilityValue(Text(display))
                 .frame(width: 220)

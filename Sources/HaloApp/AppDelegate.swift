@@ -142,6 +142,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state.hideArc()
                 self.state.phase = .idle
                 self.leaveGridMode(switchingTo: id)
+                if let name = self.prefs.profiles.first(where: { $0.id == id })?.name {
+                    self.state.announceProfileSwitch(name)
+                }
                 SoundEffectPlayer.shared.play(.slide)
                 return
             }
@@ -1751,6 +1754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             summonRunningIDs ?? Self.regularRunningBundleIDs()
         }
         grid.enter(usageRecords: records, runningBundleIDs: runningIDs)
+        state.announceProfileSwitch(GridProfile.displayName)
     }
 
     /// Regular apps that are not system processes. Reading every running

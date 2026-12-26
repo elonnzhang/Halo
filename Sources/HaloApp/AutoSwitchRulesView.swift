@@ -178,7 +178,7 @@ private struct TriggerAppChip: View {
     var body: some View {
         let isCurrent = resolvedBundleID == bundleID
         let label = (isCurrent ? resolvedName : nil) ?? bundleID
-        let displayIcon = isCurrent ? icon : nil
+        let displayIcon = (isCurrent ? icon : nil) ?? AppIconResolver.cachedIcon(for: bundleID)
         let removeLabel = String(
             format: NSLocalizedString(
                 "Remove %@ from auto-switch",
@@ -233,10 +233,35 @@ private struct TriggerAppChip: View {
         .opacity(isDimmed ? 0.55 : 1)
         .task(id: bundleID) {
             let target = bundleID
-            let name = ProfileTransferUI.displayName(for: target)
-            let loadedIcon = AppIconResolver.icon(for: target)
+            let cachedIcon = AppIconResolver.cachedIcon(for: target)
+            if resolvedBundleID != target {
+                icon = cachedIcon
+                resolvedName = nil
+                resolvedBundleID = nil
+            }
+            let needsIconPrefetch = cachedIcon == nil
+            let fetchTask = Task.detached(priority: .userInitiated) { () -> String in
+                guard !Task.isCancelled else { return target }
+                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target)
+                let name: String
+                if let url {
+                    name = (url.lastPathComponent as NSString).deletingPathExtension
+                } else {
+                    name = target
+                }
+                if needsIconPrefetch, let url, !Task.isCancelled {
+                    AppIconResolver.prefetchIcon(bundleID: target, url: url)
+                }
+                return name
+            }
+            let name = await withTaskCancellationHandler {
+                await fetchTask.value
+            } onCancel: {
+                fetchTask.cancel()
+            }
+            guard !Task.isCancelled, bundleID == target else { return }
             resolvedName = name
-            icon = loadedIcon
+            icon = cachedIcon ?? AppIconResolver.cachedIcon(for: target)
             resolvedBundleID = target
         }
     }

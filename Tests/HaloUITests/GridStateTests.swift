@@ -1298,4 +1298,78 @@ final class GridStateTests: XCTestCase {
         XCTAssertTrue(wasCancelled, "deallocating GridState must cancel its in-flight loadTask")
         await started.resumeScan(at: 0, with: [])
     }
+
+    func test_orderApps_handlesNonFiniteDatesNegativeAndOverflowActivationsDeterministically() {
+        let now = Date()
+        let nanApp = app("com.example.nan", "Alpha NaN")
+        let nanRunningApp = app("com.example.nanRunning", "Beta NaN Running")
+        let posInfApp = app("com.example.posInf", "Gamma PosInf")
+        let negInfApp = app("com.example.negInf", "Delta NegInf")
+        let overflowAgeApp = app("com.example.overflowAge", "Epsilon OverflowAge")
+        let negativeActApp = app("com.example.negAct", "Zeta NegAct")
+        let maxActApp = app("com.example.maxAct", "Eta MaxAct")
+        let mixedDupApp = app("com.example.mixedDup", "Theta MixedDup")
+
+        let apps = [
+            nanApp,
+            nanRunningApp,
+            posInfApp,
+            negInfApp,
+            overflowAgeApp,
+            negativeActApp,
+            maxActApp,
+            mixedDupApp,
+        ]
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: nanApp.bundleID, name: nanApp.name), activations: 50, lastUsed: Date(timeIntervalSinceReferenceDate: .nan)),
+            UsageRecord(app: AppRef(bundleID: nanRunningApp.bundleID, name: nanRunningApp.name), activations: 50, lastUsed: Date(timeIntervalSinceReferenceDate: .nan)),
+            UsageRecord(app: AppRef(bundleID: posInfApp.bundleID, name: posInfApp.name), activations: 25, lastUsed: Date(timeIntervalSinceReferenceDate: .infinity)),
+            UsageRecord(app: AppRef(bundleID: negInfApp.bundleID, name: negInfApp.name), activations: 25, lastUsed: Date(timeIntervalSinceReferenceDate: -.infinity)),
+            UsageRecord(app: AppRef(bundleID: overflowAgeApp.bundleID, name: overflowAgeApp.name), activations: 10, lastUsed: Date(timeIntervalSinceReferenceDate: -.greatestFiniteMagnitude)),
+            UsageRecord(app: AppRef(bundleID: negativeActApp.bundleID, name: negativeActApp.name), activations: -42, lastUsed: now),
+            // Duplicate Int.max records must saturate without integer overflow.
+            UsageRecord(app: AppRef(bundleID: maxActApp.bundleID, name: maxActApp.name), activations: Int.max, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: maxActApp.bundleID, name: maxActApp.name), activations: Int.max, lastUsed: now),
+            // Duplicate where one record is NaN and one is finite must preserve the finite date.
+            UsageRecord(app: AppRef(bundleID: mixedDupApp.bundleID, name: mixedDupApp.name), activations: 5, lastUsed: Date(timeIntervalSinceReferenceDate: .nan)),
+            UsageRecord(app: AppRef(bundleID: mixedDupApp.bundleID, name: mixedDupApp.name), activations: 7, lastUsed: now),
+        ]
+        let running: Set<String> = [nanRunningApp.bundleID]
+
+        let forward = GridState.orderApps(apps, usageRecords: records, runningBundleIDs: running)
+        let reversed = GridState.orderApps(apps.reversed(), usageRecords: records.reversed(), runningBundleIDs: running)
+
+        XCTAssertEqual(forward.count, apps.count)
+        XCTAssertEqual(forward.map(\.bundleID), reversed.map(\.bundleID), "ordering must be deterministic regardless of input order")
+        for item in forward {
+            XCTAssertTrue(item.usageScore.isFinite, "\(item.bundleID) must have a finite usageScore")
+        }
+
+        let scoreByID = Dictionary(uniqueKeysWithValues: forward.map { ($0.bundleID, $0.usageScore) })
+        // Saturated Int.max activations with current timestamp wins first place.
+        XCTAssertEqual(forward.first?.bundleID, maxActApp.bundleID)
+        // Mixed duplicate (NaN + finite) retains finite recency + summed activations (12).
+        XCTAssertGreaterThan(scoreByID[mixedDupApp.bundleID] ?? 0, scoreByID[negativeActApp.bundleID] ?? 0)
+        // Negative activations clamp to 0 (recency-only score ~3.0, finite).
+        XCTAssertGreaterThan(scoreByID[negativeActApp.bundleID] ?? 0, 2.5)
+        // Non-finite dates fall back strictly to runningBonus (1.35 when running, 0 otherwise).
+        XCTAssertEqual(scoreByID[nanRunningApp.bundleID] ?? -1, 1.35, accuracy: 0.0001)
+        XCTAssertEqual(scoreByID[nanApp.bundleID] ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(scoreByID[posInfApp.bundleID] ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(scoreByID[negInfApp.bundleID] ?? -1, 0, accuracy: 0.0001)
+        // Extreme finite past date decays recency cleanly to 0 while keeping finite frequency score.
+        XCTAssertEqual(scoreByID[overflowAgeApp.bundleID] ?? -1, log(11), accuracy: 0.0001)
+    }
+
+    func test_orderApps_breaksEqualScoreAndCaseInsensitiveNameTiesByBundleIDAscending() {
+        let notesA = app("com.alpha.notes", "notes")
+        let notesB = app("com.beta.notes", "Notes")
+        let apps = [notesB, notesA]
+
+        let forward = GridState.orderApps(apps, usageRecords: [], runningBundleIDs: [])
+        let reversed = GridState.orderApps(apps.reversed(), usageRecords: [], runningBundleIDs: [])
+
+        XCTAssertEqual(forward.map(\.bundleID), ["com.alpha.notes", "com.beta.notes"])
+        XCTAssertEqual(reversed.map(\.bundleID), ["com.alpha.notes", "com.beta.notes"])
+    }
 }

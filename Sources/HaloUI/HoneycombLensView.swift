@@ -80,8 +80,119 @@ struct HoneycombLensView: View {
         )
     }
 
+    /// High Contrast and appearance tokens for the ALL Launchpad inline
+    /// Canvas micro-label pill drawn beneath hovered or search-narrowed icons.
+    internal struct MicroLabelChromeStyle: Equatable, Sendable {
+        let backingOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let textOpacity: Double
+    }
+
+    /// Resolves pill backing, border, and text ink contrast for the inline
+    /// micro-label drawn inside `HoneycombLensCanvas`. Preserves exact
+    /// standard defaults when `highContrast == false` and adds a stronger dark
+    /// backing with a crisp white border when `highContrast == true`.
+    internal static func microLabelChromeStyle(highContrast: Bool) -> MicroLabelChromeStyle {
+        if !highContrast {
+            return MicroLabelChromeStyle(
+                backingOpacity: 0.52,
+                borderOpacity: 0.0,
+                borderWidth: 0.0,
+                textOpacity: 0.96
+            )
+        }
+        return MicroLabelChromeStyle(
+            backingOpacity: 0.86,
+            borderOpacity: 0.58,
+            borderWidth: 1.0,
+            textOpacity: 1.0
+        )
+    }
+
+    /// Computes the rounded pill rect and strictly-contained text rect for an
+    /// inline Canvas micro-label centered at `(center.x, labelY)`. Sanitizes
+    /// non-finite and extreme finite inputs, rounds up measured CoreText sizes
+    /// with `ceil` (clamped to `maxTextWidth`) to avoid fractional ULP shrink,
+    /// and centers both rects directly around `(center.x, labelY)` so short or
+    /// tiny labels stay centered inside the pill without false truncation.
+    internal static func microLabelRects(
+        textSize: CGSize,
+        center: CGPoint,
+        labelY: CGFloat,
+        maxTextWidth: CGFloat = 136
+    ) -> (pillRect: CGRect, textRect: CGRect) {
+        let safeMaxWidth: CGFloat = maxTextWidth.isFinite ? max(0, maxTextWidth) : 136
+        let rawTextW: CGFloat = textSize.width.isFinite ? max(0, textSize.width) : 0
+        let textW: CGFloat = min(ceil(rawTextW), safeMaxWidth)
+        let rawTextH: CGFloat = textSize.height.isFinite ? max(0, textSize.height) : 0
+        let textH: CGFloat = ceil(rawTextH)
+
+        let rawPillW = textW + 14
+        let pillW: CGFloat = rawPillW.isFinite ? rawPillW : 14
+        let rawPillH = max(16, textH + 5)
+        let pillH: CGFloat = rawPillH.isFinite ? rawPillH : 16
+
+        let clampedTextW = min(textW, max(0, pillW - 14))
+        let clampedTextH = min(textH, max(0, pillH - 5))
+
+        let safeCenterX: CGFloat = center.x.isFinite ? center.x : 0
+        let safeLabelY: CGFloat = labelY.isFinite ? labelY : 0
+
+        let rawPillX = safeCenterX - pillW / 2
+        let rawPillY = safeLabelY - pillH / 2
+        let validCenterX: CGFloat = (rawPillX.isFinite && (rawPillX + pillW).isFinite) ? safeCenterX : 0
+        let validLabelY: CGFloat = (rawPillY.isFinite && (rawPillY + pillH).isFinite) ? safeLabelY : 0
+
+        let pillX = validCenterX - pillW / 2
+        let pillY = validLabelY - pillH / 2
+        let textX = validCenterX - clampedTextW / 2
+        let textY = validLabelY - clampedTextH / 2
+
+        let pillRect = CGRect(
+            x: pillX.isFinite ? pillX : 0,
+            y: pillY.isFinite ? pillY : 0,
+            width: pillW,
+            height: pillH
+        )
+        let textRect = CGRect(
+            x: textX.isFinite ? textX : 0,
+            y: textY.isFinite ? textY : 0,
+            width: clampedTextW,
+            height: clampedTextH
+        )
+        return (pillRect, textRect)
+    }
+
+    /// Formats the VoiceOver accessibility value for the selected icon on the
+    /// ALL honeycomb canvas, combining the app name with localized Running and
+    /// Pinned statuses via `HoneycombGridView.selectionAccessibilityValue`.
+    internal static func canvasAccessibilityValue(
+        appName: String,
+        isRunning: Bool,
+        isPinned: Bool
+    ) -> String {
+        let status = HoneycombGridView.selectionAccessibilityValue(
+            isRunning: isRunning,
+            isPinned: isPinned
+        )
+        return status.isEmpty ? appName : "\(appName), \(status)"
+    }
+
     private var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
+
+    private var activePinnedBundleIDs: Set<String> {
+        guard prefs.slotSource == .usageAndPins else { return [] }
+        var pinned = Set<String>()
+        for raw in prefs.pinnedBundleIDs.compactMap({ $0 }) + prefs.overflowPinnedBundleIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                pinned.insert(trimmed)
+            }
+        }
+        return pinned
     }
 
     init(
@@ -126,6 +237,8 @@ struct HoneycombLensView: View {
                         topSafeInset: topSafeInset,
                         tickActive: tickActive,
                         reduceMotion: reduceMotion,
+                        highContrast: isHighContrast,
+                        activePinnedBundleIDs: activePinnedBundleIDs,
                         onCommit: onCommit
                     )
                     .frame(width: size.width, height: size.height)
@@ -342,6 +455,8 @@ private struct HoneycombLensCanvas: View {
     let topSafeInset: CGFloat
     let tickActive: Bool
     let reduceMotion: Bool
+    let highContrast: Bool
+    let activePinnedBundleIDs: Set<String>
     let onCommit: () -> Void
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
@@ -382,6 +497,8 @@ private struct HoneycombLensCanvas: View {
                     metrics: metrics
                 )
             }
+            .lineLimit(1)
+            .truncationMode(.tail)
         }
         .compatOnChange(of: selection.hoveredBundleID) { _ in
             lens.notifyHoverChanged()
@@ -396,10 +513,16 @@ private struct HoneycombLensCanvas: View {
         guard let selectedID = selection.selectedBundleID,
               let selected = gridState.app(forBundleID: selectedID)
         else { return Text(verbatim: "") }
-        if gridState.runningBundleIDs.contains(selected.bundleID) {
-            return Text(verbatim: "\(selected.name), \(NSLocalizedString("Running", comment: ""))")
-        }
-        return Text(verbatim: selected.name)
+        let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
+        let trimmedID = selected.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPinned = !trimmedID.isEmpty && activePinnedBundleIDs.contains(trimmedID)
+        return Text(
+            verbatim: HoneycombLensView.canvasAccessibilityValue(
+                appName: selected.name,
+                isRunning: isRunning,
+                isPinned: isPinned
+            )
+        )
     }
 
     // MARK: - Single-pass Metal Canvas drawing
@@ -710,28 +833,36 @@ private struct HoneycombLensCanvas: View {
         }
 
         if labelAlpha > 0.03 {
+            let style = HoneycombLensView.microLabelChromeStyle(highContrast: highContrast)
             let resolvedText = context.resolve(
                 Text(item.app.name)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Color.white.opacity(0.96))
+                    .foregroundColor(Color.white.opacity(style.textOpacity))
             )
-            let textSize = resolvedText.measure(in: CGSize(width: 140, height: 20))
-            let pillW = min(textSize.width, 136) + 14
-            let pillH = textSize.height + 5
+            let maxLabelTextWidth: CGFloat = 136
+            let textSize = resolvedText.measure(in: CGSize(width: maxLabelTextWidth, height: 20))
             let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
-            let pillRect = CGRect(
-                x: drawCenter.x - pillW / 2,
-                y: labelY - pillH / 2,
-                width: pillW,
-                height: pillH
+            let (pillRect, textRect) = HoneycombLensView.microLabelRects(
+                textSize: textSize,
+                center: drawCenter,
+                labelY: labelY,
+                maxTextWidth: maxLabelTextWidth
             )
             var labelCtx = context
             labelCtx.opacity = finalAlpha * labelAlpha
             labelCtx.fill(
-                Path(roundedRect: pillRect, cornerRadius: pillH / 2),
-                with: .color(Color.black.opacity(0.52))
+                Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2),
+                with: .color(Color.black.opacity(style.backingOpacity))
             )
-            labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
+            if style.borderWidth > 0 && style.borderOpacity > 0 {
+                let strokeRect = pillRect.insetBy(dx: style.borderWidth / 2, dy: style.borderWidth / 2)
+                labelCtx.stroke(
+                    Path(roundedRect: strokeRect, cornerRadius: strokeRect.height / 2),
+                    with: .color(Color.white.opacity(style.borderOpacity)),
+                    lineWidth: style.borderWidth
+                )
+            }
+            labelCtx.draw(resolvedText, in: textRect)
         }
     }
 }

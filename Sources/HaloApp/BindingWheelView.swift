@@ -25,18 +25,36 @@ struct BindingWheelView: View {
     @State private var hoverSlot: Int? = nil
     @State private var cachedAppNames: [String: String] = [:]
     @State private var cachedFallbackColors: [String: IdentityColor] = [:]
+    @State private var probedFallbackColorIDs: Set<String> = []
+    @State private var probedIconIDs: Set<String> = []
+    @State private var iconCacheVersion: UInt64 = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
 
     private struct MetadataCacheKey: Equatable {
         let pinnedBundleIDs: [String?]
         let snapshotBundleIDs: [String?]
+        let overriddenPinnedBundleIDs: Set<String>
+    }
+
+    private struct ColdMetadataResult: Sendable {
+        let names: [String: String]
+        let colors: [String: IdentityColor]
+        let probedColorIDs: Set<String>
+        let probedIconIDs: Set<String>
+        let prefetchedAnyIcon: Bool
     }
 
     private var metadataCacheKey: MetadataCacheKey {
-        MetadataCacheKey(
-            pinnedBundleIDs: prefs.pinnedBundleIDs,
-            snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID }
+        let pinned = prefs.pinnedBundleIDs
+        let overridden = Set(pinned.compactMap { id -> String? in
+            guard let id, prefs.identityOverride(for: id) != nil else { return nil }
+            return id
+        })
+        return MetadataCacheKey(
+            pinnedBundleIDs: pinned,
+            snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID },
+            overriddenPinnedBundleIDs: overridden
         )
     }
 
@@ -45,11 +63,6 @@ struct BindingWheelView: View {
     private let hubDiameter: CGFloat = 72
     private let iconVisualSize: CGFloat = 34
     private let iconBoxSize: CGFloat = 48      // tappable area, larger than the icon glyph
-
-    /// Cheap stateless extractor — same one AppDelegate uses for the live
-    /// wheel. Lets the Settings preview show the same icon-derived identity
-    /// colour the user will see when they summon Halo, not just overrides.
-    private let extractor = DominantColorExtractor()
 
     /// Visible outer rim (where the soft mask starts fading) divided by
     /// half the deadzone — same logic as `HaloUI.Geometry.iconRadius`.
@@ -130,11 +143,8 @@ struct BindingWheelView: View {
                 hoverSlot = nil
             }
         }
-        .onAppear {
-            refreshMetadataCaches()
-        }
-        .compatOnChange(of: metadataCacheKey) { _ in
-            refreshMetadataCaches()
+        .task(id: metadataCacheKey) {
+            await refreshMetadataCaches(for: metadataCacheKey)
         }
         .onDisappear {
             draggedSlot = nil
@@ -341,6 +351,7 @@ struct BindingWheelView: View {
                 displayName: popoverDisplayName,
                 resolvedColor: resolvedColor,
                 canPin: canPin,
+                iconCacheVersion: iconCacheVersion,
                 prefs: prefs,
                 onChangeApp: {
                     editingSlot = nil
@@ -394,25 +405,40 @@ struct BindingWheelView: View {
         showAutoBadge: Bool
     ) -> some View {
         let corner = max(5, round(visualSize * 0.24))
-        if let id = bundleID, let icon = AppIconResolver.icon(for: id) {
+        if let id = bundleID {
+            let _ = iconCacheVersion
+            let cachedIcon = AppIconResolver.cachedIcon(for: id)
             ZStack {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
+                if let icon = cachedIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: visualSize, height: visualSize)
+                        .opacity(isPinned ? 1.0 : 0.84)
+                        .accessibilityHidden(true)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: corner, style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                        Image(systemName: "app.fill")
+                            .font(.system(size: max(12, round(visualSize * 0.44)), weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.45))
+                    }
                     .frame(width: visualSize, height: visualSize)
                     .opacity(isPinned ? 1.0 : 0.84)
                     .accessibilityHidden(true)
-                    .overlay {
-                        if !isPinned {
-                            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                                .strokeBorder(
-                                    Color.white.opacity(0.32),
-                                    style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
-                                )
-                                .padding(-1.5)
-                        }
-                    }
+                }
+            }
+            .overlay {
+                if !isPinned {
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .strokeBorder(
+                            Color.white.opacity(0.32),
+                            style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
+                        )
+                        .padding(-1.5)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if isPinned {
@@ -482,18 +508,22 @@ struct BindingWheelView: View {
         return Color.white.opacity(0.05)
     }
 
-    private func refreshMetadataCaches() {
-        var bundleIDs: Set<String> = []
-        for id in prefs.pinnedBundleIDs.compactMap({ $0 }) {
-            bundleIDs.insert(id)
-        }
+    private func refreshMetadataCaches(for currentKey: MetadataCacheKey) async {
+        let pinnedBundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
+        var bundleIDs = pinnedBundleIDs
+        var snapshotBundleIDs: Set<String> = []
         var snapshotNames: [String: String] = [:]
+        var snapshotColors: [String: IdentityColor] = [:]
+
         for slot in snapshot.slots {
-            if let app = slot.app {
-                bundleIDs.insert(app.bundleID)
-                if !app.name.isEmpty {
-                    snapshotNames[app.bundleID] = app.name
-                }
+            guard let app = slot.app else { continue }
+            bundleIDs.insert(app.bundleID)
+            snapshotBundleIDs.insert(app.bundleID)
+            if !app.name.isEmpty {
+                snapshotNames[app.bundleID] = app.name
+            }
+            if slot.hasChromaticColor, prefs.identityOverride(for: app.bundleID) == nil {
+                snapshotColors[app.bundleID] = slot.identityColor
             }
         }
 
@@ -501,26 +531,130 @@ struct BindingWheelView: View {
         nextNames.reserveCapacity(bundleIDs.count)
         var nextColors: [String: IdentityColor] = [:]
         nextColors.reserveCapacity(bundleIDs.count)
+        let nextProbedColorIDs = probedFallbackColorIDs.intersection(bundleIDs)
+        let nextProbedIconIDs = probedIconIDs.intersection(bundleIDs)
+
+        var coldNameIDs: Set<String> = []
+        var coldColorIDs: Set<String> = []
+        var coldIconIDs: Set<String> = []
 
         for id in bundleIDs {
             if let name = snapshotNames[id] ?? cachedAppNames[id] {
                 nextNames[id] = name
-            } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                nextNames[id] = (url.lastPathComponent as NSString).deletingPathExtension
             } else {
-                nextNames[id] = id
+                coldNameIDs.insert(id)
             }
 
-            if let cachedColor = cachedFallbackColors[id] {
-                nextColors[id] = cachedColor
-            } else if let icon = AppIconResolver.icon(for: id),
-                      let extracted = extractor.extract(from: icon) {
-                nextColors[id] = extracted
+            if let color = snapshotColors[id] ?? cachedFallbackColors[id] {
+                nextColors[id] = color
+            } else if pinnedBundleIDs.contains(id),
+                      !snapshotBundleIDs.contains(id),
+                      prefs.identityOverride(for: id) == nil,
+                      !nextProbedColorIDs.contains(id) {
+                coldColorIDs.insert(id)
+            }
+
+            if AppIconResolver.cachedIcon(for: id) == nil, !nextProbedIconIDs.contains(id) {
+                coldIconIDs.insert(id)
             }
         }
 
         cachedAppNames = nextNames
         cachedFallbackColors = nextColors
+        probedFallbackColorIDs = nextProbedColorIDs
+        probedIconIDs = nextProbedIconIDs
+
+        guard !coldNameIDs.isEmpty || !coldColorIDs.isEmpty || !coldIconIDs.isEmpty else { return }
+
+        let targetNameIDs = coldNameIDs
+        let targetColorIDs = coldColorIDs
+        let targetIconIDs = coldIconIDs
+        let workIDs = targetNameIDs.union(targetColorIDs).union(targetIconIDs)
+
+        let fetchTask = Task.detached(priority: .userInitiated) { () -> ColdMetadataResult in
+            let extractor = DominantColorExtractor()
+            var resolvedNames: [String: String] = [:]
+            var resolvedColors: [String: IdentityColor] = [:]
+            var completedColorIDs: Set<String> = []
+            var completedIconIDs: Set<String> = []
+            var prefetchedAnyIcon = false
+
+            for id in workIDs {
+                guard !Task.isCancelled else { break }
+
+                var resolvedURL: URL?
+                var didResolveURL = false
+                func appURL() -> URL? {
+                    if !didResolveURL {
+                        didResolveURL = true
+                        resolvedURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                    }
+                    return resolvedURL
+                }
+
+                if targetNameIDs.contains(id) {
+                    if let url = appURL() {
+                        resolvedNames[id] = (url.lastPathComponent as NSString).deletingPathExtension
+                    } else {
+                        resolvedNames[id] = id
+                    }
+                }
+
+                if targetColorIDs.contains(id) {
+                    guard !Task.isCancelled else { break }
+                    let cg: CGImage?
+                    if let cached = AppIconResolver.cachedCGIcon(for: id) {
+                        cg = cached
+                    } else if let url = appURL() {
+                        cg = AppIconResolver.cgIcon(for: id, url: url)
+                    } else {
+                        cg = nil
+                    }
+                    if let cg, let extracted = extractor.extract(from: cg) {
+                        resolvedColors[id] = extracted
+                    }
+                    completedColorIDs.insert(id)
+                }
+
+                if targetIconIDs.contains(id) {
+                    guard !Task.isCancelled else { break }
+                    if AppIconResolver.cachedIcon(for: id) == nil, let url = appURL() {
+                        AppIconResolver.prefetchIcon(bundleID: id, url: url)
+                    }
+                    if AppIconResolver.cachedIcon(for: id) != nil {
+                        prefetchedAnyIcon = true
+                    }
+                    completedIconIDs.insert(id)
+                }
+            }
+
+            return ColdMetadataResult(
+                names: resolvedNames,
+                colors: resolvedColors,
+                probedColorIDs: completedColorIDs,
+                probedIconIDs: completedIconIDs,
+                prefetchedAnyIcon: prefetchedAnyIcon
+            )
+        }
+
+        let result = await withTaskCancellationHandler {
+            await fetchTask.value
+        } onCancel: {
+            fetchTask.cancel()
+        }
+
+        guard !Task.isCancelled, currentKey == metadataCacheKey else { return }
+        for (id, name) in result.names {
+            cachedAppNames[id] = name
+        }
+        for (id, color) in result.colors {
+            cachedFallbackColors[id] = color
+        }
+        probedFallbackColorIDs.formUnion(result.probedColorIDs)
+        probedIconIDs.formUnion(result.probedIconIDs)
+        if result.prefetchedAnyIcon {
+            iconCacheVersion &+= 1
+        }
     }
 
     private func slotOffset(slot: Int, layout: RadialRingLayout) -> CGSize {
@@ -788,6 +922,7 @@ private struct SlotEditorPopover: View {
     let displayName: String
     let resolvedColor: Color?
     let canPin: Bool
+    let iconCacheVersion: UInt64
     @ObservedObject var prefs: AppPreferences
     let onChangeApp: () -> Void
     let onClose: () -> Void
@@ -807,10 +942,11 @@ private struct SlotEditorPopover: View {
     }
 
     var body: some View {
+        let _ = iconCacheVersion
         VStack(alignment: .leading, spacing: 14) {
             // Header — icon + name + pinned/auto slot badge
             HStack(spacing: 10) {
-                if let id = bundleID, let icon = AppIconResolver.icon(for: id) {
+                if let id = bundleID, let icon = AppIconResolver.cachedIcon(for: id) {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
