@@ -142,11 +142,13 @@ struct AutoSwitchRulesSection: View {
                 guard let bundleID = picked else { return }
                 let targetProfileID = target.profileID
                 guard prefs.profiles.contains(where: { $0.id == targetProfileID }) else { return }
-                let previousOwner = prefs.profiles.first {
-                    $0.id != targetProfileID && $0.triggerBundleIDs.contains(bundleID)
-                }?.name
+                let previousOwners = prefs.otherProfileNamesOwningTriggerApp(
+                    bundleID,
+                    excluding: targetProfileID
+                )
                 prefs.addTriggerApp(bundleID, to: targetProfileID)
-                if let previousOwner {
+                if !previousOwners.isEmpty {
+                    let ownersText = ListFormatter.localizedString(byJoining: previousOwners)
                     let taskID = UUID()
                     reassignmentToastID = taskID
                     reassignmentToastTask?.cancel()
@@ -175,7 +177,7 @@ struct AutoSwitchRulesSection: View {
                                 comment: "Auto-switch trigger reassignment notice"
                             ),
                             appName,
-                            previousOwner
+                            ownersText
                         )
                         SettingsToastCenter.shared.show(
                             notice,

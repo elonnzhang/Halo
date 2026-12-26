@@ -976,4 +976,61 @@ final class UsageInsightsTests: XCTestCase {
         )
         XCTAssertFalse(emptySlotsReport.allSlotsPinned)
     }
+
+    func test_parser_readTailAndRegularLogFileExists_rejectSymlinkedParentAndLeaf() throws {
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-parent-safety-\(UUID().uuidString)", isDirectory: true)
+        let realLogDir = baseDir.appendingPathComponent("real-logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: realLogDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let realLogURL = realLogDir.appendingPathComponent("halo.log")
+        let content = """
+        2026-06-15T08:30:00.000Z [INFO ] [usage] real-line-0
+        2026-06-15T08:30:01.000Z [INFO ] [usage] real-line-1
+        """
+        try (content + "\n").write(to: realLogURL, atomically: true, encoding: .utf8)
+
+        let symlinkDir = baseDir.appendingPathComponent("symlink-logs", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realLogDir)
+        let viaSymlinkDirURL = symlinkDir.appendingPathComponent("halo.log")
+
+        let leafSymlinkURL = realLogDir.appendingPathComponent("leaf-link.log")
+        try FileManager.default.createSymbolicLink(at: leafSymlinkURL, withDestinationURL: realLogURL)
+
+        let danglingLeafURL = realLogDir.appendingPathComponent("dangling.log")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLeafURL,
+            withDestinationURL: realLogDir.appendingPathComponent("missing.log")
+        )
+
+        let fifoURL = realLogDir.appendingPathComponent("pipe.log")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        let subdirURL = realLogDir.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+
+        let missingURL = realLogDir.appendingPathComponent("missing.log")
+
+        // Symlinked parent directory -> rejected by both readTail and regularLogFileExists.
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: viaSymlinkDirURL, limit: 10, flush: false).isEmpty)
+        XCTAssertFalse(DiagnosticLogParser.regularLogFileExists(at: viaSymlinkDirURL))
+
+        // Symlink leaf, dangling symlink, FIFO, directory, and missing file -> rejected.
+        for badURL in [leafSymlinkURL, danglingLeafURL, fifoURL, subdirURL, missingURL] {
+            XCTAssertTrue(
+                DiagnosticLogParser.readTail(from: badURL, limit: 10, flush: false).isEmpty,
+                "Expected readTail to reject \(badURL.lastPathComponent)"
+            )
+            XCTAssertFalse(
+                DiagnosticLogParser.regularLogFileExists(at: badURL),
+                "Expected regularLogFileExists to return false for \(badURL.lastPathComponent)"
+            )
+        }
+
+        // Real parent directory + regular file -> both succeed.
+        XCTAssertTrue(DiagnosticLogParser.regularLogFileExists(at: realLogURL))
+        let parsed = DiagnosticLogParser.readTail(from: realLogURL, limit: 10, flush: false)
+        XCTAssertEqual(parsed.map(\.message), ["real-line-0", "real-line-1"])
+    }
 }

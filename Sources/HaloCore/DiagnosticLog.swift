@@ -51,16 +51,71 @@ public enum DiagnosticLog {
     /// preventing unbounded memory allocation).
     public static let maxExportFileBytes = 6 * 1024 * 1024
 
-    /// Atomically opens `url` without following symlinks or blocking on FIFOs,
-    /// verifies the open descriptor is a regular file, and reads at most
-    /// `maxBytes` bytes (reading the trailing `maxBytes` when the file exceeds
-    /// the cap so the most recent log entries are preserved). Returns `nil` on
-    /// missing files, symlinks, FIFOs, directories, or read errors.
+    /// Opens a regular log file via its parent directory descriptor using
+    /// `O_DIRECTORY | O_NOFOLLOW` on the parent and `openat(..., O_NOFOLLOW)`
+    /// on the leaf, verifying `S_IFDIR` on the parent and `S_IFREG` on the
+    /// file. Returns `-1` on invalid URLs, missing entries, symlinked parent
+    /// directories, leaf symlinks, FIFOs, directories, or open errors.
+    internal static func openRegularLogFileNoFollow(at url: URL) -> Int32 {
+        guard url.isFileURL, !url.hasDirectoryPath else { return -1 }
+        let standardized = url.standardizedFileURL
+
+        let filename = standardized.lastPathComponent
+        guard !filename.isEmpty,
+              filename != ".",
+              filename != "..",
+              !filename.contains("/"),
+              !filename.utf8.contains(0)
+        else {
+            return -1
+        }
+
+        var parentPath = standardized.deletingLastPathComponent().path
+        while parentPath.count > 1 && parentPath.hasSuffix("/") {
+            parentPath.removeLast()
+        }
+        guard !parentPath.isEmpty, !parentPath.utf8.contains(0) else { return -1 }
+
+        let dirfd = parentPath.withCString { cParent in
+            Darwin.open(cParent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard dirfd >= 0 else { return -1 }
+
+        var dirStat = stat()
+        guard Darwin.fstat(dirfd, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR
+        else {
+            _ = Darwin.close(dirfd)
+            return -1
+        }
+
+        let fd = filename.withCString { cName in
+            Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        }
+        _ = Darwin.close(dirfd)
+        guard fd >= 0 else { return -1 }
+
+        var fileStat = stat()
+        guard Darwin.fstat(fd, &fileStat) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG
+        else {
+            _ = Darwin.close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    /// Atomically opens `url` without following parent or leaf symlinks or
+    /// blocking on FIFOs, verifies the open descriptor is a regular file, and
+    /// reads at most `maxBytes` bytes (reading the trailing `maxBytes` when the
+    /// file exceeds the cap so the most recent log entries are preserved).
+    /// Returns `nil` on missing files, symlinks, FIFOs, directories, or read
+    /// errors.
     internal static func readBoundedLogChunk(
         at url: URL,
         maxBytes: Int = maxExportFileBytes
     ) -> Data? {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = openRegularLogFileNoFollow(at: url)
         guard fd >= 0 else { return nil }
         defer { _ = Darwin.close(fd) }
 
@@ -192,9 +247,9 @@ public enum DiagnosticLog {
     /// writes all bytes, and publishes it to the first unused candidate name
     /// (`<baseName>.<ext>`, `<baseName>-2.<ext>`, …) without overwriting any
     /// existing file or following symlinks. Uses atomic `link(2)` + `unlink(2)`
-    /// on filesystems supporting hard links (APFS/HFS+), falling back gracefully
-    /// to `lstat(2)` + `rename(2)` if the filesystem rejects hard links (`EXDEV`,
-    /// `EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EMLINK`).
+    /// on filesystems supporting hard links (APFS/HFS+), falling back to
+    /// atomic `renamex_np(2)` (`RENAME_EXCL`) before `lstat(2)` + `rename(2)`
+    /// if the filesystem rejects both hard links and exclusive renames.
     private static func writePrivateFileWithoutOverwriting(
         _ data: Data,
         baseName: String,
@@ -244,6 +299,7 @@ public enum DiagnosticLog {
         }
 
         var hardLinksUnsupported = false
+        var renameExclUnsupported = false
         for attempt in 1...maxCollisionAttempts {
             let filename = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
             let candidate = directory.appendingPathComponent(filename)
@@ -260,6 +316,22 @@ public enum DiagnosticLog {
                     hardLinksUnsupported = true
                 } else {
                     throw ExportError.writeFailed(String(cString: strerror(linkErr)))
+                }
+            }
+
+            if !renameExclUnsupported {
+                if Darwin.renamex_np(tempURL.path, candidate.path, UInt32(RENAME_EXCL)) == 0 {
+                    tempMoved = true
+                    return candidate
+                }
+                let renameExclErr = errno
+                if renameExclErr == EEXIST {
+                    continue
+                }
+                if renameExclErr == ENOTSUP || renameExclErr == EOPNOTSUPP || renameExclErr == EINVAL {
+                    renameExclUnsupported = true
+                } else {
+                    throw ExportError.writeFailed(String(cString: strerror(renameExclErr)))
                 }
             }
 

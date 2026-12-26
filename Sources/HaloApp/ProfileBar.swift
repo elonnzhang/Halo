@@ -237,7 +237,7 @@ struct ProfileBar<Page: View>: View {
             renameChip(profile)
         } else {
             let isActive = profile.id == prefs.activeProfileID
-            let pinnedIDs = profile.pinnedBundleIDs.compactMap { $0 }
+            let pinnedIDs = profile.launchablePinnedBundleIDs
             let canLaunchScene = !pinnedIDs.isEmpty && !isLaunchingScene
             let canDelete = prefs.profiles.count > 1
             Button { select(profile) } label: {
@@ -369,7 +369,7 @@ struct ProfileBar<Page: View>: View {
 
     @ViewBuilder
     private func pillMenu(_ profile: BindingProfile, isActive: Bool, includeExportAll: Bool = false) -> some View {
-        let pinnedIDs = profile.pinnedBundleIDs.compactMap { $0 }
+        let pinnedIDs = profile.launchablePinnedBundleIDs
         if !isActive {
             Button("Switch to \(profile.name)") {
                 select(profile)

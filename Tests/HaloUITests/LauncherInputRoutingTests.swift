@@ -334,7 +334,130 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
     }
 
+    func test_gridKeyRouting_backspaceActionExhaustive16ModifierTruthTable() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, shift: Bool, expected: GridKeyRouting.BackspaceAction)] = [
+            // Bare ⌫ and ⇧⌫ delete one character.
+            (false, false, false, false, .deleteOne),
+            (false, false, false, true,  .deleteOne),
+            // Pure ⌘⌫ clears the search query.
+            (true,  false, false, false, .clearAll),
+            // ⌘⇧⌫ passes through instead of clearing/mutating search.
+            (true,  false, false, true,  .passThrough),
+            // Any ⌥⌫ chord (⌥⌫, ⌥⇧⌫, ⌘⌥⌫, ⌘⌥⇧⌫) passes through.
+            (false, false, true,  false, .passThrough),
+            (false, false, true,  true,  .passThrough),
+            (true,  false, true,  false, .passThrough),
+            (true,  false, true,  true,  .passThrough),
+            // Any ⌃⌫ chord (⌃⌫, ⌃⇧⌫, ⌃⌥⌫, ⌃⌘⌫, …) passes through.
+            (false, true,  false, false, .passThrough),
+            (false, true,  false, true,  .passThrough),
+            (false, true,  true,  false, .passThrough),
+            (false, true,  true,  true,  .passThrough),
+            (true,  true,  false, false, .passThrough),
+            (true,  true,  false, true,  .passThrough),
+            (true,  true,  true,  false, .passThrough),
+            (true,  true,  true,  true,  .passThrough),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.cmd ? 8 : 0) | (c.ctrl ? 4 : 0) | (c.opt ? 2 : 0) | (c.shift ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                GridKeyRouting.backspaceAction(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    hasShift: c.shift
+                ),
+                c.expected,
+                "Mismatch for cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt) shift=\(c.shift)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 modifier combinations")
+    }
+
+    func test_gridKeyRouting_unmatchedModifierOutcomeExhaustive16ModifierTruthTable() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, shift: Bool, expected: GridKeyRouting.UnmatchedModifierOutcome)] = [
+            // Bare / ⇧ (not normally passed to helper) and pure single-⌘ (stray ⌘W / ⌘,) stay handled.
+            (false, false, false, false, .handled),
+            (false, false, false, true,  .handled),
+            (true,  false, false, false, .handled),
+            // ⌘⇧ (macOS Screenshots ⌘⇧3/4/5) passes through.
+            (true,  false, false, true,  .passThrough),
+            // Any ⌥ chord (⌥ shortcuts, ⌘⌥Esc Force Quit, ⌥⇧, ⌘⌥⇧) passes through.
+            (false, false, true,  false, .passThrough),
+            (false, false, true,  true,  .passThrough),
+            (true,  false, true,  false, .passThrough),
+            (true,  false, true,  true,  .passThrough),
+            // Any ⌃ chord (⌃1–9 Switch Desktop, ⌘⌃Q Lock Screen, ⌃⇧, ⌃⌥, …) passes through.
+            (false, true,  false, false, .passThrough),
+            (false, true,  false, true,  .passThrough),
+            (false, true,  true,  false, .passThrough),
+            (false, true,  true,  true,  .passThrough),
+            (true,  true,  false, false, .passThrough),
+            (true,  true,  false, true,  .passThrough),
+            (true,  true,  true,  false, .passThrough),
+            (true,  true,  true,  true,  .passThrough),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.cmd ? 8 : 0) | (c.ctrl ? 4 : 0) | (c.opt ? 2 : 0) | (c.shift ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                GridKeyRouting.unmatchedModifierOutcome(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    hasShift: c.shift
+                ),
+                c.expected,
+                "Mismatch for cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt) shift=\(c.shift)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 modifier combinations")
+    }
+
     // MARK: - WheelKeyRouting
+
+    func test_wheelKeyRouting_escapeKeyExhaustive8ModifierTruthTable() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, expected: Bool)] = [
+            // Bare Esc (and ⇧Esc while Action Arc is open) is allowed.
+            (false, false, false, true),
+            // ⌥Esc, ⌃Esc, ⌘Esc, ⌘⌥Esc (Force Quit), and all combined chords must pass through.
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.cmd ? 4 : 0) | (c.ctrl ? 2 : 0) | (c.opt ? 1 : 0)
+            seen.insert(mask)
+            // Shift is independent (Esc vs ⇧Esc in Action Arc) and never blocks Esc dismissal.
+            for hasShift in [false, true] {
+                let allowed = WheelKeyRouting.allowsEscapeKey(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt
+                )
+                XCTAssertEqual(
+                    allowed,
+                    c.expected,
+                    "Mismatch for cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt) shift=\(hasShift)"
+                )
+            }
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 modifier combinations")
+    }
 
     func test_wheelKeyRouting_profileCycleTabExhaustive8ModifierTruthTable() {
         let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, expected: Bool)] = [

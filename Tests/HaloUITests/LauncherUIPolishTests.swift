@@ -1640,4 +1640,59 @@ final class LauncherUIPolishTests: XCTestCase {
         )
         XCTAssertEqual(empty, .empty)
     }
+
+    // MARK: - Batch 138 / Wave-54: EmptySlotMark scaling on compact & multi-ring wheels
+
+    func test_emptySlotMark_cornerRadiusAndPlusFontSize_scaleCleanlyAcrossWheelSizes() {
+        // Default 48pt wheel (drawnIconSize = 42pt) stays pixel-for-pixel identical (11, 20).
+        XCTAssertEqual(EmptySlotMark.cornerRadius(forDrawnSize: 42), 11, accuracy: 0.0001)
+        XCTAssertEqual(EmptySlotMark.plusFontSize(forDrawnSize: 42), 20, accuracy: 0.0001)
+
+        // Compact 36pt wheel (drawnIconSize = 30pt).
+        XCTAssertEqual(EmptySlotMark.cornerRadius(forDrawnSize: 30), 7, accuracy: 0.0001)
+        XCTAssertEqual(EmptySlotMark.plusFontSize(forDrawnSize: 30), 14, accuracy: 0.0001)
+
+        // 36-slot multi-ring wheel (drawnIconSize = 22pt).
+        XCTAssertEqual(EmptySlotMark.cornerRadius(forDrawnSize: 22), 5, accuracy: 0.0001)
+        XCTAssertEqual(EmptySlotMark.plusFontSize(forDrawnSize: 22), 11, accuracy: 0.0001)
+
+        // Floor slot footprint (drawnIconSize = 14pt).
+        XCTAssertEqual(EmptySlotMark.cornerRadius(forDrawnSize: 14), 5, accuracy: 0.0001)
+        XCTAssertEqual(EmptySlotMark.plusFontSize(forDrawnSize: 14), 10, accuracy: 0.0001)
+
+        // Positive drawn sizes across the full slot range (including extreme < 10pt sizes)
+        // never collapse to a circle or overflow the dashed box with the `+` glyph.
+        for size: CGFloat in [0.5, 1, 4, 8, 10, 12, 14, 18, 22, 24, 28, 30, 36, 39, 40, 42, 48, 56] {
+            let radius = EmptySlotMark.cornerRadius(forDrawnSize: size)
+            let glyph = EmptySlotMark.plusFontSize(forDrawnSize: size)
+            XCTAssertGreaterThan(radius, 0, "Expected positive cornerRadius for size=\(size)")
+            XCTAssertLessThan(
+                radius,
+                size / 2,
+                "cornerRadius (\(radius)) must stay strictly < drawnSize/2 (\(size / 2)) for size=\(size)"
+            )
+            XCTAssertGreaterThan(glyph, 0, "Expected positive plusFontSize for size=\(size)")
+            XCTAssertLessThan(
+                glyph,
+                size,
+                "plusFontSize (\(glyph)) must stay strictly < drawnSize (\(size)) for size=\(size)"
+            )
+        }
+
+        // Non-finite and non-positive inputs safely fall back to default (11, 20).
+        for invalid: CGFloat in [0, -5, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                EmptySlotMark.cornerRadius(forDrawnSize: invalid),
+                11,
+                accuracy: 0.0001,
+                "Expected default cornerRadius for invalid drawnSize=\(invalid)"
+            )
+            XCTAssertEqual(
+                EmptySlotMark.plusFontSize(forDrawnSize: invalid),
+                20,
+                accuracy: 0.0001,
+                "Expected default plusFontSize for invalid drawnSize=\(invalid)"
+            )
+        }
+    }
 }

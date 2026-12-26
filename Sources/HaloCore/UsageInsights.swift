@@ -669,10 +669,20 @@ public enum DiagnosticLogParser {
         return entries
     }
 
+    /// Returns `true` only when `url` resolves (without following a symlinked
+    /// parent directory or leaf symlink) to an existing regular log file.
+    public static func regularLogFileExists(at url: URL = HaloLog.logFileURL) -> Bool {
+        let fd = DiagnosticLog.openRegularLogFileNoFollow(at: url)
+        guard fd >= 0 else { return false }
+        _ = Darwin.close(fd)
+        return true
+    }
+
     /// Read and parse the most recent `limit` entries from `url` (defaults to
     /// `HaloLog.logFileURL`). Flushes `HaloLog`'s background write queue first
     /// when reading the live log file. Opens atomically without following
-    /// symlinks or blocking on FIFOs, failing closed (`[]`) for non-regular files.
+    /// parent or leaf symlinks or blocking on FIFOs, failing closed (`[]`) for
+    /// non-regular files.
     public static func readTail(
         from url: URL = HaloLog.logFileURL,
         limit: Int = 500,
@@ -683,7 +693,7 @@ public enum DiagnosticLogParser {
             HaloLog.flush()
         }
 
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = DiagnosticLog.openRegularLogFileNoFollow(at: url)
         guard fd >= 0 else { return [] }
         defer { _ = Darwin.close(fd) }
 

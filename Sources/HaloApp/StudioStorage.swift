@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import HaloCore
 import ImageIO
@@ -37,27 +36,23 @@ actor StudioStorage {
     // MARK: - Profile Persistence
 
     func load(_ profile: UUID) throws -> StudioTheme {
-        let url = themeURL(for: profile)
-        guard let data = try readBoundedIfPresent(
-            url,
-            maxBytes: StudioThemePackage.maxStoredThemeBytes,
-            error: .invalidTheme
-        ) else { return StudioTheme() }
-        return try StudioThemePackage.decodeSavedTheme(data)
-    }
-
-    private func loadTheme(at url: URL) throws -> StudioTheme {
-        let data = try readBounded(
-            url,
-            maxBytes: StudioThemePackage.maxStoredThemeBytes,
-            error: .invalidTheme
-        )
-        return try StudioThemePackage.decodeSavedTheme(data)
+        switch StudioAssetCleaner.readPrivateRegularFile(
+            named: themeFilename(for: profile),
+            in: themesDir,
+            maxBytes: StudioThemePackage.maxStoredThemeBytes
+        ) {
+        case .missing:
+            return StudioTheme()
+        case .data(let data):
+            return try StudioThemePackage.decodeSavedTheme(data)
+        case .rejected:
+            throw StudioError.invalidTheme
+        }
     }
 
     func save(_ theme: StudioTheme, for profile: UUID) throws {
         let data = try StudioThemePackage.encodeSavedTheme(theme)
-        try writeAtomic(data, to: themeURL(for: profile), in: themesDir)
+        try writeAtomic(data, filename: themeFilename(for: profile), in: themesDir)
     }
 
     // MARK: - Image Asset Library
@@ -65,7 +60,7 @@ actor StudioStorage {
     func importImage(_ data: Data) throws -> UUID {
         let sanitized = try sanitizeImage(data)
         let id = UUID()
-        try writeAtomic(sanitized.png, to: assetURL(for: id), in: assetsDir)
+        try writeAtomic(sanitized.png, filename: assetFilename(for: id), in: assetsDir)
         remember(sanitized.image, for: id)
         return id
     }
@@ -179,12 +174,15 @@ actor StudioStorage {
         var writtenIDs: [UUID] = []
         do {
             for item in staged {
-                try writeAtomic(item.sanitized.png, to: assetURL(for: item.id), in: assetsDir)
+                try writeAtomic(item.sanitized.png, filename: assetFilename(for: item.id), in: assetsDir)
                 writtenIDs.append(item.id)
             }
         } catch {
             for id in writtenIDs {
-                try? FileManager.default.removeItem(at: assetURL(for: id))
+                _ = StudioAssetCleaner.removePrivateRegularFile(
+                    named: assetFilename(for: id),
+                    in: assetsDir
+                )
             }
             throw error
         }
@@ -240,67 +238,23 @@ actor StudioStorage {
     }
 
     private func readAssetData(_ id: UUID) throws -> Data {
-        let url = assetURL(for: id)
-        guard let data = try readBoundedIfPresent(
-            url,
-            maxBytes: Self.maxImageBytes,
-            error: .invalidImage
-        ) else { throw StudioError.missingAsset }
-        return data
+        switch StudioAssetCleaner.readPrivateRegularFile(
+            named: assetFilename(for: id),
+            in: assetsDir,
+            maxBytes: Self.maxImageBytes
+        ) {
+        case .missing:
+            throw StudioError.missingAsset
+        case .data(let data):
+            return data
+        case .rejected:
+            throw StudioError.invalidImage
+        }
     }
 
-    private func readBounded(_ url: URL, maxBytes: Int, error: StudioError) throws -> Data {
-        guard let data = try readBoundedIfPresent(url, maxBytes: maxBytes, error: error) else {
-            throw error
-        }
-        return data
-    }
-
-    /// Atomically opens `url` without following symlinks or blocking on FIFOs,
-    /// verifies the open descriptor is a regular file within `maxBytes`, and
-    /// reads at most `maxBytes` bytes. Returns `nil` solely for `ENOENT`;
-    /// dangling symlinks (`ELOOP`), non-regular files, and oversized files fail
-    /// closed by throwing `error`.
-    private func readBoundedIfPresent(_ url: URL, maxBytes: Int, error: StudioError) throws -> Data? {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        if fd < 0 {
-            if errno == ENOENT { return nil }
-            throw error
-        }
-        defer { Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size >= 0,
-              st.st_size <= Int64(maxBytes)
-        else { throw error }
-
-        var data = Data()
-        data.reserveCapacity(min(Int(st.st_size), maxBytes))
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, raw.count)
-            }
-            if count > 0 {
-                if data.count + count > maxBytes { throw error }
-                data.append(buffer, count: count)
-            } else if count == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
-                throw error
-            }
-        }
-        return data
-    }
-
-    private func writeAtomic(_ data: Data, to url: URL, in directory: URL) throws {
+    private func writeAtomic(_ data: Data, filename: String, in directory: URL) throws {
         try StudioAssetCleaner.ensurePrivateDirectory(rootDir)
-        try StudioAssetCleaner.writePrivateAtomic(data, filename: url.lastPathComponent, in: directory)
+        try StudioAssetCleaner.writePrivateAtomic(data, filename: filename, in: directory)
     }
 
     private func promoteInCache(_ id: UUID) {
@@ -327,6 +281,6 @@ actor StudioStorage {
         cache[id] = cgImage
     }
 
-    private func themeURL(for profile: UUID) -> URL { themesDir.appendingPathComponent("\(profile.uuidString).json") }
-    private func assetURL(for id: UUID) -> URL { assetsDir.appendingPathComponent("\(id.uuidString).png") }
+    private func themeFilename(for profile: UUID) -> String { "\(profile.uuidString).json" }
+    private func assetFilename(for id: UUID) -> String { "\(id.uuidString).png" }
 }

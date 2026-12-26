@@ -560,4 +560,26 @@ final class BindingProfileTests: XCTestCase {
         huge.slotCount = 99
         XCTAssertEqual(huge.launchablePinnedBundleIDs, (0..<12).map { "app.\($0)" })
     }
+
+    func test_launchablePinnedBundleIDs_ignoresOverflowAndHandlesShortArraysAndWhitespaceDuplicates() {
+        // Overflow pins are excluded; only visible wheel slots are launchable.
+        let withOverflow = BindingProfile(
+            name: "Overflow",
+            pinnedBundleIDs: ["com.apple.Safari", "  com.apple.Safari\t", "com.apple.Notes", nil],
+            overflowPinnedBundleIDs: ["com.figma.Desktop", "com.apple.Mail"],
+            slotCount: 4
+        )
+        XCTAssertEqual(withOverflow.launchablePinnedBundleIDs, [
+            "com.apple.Safari",
+            "com.apple.Notes",
+        ])
+
+        // Short pin array (fewer entries than slotCount) succeeds cleanly without padding noise.
+        let shortPins = BindingProfile(
+            name: "Short",
+            pinnedBundleIDs: [nil, " com.apple.Terminal "],
+            slotCount: 8
+        )
+        XCTAssertEqual(shortPins.launchablePinnedBundleIDs, ["com.apple.Terminal"])
+    }
 }

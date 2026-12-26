@@ -969,7 +969,7 @@ struct DiagnosticViewerSheet: View {
             Text("·").foregroundStyle(.tertiary)
 
             Button {
-                let exists = FileManager.default.fileExists(atPath: logFileURL.path)
+                let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
                 logFileExists = exists
                 if exists {
                     NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
@@ -1387,12 +1387,12 @@ struct DiagnosticViewerSheet: View {
         let generation = logLoadGeneration
         isLoadingLogs = true
         let limit = Self.tailLimit
-        let logPath = HaloLog.logFileURL.path
+        let logFileURL = HaloLog.logFileURL
         logLoadTask = Task.detached(priority: .userInitiated) {
             let parsed = DiagnosticLogParser.readTail(limit: limit)
             let summary = DiagnosticLogParser.summarize(parsed)
             let categories = Set(DiagnosticLogParser.categories(in: parsed))
-            let exists = FileManager.default.fileExists(atPath: logPath)
+            let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard logLoadGeneration == generation else { return }

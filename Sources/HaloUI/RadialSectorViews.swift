@@ -887,7 +887,7 @@ private struct SlotContent: View {
             // Match the on-screen size of real app icons (iconCanvas above
             // draws into `iconSize - 6`) so the dashed placeholder shares
             // the wheel's visual rhythm.
-            EmptySlotMark(active: wheelHovered, highContrast: highContrast)
+            EmptySlotMark(active: wheelHovered, highContrast: highContrast, drawnSize: drawnIconSize)
                 .frame(width: drawnIconSize,
                        height: drawnIconSize)
         }
@@ -1014,24 +1014,39 @@ internal struct EmptySlotMark: View {
     /// `repeatForever` animation per empty slot for nothing.
     let active: Bool
     let highContrast: Bool
+    var drawnSize: CGFloat = 42
 
     @State private var animating = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// macOS app icons follow a squircle with ~22 % corner radius. For our
-    /// 42 pt drawn-icon footprint that's ~9 pt; rounding to 11 keeps it in
-    /// step with the `RoundedRectangle(cornerRadius: 11)` fallback used by
-    /// `iconCanvas` for apps whose icon failed to resolve.
-    private let cornerRadius: CGFloat = 11
-
     internal static func strokeWidth(highContrast: Bool) -> CGFloat {
         highContrast ? 1.35 : 1.0
+    }
+
+    /// macOS app icons follow a squircle with ~22–24 % corner radius. For our
+    /// default 42 pt drawn-icon footprint (`>= 40 pt`) this stays at 11 pt to
+    /// match `iconCanvas`'s fallback tile, while compact and multi-ring slots
+    /// scale down cleanly and stay strictly below `drawnSize / 2`.
+    internal static func cornerRadius(forDrawnSize drawnSize: CGFloat) -> CGFloat {
+        guard drawnSize.isFinite, drawnSize > 0 else { return 11 }
+        if drawnSize >= 40 { return 11 }
+        return min(max(5, round(drawnSize * 0.24)), drawnSize * 0.42)
+    }
+
+    /// Scale the `+` glyph proportionally on compact and multi-ring wheels
+    /// while preserving the 20 pt size for standard (`>= 40 pt`) slots.
+    internal static func plusFontSize(forDrawnSize drawnSize: CGFloat) -> CGFloat {
+        guard drawnSize.isFinite, drawnSize > 0 else { return 20 }
+        if drawnSize >= 40 { return 20 }
+        return min(max(10, round(drawnSize * 0.48)), drawnSize * 0.72)
     }
 
     var body: some View {
         let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
         let highlighted = reduceMotion ? active : animating
+        let cornerRadius = Self.cornerRadius(forDrawnSize: drawnSize)
+        let plusFontSize = Self.plusFontSize(forDrawnSize: drawnSize)
         return ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
@@ -1039,7 +1054,7 @@ internal struct EmptySlotMark: View {
                     style: StrokeStyle(lineWidth: Self.strokeWidth(highContrast: highContrast), dash: [3, 3])
                 )
             Text("+")
-                .font(.system(size: 20, weight: .light, design: .rounded))
+                .font(.system(size: plusFontSize, weight: .light, design: .rounded))
                 .foregroundStyle(highlighted ? chrome.emptyMarkTextActive : chrome.emptyMarkText)
         }
         .id(reduceMotion)

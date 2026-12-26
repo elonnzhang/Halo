@@ -23,12 +23,106 @@ public struct StudioAssetPruneReport: Equatable, Sendable {
 /// writer for Halo Studio theme files (`<UUID>.json`) and sanitized image
 /// assets (`<UUID>.png`).
 public enum StudioAssetCleaner {
+    /// Result of a descriptor-anchored, symlink-safe regular file read.
+    public enum ReadPrivateFileResult: Equatable, Sendable {
+        case missing
+        case data(Data)
+        case rejected
+    }
+
     /// Ensures `directory` exists as a real (non-symlink) directory and tightens
     /// its POSIX permissions to `0700` via `fchmod(2)` on an `O_NOFOLLOW`
     /// directory descriptor.
     public static func ensurePrivateDirectory(_ directory: URL) throws {
         let dirfd = try openOrCreatePrivateDirectory(directory)
         _ = Darwin.close(dirfd)
+    }
+
+    /// Reads regular file `filename` inside `directory` via an `O_NOFOLLOW`
+    /// directory descriptor (`open` + `openat` + `fstat(S_IFREG)`), bounded to
+    /// `maxBytes`. Returns `.missing` only for `ENOENT` on `directory` or
+    /// `filename`, and `.rejected` for invalid inputs, symlinked parent
+    /// directories, non-regular entries, oversized files, or I/O errors.
+    public static func readPrivateRegularFile(
+        named filename: String,
+        in directory: URL,
+        maxBytes: Int
+    ) -> ReadPrivateFileResult {
+        guard maxBytes >= 0, isValidSingleComponentFilename(filename) else {
+            return .rejected
+        }
+
+        let dirfd: Int32
+        switch openDirectoryNoFollow(directory) {
+        case .missing:
+            return .missing
+        case .other:
+            return .rejected
+        case .opened(let openedFD):
+            dirfd = openedFD
+        }
+        defer { _ = Darwin.close(dirfd) }
+
+        let fd = filename.withCString { cName in
+            Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        if fd < 0 {
+            return errno == ENOENT ? .missing : .rejected
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(maxBytes)
+        else {
+            return .rejected
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), maxBytes))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let remaining = maxBytes - data.count
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
+                guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
+            }
+            if count > 0 {
+                if count > remaining {
+                    return .rejected
+                }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if readErr == EINTR {
+                continue
+            } else {
+                return .rejected
+            }
+        }
+        return .data(data)
+    }
+
+    /// Removes regular file `filename` inside `directory` via an `O_NOFOLLOW`
+    /// directory descriptor (`fstatat(..., AT_SYMLINK_NOFOLLOW)` + `unlinkat`).
+    /// Refuses invalid filenames, symlinked parent directories, and non-regular
+    /// entries without touching any external target.
+    public static func removePrivateRegularFile(
+        named filename: String,
+        in directory: URL
+    ) -> Bool {
+        guard isValidSingleComponentFilename(filename) else {
+            return false
+        }
+        guard case .opened(let dirfd) = openDirectoryNoFollow(directory) else {
+            return false
+        }
+        defer { _ = Darwin.close(dirfd) }
+        return unlinkRegularEntry(filename, in: dirfd)
     }
 
     /// Atomically writes `data` to `filename` inside `directory` with private
@@ -44,12 +138,7 @@ public enum StudioAssetCleaner {
         filename: String,
         in directory: URL
     ) throws {
-        guard !filename.isEmpty,
-              filename != ".",
-              filename != "..",
-              !filename.contains("/"),
-              !filename.utf8.contains(0)
-        else {
+        guard isValidSingleComponentFilename(filename) else {
             throw POSIXError(.EINVAL)
         }
 
@@ -183,6 +272,14 @@ public enum StudioAssetCleaner {
             throw posixError(err)
         }
         return dirfd
+    }
+
+    private static func isValidSingleComponentFilename(_ filename: String) -> Bool {
+        !filename.isEmpty
+            && filename != "."
+            && filename != ".."
+            && !filename.contains("/")
+            && !filename.utf8.contains(0)
     }
 
     private static func normalizedNoFollowPath(_ url: URL) -> String {
@@ -390,8 +487,11 @@ public enum StudioAssetCleaner {
     /// symlink (`O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`) and
     /// confirms `S_ISDIR` on the opened descriptor.
     private static func openDirectoryNoFollow(_ url: URL) -> DirectoryOpenResult {
-        let fd = url.path.withCString { path in
-            Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard url.isFileURL else { return .other }
+        let path = normalizedNoFollowPath(url.standardizedFileURL)
+        guard !path.isEmpty, !path.utf8.contains(0) else { return .other }
+        let fd = path.withCString { cPath in
+            Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         }
         if fd < 0 {
             return errno == ENOENT ? .missing : .other

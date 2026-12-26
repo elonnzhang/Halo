@@ -206,9 +206,22 @@ final class InputMonitorCoordinator {
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         let keyCode = Int(event.keyCode)
-        // ESC → in ALL with an active search query, clear search first
-        // (keeping ALL open); otherwise cancel (works for wheel and grid mode).
+        let flags = event.modifierFlags
+        let hasCommand = flags.contains(.command)
+        let hasControl = flags.contains(.control)
+        let hasOption = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
+        // ESC / ⇧ESC → in ALL with an active search query, clear search first
+        // (keeping ALL open); otherwise cancel (works for wheel, Action Arc,
+        // and grid mode). System chords like ⌘⌥Esc (Force Quit) pass through.
         if keyCode == 53 {
+            guard WheelKeyRouting.allowsEscapeKey(
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption
+            ) else {
+                return event
+            }
             if state.handleGridEscapeIfSearching() {
                 LiveCurationFeedback.selectionTick()
                 return nil
@@ -216,11 +229,6 @@ final class InputMonitorCoordinator {
             handlers.cancel()
             return nil
         }
-        let flags = event.modifierFlags
-        let hasCommand = flags.contains(.command)
-        let hasControl = flags.contains(.control)
-        let hasOption = flags.contains(.option)
-        let hasShift = flags.contains(.shift)
         // Tab / ⇧Tab → next / previous Profile. Routes through
         // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
         // between the wheel and the grid (ALL profile). Modifier chords

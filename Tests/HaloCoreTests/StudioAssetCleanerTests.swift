@@ -1045,4 +1045,203 @@ final class StudioAssetCleanerTests: XCTestCase {
 
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: themesDir.path).isEmpty)
     }
+
+    // MARK: - Trailing-slash directory symlinks, readPrivateRegularFile & removePrivateRegularFile
+
+    func testPruneAbortsSafelyWhenSymlinkedDirsHaveTrailingSlash() throws {
+        try ensureDirs(themes: false, assets: true)
+
+        let externalThemes = rootDir.appendingPathComponent("external-themes-slash", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalThemes, withIntermediateDirectories: true)
+        let externalThemeFile = externalThemes.appendingPathComponent("\(UUID().uuidString).json")
+        try StudioThemePackage.encodeSavedTheme(StudioTheme()).write(to: externalThemeFile)
+
+        let externalAssets = rootDir.appendingPathComponent("external-assets-slash", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalAssets, withIntermediateDirectories: true)
+        let externalAssetFile = externalAssets.appendingPathComponent("\(UUID().uuidString).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: externalAssetFile)
+
+        let realAssetFile = try writeAsset(UUID())
+
+        let symlinkThemesBase = rootDir.appendingPathComponent("symlink-themes-slash")
+        try FileManager.default.createSymbolicLink(at: symlinkThemesBase, withDestinationURL: externalThemes)
+        let symlinkThemesSlash = URL(fileURLWithPath: symlinkThemesBase.path + "/", isDirectory: true)
+
+        let symlinkAssetsBase = rootDir.appendingPathComponent("symlink-assets-slash")
+        try FileManager.default.createSymbolicLink(at: symlinkAssetsBase, withDestinationURL: externalAssets)
+        let symlinkAssetsSlash = URL(fileURLWithPath: symlinkAssetsBase.path + "/", isDirectory: true)
+
+        // 1. Symlinked themesDir with trailing slash + real assetsDir -> aborts safely, deletes nothing.
+        let themesSymlinkReport = StudioAssetCleaner.prune(
+            themesDir: symlinkThemesSlash,
+            assetsDir: assetsDir,
+            activeProfileIDs: []
+        )
+        XCTAssertTrue(themesSymlinkReport.abortedDueToUnreadableTheme)
+        XCTAssertEqual(themesSymlinkReport.removedThemes, 0)
+        XCTAssertTrue(themesSymlinkReport.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(externalThemeFile))
+        XCTAssertTrue(pathExists(realAssetFile))
+
+        // 2. Both themesDir and assetsDir as trailing-slash symlinks -> aborts safely, deletes nothing.
+        let bothSymlinkReport = StudioAssetCleaner.prune(
+            themesDir: symlinkThemesSlash,
+            assetsDir: symlinkAssetsSlash,
+            activeProfileIDs: []
+        )
+        XCTAssertTrue(bothSymlinkReport.abortedDueToUnreadableTheme)
+        XCTAssertEqual(bothSymlinkReport.removedThemes, 0)
+        XCTAssertTrue(bothSymlinkReport.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(externalThemeFile))
+        XCTAssertTrue(pathExists(externalAssetFile))
+
+        // 3. Real themesDir + trailing-slash symlinked assetsDir -> deletes nothing in external assets.
+        try ensureDirs(themes: true, assets: false)
+        let assetsSymlinkReport = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: symlinkAssetsSlash,
+            activeProfileIDs: []
+        )
+        XCTAssertTrue(assetsSymlinkReport.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(externalAssetFile))
+    }
+
+    func testReadPrivateRegularFileEnforcesNoFollowRegularAndSizeBounds() throws {
+        try ensureDirs(themes: true, assets: false)
+
+        let payload = Data("{\"version\":1}".utf8)
+        let validName = "valid.json"
+        let validURL = themesDir.appendingPathComponent(validName)
+        try payload.write(to: validURL)
+
+        // Valid regular file (exact size and larger bound).
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: themesDir, maxBytes: payload.count),
+            .data(payload)
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: themesDir, maxBytes: payload.count + 64),
+            .data(payload)
+        )
+
+        // Empty file with maxBytes == 0 succeeds; non-empty file or negative maxBytes rejected.
+        let emptyName = "empty.json"
+        try Data().write(to: themesDir.appendingPathComponent(emptyName))
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: emptyName, in: themesDir, maxBytes: 0),
+            .data(Data())
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: themesDir, maxBytes: payload.count - 1),
+            .rejected
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: themesDir, maxBytes: -1),
+            .rejected
+        )
+
+        // Missing file or missing directory -> .missing.
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "missing.json", in: themesDir, maxBytes: 1024),
+            .missing
+        )
+        let missingDir = rootDir.appendingPathComponent("does-not-exist", isDirectory: true)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: missingDir, maxBytes: 1024),
+            .missing
+        )
+
+        // Invalid single-component filenames -> .rejected.
+        for badName in ["", ".", "..", "a/b", "/abs.json", "../valid.json", "bad\0name"] {
+            XCTAssertEqual(
+                StudioAssetCleaner.readPrivateRegularFile(named: badName, in: themesDir, maxBytes: 1024),
+                .rejected,
+                "Expected invalid filename \(badName.debugDescription) to be rejected"
+            )
+        }
+
+        // Symlinked parent directory (including trailing slash) -> .rejected.
+        let symlinkDirBase = rootDir.appendingPathComponent("symlink-parent")
+        try FileManager.default.createSymbolicLink(at: symlinkDirBase, withDestinationURL: themesDir)
+        let symlinkDirSlash = URL(fileURLWithPath: symlinkDirBase.path + "/", isDirectory: true)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: symlinkDirBase, maxBytes: 1024),
+            .rejected
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: validName, in: symlinkDirSlash, maxBytes: 1024),
+            .rejected
+        )
+
+        // Symlink leaf (valid target and dangling) -> .rejected.
+        let symlinkLeaf = themesDir.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: symlinkLeaf, withDestinationURL: validURL)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "link.json", in: themesDir, maxBytes: 1024),
+            .rejected
+        )
+        let danglingLeaf = themesDir.appendingPathComponent("dangling.json")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLeaf,
+            withDestinationURL: rootDir.appendingPathComponent("nonexistent.json")
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "dangling.json", in: themesDir, maxBytes: 1024),
+            .rejected
+        )
+
+        // Directory leaf & FIFO leaf -> .rejected.
+        let subdirLeaf = themesDir.appendingPathComponent("subdir.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirLeaf, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "subdir.json", in: themesDir, maxBytes: 1024),
+            .rejected
+        )
+        let fifoLeaf = themesDir.appendingPathComponent("pipe.json")
+        XCTAssertEqual(Darwin.mkfifo(fifoLeaf.path, 0o600), 0)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "pipe.json", in: themesDir, maxBytes: 1024),
+            .rejected
+        )
+    }
+
+    func testRemovePrivateRegularFileRefusesSymlinkedParentAndSymlinkLeaf() throws {
+        try ensureDirs(themes: false, assets: true)
+
+        let regularName = "regular.png"
+        let regularURL = assetsDir.appendingPathComponent(regularName)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: regularURL)
+
+        // Removes regular file inside real directory.
+        XCTAssertTrue(StudioAssetCleaner.removePrivateRegularFile(named: regularName, in: assetsDir))
+        XCTAssertFalse(pathExists(regularURL))
+        // Second removal returns false (missing).
+        XCTAssertFalse(StudioAssetCleaner.removePrivateRegularFile(named: regularName, in: assetsDir))
+
+        // Invalid filenames return false.
+        for badName in ["", ".", "..", "a/b", "bad\0name"] {
+            XCTAssertFalse(StudioAssetCleaner.removePrivateRegularFile(named: badName, in: assetsDir))
+        }
+
+        // Refuses symlinked parent directory (leaving external target untouched).
+        let externalDir = rootDir.appendingPathComponent("external-remove-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        let externalFile = externalDir.appendingPathComponent("keep.png")
+        try Data([1, 2, 3]).write(to: externalFile)
+
+        let symlinkParentBase = rootDir.appendingPathComponent("symlink-remove-parent")
+        try FileManager.default.createSymbolicLink(at: symlinkParentBase, withDestinationURL: externalDir)
+        let symlinkParentSlash = URL(fileURLWithPath: symlinkParentBase.path + "/", isDirectory: true)
+
+        XCTAssertFalse(StudioAssetCleaner.removePrivateRegularFile(named: "keep.png", in: symlinkParentBase))
+        XCTAssertFalse(StudioAssetCleaner.removePrivateRegularFile(named: "keep.png", in: symlinkParentSlash))
+        XCTAssertTrue(pathExists(externalFile))
+
+        // Refuses symlink leaf (leaving both symlink and target untouched).
+        let symlinkLeaf = assetsDir.appendingPathComponent("leaf-link.png")
+        try FileManager.default.createSymbolicLink(at: symlinkLeaf, withDestinationURL: externalFile)
+        XCTAssertFalse(StudioAssetCleaner.removePrivateRegularFile(named: "leaf-link.png", in: assetsDir))
+        XCTAssertTrue(pathExists(symlinkLeaf))
+        XCTAssertTrue(pathExists(externalFile))
+    }
 }

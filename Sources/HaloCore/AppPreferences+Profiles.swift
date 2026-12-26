@@ -673,6 +673,26 @@ extension AppPreferences {
         return _profiles.first(where: { $0.id == profileID })?.triggerBundleIDs ?? []
     }
 
+    /// Return the names of all other profiles that currently claim `bundleID`
+    /// as an auto-switch trigger, or `[]` when `bundleID` is blank or no other
+    /// profile holds it.
+    public func otherProfileNamesOwningTriggerApp(
+        _ bundleID: String,
+        excluding profileID: UUID
+    ) -> [String] {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        loadProfilesIfNeeded()
+        return _profiles
+            .filter { profile in
+                profile.id != profileID
+                    && profile.triggerBundleIDs.contains {
+                        $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                    }
+            }
+            .map(\.name)
+    }
+
     /// Bind `bundleID` as an auto-switch trigger for `profileID`.
     /// Deduped within the target profile and enforces the global
     /// 1-app-to-1-profile invariant by moving `bundleID` out of any

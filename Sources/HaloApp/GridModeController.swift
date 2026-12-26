@@ -386,12 +386,16 @@ final class GridModeController {
     func handleKeyDown(_ event: NSEvent) -> KeyOutcome {
         let flags = event.modifierFlags
         let keyCode = Int(event.keyCode)
+        let hasCommand = flags.contains(.command)
+        let hasControl = flags.contains(.control)
+        let hasOption = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
         switch GridKeyRouting.classify(
             keyCode: event.keyCode,
-            hasCommand: flags.contains(.command),
-            hasControl: flags.contains(.control),
-            hasOption: flags.contains(.option),
-            hasShift: flags.contains(.shift),
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift,
             searchIsEmpty: state.gridState.searchQuery.isEmpty
         ) {
         case .commit:
@@ -416,19 +420,29 @@ final class GridModeController {
         case .continueHandling:
             break
         }
-        // Backspace → trim the search query; ⌘⌫ clears it completely.
+        // Backspace → trim the search query; pure ⌘⌫ clears it completely;
+        // other modified chords (⌃⌫, ⌥⌫, ⌘⇧⌫, …) pass through untouched.
         if keyCode == 51 {
-            if flags.contains(.command) {
+            switch GridKeyRouting.backspaceAction(
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption,
+                hasShift: hasShift
+            ) {
+            case .clearAll:
                 state.gridState.clearSearch()
-            } else {
+                return .handled
+            case .deleteOne:
                 state.gridState.backspaceSearch()
+                return .handled
+            case .passThrough:
+                return .passThrough
             }
-            return .handled
         }
         // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0, plus ALL
         // action shortcuts (⌘L / ⌘P / ⌘R / ⌘Q).
-        if flags.contains(.command) {
-            if flags.intersection([.shift, .option, .control]).isEmpty,
+        if hasCommand {
+            if !hasShift && !hasOption && !hasControl,
                let letter = Self.commandShortcutLetter(for: event) {
                 switch letter {
                 case "l":
@@ -462,12 +476,12 @@ final class GridModeController {
                     break
                 }
             }
-            if flags.intersection([.option, .control]).isEmpty,
+            if !hasOption && !hasControl,
                let zoomAction = KeyboardLayoutResolver.gridZoomAction(
                    characters: event.characters,
                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                    keyCode: event.keyCode,
-                   hasShift: flags.contains(.shift)
+                   hasShift: hasShift
                ) {
                 switch zoomAction {
                 case .zoomIn:
@@ -477,17 +491,27 @@ final class GridModeController {
                 case .reset:
                     state.gridState.lens.resetZoom()
                 }
+                return .handled
             }
-            return .handled
         }
-        // Cmd-anything stays a shortcut; don't capture as
-        // search input. Live-key character routing for the
-        // remaining keystrokes goes through `characters`
-        // (NOT charactersIgnoringModifiers) so ⇧ produces
-        // capital letters. Filter to printable ASCII so we
-        // don't pollute the query with control glyphs.
-        if !flags.intersection([.command, .control, .option]).isEmpty {
-            return .handled
+        // Unmatched pure ⌘ stays handled so background Halo windows (e.g.
+        // Settings) don't receive stray ⌘W / ⌘,; system chords (⌘⇧3/4/5,
+        // ⌘⌃Q, ⌘⌥Esc, ⌃1–9, ⌥ chords) pass through instead of being swallowed.
+        // Live-key character routing for the remaining keystrokes goes through
+        // `characters` (NOT charactersIgnoringModifiers) so ⇧ produces capital
+        // letters. Filter to printable ASCII so we don't pollute the query.
+        if hasCommand || hasControl || hasOption {
+            switch GridKeyRouting.unmatchedModifierOutcome(
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption,
+                hasShift: hasShift
+            ) {
+            case .handled:
+                return .handled
+            case .passThrough:
+                return .passThrough
+            }
         }
         if let chars = event.characters, !chars.isEmpty {
             for ch in chars where ch.isLetter || ch.isNumber

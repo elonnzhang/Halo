@@ -41,6 +41,17 @@ public enum GridKeyRouting {
         case continueHandling
     }
 
+    public enum BackspaceAction: Equatable, Sendable {
+        case clearAll
+        case deleteOne
+        case passThrough
+    }
+
+    public enum UnmatchedModifierOutcome: Equatable, Sendable {
+        case handled
+        case passThrough
+    }
+
     public static func classify(
         keyCode: UInt16,
         hasCommand: Bool,
@@ -66,17 +77,62 @@ public enum GridKeyRouting {
             return .continueHandling
         }
     }
+
+    /// Routing policy for Backspace (`keyCode == 51`) in ALL Launchpad.
+    /// Pure `⌘⌫` clears the search query, bare or `⇧⌫` deletes one character,
+    /// and all other modified Backspace chords (`⌃⌫`, `⌥⌫`, `⌘⇧⌫`, `⌘⌥⌫`, …)
+    /// pass through to macOS instead of mutating the search query.
+    public static func backspaceAction(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> BackspaceAction {
+        if hasCommand && !hasControl && !hasOption && !hasShift {
+            return .clearAll
+        }
+        if !hasCommand && !hasControl && !hasOption {
+            return .deleteOne
+        }
+        return .passThrough
+    }
+
+    /// Routing policy for unmatched modifier chords in ALL Launchpad after
+    /// dedicated ALL shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`, `⌘+`/`⌘-`/`⌘0`) have
+    /// already been evaluated. Pure single-`⌘` stays `.handled` so background
+    /// Halo windows (e.g. Settings) do not receive stray `⌘W`/`⌘,`, while
+    /// system chords (`⌘⇧3/4/5`, `⌘⌃Q`, `⌘⌥Esc`, `⌃1–9`, `⌥` chords) pass through.
+    public static func unmatchedModifierOutcome(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> UnmatchedModifierOutcome {
+        if hasControl || hasOption || (hasCommand && hasShift) {
+            return .passThrough
+        }
+        return .handled
+    }
 }
 
 /// Pure keyboard routing guards for the Layer-1 Wheel and Action Arc.
 ///
-/// Prevents modified `Tab` / `Space` / `Return` / arrow / digit shortcuts
-/// (`⌃Tab`, `⌥Tab`, `⌘Tab`, `⌃Space` IME, `⌘Space`, `⌥Space`, `⌃←`/`⌃→` Spaces,
-/// `⌥←`/`⌥→`, `⌃1–9` Desktops, `⌥1–9`, `⌘⇧3`/`⌘⇧4`/`⌘⇧5` Screenshots) from being
-/// hijacked while keeping bare / `⇧`-held `Tab` profile cycling, bare commit
+/// Prevents modified `Esc` / `Tab` / `Space` / `Return` / arrow / digit
+/// shortcuts (`⌘⌥Esc` Force Quit, `⌃Tab`, `⌥Tab`, `⌘Tab`, `⌃Space` IME,
+/// `⌘Space`, `⌥Space`, `⌃←`/`⌃→` Spaces, `⌥←`/`⌥→`, `⌃1–9` Desktops, `⌥1–9`,
+/// `⌘⇧3`/`⌘⇧4`/`⌘⇧5` Screenshots) from being hijacked while keeping bare /
+/// `⇧`-held `Esc` dismissal, bare / `⇧`-held `Tab` profile cycling, bare commit
 /// keys, bare or `⌘`-held arrow navigation, and bare / `⌘`-held / `⇧`-held
 /// digit keys working.
 public enum WheelKeyRouting {
+    public static func allowsEscapeKey(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool
+    ) -> Bool {
+        !hasCommand && !hasControl && !hasOption
+    }
+
     public static func allowsProfileCycleTab(
         hasCommand: Bool,
         hasControl: Bool,

@@ -852,4 +852,54 @@ final class LogFileTests: XCTestCase {
             .dismiss
         )
     }
+
+    func test_export_throwsNoLogYetWhenParentLogDirIsSymlink_andSucceedsForRealDir() throws {
+        let realLogDir = dir.appendingPathComponent("real-logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: realLogDir, withIntermediateDirectories: true)
+        let realCurrent = realLogDir.appendingPathComponent("halo.log")
+        let realRotated = realLogDir.appendingPathComponent("halo.log.1")
+        try "2026-06-15T08:00:00.000Z [INFO ] [test] rotated line\n".write(
+            to: realRotated, atomically: true, encoding: .utf8
+        )
+        try "2026-06-15T08:01:00.000Z [INFO ] [test] current line\n".write(
+            to: realCurrent, atomically: true, encoding: .utf8
+        )
+
+        let symlinkLogDir = dir.appendingPathComponent("symlink-logs", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkLogDir, withDestinationURL: realLogDir)
+
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let symlinkCurrent = symlinkLogDir.appendingPathComponent("halo.log")
+        let symlinkRotated = symlinkLogDir.appendingPathComponent("halo.log.1")
+
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: symlinkCurrent))
+        XCTAssertNil(DiagnosticLog.readBoundedLogChunk(at: symlinkRotated))
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: symlinkCurrent,
+                rotatedLogURL: symlinkRotated,
+                destinationDirectory: outDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.noLogYet = error else {
+                XCTFail("Expected ExportError.noLogYet, got \(error)")
+                return
+            }
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outDir.path).isEmpty)
+
+        // Exporting from the real directory succeeds normally.
+        let exported = try DiagnosticLog.export(
+            currentLogURL: realCurrent,
+            rotatedLogURL: realRotated,
+            destinationDirectory: outDir,
+            flush: {}
+        )
+        let exportedText = try String(contentsOf: exported, encoding: .utf8)
+        XCTAssertTrue(exportedText.contains("rotated line"))
+        XCTAssertTrue(exportedText.contains("current line"))
+    }
 }

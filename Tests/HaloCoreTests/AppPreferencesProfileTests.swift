@@ -1551,4 +1551,67 @@ final class AppPreferencesProfileTests: XCTestCase {
         )
         XCTAssertEqual(prefs.activeProfileID, defaultID)
     }
+
+    // MARK: - Batch 138 / Wave-54: otherProfileNamesOwningTriggerApp
+
+    func test_otherProfileNamesOwningTriggerApp_returnsAllConflictingOwnersInOrderWithTrimming() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let defaultID = prefs.activeProfileID
+        let design = prefs.addProfile(name: "Design", cloning: nil)
+        let coding = prefs.addProfile(name: "Coding", cloning: nil)
+        let review = prefs.addProfile(name: "Review", cloning: nil)
+
+        // Seed multiple conflicting owners (including whitespace-padded stored entries)
+        // directly to mirror legacy/imported multi-owner states before reassignment.
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = ["  com.apple.dt.Xcode \n"]
+            if let idx = profiles.firstIndex(where: { $0.id == design.id }) {
+                profiles[idx].triggerBundleIDs = ["com.figma.Desktop", "\tcom.apple.dt.Xcode "]
+            }
+            if let idx = profiles.firstIndex(where: { $0.id == coding.id }) {
+                profiles[idx].triggerBundleIDs = ["com.apple.dt.Xcode"]
+            }
+            return true
+        }
+
+        // Excluding Review returns all three conflicting owners in profile order,
+        // even when the query itself is whitespace-padded.
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("  com.apple.dt.Xcode\t", excluding: review.id),
+            ["Default", "Design", "Coding"]
+        )
+
+        // Excluding an existing owner omits that profile while keeping the remaining owners in order.
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("com.apple.dt.Xcode", excluding: design.id),
+            ["Default", "Coding"]
+        )
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("com.apple.dt.Xcode", excluding: defaultID),
+            ["Design", "Coding"]
+        )
+
+        // Single owner excluded -> returns [].
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("com.figma.Desktop", excluding: design.id),
+            []
+        )
+
+        // Blank / whitespace-only and unclaimed queries return [].
+        XCTAssertEqual(prefs.otherProfileNamesOwningTriggerApp("", excluding: review.id), [])
+        XCTAssertEqual(prefs.otherProfileNamesOwningTriggerApp("   \n\t ", excluding: review.id), [])
+        XCTAssertEqual(prefs.otherProfileNamesOwningTriggerApp("com.apple.Safari", excluding: review.id), [])
+
+        // After addTriggerApp moves the trigger to Review, no other profile owns it.
+        prefs.addTriggerApp("com.apple.dt.Xcode", to: review.id)
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("com.apple.dt.Xcode", excluding: review.id),
+            []
+        )
+        XCTAssertEqual(
+            prefs.otherProfileNamesOwningTriggerApp("com.apple.dt.Xcode", excluding: coding.id),
+            ["Review"]
+        )
+    }
 }
