@@ -209,6 +209,12 @@ extension AppPreferences {
                     guard !trimmed.isEmpty, let color = profile.identityOverrides[key] else { continue }
                     sanitizedOverrides[trimmed] = color.sanitized()
                 }
+                var seenTriggers: Set<String> = []
+                let sanitizedTriggers: [String] = profile.triggerBundleIDs.compactMap { raw in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { return nil }
+                    return trimmed
+                }
                 let resolvedID: UUID
                 if seenProfileIDs.insert(profile.id).inserted {
                     resolvedID = profile.id
@@ -225,7 +231,8 @@ extension AppPreferences {
                     || sanitizedTint != profile.tint
                     || sanitizedPins != profile.pinnedBundleIDs
                     || sanitizedOverflow != profile.overflowPinnedBundleIDs
-                    || sanitizedOverrides != profile.identityOverrides {
+                    || sanitizedOverrides != profile.identityOverrides
+                    || sanitizedTriggers != profile.triggerBundleIDs {
                     normalized.append(BindingProfile(
                         id: resolvedID,
                         name: profile.name,
@@ -235,7 +242,7 @@ extension AppPreferences {
                         slotCount: profile.slotCount,
                         tint: sanitizedTint,
                         frequencyProfile: profile.frequencyProfile,
-                        triggerBundleIDs: profile.triggerBundleIDs,
+                        triggerBundleIDs: sanitizedTriggers,
                         slotSource: profile.slotSource,
                         displayTrigger: profile.displayTrigger,
                         spatialMemoryMode: profile.spatialMemoryMode
@@ -600,12 +607,16 @@ extension AppPreferences {
         var changed = false
         for idx in _profiles.indices where idx != targetIdx {
             let beforeCount = _profiles[idx].triggerBundleIDs.count
-            _profiles[idx].triggerBundleIDs.removeAll { $0 == trimmed }
+            _profiles[idx].triggerBundleIDs.removeAll {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            }
             if _profiles[idx].triggerBundleIDs.count != beforeCount {
                 changed = true
             }
         }
-        if !_profiles[targetIdx].triggerBundleIDs.contains(trimmed) {
+        if !_profiles[targetIdx].triggerBundleIDs.contains(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }) {
             _profiles[targetIdx].triggerBundleIDs.append(trimmed)
             changed = true
         }
@@ -623,7 +634,9 @@ extension AppPreferences {
         loadProfilesIfNeeded()
         guard let targetIdx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
         let beforeCount = _profiles[targetIdx].triggerBundleIDs.count
-        _profiles[targetIdx].triggerBundleIDs.removeAll { $0 == trimmed }
+        _profiles[targetIdx].triggerBundleIDs.removeAll {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }
         guard _profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return }
 
         objectWillChange.send()
@@ -649,7 +662,9 @@ extension AppPreferences {
         var changed = false
         for idx in _profiles.indices where idx != targetIdx {
             let beforeCount = _profiles[idx].triggerBundleIDs.count
-            _profiles[idx].triggerBundleIDs.removeAll { claimed.contains($0) }
+            _profiles[idx].triggerBundleIDs.removeAll {
+                claimed.contains($0.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             if _profiles[idx].triggerBundleIDs.count != beforeCount {
                 changed = true
             }

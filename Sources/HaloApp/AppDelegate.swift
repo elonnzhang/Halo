@@ -856,6 +856,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if changed { state.slots = updated }
     }
 
+    /// Reset transient `.launching` / `.failed` slot states back to `.running`
+    /// or `.launchable` based on live process state so a cancelled or
+    /// previously failed cold launch never lingers into the next summon.
+    /// Leaves `.running`, `.launchable`, and `.empty` slots untouched.
+    private func resetTransientSlotRunStates() {
+        var updated = state.slots
+        var changed = false
+        for index in updated.indices {
+            guard updated[index].runState == .launching || updated[index].runState == .failed else {
+                continue
+            }
+            guard let app = updated[index].app else {
+                updated[index].runState = .empty
+                changed = true
+                continue
+            }
+            let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
+                .contains(where: { !$0.isTerminated })
+            updated[index].runState = isRunning ? .running : .launchable
+            changed = true
+        }
+        if changed { state.slots = updated }
+    }
+
     /// AX-free, stably ordered list of currently open regular Dock apps.
     /// Finder comes first (mirroring macOS Dock), followed by remaining open
     /// regular apps ordered by `launchDate` ascending (nil dates last),
@@ -1362,6 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingShakeOrigin = nil
             window?.panel.setFrameOrigin(origin)
         }
+        resetTransientSlotRunStates()
     }
 
     private func shakeAndDismiss(forSlot slotIndex: Int, generation: UInt) async {

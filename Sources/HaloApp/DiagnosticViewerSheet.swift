@@ -38,11 +38,16 @@ struct DiagnosticViewerSheet: View {
 
     @State private var selectedTab: Tab = .insights
 
+    private enum CachedAppName {
+        case resolved(String)
+        case missing
+    }
+
     // Insights state
     @State private var report: UsageInsightsReport?
     @State private var runnerUpsExpanded = false
     @State private var confirmingClearUsage = false
-    @State private var appNameCache: [String: String] = [:]
+    @State private var appNameCache: [String: CachedAppName] = [:]
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
     @State private var constellationGeneration: UInt64 = 0
@@ -62,6 +67,8 @@ struct DiagnosticViewerSheet: View {
     @State private var selectedCategory: String = ""   // "" == All
     @State private var levelFilter: LevelFilter = .all
     @State private var searchText = ""
+    @State private var pendingLogSearchFocus = false
+    @FocusState private var logSearchFocused: Bool
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var exportLogTask: Task<Void, Never>?
@@ -95,11 +102,23 @@ struct DiagnosticViewerSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 620, idealWidth: 700, minHeight: 460, idealHeight: 540)
+        .background {
+            Button(action: {
+                focusLogSearch()
+            }) {
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .keyboardShortcut(confirmingClearUsage ? nil : KeyboardShortcut("f", modifiers: .command))
+            .buttonStyle(.plain)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear {
             refreshInsights()
             refreshLogs()
         }
         .onDisappear {
+            pendingLogSearchFocus = false
             logLoadTask?.cancel()
             logLoadTask = nil
             constellationColorTask?.cancel()
@@ -141,21 +160,24 @@ struct DiagnosticViewerSheet: View {
                 .labelsHidden()
                 .frame(width: 240)
 
-                Button {
-                    exportDebugSnapshot()
-                } label: {
-                    Label("Export Debug Snapshot…", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                }
-                .compatGlassButtonStyle()
-                .help(Text("Export Debug Snapshot…"))
-                .accessibilityLabel(Text("Export Debug Snapshot…"))
+                HStack(spacing: 8) {
+                    Button {
+                        exportDebugSnapshot()
+                    } label: {
+                        Label("Export Debug Snapshot…", systemImage: "square.and.arrow.up")
+                            .labelStyle(.iconOnly)
+                    }
+                    .compatGlassButtonStyle()
+                    .help(Text("Export Debug Snapshot…"))
+                    .accessibilityLabel(Text("Export Debug Snapshot…"))
 
-                Button("Done") {
-                    dismiss()
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .compatGlassButtonStyle()
+                    .keyboardShortcut(.cancelAction)
                 }
-                .compatGlassButtonStyle()
-                .keyboardShortcut(.cancelAction)
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
     }
@@ -164,25 +186,29 @@ struct DiagnosticViewerSheet: View {
 
     @ViewBuilder
     private var insightsView: some View {
-        let current = report ?? buildInsightsReport(rawRecords: [], now: Date())
+        if let current = report {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    insightsSummaryCard(current)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                insightsSummaryCard(current)
+                    if current.trackedAppCount == 0 {
+                        emptyUsageBanner
+                    } else if !constellationNodes.isEmpty {
+                        constellationSection
+                    }
 
-                if current.trackedAppCount == 0 {
-                    emptyUsageBanner
-                } else if !constellationNodes.isEmpty {
-                    constellationSection
+                    slotsSection(current)
+
+                    if !current.runnerUps.isEmpty {
+                        runnerUpsSection(current)
+                    }
                 }
-
-                slotsSection(current)
-
-                if !current.runnerUps.isEmpty {
-                    runnerUpsSection(current)
-                }
+                .padding(16)
             }
-            .padding(16)
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -238,9 +264,9 @@ struct DiagnosticViewerSheet: View {
                 value: "\(report.trackedAppCount)"
             )
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button {
-                    refreshInsights()
+                    refreshInsights(resetNameCache: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -261,6 +287,7 @@ struct DiagnosticViewerSheet: View {
                     .accessibilityLabel(Text("Clear 7-day usage…"))
                 }
             }
+            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -623,6 +650,16 @@ struct DiagnosticViewerSheet: View {
                 TextField("Filter log messages…", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .focused($logSearchFocused)
+                    .onAppear {
+                        if pendingLogSearchFocus {
+                            pendingLogSearchFocus = false
+                            DispatchQueue.main.async {
+                                guard selectedTab == .log, !confirmingClearUsage else { return }
+                                logSearchFocused = true
+                            }
+                        }
+                    }
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -841,22 +878,46 @@ struct DiagnosticViewerSheet: View {
         usageStore ?? (NSApp.delegate as? AppDelegate)?.sharedUsageStore ?? UsageStore()
     }
 
-    private func refreshInsights() {
+    private func focusLogSearch() {
+        guard !confirmingClearUsage else { return }
+        if selectedTab != .log {
+            pendingLogSearchFocus = true
+            selectedTab = .log
+        } else {
+            logSearchFocused = true
+        }
+    }
+
+    private func refreshInsights(resetNameCache: Bool = false) {
+        if resetNameCache {
+            appNameCache.removeAll()
+        }
         let now = Date()
         let rawRecords = resolvedUsageStore.allRecords().filter {
             !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
         }
-        var bundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
+        let runningBundleIDs = prefs.slotSource == .runningDockApps
+            ? AppDelegate.orderedRunningDockBundleIDs()
+            : []
+        var bundleIDs = Set(
+            prefs.pinnedBundleIDs
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
         bundleIDs.formUnion(rawRecords.map(\.app.bundleID))
-        if prefs.slotSource == .runningDockApps {
-            bundleIDs.formUnion(AppDelegate.orderedRunningDockBundleIDs())
-        }
+        bundleIDs.formUnion(
+            runningBundleIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
         for bundleID in bundleIDs where appNameCache[bundleID] == nil {
             if let resolved = resolvedDisplayName(for: bundleID) {
-                appNameCache[bundleID] = resolved
+                appNameCache[bundleID] = .resolved(resolved)
+            } else {
+                appNameCache[bundleID] = .missing
             }
         }
-        report = buildInsightsReport(rawRecords: rawRecords, now: now)
+        report = buildInsightsReport(rawRecords: rawRecords, runningBundleIDs: runningBundleIDs, now: now)
         refreshConstellation()
     }
 
@@ -869,11 +930,12 @@ struct DiagnosticViewerSheet: View {
         HaloLog.lifecycle.info("Cleared 7-day usage history")
     }
 
-    private func buildInsightsReport(rawRecords: [UsageRecord], now: Date) -> UsageInsightsReport {
-        let runningBundleIDs = prefs.slotSource == .runningDockApps
-            ? AppDelegate.orderedRunningDockBundleIDs()
-            : []
-        return UsageInsights.analyze(
+    private func buildInsightsReport(
+        rawRecords: [UsageRecord],
+        runningBundleIDs: [String],
+        now: Date
+    ) -> UsageInsightsReport {
+        UsageInsights.analyze(
             slotCount: prefs.slotCount,
             frequencyProfile: prefs.frequencyProfile,
             pinnedBundleIDs: prefs.pinnedBundleIDs,
@@ -882,7 +944,7 @@ struct DiagnosticViewerSheet: View {
             slotSource: prefs.slotSource,
             runningBundleIDs: runningBundleIDs,
             spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive,
-            displayName: { displayName(for: $0, fallback: nil) }
+            displayName: { cachedResolvedName(for: $0) }
         )
     }
 
@@ -1083,9 +1145,23 @@ struct DiagnosticViewerSheet: View {
         return (url.lastPathComponent as NSString).deletingPathExtension
     }
 
+    private func cachedResolvedName(for bundleID: String) -> String? {
+        if case .resolved(let name) = appNameCache[bundleID] {
+            return name
+        }
+        return nil
+    }
+
     private func displayName(for bundleID: String, fallback: String?) -> String {
-        if let cached = appNameCache[bundleID] { return cached }
-        if let resolved = resolvedDisplayName(for: bundleID) { return resolved }
+        if let cached = appNameCache[bundleID] {
+            switch cached {
+            case .resolved(let name):
+                return name
+            case .missing:
+                if let fallback, !fallback.isEmpty { return fallback }
+                return bundleID
+            }
+        }
         if let fallback, !fallback.isEmpty { return fallback }
         return bundleID
     }

@@ -792,4 +792,71 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertNil(prefs.pinnedBundleIDs[1])
         XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
     }
+
+    // MARK: - Wave-16 load-time triggerBundleIDs normalization (P1-3)
+
+    func test_loadProfiles_normalizesTriggerBundleIDsPerProfile_allowsRemoval_andPreservesCrossProfileConflicts() throws {
+        let defaults = freshDefaults()
+        let first = BindingProfile(
+            name: "Coding",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            triggerBundleIDs: [
+                "  com.apple.dt.Xcode \n",
+                "",
+                "   \t  ",
+                "com.apple.Terminal",
+                "com.apple.dt.Xcode",
+                "\tcom.apple.Terminal ",
+            ],
+            slotSource: .usageAndPins
+        )
+        let second = BindingProfile(
+            name: "Review",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            triggerBundleIDs: [
+                " com.apple.dt.Xcode\t",
+                "   ",
+                "com.apple.Safari",
+                "com.apple.dt.Xcode",
+            ],
+            slotSource: .usageAndPins
+        )
+
+        let data = try JSONEncoder().encode([first, second])
+        defaults.set(data, forKey: "halo.prefs.profiles.v1")
+        defaults.set(first.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Trimmed, blanks dropped, within-profile duplicates collapsed in first-seen order.
+        XCTAssertEqual(prefs.triggerBundleIDs(for: first.id), ["com.apple.dt.Xcode", "com.apple.Terminal"])
+        // Cross-profile duplicate ("com.apple.dt.Xcode") is preserved so ConfigDoctor still flags it.
+        XCTAssertEqual(prefs.triggerBundleIDs(for: second.id), ["com.apple.dt.Xcode", "com.apple.Safari"])
+
+        let installed: Set<String> = ["com.apple.dt.Xcode", "com.apple.Terminal", "com.apple.Safari"]
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(report.findings(in: .conflictingTriggers), [
+            .conflictingAppTrigger(
+                profileID: second.id,
+                profileName: "Review",
+                ownerProfileName: "Coding",
+                bundleID: "com.apple.dt.Xcode"
+            ),
+        ])
+
+        // Repaired triggers persist cleanly across a fresh reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: first.id), ["com.apple.dt.Xcode", "com.apple.Terminal"])
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: second.id), ["com.apple.dt.Xcode", "com.apple.Safari"])
+
+        // Removing a previously whitespace-padded trigger succeeds with trimmed or padded input.
+        reloaded.removeTriggerApp("com.apple.dt.Xcode", from: first.id)
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: first.id), ["com.apple.Terminal"])
+        reloaded.removeTriggerApp("  com.apple.Terminal\n", from: first.id)
+        XCTAssertEqual(reloaded.triggerBundleIDs(for: first.id), [])
+    }
 }

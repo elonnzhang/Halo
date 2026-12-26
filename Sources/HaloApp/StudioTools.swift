@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import HaloCore
+import HaloUI
 
 extension StudioProvider {
     var title: String {
@@ -146,9 +147,12 @@ struct StudioToolSettings: View {
             HaloSheetHeader("Local generation tools") {
                 EmptyView()
             } trailing: {
-                Button("Done") { dismiss() }
-                    .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
+                Button("Done") {
+                    if !model.generating { dismiss() }
+                }
+                .compatGlassProminentButtonStyle()
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.generating)
             }
             Divider()
             Form {
@@ -166,7 +170,7 @@ struct StudioToolSettings: View {
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     } else { ProgressView().controlSize(.small) }
-                    HStack {
+                    HStack(spacing: 8) {
                         Button("Detect again") { tools.detect(tools.provider, custom: "") }
                             .compatGlassButtonStyle()
                         Button("Choose executable…") {
@@ -174,6 +178,7 @@ struct StudioToolSettings: View {
                         }
                         .compatGlassButtonStyle()
                     }
+                    .compatGlassEffectContainer(spacing: 8)
                     if tools.provider == .codex {
                         TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
                         Button("Test generation") { model.generate(test: true) }
@@ -213,6 +218,19 @@ struct StudioToolSettings: View {
             }
         }
         .frame(width: 540, height: 590)
+        .interactiveDismissDisabled(model.generating)
+        .background {
+            Button(action: {
+                if !model.generating { dismiss() }
+            }) {
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(model.generating ? nil : .cancelAction)
+            .disabled(model.generating)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear {
             for tool in StudioProvider.allCases where tools.detected[tool] == nil { tools.detect(tool) }
         }

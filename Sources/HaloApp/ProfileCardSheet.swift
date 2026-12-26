@@ -31,7 +31,16 @@ struct ProfileCardSheet: View {
     init(profile: BindingProfile, prefs: AppPreferences) {
         self.profile = profile
         self.prefs = prefs
-        let initialTheme: ProfileCardTheme = prefs.appearanceMode == .light ? .light : .dark
+        let initialTheme: ProfileCardTheme
+        switch prefs.appearanceMode {
+        case .light:
+            initialTheme = .light
+        case .dark:
+            initialTheme = .dark
+        case .system:
+            let match = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            initialTheme = match == .aqua ? .light : .dark
+        }
         _theme = State(initialValue: initialTheme)
     }
 
@@ -77,25 +86,28 @@ struct ProfileCardSheet: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
 
-                Button {
-                    copyCardToClipboard()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
-                        Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
+                HStack(spacing: 8) {
+                    Button {
+                        copyCardToClipboard()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
+                            Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
+                        }
                     }
-                }
-                .compatGlassButtonStyle()
-                .keyboardShortcut("c", modifiers: .command)
-                .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
+                    .compatGlassButtonStyle()
+                    .keyboardShortcut("c", modifiers: .command)
+                    .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
-                Button("Save PNG…") {
-                    saveCardAsPNG()
+                    Button("Save PNG…") {
+                        saveCardAsPNG()
+                    }
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
                 }
-                .compatGlassProminentButtonStyle()
-                .keyboardShortcut(.defaultAction)
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: previewWidth + 36)

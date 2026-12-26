@@ -17,6 +17,7 @@ struct ActionsTab: View {
     @State private var selectedBundleID: String?
     @State private var draftBundleID: String?
     @State private var sheet: Destination?
+    @State private var appNameCache: [String: String] = [:]
 
     private enum Destination: Identifiable {
         case picker
@@ -78,17 +79,22 @@ struct ActionsTab: View {
         }
         .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .onAppear {
+            prepopulateAppNameCache(for: allRelevantBundleIDs, forceRefresh: true)
+            let refreshedApps = sortedBundleIDs
             if let id = focusBundleID {
                 applyFocusBundleID(id)
-            } else if let selectedBundleID, apps.contains(selectedBundleID) {
+            } else if let selectedBundleID, refreshedApps.contains(selectedBundleID) {
                 return
             } else {
-                selectedBundleID = apps.first
+                selectedBundleID = refreshedApps.first
             }
         }
         .compatOnChange(of: focusBundleID) { id in
             guard let id else { return }
             applyFocusBundleID(id)
+        }
+        .compatOnChange(of: allRelevantBundleIDs) { newIDs in
+            prepopulateAppNameCache(for: newIDs)
         }
         .compatOnChange(of: apps) { newIDs in
             if let selectedBundleID, !newIDs.contains(selectedBundleID) {
@@ -98,6 +104,9 @@ struct ActionsTab: View {
             }
         }
         .compatOnChange(of: selectedBundleID) { newSelection in
+            if let newSelection {
+                prepopulateAppNameCache(for: [newSelection])
+            }
             if let draftBundleID, newSelection != draftBundleID {
                 self.draftBundleID = nil
             }
@@ -115,7 +124,8 @@ struct ActionsTab: View {
             case .editor(let target):
                 ActionEditorSheet(
                     target: target,
-                    existingActions: prefs.actions(forBundleID: target.bundleID)
+                    existingActions: prefs.actions(forBundleID: target.bundleID),
+                    appDisplayName: appNameCache[target.bundleID]
                 ) { saved in
                     sheet = nil
                     guard let saved else { return }
@@ -134,6 +144,7 @@ struct ActionsTab: View {
     }
 
     private func applyFocusBundleID(_ id: String) {
+        prepopulateAppNameCache(for: [id])
         draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
         selectedBundleID = id
         focusBundleID = nil
@@ -142,6 +153,7 @@ struct ActionsTab: View {
     /// Picker / empty-chip entry: add a new action while below the cap,
     /// otherwise just select the app so its list is shown.
     private func editAction(for id: String) {
+        prepopulateAppNameCache(for: [id])
         let count = prefs.actions(forBundleID: id).count
         if count > 0 {
             selectedBundleID = id
@@ -154,6 +166,7 @@ struct ActionsTab: View {
     }
 
     private func addAction(for id: String) {
+        prepopulateAppNameCache(for: [id])
         sheet = .editor(ActionEditorTarget(bundleID: id, index: nil, existing: nil))
     }
 
@@ -218,7 +231,7 @@ struct ActionsTab: View {
     private func removeAllActions(for id: String) {
         let removed = prefs.actions(forBundleID: id)
         guard !removed.isEmpty else { return }
-        let appName = ProfileTransferUI.displayName(for: id)
+        let appName = appNameCache[id] ?? ProfileTransferUI.displayName(for: id)
         if draftBundleID == id {
             draftBundleID = nil
         }
@@ -290,7 +303,7 @@ struct ActionsTab: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
                 }
-                Text(ProfileTransferUI.displayName(for: id)).lineLimit(1)
+                Text(cachedDisplayName(for: id)).lineLimit(1)
                 Spacer(minLength: 4)
                 Text(verbatim: "\(actionCount)")
                     .font(HaloFont.monoCaption)
@@ -373,7 +386,7 @@ struct ActionsTab: View {
                     .frame(width: 28, height: 28)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(ProfileTransferUI.displayName(for: id))
+                Text(cachedDisplayName(for: id))
                     .lineLimit(1)
                     .font(.headline)
                 Text(id)
@@ -602,14 +615,34 @@ struct ActionsTab: View {
             .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
     }
 
-    /// A deep link from an empty Arc slot selects an app before its first save.
-    private var sortedBundleIDs: [String] {
+    private var allRelevantBundleIDs: [String] {
         var ids = prefs.actionBoundBundleIDs
         if let draftBundleID, !ids.contains(draftBundleID) {
             ids.append(draftBundleID)
         }
-        // Resolve each app name once per sort instead of during every comparison.
-        let names = ids.map { (id: $0, name: ProfileTransferUI.displayName(for: $0)) }
+        return ids
+    }
+
+    private func prepopulateAppNameCache(for bundleIDs: [String], forceRefresh: Bool = false) {
+        var updated = forceRefresh ? [:] : appNameCache
+        var changed = forceRefresh && !appNameCache.isEmpty
+        for bundleID in bundleIDs where updated[bundleID] == nil {
+            updated[bundleID] = ProfileTransferUI.displayName(for: bundleID)
+            changed = true
+        }
+        if changed || forceRefresh {
+            appNameCache = updated
+        }
+    }
+
+    private func cachedDisplayName(for bundleID: String) -> String {
+        appNameCache[bundleID] ?? bundleID
+    }
+
+    /// A deep link from an empty Arc slot selects an app before its first save.
+    private var sortedBundleIDs: [String] {
+        let ids = allRelevantBundleIDs
+        let names = ids.map { (id: $0, name: cachedDisplayName(for: $0)) }
         return names.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             .map(\.id)
     }
@@ -703,18 +736,39 @@ private struct ActionTemplate: Identifiable {
 struct ActionEditorSheet: View {
     let target: ActionEditorTarget
     let existingActions: [HaloAction]
+    let initialAppDisplayName: String?
     let onFinish: (HaloAction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var resolvedAppDisplayName: String?
     @State private var label: String
     @State private var kind: HaloActionKind
     @State private var payload: String
     @State private var symbol: String
+    @State private var isCustomSymbolInvalid = false
     @State private var testFeedback: TestFeedback?
     @State private var testFeedbackResetTask: Task<Void, Never>?
     @State private var testRunTask: Task<Void, Never>?
     @State private var testRunID = UUID()
     @State private var isTesting = false
+    @FocusState private var labelFocused: Bool
+
+    private struct QuickPickSymbol: Identifiable {
+        let name: String
+        let labelKey: LocalizedStringKey
+        var id: String { name }
+    }
+
+    private static let quickPickSymbols: [QuickPickSymbol] = [
+        QuickPickSymbol(name: "bolt.fill", labelKey: "Lightning bolt"),
+        QuickPickSymbol(name: "terminal.fill", labelKey: "Terminal"),
+        QuickPickSymbol(name: "folder.fill", labelKey: "Folder"),
+        QuickPickSymbol(name: "link", labelKey: "Link"),
+        QuickPickSymbol(name: "sparkles", labelKey: "Sparkles"),
+        QuickPickSymbol(name: "command", labelKey: "Command"),
+        QuickPickSymbol(name: "doc.text.fill", labelKey: "Document"),
+        QuickPickSymbol(name: "magnifyingglass", labelKey: "Search"),
+    ]
 
     private enum TestFeedback: Equatable {
         case succeeded
@@ -749,10 +803,12 @@ struct ActionEditorSheet: View {
     init(
         target: ActionEditorTarget,
         existingActions: [HaloAction] = [],
+        appDisplayName: String? = nil,
         onFinish: @escaping (HaloAction?) -> Void
     ) {
         self.target = target
         self.existingActions = existingActions
+        self.initialAppDisplayName = appDisplayName
         self.onFinish = onFinish
         let existing = target.existing
         _label = State(initialValue: existing?.label ?? "")
@@ -767,7 +823,7 @@ struct ActionEditorSheet: View {
                 target.existing == nil
                     ? LocalizedStringKey("Add custom action")
                     : LocalizedStringKey("Edit custom action"),
-                subtitle: ProfileTransferUI.displayName(for: target.bundleID)
+                subtitle: resolvedAppDisplayName ?? initialAppDisplayName ?? target.bundleID
             ) {
                 if let icon = AppIconResolver.icon(for: target.bundleID) {
                     Image(nsImage: icon).resizable().frame(width: 32, height: 32)
@@ -783,6 +839,7 @@ struct ActionEditorSheet: View {
                     Text("Label").font(HaloFont.sectionTitle)
                     TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
                         .labelsHidden()
+                        .focused($labelFocused)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -798,16 +855,7 @@ struct ActionEditorSheet: View {
                     payloadEditor
                 }
 
-                HStack(spacing: 10) {
-                    Text("SF Symbol (optional)")
-                        .font(HaloFont.body)
-                    TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
-                        .labelsHidden()
-                    Image(systemName: trimmedSymbol.isEmpty ? kind.defaultSFSymbol : trimmedSymbol)
-                        .frame(width: 24)
-                        .foregroundStyle(.tint)
-                        .accessibilityHidden(true)
-                }
+                sfSymbolSection
             }
             .textFieldStyle(.roundedBorder)
             .padding(18)
@@ -846,6 +894,16 @@ struct ActionEditorSheet: View {
         }
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            if resolvedAppDisplayName == nil {
+                resolvedAppDisplayName = initialAppDisplayName ?? ProfileTransferUI.displayName(for: target.bundleID)
+            }
+            updateSymbolValidity()
+            DispatchQueue.main.async {
+                labelFocused = true
+            }
+        }
+        .compatOnChange(of: symbol) { _ in updateSymbolValidity() }
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
         .compatOnChange(of: kind) { _ in clearTestFeedback() }
         .onDisappear {
@@ -971,6 +1029,69 @@ struct ActionEditorSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .compatGlassEffectContainer(spacing: 6)
+        }
+    }
+
+    private var sfSymbolSection: some View {
+        let trimmed = trimmedSymbol
+        let invalid = isCustomSymbolInvalid
+        let previewName = (trimmed.isEmpty || invalid) ? kind.defaultSFSymbol : trimmed
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("SF Symbol (optional)")
+                    .font(HaloFont.body)
+                TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
+                    .labelsHidden()
+                Image(systemName: previewName)
+                    .frame(width: 24)
+                    .foregroundStyle(invalid ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                    .accessibilityHidden(true)
+            }
+
+            if invalid {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(SettingsLayout.warningInk)
+                        .accessibilityHidden(true)
+                    Text("Symbol not found — default icon will be used.")
+                        .font(.caption)
+                        .foregroundStyle(SettingsLayout.warningInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(Self.quickPickSymbols) { pick in
+                    let isSelected = trimmedSymbol == pick.name
+                    Button {
+                        symbol = isSelected ? "" : pick.name
+                    } label: {
+                        Image(systemName: pick.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 26, height: 24)
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor.opacity(0.14) : SettingsLayout.controlFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? Color.accentColor.opacity(0.55) : SettingsLayout.groupStroke,
+                                        lineWidth: isSelected ? 1 : 0.6
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(pick.labelKey)
+                    .accessibilityLabel(pick.labelKey)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+                Spacer(minLength: 0)
+            }
         }
     }
 
@@ -1112,6 +1233,15 @@ struct ActionEditorSheet: View {
         symbol.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static func isSymbolValid(_ trimmedName: String) -> Bool {
+        guard !trimmedName.isEmpty else { return true }
+        return NSImage(systemSymbolName: trimmedName, accessibilityDescription: nil) != nil
+    }
+
+    private func updateSymbolValidity() {
+        isCustomSymbolInvalid = !Self.isSymbolValid(trimmedSymbol)
+    }
+
     private var canTest: Bool {
         ActionExecutor.validate(kind: kind, payload: payload).isValid
     }
@@ -1121,12 +1251,14 @@ struct ActionEditorSheet: View {
     }
 
     private func buildAction() -> HaloAction {
-        HaloAction(
+        let trimmed = trimmedSymbol
+        let resolvedSymbol = (!trimmed.isEmpty && Self.isSymbolValid(trimmed)) ? trimmed : nil
+        return HaloAction(
             id: target.existing?.id ?? UUID(),
             label: label.trimmingCharacters(in: .whitespacesAndNewlines),
             kind: kind,
             payload: payload.trimmingCharacters(in: .whitespacesAndNewlines),
-            sfSymbol: trimmedSymbol.isEmpty ? nil : trimmedSymbol
+            sfSymbol: resolvedSymbol
         )
     }
 }

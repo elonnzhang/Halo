@@ -18,10 +18,48 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var scrollMonitor: Any?
     private var scrollAccumDelta: Double = 0
 
+    private static let preferredContentWidth: CGFloat = 640
+    private static let preferredContentHeight: CGFloat = 780
+    private static let minimumContentHeight: CGFloat = 360
+    private static let screenVerticalMargin: CGFloat = 24
+
+    private static func fittedContentHeight(
+        for screen: NSScreen?,
+        styleMask: NSWindow.StyleMask
+    ) -> CGFloat {
+        guard let visible = screen?.visibleFrame else { return preferredContentHeight }
+        let chromeHeight = NSWindow.frameRect(
+            forContentRect: NSRect(x: 0, y: 0, width: preferredContentWidth, height: 400),
+            styleMask: styleMask
+        ).height - 400
+        let available = floor(visible.height - chromeHeight - screenVerticalMargin)
+        return min(preferredContentHeight, max(minimumContentHeight, available))
+    }
+
+    fileprivate static let verticalScrollThreshold: CGFloat = 560
+
+    private static func clampWindowToScreenIfNeeded(_ window: NSWindow) {
+        let screen = window.screen ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+        let targetContentHeight = fittedContentHeight(for: screen, styleMask: window.styleMask)
+        if window.contentLayoutRect.height > targetContentHeight + 1
+            || window.frame.height > visible.height - 8 {
+            window.setContentSize(NSSize(width: preferredContentWidth, height: targetContentHeight))
+        }
+        let size = window.frame.size
+        let currentOrigin = window.frame.origin
+        let clampedX = max(visible.minX, min(visible.maxX - size.width, currentOrigin.x))
+        let clampedY = min(visible.maxY - size.height, max(visible.minY, currentOrigin.y))
+        if clampedX != currentOrigin.x || clampedY != currentOrigin.y {
+            window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
+        }
+    }
+
     func show(prefs: AppPreferences) {
         if let window {
             // Reopening picks up latest wheel state unless a run is mid-way.
             model?.refreshIfNotMidRound()
+            Self.clampWindowToScreenIfNeeded(window)
             NSApp.setActivationPolicy(.regular)
             if window.isMiniaturized {
                 window.deminiaturize(nil)
@@ -31,28 +69,37 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             return
         }
 
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        let contentHeight = Self.fittedContentHeight(for: screen, styleMask: styleMask)
+
         let model = PracticeArenaModel(prefs: prefs)
         let host = NSHostingController(rootView: PracticeArenaView(model: model))
+        host.sizingOptions = []
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 780),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: Self.preferredContentWidth,
+                height: contentHeight
+            ),
+            styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
         w.title = NSLocalizedString("Practice Arena — Halo", comment: "Practice window title")
         w.contentViewController = host
+        w.setContentSize(NSSize(width: Self.preferredContentWidth, height: contentHeight))
         w.isReleasedWhenClosed = false
         w.isRestorable = false
         w.delegate = self
 
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         if let visible = screen?.visibleFrame {
             let size = w.frame.size
-            w.setFrameOrigin(NSPoint(
-                x: visible.midX - size.width / 2,
-                y: visible.midY - size.height / 2
-            ))
+            let originX = max(visible.minX, min(visible.maxX - size.width, visible.midX - size.width / 2))
+            let originY = min(visible.maxY - size.height, max(visible.minY, visible.midY - size.height / 2))
+            w.setFrameOrigin(NSPoint(x: originX, y: originY))
         }
 
         self.window = w
@@ -172,7 +219,8 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             guard let model = self.model,
                   prefs.scrollToSwitch,
                   !model.showsSummary,
-                  !model.session.isUnavailable
+                  !model.session.isUnavailable,
+                  window.contentLayoutRect.height >= Self.verticalScrollThreshold
             else {
                 self.scrollAccumDelta = 0
                 return event
@@ -662,33 +710,70 @@ private struct PracticeArenaView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 14) {
-            modePicker
-            if model.showsSummary, let summary = model.summary {
-                GeometryReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        PracticeSummaryView(summary: summary, model: model)
-                            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                            .padding(.vertical, 4)
+        GeometryReader { outer in
+            let isCompact = outer.size.height < 720
+            let needsVerticalScroll = outer.size.height < PracticeWindowController.verticalScrollThreshold
+            let outerPadding: CGFloat = isCompact ? 16 : 22
+            let stackSpacing: CGFloat = isCompact ? 10 : 14
+
+            if needsVerticalScroll {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: stackSpacing) {
+                        modePicker
+                        if model.showsSummary, let summary = model.summary {
+                            PracticeSummaryView(summary: summary, model: model)
+                                .padding(.vertical, 4)
+                        } else if let reason = model.unavailableReason {
+                            PracticeUnavailableBanner(reason: reason, model: model)
+                            PracticeWheelStage(model: model, interactive: false)
+                                .opacity(0.68)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 260)
+                            footer
+                        } else {
+                            hud
+                            PracticeTargetCard(model: model)
+                            PracticeWheelStage(model: model, interactive: true)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 260)
+                            footer
+                        }
+                    }
+                    .padding(outerPadding)
+                    .frame(width: outer.size.width)
+                }
+            } else {
+                VStack(spacing: stackSpacing) {
+                    modePicker
+                    if model.showsSummary, let summary = model.summary {
+                        GeometryReader { proxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                PracticeSummaryView(summary: summary, model: model)
+                                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                                    .padding(.vertical, 4)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let reason = model.unavailableReason {
+                        PracticeUnavailableBanner(reason: reason, model: model)
+                        PracticeWheelStage(model: model, interactive: false)
+                            .opacity(0.68)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        footer
+                    } else {
+                        hud
+                        PracticeTargetCard(model: model)
+                        PracticeWheelStage(model: model, interactive: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        footer
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let reason = model.unavailableReason {
-                PracticeUnavailableBanner(reason: reason, model: model)
-                PracticeWheelStage(model: model, interactive: false)
-                    .opacity(0.68)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                footer
-            } else {
-                hud
-                PracticeTargetCard(model: model)
-                PracticeWheelStage(model: model, interactive: true)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                footer
+                .padding(outerPadding)
+                .frame(width: outer.size.width, height: outer.size.height)
             }
         }
-        .padding(22)
-        .frame(width: 640, height: 780)
+        .frame(width: 640)
+        .frame(minHeight: 360, idealHeight: 780, maxHeight: .infinity)
     }
 
     private var modePicker: some View {
@@ -894,6 +979,7 @@ private struct PracticeUnavailableBanner: View {
                 .compatGlassButtonStyle()
                 .controlSize(.small)
             }
+            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(14)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
@@ -1698,31 +1784,34 @@ private struct PracticeSummaryView: View {
             }
 
             HStack(spacing: 12) {
-                Button {
-                    model.playAgain()
-                } label: {
-                    Label("Play Again", systemImage: "arrow.counterclockwise")
-                        .frame(minWidth: 120)
-                }
-                .compatGlassProminentButtonStyle()
-                .controlSize(.large)
-                .keyboardShortcut("r", modifiers: .command)
-                .help(Text(verbatim: "\(NSLocalizedString("Play Again", comment: "Practice summary replay button")) (⌘R)"))
-
-                if isCompetitiveDrill {
+                HStack(spacing: 8) {
                     Button {
-                        copySummaryResult()
+                        model.playAgain()
                     } label: {
-                        Label(
-                            justCopied ? LocalizedStringKey("Copied") : LocalizedStringKey("Copy result"),
-                            systemImage: justCopied ? "checkmark" : "doc.on.doc"
-                        )
+                        Label("Play Again", systemImage: "arrow.counterclockwise")
+                            .frame(minWidth: 120)
                     }
-                    .compatGlassButtonStyle()
+                    .compatGlassProminentButtonStyle()
                     .controlSize(.large)
-                    .keyboardShortcut("c", modifiers: .command)
-                    .help(Text(verbatim: "\(NSLocalizedString("Copy result", comment: "Practice summary copy result button")) (⌘C)"))
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(Text(verbatim: "\(NSLocalizedString("Play Again", comment: "Practice summary replay button")) (⌘R)"))
+
+                    if isCompetitiveDrill {
+                        Button {
+                            copySummaryResult()
+                        } label: {
+                            Label(
+                                justCopied ? LocalizedStringKey("Copied") : LocalizedStringKey("Copy result"),
+                                systemImage: justCopied ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                        .compatGlassButtonStyle()
+                        .controlSize(.large)
+                        .keyboardShortcut("c", modifiers: .command)
+                        .help(Text(verbatim: "\(NSLocalizedString("Copy result", comment: "Practice summary copy result button")) (⌘C)"))
+                    }
                 }
+                .compatGlassEffectContainer(spacing: 8)
 
                 Menu {
                     ForEach(PracticeMode.allCases.filter { $0 != summary.mode }, id: \.self) { mode in

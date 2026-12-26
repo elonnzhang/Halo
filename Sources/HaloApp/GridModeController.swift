@@ -282,6 +282,29 @@ final class GridModeController {
         return state.gridState.apps.first { $0.bundleID == bundleID }
     }
 
+    /// Resolve a plain `⌘`-letter shortcut from the active keyboard layout so
+    /// AZERTY `⌘A` (hardware keyCode 12) never quits an app and Dvorak /
+    /// Dvorak - QWERTY ⌘ / Colemak / QWERTZ follow the user's real Command
+    /// layer keys. Falls back to ANSI hardware keyCodes only when the layout
+    /// yields empty or non-ASCII characters (e.g. Cyrillic or non-Latin IME).
+    private static func commandShortcutLetter(for event: NSEvent) -> String? {
+        let primary = event.characters?.lowercased()
+        let chars = (primary?.isEmpty == false)
+            ? primary
+            : event.charactersIgnoringModifiers?.lowercased()
+        let hasASCIIChars = chars.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false
+        if hasASCIIChars {
+            return chars
+        }
+        switch Int(event.keyCode) {
+        case 37: return "l"
+        case 35: return "p"
+        case 15: return "r"
+        case 12: return "q"
+        default: return nil
+        }
+    }
+
     // MARK: - Input
 
     /// Keystrokes while the grid is up (ESC and Tab are handled by the
@@ -303,42 +326,42 @@ final class GridModeController {
             }
             return .handled
         }
-        // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0.
+        // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0, plus ALL
+        // action shortcuts (⌘L / ⌘P / ⌘R / ⌘Q).
         if event.modifierFlags.contains(.command) {
-            // ⌘L → toggle Running-Only filter in ALL.
-            if keyCode == 37,
-               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
-                state.gridState.toggleRunningOnlyFilter()
-                LiveCurationFeedback.selectionTick()
-                return .handled
-            }
-            // ⌘P → pin / unpin the selected app in the active profile
-            // without leaving ALL.
-            if keyCode == 35,
-               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
-                if let bundleID = state.gridState.selectedBundleID {
-                    togglePin(bundleID, playSound: true)
-                }
-                return .handled
-            }
-            // ⌘R → reveal the selected app bundle in Finder (leaves ALL).
-            if keyCode == 15,
-               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
-                if let app = selectedGridApp() {
-                    revealInFinder(app)
-                }
-                return .handled
-            }
-            // ⌘Q → quit the selected running app while ALL stays up, so
-            // several background apps can be cleaned up in a row.
-            if keyCode == 12,
-               event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
-                if let bundleID = state.gridState.selectedBundleID,
-                   terminateRegularApp(bundleID: bundleID) {
+            if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty,
+               let letter = Self.commandShortcutLetter(for: event) {
+                switch letter {
+                case "l":
+                    // ⌘L → toggle Running-Only filter in ALL.
+                    state.gridState.toggleRunningOnlyFilter()
                     LiveCurationFeedback.selectionTick()
-                    HaloLog.switcher.info("ALL ⌘Q quit \(bundleID)")
+                    return .handled
+                case "p":
+                    // ⌘P → pin / unpin the selected app in the active profile
+                    // without leaving ALL.
+                    if let bundleID = state.gridState.selectedBundleID {
+                        togglePin(bundleID, playSound: true)
+                    }
+                    return .handled
+                case "r":
+                    // ⌘R → reveal the selected app bundle in Finder (leaves ALL).
+                    if let app = selectedGridApp() {
+                        revealInFinder(app)
+                    }
+                    return .handled
+                case "q":
+                    // ⌘Q → quit the selected running app while ALL stays up, so
+                    // several background apps can be cleaned up in a row.
+                    if let bundleID = state.gridState.selectedBundleID,
+                       terminateRegularApp(bundleID: bundleID) {
+                        LiveCurationFeedback.selectionTick()
+                        HaloLog.switcher.info("ALL ⌘Q quit \(bundleID)")
+                    }
+                    return .handled
+                default:
+                    break
                 }
-                return .handled
             }
             switch keyCode {
             case 24, 69: // = / + (main & keypad); allow ⇧ since + is ⇧=

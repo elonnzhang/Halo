@@ -90,6 +90,7 @@ final class WelcomeWindowController {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.isMovable = false
+        panel.isRestorable = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         // Inherit appearance from NSApp.appearance so the welcome card
         // flips with the user's theme. Pre-fix this was pinned to .darkAqua.

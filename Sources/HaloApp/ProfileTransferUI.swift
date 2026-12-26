@@ -253,6 +253,7 @@ struct ProfileImportPreviewSheet: View {
     let onImport: (_ skipMissingApps: Bool) -> Void
 
     @State private var skipMissingApps = false
+    @State private var appNameCache: [String: String] = [:]
 
     private var preview: ProfileImportPreview { pending.preview }
 
@@ -294,6 +295,26 @@ struct ProfileImportPreviewSheet: View {
         }
         .frame(width: 480)
         .frame(minHeight: 340, maxHeight: 560)
+        .onAppear {
+            populateAppNameCache()
+        }
+        .compatOnChange(of: pending.id) { _ in
+            populateAppNameCache()
+        }
+    }
+
+    private func cachedDisplayName(for bundleID: String) -> String {
+        appNameCache[bundleID] ?? bundleID
+    }
+
+    private func populateAppNameCache() {
+        var resolved: [String: String] = [:]
+        for entry in preview.profiles {
+            for bundleID in entry.installedBundleIDs where resolved[bundleID] == nil {
+                resolved[bundleID] = ProfileTransferUI.displayName(for: bundleID)
+            }
+        }
+        appNameCache = resolved
     }
 
     private var headerSubtitle: String {
@@ -455,7 +476,7 @@ struct ProfileImportPreviewSheet: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 16, height: 16)
                             }
-                            Text(ProfileTransferUI.displayName(for: bundleID))
+                            Text(cachedDisplayName(for: bundleID))
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                             Spacer(minLength: 4)
@@ -596,6 +617,10 @@ struct ConfigDoctorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var report = ConfigDoctorReport(findings: [])
+    @State private var hasCompletedInitialScan = false
+    @State private var isScanning = false
+    @State private var scanGeneration: UInt64 = 0
+    @State private var scanTask: Task<Void, Never>?
     @State private var pendingCleanup: CleanupTarget?
     @State private var lastCleanupCount: Int?
 
@@ -604,6 +629,10 @@ struct ConfigDoctorSheet: View {
         let categories: Set<ConfigDoctorCategory>
         let title: String
         let issueCount: Int
+    }
+
+    private var showScanningState: Bool {
+        isScanning || !hasCompletedInitialScan
     }
 
     var body: some View {
@@ -615,9 +644,10 @@ struct ConfigDoctorSheet: View {
                     comment: ""
                 )
             ) {
-                Image(systemName: report.isHealthy ? "checkmark.seal.fill" : "stethoscope")
+                let healthy = !showScanningState && report.isHealthy
+                Image(systemName: healthy ? "checkmark.seal.fill" : "stethoscope")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(report.isHealthy ? Color.green : Color.accentColor)
+                    .foregroundStyle(healthy ? Color.green : Color.accentColor)
                     .frame(width: 24, height: 24)
             }
 
@@ -640,7 +670,9 @@ struct ConfigDoctorSheet: View {
                     )
                 }
 
-                if report.isHealthy {
+                if showScanningState {
+                    scanningState
+                } else if report.isHealthy {
                     healthyEmptyState
                 } else {
                     issuesSummaryBar
@@ -658,6 +690,7 @@ struct ConfigDoctorSheet: View {
                     rescan()
                 }
                 .compatGlassButtonStyle()
+                .disabled(isScanning)
             } trailing: {
                 Button("Done") { dismiss() }
                     .compatGlassProminentButtonStyle()
@@ -665,8 +698,25 @@ struct ConfigDoctorSheet: View {
             }
         }
         .frame(width: 520, height: 470)
-        .onExitCommand { dismiss() }
+        .background {
+            Button(action: {
+                guard pendingCleanup == nil else { return }
+                dismiss()
+            }) {
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .keyboardShortcut(pendingCleanup == nil ? .cancelAction : nil)
+            .buttonStyle(.plain)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear { rescan() }
+        .onDisappear {
+            scanGeneration &+= 1
+            scanTask?.cancel()
+            scanTask = nil
+            isScanning = false
+        }
         .alert(
             pendingCleanup?.title ?? "",
             isPresented: Binding(
@@ -689,6 +739,17 @@ struct ConfigDoctorSheet: View {
         } message: { target in
             Text(cleanupAlertMessage(target.issueCount))
         }
+    }
+
+    private var scanningState: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.regular)
+            Text("Scanning configuration…")
+                .font(HaloFont.bodyMedium)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var healthyEmptyState: some View {
@@ -796,11 +857,38 @@ struct ConfigDoctorSheet: View {
     }
 
     private func rescan() {
-        report = ConfigDoctor.diagnose(
-            preferences: prefs,
-            isAppInstalled: ProfileTransferUI.isAppInstalled,
-            doesPathExist: { FileManager.default.fileExists(atPath: $0) }
-        )
+        scanTask?.cancel()
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        let profiles = prefs.profiles
+        let actions = prefs.allActionBindings
+        let whitelist = prefs.whitelistedBundleIDs
+        isScanning = true
+        scanTask = Task.detached(priority: .userInitiated) {
+            var installedCache: [String: Bool] = [:]
+            let diagnosed = ConfigDoctor.diagnose(
+                profiles: profiles,
+                actions: actions,
+                whitelist: whitelist,
+                isAppInstalled: { bundleID in
+                    if let cached = installedCache[bundleID] {
+                        return cached
+                    }
+                    let installed = ProfileTransferUI.isAppInstalled(bundleID)
+                    installedCache[bundleID] = installed
+                    return installed
+                },
+                doesPathExist: { FileManager.default.fileExists(atPath: $0) }
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard scanGeneration == generation else { return }
+                report = diagnosed
+                hasCompletedInitialScan = true
+                isScanning = false
+                scanTask = nil
+            }
+        }
     }
 
     private func categoryIcon(_ category: ConfigDoctorCategory) -> String {

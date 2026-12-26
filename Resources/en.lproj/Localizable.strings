@@ -943,3 +943,14 @@
 /* ProfileBar default duplicate & new profile names */
 "%@ copy" = "%@ copy";
 "Profile %d" = "Profile %d";
+
+/* ConfigDoctorSheet scanning state & ActionEditorSheet SF Symbol picker */
+"Scanning configuration…" = "Scanning configuration…";
+"Symbol not found — default icon will be used." = "Symbol not found — default icon will be used.";
+"Lightning bolt" = "Lightning bolt";
+"Terminal" = "Terminal";
+"Folder" = "Folder";
+"Link" = "Link";
+"Sparkles" = "Sparkles";
+"Document" = "Document";
+"Search" = "Search";

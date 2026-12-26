@@ -64,6 +64,19 @@ struct KeyboardShortcutsSheet: View {
             }
         }
         .frame(width: 540, height: 520)
+        .background {
+            // Register a real AppKit `.cancelAction` key equivalent on a 1×1
+            // transparent leaf so Esc always dismisses across macOS 13–26 even
+            // when Full Keyboard Access is off, while keeping the visible Done
+            // button bound to Return (`.defaultAction`).
+            Button(action: { dismiss() }) {
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onExitCommand { dismiss() }
     }
 

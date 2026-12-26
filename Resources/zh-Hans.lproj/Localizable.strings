@@ -943,3 +943,14 @@
 /* 场景复制与新建默认名称 (ProfileBar) */
 "%@ copy" = "%@ 副本";
 "Profile %d" = "场景 %d";
+
+/* ConfigDoctorSheet 扫描状态与 ActionEditorSheet SF Symbol 快速选择 */
+"Scanning configuration…" = "正在扫描配置…";
+"Symbol not found — default icon will be used." = "未找到该符号，将使用默认图标。";
+"Lightning bolt" = "闪电";
+"Terminal" = "终端";
+"Folder" = "文件夹";
+"Link" = "链接";
+"Sparkles" = "星光";
+"Document" = "文档";
+"Search" = "搜索";
