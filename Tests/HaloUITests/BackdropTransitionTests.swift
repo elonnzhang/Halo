@@ -851,4 +851,55 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertTrue(dismissed, "animated grid dismiss should complete before timeout")
         XCTAssertEqual(gridWindow.panel.alphaValue, 1.0, accuracy: 0.0001)
     }
+
+    // MARK: - Zero-size StudioBackground Canvas guard & strict studioHex parsing
+
+    @MainActor
+    func test_studioBackground_zeroSizeCanvasRendersCleanlyForPondDawnAndNight() {
+        _ = NSApplication.shared
+        for style in [StudioTheme.Backdrop.pond, .dawn, .night] {
+            var theme = StudioTheme()
+            theme.backdrop = style
+            let view = StudioBackground(
+                artwork: StudioArtwork(theme: theme),
+                center: .center,
+                live: false,
+                animateTransitions: false,
+                opacityOverride: 1.0
+            )
+            .frame(width: 0, height: 0)
+
+            let host = NSHostingView(rootView: view)
+            host.frame = .zero
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            _ = renderer.cgImage
+        }
+    }
+
+    func test_identityColor_fromStudioHex_rejectsSignedStringsAndParsesValidHex() throws {
+        XCTAssertNil(IdentityColor.fromStudioHex("#+12345"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#-12345"))
+        XCTAssertNil(IdentityColor.fromStudioHex("3A86FF"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#3A86F"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#3A86FFF"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#GGGGGG"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#１２３４５６"))
+        XCTAssertNil(IdentityColor.fromStudioHex("#1\u{0301}234"))
+
+        let expected = IdentityColor.fromSRGB(
+            r: Double(0x3A) / 255.0,
+            g: Double(0x86) / 255.0,
+            b: Double(0xFF) / 255.0
+        )
+        for valid in ["#3A86FF", "#3a86ff"] {
+            let parsed = try XCTUnwrap(IdentityColor.fromStudioHex(valid))
+            XCTAssertEqual(parsed.lightness, expected.lightness, accuracy: 0.0001)
+            XCTAssertEqual(parsed.chroma, expected.chroma, accuracy: 0.0001)
+            XCTAssertEqual(parsed.hue, expected.hue, accuracy: 0.0001)
+        }
+    }
 }

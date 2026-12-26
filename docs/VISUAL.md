@@ -224,7 +224,7 @@
 
 1. **首次启动 7 步全屏互动引导**（`WelcomeWindowController` / `OnboardingView`）
    - **极光背景**：4 枚大圆光斑 + `blur` + `drawingGroup`，取色自当前轮盘的身份色（至少 3 个彩色槽位时采用，否则回退蓝/紫/青/粉）；最近召唤或命中的 App 身份色会把主光斑拉向该色相，只在换步时以 spring 迁移，无全屏 `TimelineView` / `repeatForever`。
-   - **材质**：macOS 26 使用 Liquid Glass `glassEffect` 叠加主题色底板；macOS 13–25 沿用「主题色底板 + `hudWindow`（`.behindWindow`）」兜底。
+   - **材质**：卡片底板在所有 macOS 版本统一采用非玻璃半透明材质板（`VisualEffectBackground`，`.hudWindow` + `.withinWindow`）叠加深/浅色底板与顶部弯月高光，避免内部 macOS 26 Liquid Glass 控件与嵌入式 `RadialView` 产生玻璃叠玻璃（glass-on-glass）嵌套；开启 **Increase Contrast** 时提高底板不透明度、隐藏弯月高光并加粗描边。
    - **步骤视觉**：`intro` 真实图标旋入成环 → `trigger` 5 张触发键卡片 → `summon` / `aim` 直接复用真实 `RadialView`（`RadialPracticeOverlay`）与绽放 ripple → `tour` 轮盘折成 ALL 蜂窝与 Action Arc 扇出插画 → `permission`（已授权时跳过）→ `finish` 粒子爆散与手势回顾。
    - **无障碍与交互**：点击背景蒙层不关闭，支持 `Esc` / 跳过按钮退出；Reduce Motion 开启时动画收窄至 `0.05s`，演示停在结束态，粒子不渲染。
 

@@ -257,6 +257,13 @@ public enum AppIconResolver {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static func validatedExplicitURL(_ url: URL?) -> URL? {
+        guard let url, url.isFileURL, FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return url
+    }
+
     private static func isMissingCached(_ key: String, now: TimeInterval) -> Bool {
         guard let expiresAt = missingCache.value(forKey: key) else { return false }
         if now < expiresAt {
@@ -336,7 +343,7 @@ public enum AppIconResolver {
             return cached
         }
         let resolvedURL: URL
-        if let explicitURL = url {
+        if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
         } else {
             guard let discoveredURL = resolveApplicationURL(forKey: key) else { return nil }
@@ -368,7 +375,7 @@ public enum AppIconResolver {
         guard let key = normalizedBundleID(bundleID) else { return }
         if cache.value(forKey: key) != nil { return }
         let resolvedURL: URL
-        if let explicitURL = url {
+        if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
         } else {
             guard let discoveredURL = resolveApplicationURL(forKey: key) else { return }

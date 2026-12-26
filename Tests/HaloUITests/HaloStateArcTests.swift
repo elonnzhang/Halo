@@ -405,15 +405,65 @@ final class HaloStateArcTests: XCTestCase {
         state.activeArc?.onSelectWindow?(2, "com.test.app")
         XCTAssertEqual(selectedWindows.map(\.0), [2])
 
-        // Also follows `.previewing` and preserves `arcHoverChip` on subsequent shift 3 -> 1.
+        // Also follows `.previewing` and clears stale `arcHoverChip` on subsequent shift 3 -> 1.
         state.phase = .previewing(3)
         state.arcHoverChip = 2
         state.slots = makeSlots(["com.b", "com.test.app", "com.c", "com.d"])
         state.reconcileSelectionAndArcAfterSlotUpdate()
 
         XCTAssertEqual(state.activeArc?.slotIndex, 1)
-        XCTAssertEqual(state.arcHoverChip, 2)
+        XCTAssertNil(state.arcHoverChip)
         XCTAssertEqual(state.phase, .previewing(1))
+    }
+
+    func test_reconcileAfterSlotUpdate_clearsArcHoverChipOnRelocation_butPreservesWhenSlotUnchanged() {
+        let state = HaloState()
+        var selectedWindows: [(Int, String)] = []
+        state.onSelectArcWindow = { selectedWindows.append(($0, $1)) }
+        state.slotCount = 5
+        state.slots = makeSlots(["com.a", "com.b", "com.test.app", "com.d", "com.e"])
+        state.phase = .hovering(2)
+        state.showArc(makeArc(slot: 2))
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 2)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 2)
+        state.arcHoverChip = 0
+
+        // App stays at slot 2 while neighbors change: `arcHoverChip` stays intact.
+        state.slots = makeSlots(["com.a", "com.x", "com.test.app", "com.y", "com.e"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+        XCTAssertEqual(state.activeArc?.slotIndex, 2)
+        XCTAssertEqual(state.arcHoverChip, 0)
+
+        // App shifts 2 -> 4 while hovering a chip: stale `arcHoverChip` clears so
+        // release/Return cannot misfire, while fullscreen, windows, callback, and
+        // origin slot survive.
+        state.arcHoverChip = 0
+        state.slots = makeSlots(["com.a", "com.x", "com.y", "com.e", "com.test.app"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertEqual(state.activeArc?.slotIndex, 4)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        XCTAssertEqual(state.phase, .hovering(4))
+        state.activeArc?.onSelectWindow?(2, "com.test.app")
+        XCTAssertEqual(selectedWindows.map(\.0), [2])
+
+        // Subsequent shift 4 -> 1 with keyboard window selection active preserves
+        // `arcSelectedWindowIndex` and origin slot 2 for delayed AX updates.
+        XCTAssertTrue(state.stepArcWindowSelection(by: -1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+        state.slots = makeSlots(["com.a", "com.test.app", "com.x", "com.y", "com.e"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertEqual(state.activeArc?.slotIndex, 1)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+        XCTAssertEqual(state.phase, .hovering(1))
+
+        // Delayed AX update referencing original slot 2 still applies.
+        state.updateActiveArcFullscreen(false, forBundleID: "com.test.app", slotIndex: 2)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
     }
 
     func test_reconcileAfterSlotUpdate_dismissesArcWhenTargetAppLeavesWheelOrSlotCountShrinks() {

@@ -439,8 +439,10 @@ struct WheelChrome {
 extension IdentityColor {
     /// Converts a `#RRGGBB` Studio theme hex color into an OKLCH `IdentityColor`.
     static func fromStudioHex(_ hex: String) -> IdentityColor? {
-        guard hex.utf8.count == 7, hex.first == "#",
-              let rgb = UInt32(hex.dropFirst(), radix: 16)
+        guard hex.utf8.count == 7, hex.first == "#" else { return nil }
+        let digits = hex.dropFirst()
+        guard digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let rgb = UInt32(digits, radix: 16)
         else { return nil }
         let r = Double((rgb >> 16) & 0xFF) / 255.0
         let g = Double((rgb >> 8) & 0xFF) / 255.0

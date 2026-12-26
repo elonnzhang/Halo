@@ -65,6 +65,14 @@ struct StudioStage: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
         }
+        .compatOnChange(of: model.immersive) { isImmersive in
+            if isImmersive {
+                model.endGesture()
+            }
+        }
+        .compatOnChange(of: model.profileID) { _ in
+            model.endGesture()
+        }
     }
 
     /// Mark every occurrence of the edited app independently of pointer hover.

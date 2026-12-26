@@ -369,6 +369,9 @@ public final class HaloState: ObservableObject {
                     updated.windows = arc.windows
                     updated.onSelectWindow = arc.onSelectWindow
                     activeArc = updated
+                    // The arc chips relocated to a new bearing, so the pointer
+                    // is no longer over the previously hovered chip.
+                    arcHoverChip = nil
                     switch phase {
                     case .hovering(let idx) where idx == arc.slotIndex:
                         phase = .hovering(newIdx)

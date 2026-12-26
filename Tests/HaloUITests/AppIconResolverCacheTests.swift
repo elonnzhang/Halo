@@ -311,6 +311,84 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: probeCG))
     }
 
+    func test_staleExplicitURL_uninstalledAppDoesNotPoisonCacheAndPopulatesNegativeCache() {
+        let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(900.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { $0.calls += 1 }
+                return nil
+            }
+        )
+
+        let nonexistentURL = URL(fileURLWithPath: "/Applications/HaloNonexistent-\(UUID().uuidString).app")
+
+        // cgIcon with a stale/deleted explicit URL must fall back to resolver, return nil,
+        // avoid caching macOS's generic blank document icon, and populate the negative cache.
+        let probeCG = "com.halo.tests.staleURL.cg.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.cgIcon(for: probeCG, url: nonexistentURL))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probeCG))
+        XCTAssertNil(AppIconResolver.cachedCGIcon(for: probeCG))
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probeCG))
+
+        // Repeat lookup hits negative cache without invoking resolver again.
+        XCTAssertNil(AppIconResolver.cgIcon(for: probeCG, url: nonexistentURL))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // prefetchIcon with a stale/deleted explicit URL also refuses to poison cache
+        // and populates the negative cache cleanly.
+        let probePrefetch = "com.halo.tests.staleURL.prefetch.\(UUID().uuidString)"
+        AppIconResolver.prefetchIcon(bundleID: probePrefetch, url: nonexistentURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probePrefetch))
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probePrefetch))
+    }
+
+    func test_staleExplicitURL_movedAppFallsBackToResolvedApplicationURL() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(950.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { $0.calls += 1 }
+                return finderURL
+            }
+        )
+
+        let nonexistentURL = URL(fileURLWithPath: "/Applications/HaloMoved-\(UUID().uuidString).app")
+
+        // cgIcon with stale explicit URL falls back to resolveApplicationURL and caches real icon.
+        let probeCG = "com.halo.tests.staleURL.moved.cg.\(UUID().uuidString)"
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: probeCG, url: nonexistentURL))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: probeCG))
+        XCTAssertNotNil(AppIconResolver.cachedIcon(for: probeCG))
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeCG))
+
+        // prefetchIcon with stale explicit URL also falls back cleanly to resolveApplicationURL.
+        let probePrefetch = "com.halo.tests.staleURL.moved.prefetch.\(UUID().uuidString)"
+        AppIconResolver.prefetchIcon(bundleID: probePrefetch, url: nonexistentURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertNotNil(AppIconResolver.cachedIcon(for: probePrefetch))
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probePrefetch))
+
+        // Non-file URLs (e.g. https://) are rejected by validatedExplicitURL and fall back cleanly.
+        let nonFileURL = URL(string: "https://example.com/app")!
+        let probeNonFile = "com.halo.tests.staleURL.nonFile.cg.\(UUID().uuidString)"
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: probeNonFile, url: nonFileURL))
+        XCTAssertEqual(state.withLock { $0.calls }, 3)
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: probeNonFile))
+        XCTAssertNotNil(AppIconResolver.cachedIcon(for: probeNonFile))
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeNonFile))
+    }
+
     func test_negativeCache_nonPositiveTTLDisablesNegativeCaching() {
         for ttl in [0.0, -5.0] {
             AppIconResolver._resetCacheForTests()

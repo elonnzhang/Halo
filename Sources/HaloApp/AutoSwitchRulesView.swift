@@ -8,7 +8,7 @@ import HaloUI
 struct AutoSwitchRulesSection: View {
     @ObservedObject var prefs: AppPreferences
 
-    @State private var showingPicker = false
+    @State private var pickerTarget: AutoSwitchPickerTarget?
     @State private var reassignmentToastTask: Task<Void, Never>?
     @State private var reassignmentToastID = UUID()
 
@@ -21,6 +21,8 @@ struct AutoSwitchRulesSection: View {
     }
 
     var body: some View {
+        let activeProfileID = prefs.activeProfileID
+
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
@@ -44,7 +46,7 @@ struct AutoSwitchRulesSection: View {
                     }
                     Spacer(minLength: 10)
                     Button {
-                        showingPicker = true
+                        pickerTarget = AutoSwitchPickerTarget(profileID: prefs.activeProfileID)
                     } label: {
                         Label("Add app…", systemImage: "plus")
                     }
@@ -73,7 +75,7 @@ struct AutoSwitchRulesSection: View {
                                 bundleID: bundleID,
                                 isDimmed: !prefs.autoSwitchProfileEnabled,
                                 onRemove: {
-                                    prefs.removeTriggerApp(bundleID, from: prefs.activeProfileID)
+                                    prefs.removeTriggerApp(bundleID, from: activeProfileID)
                                 }
                             )
                         }
@@ -133,11 +135,12 @@ struct AutoSwitchRulesSection: View {
                 .accessibilityLabel(Text("Display trigger"))
             }
         }
-        .sheet(isPresented: $showingPicker) {
+        .sheet(item: $pickerTarget) { target in
             AppPickerSheet { picked in
-                showingPicker = false
+                pickerTarget = nil
                 guard let bundleID = picked else { return }
-                let targetProfileID = prefs.activeProfileID
+                let targetProfileID = target.profileID
+                guard prefs.profiles.contains(where: { $0.id == targetProfileID }) else { return }
                 let previousOwner = prefs.profiles.first {
                     $0.id != targetProfileID && $0.triggerBundleIDs.contains(bundleID)
                 }?.name
@@ -207,6 +210,13 @@ struct AutoSwitchRulesSection: View {
             return NSLocalizedString("External display connected", comment: "")
         }
     }
+}
+
+/// Captures the profile that opened the trigger app picker sheet so a
+/// concurrent profile switch cannot redirect the pick onto another profile.
+private struct AutoSwitchPickerTarget: Identifiable {
+    let id = UUID()
+    let profileID: UUID
 }
 
 /// Compact chip representing a single bound trigger app with its icon,

@@ -182,8 +182,9 @@ public final class GridState: ObservableObject {
         }
         guard identityColorInFlight.insert(bundleID).inserted else { return nil }
         let cachedIcon = AppIconResolver.cachedCGIcon(for: bundleID)
+        let knownURL = appsByID[bundleID]?.url
         Task.detached(priority: .utility) { [weak self] in
-            let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID)
+            let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID, url: knownURL)
             let extracted = icon.flatMap { DominantColorExtractor().extract(from: $0) }
             await self?.finishIdentityColor(extracted, for: bundleID, iconDecoded: cachedIcon == nil && icon != nil)
         }

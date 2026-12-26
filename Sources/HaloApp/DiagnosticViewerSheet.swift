@@ -434,13 +434,17 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func slotsSection(_ report: UsageInsightsReport) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let slotCountText = report.slots.count < report.slotCount
+            ? "\(report.slots.count) / \(report.slotCount)"
+            : "\(report.slots.count)"
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Wheel Slots")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(report.slotCount)")
+                Text(verbatim: slotCountText)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(.tertiary)
             }

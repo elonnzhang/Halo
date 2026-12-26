@@ -1069,7 +1069,7 @@ private struct PracticeArenaView: View {
                 .frame(width: outer.size.width, height: outer.size.height)
             }
         }
-        .frame(width: 640)
+        .frame(minWidth: 480, idealWidth: 640, maxWidth: .infinity)
         .frame(minHeight: 360, idealHeight: 780, maxHeight: .infinity)
         .compatOnChange(of: prefs.profiles.first(where: { $0.id == model.practicedProfileID })) { updated in
             model.syncPracticedProfileUpdate(updated)
@@ -1093,6 +1093,8 @@ private struct PracticeArenaView: View {
             Text(model.mode.blurb)
                 .font(HaloFont.pageSubtitle)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if !model.profileName.isEmpty {
                 let summaryText = String(
                     format: NSLocalizedString("%@ · %d slots", comment: "Practice header wheel snapshot summary"),
@@ -1193,6 +1195,7 @@ private struct PracticeArenaView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1287,39 +1290,54 @@ private struct PracticeUnavailableBanner: View {
                 Spacer(minLength: 0)
             }
 
-            HStack(spacing: 8) {
-                Button("Try Guided Mode") {
-                    model.start(mode: .guided)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    unavailableActionButtons
+                    Spacer(minLength: 0)
+                    refreshButton
                 }
-                .compatGlassProminentButtonStyle()
-                .controlSize(.small)
+                .compatGlassEffectContainer(spacing: 8)
 
-                if model.mode == .colorMemory && model.canPlaySpeedDrill {
-                    Button("Try Speed Drill") {
-                        model.start(mode: .speedDrill)
-                    }
-                    .compatGlassButtonStyle()
-                    .controlSize(.small)
+                FlowLayout(spacing: 8, lineSpacing: 6) {
+                    unavailableActionButtons
+                    refreshButton
                 }
-
-                Button("Open Apps & Profiles…") {
-                    model.openAppsSettings()
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-
-                Spacer(minLength: 0)
-
-                Button("Refresh") {
-                    model.playAgain()
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
+                .compatGlassEffectContainer(spacing: 8)
             }
-            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(14)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+    }
+
+    @ViewBuilder
+    private var unavailableActionButtons: some View {
+        Button("Try Guided Mode") {
+            model.start(mode: .guided)
+        }
+        .compatGlassProminentButtonStyle()
+        .controlSize(.small)
+
+        if model.mode == .colorMemory && model.canPlaySpeedDrill {
+            Button("Try Speed Drill") {
+                model.start(mode: .speedDrill)
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+        }
+
+        Button("Open Apps & Profiles…") {
+            model.openAppsSettings()
+        }
+        .compatGlassButtonStyle()
+        .controlSize(.small)
+    }
+
+    private var refreshButton: some View {
+        Button("Refresh") {
+            model.playAgain()
+        }
+        .compatGlassButtonStyle()
+        .controlSize(.small)
     }
 
     private var title: LocalizedStringKey {
@@ -1577,38 +1595,28 @@ private struct PracticeBestStrip: View {
 
     var body: some View {
         if let record = model.statsRecord {
-            HStack(spacing: 12) {
-                Label {
-                    Text("Personal best")
-                        .font(HaloFont.captionMedium)
-                } icon: {
-                    Image(systemName: "trophy.fill")
-                        .font(.system(size: 11, weight: .semibold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    personalBestLabel
+                    Spacer(minLength: 4)
+                    metric("Best median", value: practiceMsText(record.bestMedianReactionMs))
+                    metric("Best accuracy", value: practicePercentText(record.bestAccuracy))
+                    metric("Completed runs", value: "\(record.completedRuns)")
+                    recordOptionsMenu
                 }
-                .foregroundStyle(PracticePalette.record)
-                .fixedSize()
 
-                Spacer(minLength: 4)
-
-                metric("Best median", value: practiceMsText(record.bestMedianReactionMs))
-                metric("Best accuracy", value: practicePercentText(record.bestAccuracy))
-                metric("Completed runs", value: "\(record.completedRuns)")
-
-                Menu {
-                    Button("Reset Current Mode Record", role: .destructive) {
-                        confirmResetCurrent = true
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        personalBestLabel
+                        Spacer(minLength: 4)
+                        recordOptionsMenu
                     }
-                    Button("Reset All Practice Records", role: .destructive) {
-                        confirmResetAll = true
+                    FlowLayout(spacing: 12, lineSpacing: 4) {
+                        metric("Best median", value: practiceMsText(record.bestMedianReactionMs))
+                        metric("Best accuracy", value: practicePercentText(record.bestAccuracy))
+                        metric("Completed runs", value: "\(record.completedRuns)")
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 13, weight: .medium))
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel(Text("Record options"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -1634,6 +1642,36 @@ private struct PracticeBestStrip: View {
                 Text("This clears the personal bests for every practice mode on this Mac.")
             }
         }
+    }
+
+    private var personalBestLabel: some View {
+        Label {
+            Text("Personal best")
+                .font(HaloFont.captionMedium)
+        } icon: {
+            Image(systemName: "trophy.fill")
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(PracticePalette.record)
+        .fixedSize()
+    }
+
+    private var recordOptionsMenu: some View {
+        Menu {
+            Button("Reset Current Mode Record", role: .destructive) {
+                confirmResetCurrent = true
+            }
+            Button("Reset All Practice Records", role: .destructive) {
+                confirmResetAll = true
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Text("Record options"))
     }
 
     private func metric(_ title: LocalizedStringKey, value: String) -> some View {

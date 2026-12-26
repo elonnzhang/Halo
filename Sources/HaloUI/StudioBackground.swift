@@ -168,6 +168,8 @@ private struct StudioBackgroundContent: View {
                                endRadius: max(proxy.size.width, proxy.size.height) * (pond ? 0.74 : 1.08))
                     .overlay {
                         Canvas { context, size in
+                            guard size.width.isFinite, size.height.isFinite,
+                                  size.width > 0, size.height > 0 else { return }
                             if pond {
                                 drawPond(context, size: size)
                             } else {
@@ -460,6 +462,7 @@ public struct StudioWidgets: View {
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
     @State private var draggingProfileID: UUID?
+    @State private var activeMoveCallback: ((Kind, StudioTheme.Widget, Bool) -> Void)?
     @GestureState private var activeDrag: Kind? = nil
     @FocusState private var focus: Kind?
 
@@ -511,36 +514,83 @@ public struct StudioWidgets: View {
                 }
             }
             .compatOnChange(of: activeDrag) { current in
-                guard current == nil, let cancelled = dragging else { return }
-                guard onMove != nil, draggingProfileID == profileID else {
-                    origin = nil
-                    dragging = nil
-                    draggingProfileID = nil
-                    return
-                }
-                let cancelledItem = cancelled == .clock ? theme.clock : theme.agents
-                let cancelledSize = cancelled == .clock ? clockSize : agentSize
-                let cancelledBlocked = cancelled == .clock ? clockBlocked : agentBlocked
-                let settled = StudioGeometry.settledWidget(
-                    cancelledItem,
-                    size: cancelledSize,
+                guard current == nil else { return }
+                settleInterruptedDrag(
                     in: area,
-                    avoiding: cancelledBlocked
+                    clockSize: clockSize,
+                    clockBlocked: clockBlocked,
+                    agentSize: agentSize,
+                    agentBlocked: agentBlocked
                 )
-                origin = nil
-                dragging = nil
-                draggingProfileID = nil
-                onMove?(cancelled, settled, true)
+            }
+            .compatOnChange(of: onMove == nil) { disabled in
+                guard disabled else { return }
+                focus = nil
+                settleInterruptedDrag(
+                    in: area,
+                    clockSize: clockSize,
+                    clockBlocked: clockBlocked,
+                    agentSize: agentSize,
+                    agentBlocked: agentBlocked
+                )
+            }
+            .onDisappear {
+                focus = nil
+                settleInterruptedDrag(
+                    in: area,
+                    clockSize: clockSize,
+                    clockBlocked: clockBlocked,
+                    agentSize: agentSize,
+                    agentBlocked: agentBlocked
+                )
             }
         }
         .foregroundStyle(.white)
         .coordinateSpace(name: "studio-widgets")
-        .compatOnChange(of: profileID) { _ in focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
-        .compatOnChange(of: focusReset) { _ in focus = nil }
-        .compatOnChange(of: onMove == nil) { disabled in
-            if disabled { focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
+        .compatOnChange(of: profileID) { _ in
+            focus = nil
+            dragging = nil
+            draggingProfileID = nil
+            origin = nil
+            activeMoveCallback = nil
         }
-        .onDisappear { focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
+        .compatOnChange(of: focusReset) { _ in focus = nil }
+    }
+
+    private func settleInterruptedDrag(
+        in area: CGRect,
+        clockSize: CGSize,
+        clockBlocked: [CGRect],
+        agentSize: CGSize,
+        agentBlocked: [CGRect]
+    ) {
+        guard let cancelled = dragging else {
+            origin = nil
+            draggingProfileID = nil
+            activeMoveCallback = nil
+            return
+        }
+        guard let commit = onMove ?? activeMoveCallback, draggingProfileID == profileID else {
+            origin = nil
+            dragging = nil
+            draggingProfileID = nil
+            activeMoveCallback = nil
+            return
+        }
+        let cancelledItem = cancelled == .clock ? theme.clock : theme.agents
+        let cancelledSize = cancelled == .clock ? clockSize : agentSize
+        let cancelledBlocked = cancelled == .clock ? clockBlocked : agentBlocked
+        let settled = StudioGeometry.settledWidget(
+            cancelledItem,
+            size: cancelledSize,
+            in: area,
+            avoiding: cancelledBlocked
+        )
+        origin = nil
+        dragging = nil
+        draggingProfileID = nil
+        activeMoveCallback = nil
+        commit(cancelled, settled, true)
     }
 
     private var agentPill: some View {
@@ -647,6 +697,7 @@ public struct StudioWidgets: View {
                             origin = anchor
                             dragging = kind
                             draggingProfileID = profileID
+                            activeMoveCallback = onMove
                             focus = kind
                         }
                         let next = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
@@ -657,6 +708,7 @@ public struct StudioWidgets: View {
                             origin = nil
                             dragging = nil
                             draggingProfileID = nil
+                            activeMoveCallback = nil
                             return
                         }
                         let dragged = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
@@ -664,6 +716,7 @@ public struct StudioWidgets: View {
                         origin = nil
                         dragging = nil
                         draggingProfileID = nil
+                        activeMoveCallback = nil
                         onMove?(kind, settled, true)
                     }
             )
