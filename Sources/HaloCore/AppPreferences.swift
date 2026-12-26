@@ -191,7 +191,7 @@ public final class AppPreferences: ObservableObject {
     }
 
     public var hotkeyKeyCode: UInt32 {
-        get { UInt32(defaults.integer(forKey: Keys.hotkeyKeyCode)) }
+        get { UInt32(exactly: defaults.integer(forKey: Keys.hotkeyKeyCode)) ?? 49 }
         set {
             objectWillChange.send()
             defaults.set(Int(newValue), forKey: Keys.hotkeyKeyCode)
@@ -199,7 +199,10 @@ public final class AppPreferences: ObservableObject {
     }
 
     public var hotkeyModifiers: HotkeyModifiers {
-        get { HotkeyModifiers(rawValue: UInt32(defaults.integer(forKey: Keys.hotkeyMods))) }
+        get {
+            UInt32(exactly: defaults.integer(forKey: Keys.hotkeyMods))
+                .map(HotkeyModifiers.init(rawValue:)) ?? [.command, .option]
+        }
         set {
             objectWillChange.send()
             defaults.set(Int(newValue.rawValue), forKey: Keys.hotkeyMods)
@@ -217,11 +220,11 @@ public final class AppPreferences: ObservableObject {
         get {
             let raw = defaults.double(forKey: Keys.cmdHoldDuration)
             let value = raw == 0 ? 1.5 : raw
-            return max(0.5, min(3.0, value))
+            return Self.sanitized(value, default: 1.5, range: 0.5...3.0)
         }
         set {
             objectWillChange.send()
-            let clamped = max(0.5, min(3.0, newValue))
+            let clamped = Self.sanitized(newValue, default: 1.5, range: 0.5...3.0)
             defaults.set(clamped, forKey: Keys.cmdHoldDuration)
         }
     }
@@ -235,11 +238,11 @@ public final class AppPreferences: ObservableObject {
         get {
             let raw = defaults.double(forKey: Keys.cmdDoubleTapGap)
             let value = raw == 0 ? 0.30 : raw
-            return max(0.15, min(0.50, value))
+            return Self.sanitized(value, default: 0.30, range: 0.15...0.50)
         }
         set {
             objectWillChange.send()
-            let clamped = max(0.15, min(0.50, newValue))
+            let clamped = Self.sanitized(newValue, default: 0.30, range: 0.15...0.50)
             defaults.set(clamped, forKey: Keys.cmdDoubleTapGap)
         }
     }
@@ -251,12 +254,16 @@ public final class AppPreferences: ObservableObject {
     /// build time against `Bundle.main`'s current localization, which only
     /// re-evaluates after process restart.
     public var appLanguageOverride: String? {
-        get { defaults.string(forKey: Keys.languageOverride) }
+        get {
+            guard let raw = defaults.string(forKey: Keys.languageOverride) else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         set {
             objectWillChange.send()
-            if let value = newValue {
-                defaults.set(value, forKey: Keys.languageOverride)
-                defaults.set([value], forKey: "AppleLanguages")
+            if let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                defaults.set(trimmed, forKey: Keys.languageOverride)
+                defaults.set([trimmed], forKey: "AppleLanguages")
             } else {
                 defaults.removeObject(forKey: Keys.languageOverride)
                 defaults.removeObject(forKey: "AppleLanguages")

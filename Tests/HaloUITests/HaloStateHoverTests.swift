@@ -94,4 +94,32 @@ final class HaloStateHoverTests: XCTestCase {
         state.updateHover(slot: nil)
         XCTAssertEqual(state.phase, .committing(2))
     }
+
+    func test_outOfRangeSlot_isTreatedAsNil() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .idle
+
+        state.updateHover(slot: -1)
+        XCTAssertEqual(state.phase, .idle)
+        state.updateHover(slot: 8)
+        XCTAssertEqual(state.phase, .idle)
+
+        state.updateHover(slot: 0)
+        XCTAssertEqual(state.phase, .hovering(0))
+        state.updateHover(slot: -1)
+        XCTAssertEqual(state.phase, .idle)
+
+        state.updateHover(slot: 7)
+        XCTAssertEqual(state.phase, .hovering(7))
+        state.updateHover(slot: 8)
+        XCTAssertEqual(state.phase, .idle)
+
+        // Committing remains latched even on out-of-range slots.
+        state.phase = .committing(3)
+        state.updateHover(slot: -1)
+        XCTAssertEqual(state.phase, .committing(3))
+        state.updateHover(slot: 99)
+        XCTAssertEqual(state.phase, .committing(3))
+    }
 }

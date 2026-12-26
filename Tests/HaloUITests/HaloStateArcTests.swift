@@ -36,6 +36,55 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertNil(state.activeArc)
     }
 
+    func test_showArc_isNoOpWhenChipsEmpty() {
+        let state = HaloState()
+        state.phase = .idle
+        let emptyArc = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.empty",
+            appName: "Empty",
+            chips: [],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+        state.showArc(emptyArc)
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+    }
+
+    func test_showArc_withEmptyChips_preservesExistingArcAndFocusState() {
+        let state = HaloState()
+        state.phase = .idle
+        let existing = makeArc(slot: 3)
+        state.showArc(existing)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        state.arcHoverChip = 1
+
+        let emptyArc = ActiveArc(
+            slotIndex: 5,
+            bundleID: "com.test.empty",
+            appName: "Empty",
+            chips: [],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+        state.showArc(emptyArc)
+        XCTAssertEqual(state.activeArc?.slotIndex, 3)
+        XCTAssertEqual(state.activeArc?.bundleID, "com.test.app")
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        XCTAssertEqual(state.arcHoverChip, 1)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+
+        // Also preserves keyboard window focus when active.
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        state.showArc(emptyArc)
+        XCTAssertEqual(state.activeArc?.slotIndex, 3)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+    }
+
     func test_hideArc_clearsState() {
         let state = HaloState()
         state.phase = .idle

@@ -23,11 +23,11 @@ extension AppPreferences {
         get {
             let raw = CGFloat(defaults.double(forKey: Keys.haloDiameter))
             let value = raw == 0 ? Self.defaultHaloDiameter : raw
-            return max(280, min(440, value))
+            return Self.sanitized(value, default: Self.defaultHaloDiameter, range: 280...440)
         }
         set {
             objectWillChange.send()
-            let clamped = max(280, min(440, newValue))
+            let clamped = Self.sanitized(newValue, default: Self.defaultHaloDiameter, range: 280...440)
             defaults.set(Double(clamped), forKey: Keys.haloDiameter)
         }
     }
@@ -37,11 +37,11 @@ extension AppPreferences {
         get {
             let raw = CGFloat(defaults.double(forKey: Keys.iconSize))
             let value = raw == 0 ? Self.defaultIconSize : raw
-            return max(36, min(64, value))
+            return Self.sanitized(value, default: Self.defaultIconSize, range: 36...64)
         }
         set {
             objectWillChange.send()
-            let clamped = max(36, min(64, newValue))
+            let clamped = Self.sanitized(newValue, default: Self.defaultIconSize, range: 36...64)
             defaults.set(Double(clamped), forKey: Keys.iconSize)
         }
     }
@@ -55,14 +55,15 @@ extension AppPreferences {
     public var iconRadius: CGFloat {
         get {
             let raw = CGFloat(defaults.double(forKey: Keys.iconRadius))
-            let value = raw == 0 ? defaultIconRadius : raw
+            let fallback = defaultIconRadius
+            let value = raw == 0 ? fallback : raw
             let bounds = iconRadiusBounds
-            return max(bounds.min, min(bounds.max, value))
+            return Self.sanitized(value, default: fallback, range: bounds.min...bounds.max)
         }
         set {
             objectWillChange.send()
             let bounds = iconRadiusBounds
-            let clamped = max(bounds.min, min(bounds.max, newValue))
+            let clamped = Self.sanitized(newValue, default: defaultIconRadius, range: bounds.min...bounds.max)
             defaults.set(Double(clamped), forKey: Keys.iconRadius)
         }
     }
@@ -98,11 +99,11 @@ extension AppPreferences {
         get {
             let raw = CGFloat(defaults.double(forKey: Keys.panelScale))
             let value = raw == 0 ? 1.0 : raw
-            return max(0.80, min(1.50, value))
+            return Self.sanitized(value, default: 1.0, range: 0.80...1.50)
         }
         set {
             objectWillChange.send()
-            let clamped = max(0.80, min(1.50, newValue))
+            let clamped = Self.sanitized(newValue, default: 1.0, range: 0.80...1.50)
             defaults.set(Double(clamped), forKey: Keys.panelScale)
         }
     }
@@ -131,11 +132,11 @@ extension AppPreferences {
                 return Self.backdropOpacityDefault
             }
             let raw = defaults.double(forKey: Keys.backdropOpacity)
-            return min(max(raw, Self.backdropOpacityRange.lowerBound), Self.backdropOpacityRange.upperBound)
+            return Self.sanitized(raw, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
         }
         set {
             objectWillChange.send()
-            let clamped = min(max(newValue, Self.backdropOpacityRange.lowerBound), Self.backdropOpacityRange.upperBound)
+            let clamped = Self.sanitized(newValue, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
             defaults.set(clamped, forKey: Keys.backdropOpacity)
         }
     }
@@ -153,19 +154,39 @@ extension AppPreferences {
     /// How much the ALL lens dims icons away from the middle: 0 keeps every icon
     /// opaque, 0.36 matches the flat sheet.
     public var lensRimFade: CGFloat {
-        get { Self.clamp(CGFloat(defaults.double(forKey: Keys.lensRimFade)), Self.lensRimFadeRange) }
+        get {
+            guard defaults.object(forKey: Keys.lensRimFade) != nil else {
+                return Self.lensRimFadeDefault
+            }
+            return Self.sanitized(
+                CGFloat(defaults.double(forKey: Keys.lensRimFade)),
+                default: Self.lensRimFadeDefault,
+                range: Self.lensRimFadeRange
+            )
+        }
         set {
             objectWillChange.send()
-            defaults.set(Double(Self.clamp(newValue, Self.lensRimFadeRange)), forKey: Keys.lensRimFade)
+            let clamped = Self.sanitized(newValue, default: Self.lensRimFadeDefault, range: Self.lensRimFadeRange)
+            defaults.set(Double(clamped), forKey: Keys.lensRimFade)
         }
     }
 
     /// Degrees an ALL icon turns away from the viewer at the screen edge.
     public var lensTilt: CGFloat {
-        get { Self.clamp(CGFloat(defaults.double(forKey: Keys.lensTilt)), Self.lensTiltRange) }
+        get {
+            guard defaults.object(forKey: Keys.lensTilt) != nil else {
+                return Self.lensTiltDefault
+            }
+            return Self.sanitized(
+                CGFloat(defaults.double(forKey: Keys.lensTilt)),
+                default: Self.lensTiltDefault,
+                range: Self.lensTiltRange
+            )
+        }
         set {
             objectWillChange.send()
-            defaults.set(Double(Self.clamp(newValue, Self.lensTiltRange)), forKey: Keys.lensTilt)
+            let clamped = Self.sanitized(newValue, default: Self.lensTiltDefault, range: Self.lensTiltRange)
+            defaults.set(Double(clamped), forKey: Keys.lensTilt)
         }
     }
 
@@ -180,10 +201,20 @@ extension AppPreferences {
 
     /// Long-axis : short-axis ratio of the ALL lens when not automatic.
     public var lensEllipseRatio: CGFloat {
-        get { Self.clamp(CGFloat(defaults.double(forKey: Keys.lensEllipse)), Self.lensEllipseRange) }
+        get {
+            guard defaults.object(forKey: Keys.lensEllipse) != nil else {
+                return Self.lensEllipseDefault
+            }
+            return Self.sanitized(
+                CGFloat(defaults.double(forKey: Keys.lensEllipse)),
+                default: Self.lensEllipseDefault,
+                range: Self.lensEllipseRange
+            )
+        }
         set {
             objectWillChange.send()
-            defaults.set(Double(Self.clamp(newValue, Self.lensEllipseRange)), forKey: Keys.lensEllipse)
+            let clamped = Self.sanitized(newValue, default: Self.lensEllipseDefault, range: Self.lensEllipseRange)
+            defaults.set(Double(clamped), forKey: Keys.lensEllipse)
         }
     }
 
@@ -196,7 +227,20 @@ extension AppPreferences {
         defaults.removeObject(forKey: Keys.lensRimFade)
     }
 
-    private static func clamp(_ value: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {
-        min(max(value, range.lowerBound), range.upperBound)
+    internal static func sanitized<T: FloatingPoint>(
+        _ value: T,
+        default fallback: T,
+        range: ClosedRange<T>
+    ) -> T {
+        if value.isNaN {
+            return min(max(fallback, range.lowerBound), range.upperBound)
+        }
+        if value == .infinity {
+            return range.upperBound
+        }
+        if value == -.infinity {
+            return range.lowerBound
+        }
+        return min(max(value, range.lowerBound), range.upperBound)
     }
 }

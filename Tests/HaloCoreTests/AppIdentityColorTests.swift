@@ -1,4 +1,8 @@
 import XCTest
+import CoreGraphics
+#if canImport(CoreImage)
+import CoreImage
+#endif
 @testable import HaloCore
 
 final class AppIdentityColorTests: XCTestCase {
@@ -231,4 +235,113 @@ final class AppIdentityColorTests: XCTestCase {
         XCTAssertEqual(reloaded.activeProfile.tint, expected)
         XCTAssertEqual(reloaded.identityOverride(for: "com.apple.Safari"), expected)
     }
+
+    // MARK: - DominantColorExtractor buffer & extent safety guards
+
+    func test_dominantColorExtractor_rejectsNonRGBA8PreRasterizedBitmapsSafely() throws {
+        let extractor = DominantColorExtractor()
+
+        // 8-bit grayscale bitmap (bitsPerPixel == 8, bytesPerRow == 16): must return nil without OOB read.
+        let graySpace = CGColorSpaceCreateDeviceGray()
+        let grayContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bytesPerRow: 16,
+            space: graySpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        grayContext.setFillColor(gray: 0.5, alpha: 1.0)
+        grayContext.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let grayImage = try XCTUnwrap(grayContext.makeImage())
+        XCTAssertEqual(grayImage.bitsPerPixel, 8)
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: grayImage))
+
+        // 24-bit RGB bitmap (bitsPerPixel == 24): must also return nil safely.
+        let rgbBytes = Data(repeating: 200, count: 16 * 16 * 3)
+        let rgbProvider = try XCTUnwrap(CGDataProvider(data: rgbBytes as CFData))
+        let srgbSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let rgbImage = try XCTUnwrap(CGImage(
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bitsPerPixel: 24,
+            bytesPerRow: 16 * 3,
+            space: srgbSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: rgbProvider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: rgbImage))
+
+        // 64-bit RGBA bitmap (bitsPerComponent == 16, bitsPerPixel == 64): must return nil safely.
+        let rgba64Bytes = Data(repeating: 255, count: 16 * 16 * 8)
+        let rgba64Provider = try XCTUnwrap(CGDataProvider(data: rgba64Bytes as CFData))
+        let rgba64Image = try XCTUnwrap(CGImage(
+            width: 16,
+            height: 16,
+            bitsPerComponent: 16,
+            bitsPerPixel: 64,
+            bytesPerRow: 16 * 8,
+            space: srgbSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: rgba64Provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: rgba64Image))
+
+        // If CoreGraphics permits constructing a truncated backing buffer, extractor must reject it safely.
+        let shortBytes = Data(repeating: 255, count: 16)
+        if let shortProvider = CGDataProvider(data: shortBytes as CFData),
+           let truncatedImage = CGImage(
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: 16 * 4,
+            space: srgbSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: shortProvider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+           ) {
+            XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: truncatedImage))
+        }
+
+        // Valid 32-bit RGBA8 pre-rasterized bitmap still extracts its dominant colour.
+        let rgbaContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        rgbaContext.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        rgbaContext.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let rgbaImage = try XCTUnwrap(rgbaContext.makeImage())
+        XCTAssertNotNil(extractor.extract(fromPreRasterizedBitmap: rgbaImage))
+    }
+
+    #if canImport(CoreImage)
+    func test_dominantColorExtractor_handlesEmptyAndInfiniteCIImageSafely() {
+        let extractor = DominantColorExtractor()
+
+        XCTAssertNil(extractor.extract(from: CIImage.empty()))
+        XCTAssertNil(extractor.extract(from: CIImage(color: .red)))
+
+        // Valid finite chromatic CIImage still extracts properly.
+        let finiteRed = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        let extracted = extractor.extract(from: finiteRed)
+        XCTAssertNotNil(extracted)
+    }
+    #endif
 }

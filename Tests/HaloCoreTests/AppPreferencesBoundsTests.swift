@@ -143,4 +143,183 @@ final class AppPreferencesBoundsTests: XCTestCase {
         prefs.backdropOpacity = 0.65
         XCTAssertEqual(prefs.backdropOpacity, 0.65, accuracy: 0.001)
     }
+
+    // MARK: Non-finite (NaN / ±infinity) hardening on getters & setters
+
+    func test_layoutAndLensProperties_handleNonFiniteValuesInGettersAndSetters() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        func verifyCGFloat(
+            key: String,
+            defaultValue: CGFloat,
+            lower: CGFloat,
+            upper: CGFloat,
+            get: () -> CGFloat,
+            set: (CGFloat) -> Void,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) {
+            // Corrupt getter values in UserDefaults
+            defaults.set(Double.nan, forKey: key)
+            XCTAssertEqual(get(), defaultValue, accuracy: 0.001, "NaN getter for \(key)", file: file, line: line)
+
+            defaults.set(Double.infinity, forKey: key)
+            XCTAssertEqual(get(), upper, accuracy: 0.001, "+inf getter for \(key)", file: file, line: line)
+
+            defaults.set(-Double.infinity, forKey: key)
+            XCTAssertEqual(get(), lower, accuracy: 0.001, "-inf getter for \(key)", file: file, line: line)
+
+            // Non-finite setter values must sanitize and never persist NaN/inf
+            set(.nan)
+            XCTAssertEqual(get(), defaultValue, accuracy: 0.001, "NaN setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "NaN persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), Double(defaultValue), accuracy: 0.001, file: file, line: line)
+
+            set(.infinity)
+            XCTAssertEqual(get(), upper, accuracy: 0.001, "+inf setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "+inf persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), Double(upper), accuracy: 0.001, file: file, line: line)
+
+            set(-.infinity)
+            XCTAssertEqual(get(), lower, accuracy: 0.001, "-inf setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "-inf persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), Double(lower), accuracy: 0.001, file: file, line: line)
+        }
+
+        func verifyDouble(
+            key: String,
+            defaultValue: Double,
+            lower: Double,
+            upper: Double,
+            get: () -> Double,
+            set: (Double) -> Void,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) {
+            defaults.set(Double.nan, forKey: key)
+            XCTAssertEqual(get(), defaultValue, accuracy: 0.001, "NaN getter for \(key)", file: file, line: line)
+
+            defaults.set(Double.infinity, forKey: key)
+            XCTAssertEqual(get(), upper, accuracy: 0.001, "+inf getter for \(key)", file: file, line: line)
+
+            defaults.set(-Double.infinity, forKey: key)
+            XCTAssertEqual(get(), lower, accuracy: 0.001, "-inf getter for \(key)", file: file, line: line)
+
+            set(.nan)
+            XCTAssertEqual(get(), defaultValue, accuracy: 0.001, "NaN setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "NaN persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), defaultValue, accuracy: 0.001, file: file, line: line)
+
+            set(.infinity)
+            XCTAssertEqual(get(), upper, accuracy: 0.001, "+inf setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "+inf persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), upper, accuracy: 0.001, file: file, line: line)
+
+            set(-.infinity)
+            XCTAssertEqual(get(), lower, accuracy: 0.001, "-inf setter for \(key)", file: file, line: line)
+            XCTAssertTrue(defaults.double(forKey: key).isFinite, "-inf persisted for \(key)", file: file, line: line)
+            XCTAssertEqual(defaults.double(forKey: key), lower, accuracy: 0.001, file: file, line: line)
+        }
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.haloDiameter,
+            defaultValue: AppPreferences.defaultHaloDiameter,
+            lower: 280,
+            upper: 440,
+            get: { prefs.haloDiameter },
+            set: { prefs.haloDiameter = $0 }
+        )
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.iconSize,
+            defaultValue: AppPreferences.defaultIconSize,
+            lower: 36,
+            upper: 64,
+            get: { prefs.iconSize },
+            set: { prefs.iconSize = $0 }
+        )
+
+        // Reset layout before testing iconRadius so defaultIconRadius & bounds are deterministic.
+        prefs.resetLayout()
+        let radiusBounds = prefs.iconRadiusBounds
+        let defaultRadius = prefs.defaultIconRadius
+        verifyCGFloat(
+            key: AppPreferences.Keys.iconRadius,
+            defaultValue: defaultRadius,
+            lower: radiusBounds.min,
+            upper: radiusBounds.max,
+            get: { prefs.iconRadius },
+            set: { prefs.iconRadius = $0 }
+        )
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.panelScale,
+            defaultValue: 1.0,
+            lower: 0.80,
+            upper: 1.50,
+            get: { prefs.panelScale },
+            set: { prefs.panelScale = $0 }
+        )
+
+        verifyDouble(
+            key: AppPreferences.Keys.backdropOpacity,
+            defaultValue: AppPreferences.backdropOpacityDefault,
+            lower: AppPreferences.backdropOpacityRange.lowerBound,
+            upper: AppPreferences.backdropOpacityRange.upperBound,
+            get: { prefs.backdropOpacity },
+            set: { prefs.backdropOpacity = $0 }
+        )
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.lensTilt,
+            defaultValue: AppPreferences.lensTiltDefault,
+            lower: AppPreferences.lensTiltRange.lowerBound,
+            upper: AppPreferences.lensTiltRange.upperBound,
+            get: { prefs.lensTilt },
+            set: { prefs.lensTilt = $0 }
+        )
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.lensEllipse,
+            defaultValue: AppPreferences.lensEllipseDefault,
+            lower: AppPreferences.lensEllipseRange.lowerBound,
+            upper: AppPreferences.lensEllipseRange.upperBound,
+            get: { prefs.lensEllipseRatio },
+            set: { prefs.lensEllipseRatio = $0 }
+        )
+
+        verifyCGFloat(
+            key: AppPreferences.Keys.lensRimFade,
+            defaultValue: AppPreferences.lensRimFadeDefault,
+            lower: AppPreferences.lensRimFadeRange.lowerBound,
+            upper: AppPreferences.lensRimFadeRange.upperBound,
+            get: { prefs.lensRimFade },
+            set: { prefs.lensRimFade = $0 }
+        )
+
+        verifyDouble(
+            key: AppPreferences.Keys.cmdHoldDuration,
+            defaultValue: 1.5,
+            lower: 0.5,
+            upper: 3.0,
+            get: { prefs.cmdHoldDuration },
+            set: { prefs.cmdHoldDuration = $0 }
+        )
+
+        verifyDouble(
+            key: AppPreferences.Keys.cmdDoubleTapGap,
+            defaultValue: 0.30,
+            lower: 0.15,
+            upper: 0.50,
+            get: { prefs.cmdDoubleTapGap },
+            set: { prefs.cmdDoubleTapGap = $0 }
+        )
+
+        // Explicit zero semantics preserved for lensTilt & lensRimFade
+        prefs.lensTilt = 0
+        XCTAssertEqual(prefs.lensTilt, 0, accuracy: 0.001)
+        prefs.lensRimFade = 0
+        XCTAssertEqual(prefs.lensRimFade, 0, accuracy: 0.001)
+    }
 }

@@ -261,7 +261,7 @@ public final class HaloState: ObservableObject {
     /// app's fullscreen + AX state before calling so the renderer can
     /// pick the right toggle icon.
     public func showArc(_ arc: ActiveArc) {
-        guard phase != .hidden else { return }
+        guard phase != .hidden, !arc.chips.isEmpty else { return }
         var arc = arc
         arc.onSelectWindow = { [weak self] windowID, bundleID in
             self?.onSelectArcWindow?(windowID, bundleID)
@@ -393,7 +393,8 @@ public final class HaloState: ObservableObject {
             guard pointerMoved else { return }
             inputOwnsSelection = false
         }
-        switch (phase, slot) {
+        let resolvedSlot = slot.flatMap { (0..<slotCount).contains($0) ? $0 : nil }
+        switch (phase, resolvedSlot) {
         case (.hidden, _):
             return
         // Latch committing BEFORE the nil-fallback case — otherwise a
@@ -411,14 +412,18 @@ public final class HaloState: ObservableObject {
                 // and clashes with the sector fill's own implicit
                 // animation — that mismatch was the "jolt" the user
                 // saw when the cursor crossed in/out of a slot.
-                withAnimation(.Halo.snap()) { phase = .idle }
+                withAnimation(Animation.Halo.snap(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                    phase = .idle
+                }
             }
         case (.idle, .some(let i)),
              (.hovering, .some(let i)),
              (.previewing, .some(let i)):
             if case .hovering(let prev) = phase, prev == i { return }
             if case .previewing(let prev) = phase, prev == i { return }
-            withAnimation(.Halo.snap()) { phase = .hovering(i) }
+            withAnimation(Animation.Halo.snap(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                phase = .hovering(i)
+            }
             SoundEffectPlayer.shared.play(.slide)
         }
     }

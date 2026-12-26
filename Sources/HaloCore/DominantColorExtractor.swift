@@ -41,8 +41,16 @@ public struct DominantColorExtractor {
 
     #if canImport(CoreImage)
     public func extract(from ciImage: CIImage) -> IdentityColor? {
+        let extent = ciImage.extent
+        guard !extent.isEmpty,
+              !extent.isInfinite,
+              extent.origin.x.isFinite,
+              extent.origin.y.isFinite,
+              extent.width.isFinite,
+              extent.height.isFinite
+        else { return nil }
         let context = CIContext(options: [.workingColorSpace: NSNull()])
-        guard let cg = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
+        guard let cg = context.createCGImage(ciImage, from: extent) else { return nil }
         return extract(fromBitmap: cg)
     }
     #endif
@@ -80,14 +88,32 @@ public struct DominantColorExtractor {
     // MARK: - Internals
 
     private func extract(fromBitmap cg: CGImage) -> IdentityColor? {
-        guard let provider = cg.dataProvider,
-              let data = provider.data,
-              let ptr = CFDataGetBytePtr(data)
-        else { return nil }
-
         let width = cg.width
         let height = cg.height
         let bytesPerRow = cg.bytesPerRow
+        let bytesPerPixel = cg.bitsPerPixel / 8
+
+        guard width > 0,
+              height > 0,
+              cg.bitsPerComponent == 8,
+              cg.bitsPerPixel == 32,
+              bytesPerPixel == 4
+        else { return nil }
+
+        let (rowByteWidth, rowWidthOverflow) = width.multipliedReportingOverflow(by: bytesPerPixel)
+        guard !rowWidthOverflow, bytesPerRow >= rowByteWidth else { return nil }
+
+        let (leadingRowsBytes, rowsOverflow) = (height - 1).multipliedReportingOverflow(by: bytesPerRow)
+        guard !rowsOverflow else { return nil }
+
+        let (requiredLength, totalOverflow) = leadingRowsBytes.addingReportingOverflow(rowByteWidth)
+        guard !totalOverflow else { return nil }
+
+        guard let provider = cg.dataProvider,
+              let data = provider.data,
+              CFDataGetLength(data) >= requiredLength,
+              let ptr = CFDataGetBytePtr(data)
+        else { return nil }
 
         let binCount = 24
         let binSize = 360.0 / Double(binCount)
@@ -99,7 +125,7 @@ public struct DominantColorExtractor {
         for y in 0..<height {
             let row = y * bytesPerRow
             for x in 0..<width {
-                let i = row + x * 4
+                let i = row + x * bytesPerPixel
                 let a = Double(ptr[i + 3]) / 255.0
                 guard a > 0.5 else { continue }
                 let r = clamp01(Double(ptr[i + 0]) / 255.0 / a)

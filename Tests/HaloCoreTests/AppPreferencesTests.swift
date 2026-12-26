@@ -272,4 +272,61 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(prefs.effectiveLargeSlotNumbers)
         XCTAssertTrue(prefs.effectiveDirectionalBeamEnabled)
     }
+
+    // MARK: - Corrupt hotkey defaults & language override hardening
+
+    func test_corruptHotkeyValues_returnSafeDefaultsWithoutTrapping() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        defaults.set(-1, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(-42, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        defaults.set(Int.min, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int.min, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        // Overflow beyond UInt32.max on 64-bit also falls back safely.
+        defaults.set(Int(UInt32.max) + 1, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(UInt32.max) + 1, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+    }
+
+    func test_appLanguageOverride_trimsAndClearsWhitespaceToNil() {
+        let defaults = freshDefaults()
+        let baselineAppleLanguages = defaults.array(forKey: "AppleLanguages") as? [String]
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Setting with surrounding whitespace/newlines stores the trimmed value.
+        prefs.appLanguageOverride = "  zh-Hans \n\t "
+        XCTAssertEqual(prefs.appLanguageOverride, "zh-Hans")
+        XCTAssertEqual(defaults.string(forKey: AppPreferences.Keys.languageOverride), "zh-Hans")
+        XCTAssertEqual(defaults.array(forKey: "AppleLanguages") as? [String], ["zh-Hans"])
+
+        // Setting whitespace-only clears both keys instead of persisting [""].
+        prefs.appLanguageOverride = "   \t\n  "
+        XCTAssertNil(prefs.appLanguageOverride)
+        XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.languageOverride))
+        XCTAssertEqual(defaults.array(forKey: "AppleLanguages") as? [String], baselineAppleLanguages)
+        XCTAssertNotEqual(defaults.array(forKey: "AppleLanguages") as? [String], [""])
+
+        // Empty string also clears cleanly.
+        prefs.appLanguageOverride = "en"
+        XCTAssertEqual(defaults.array(forKey: "AppleLanguages") as? [String], ["en"])
+        prefs.appLanguageOverride = ""
+        XCTAssertNil(prefs.appLanguageOverride)
+        XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.languageOverride))
+        XCTAssertEqual(defaults.array(forKey: "AppleLanguages") as? [String], baselineAppleLanguages)
+
+        // Corrupt UserDefaults with whitespace-only or padded value is sanitized on read.
+        defaults.set("   \n ", forKey: AppPreferences.Keys.languageOverride)
+        XCTAssertNil(prefs.appLanguageOverride)
+
+        defaults.set("  ja \n", forKey: AppPreferences.Keys.languageOverride)
+        XCTAssertEqual(prefs.appLanguageOverride, "ja")
+    }
 }
