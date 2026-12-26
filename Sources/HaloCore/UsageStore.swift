@@ -31,6 +31,74 @@ public final class UsageStore: @unchecked Sendable {
         date.timeIntervalSinceReferenceDate.isFinite
     }
 
+    private static func normalizedBundleID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedDisplayName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Normalize a `names` dictionary to trimmed non-empty bundleID keys and
+    /// trimmed non-empty display names, giving canonical (`rawKey == trimmed`)
+    /// keys precedence over whitespace-padded duplicates.
+    private static func normalizedNames(_ names: [String: String]) -> [String: String] {
+        var result: [String: String] = [:]
+        var hasCanonicalKey: Set<String> = []
+        for rawKey in names.keys.sorted() {
+            guard let key = normalizedBundleID(rawKey),
+                  let value = names[rawKey].flatMap(normalizedDisplayName)
+            else { continue }
+            if rawKey == key {
+                result[key] = value
+                hasCanonicalKey.insert(key)
+            } else if !hasCanonicalKey.contains(key), result[key] == nil {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    private static func bestTimestampDisplayName(
+        for bundleID: String,
+        in timestamps: [AppRef: [Date]]
+    ) -> String? {
+        var bestName: String?
+        var bestDate: Date?
+        for (app, stamps) in timestamps {
+            guard normalizedBundleID(app.bundleID) == bundleID,
+                  let candidateName = normalizedDisplayName(app.name)
+            else { continue }
+            let candidateDate = stamps.filter(isFiniteDate).max()
+            if let currentName = bestName {
+                switch (candidateDate, bestDate) {
+                case let (.some(lhs), .some(rhs)):
+                    if lhs > rhs {
+                        bestName = candidateName
+                        bestDate = lhs
+                    } else if lhs == rhs, candidateName > currentName {
+                        bestName = candidateName
+                    }
+                case (.some(let lhs), .none):
+                    bestName = candidateName
+                    bestDate = lhs
+                case (.none, .some):
+                    break
+                case (.none, .none):
+                    if candidateName > currentName {
+                        bestName = candidateName
+                    }
+                }
+            } else {
+                bestName = candidateName
+                bestDate = candidateDate
+            }
+        }
+        return bestName
+    }
+
     internal static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
         let (sum, overflow) = lhs.addingReportingOverflow(rhs)
         return overflow ? Int.max : sum
@@ -48,32 +116,45 @@ public final class UsageStore: @unchecked Sendable {
         now: Date
     ) -> [UsageRecord] {
         let safeNow = isFiniteDate(now) ? now : Date()
+        let canonicalNames = normalizedNames(names)
 
-        // Merge by bundleID so an app that was renamed over the 7-day
-        // window still produces a single consolidated UsageRecord with its
-        // latest display name, summed count, and newest timestamp.
-        var merged: [String: (name: String, activations: Int, lastUsed: Date)] = [:]
+        // Merge by normalized bundleID so an app that was renamed or had
+        // padded IDs over the 7-day window still produces a single
+        // consolidated UsageRecord with its latest non-empty display name,
+        // summed count, and newest timestamp.
+        var merged: [String: (name: String?, nameLastUsed: Date?, activations: Int, lastUsed: Date)] = [:]
         for (app, stamps) in timestamps {
+            guard let bundleID = normalizedBundleID(app.bundleID) else { continue }
             let recent = filterRecentFinite(stamps, now: safeNow)
             guard !recent.isEmpty else { continue }
             let latest = recent.max() ?? safeNow
-            if let existing = merged[app.bundleID] {
-                let resolvedName: String
-                if let canonical = names[app.bundleID] {
-                    resolvedName = canonical
-                } else if latest != existing.lastUsed {
-                    resolvedName = latest > existing.lastUsed ? app.name : existing.name
-                } else {
-                    resolvedName = max(existing.name, app.name)
+            let incomingName = normalizedDisplayName(app.name)
+            if let existing = merged[bundleID] {
+                var resolvedName = existing.name
+                var resolvedNameLastUsed = existing.nameLastUsed
+                if let incomingName {
+                    if let currentName = existing.name, let currentNameDate = existing.nameLastUsed {
+                        if latest > currentNameDate {
+                            resolvedName = incomingName
+                            resolvedNameLastUsed = latest
+                        } else if latest == currentNameDate, incomingName > currentName {
+                            resolvedName = incomingName
+                        }
+                    } else {
+                        resolvedName = incomingName
+                        resolvedNameLastUsed = latest
+                    }
                 }
-                merged[app.bundleID] = (
+                merged[bundleID] = (
                     name: resolvedName,
+                    nameLastUsed: resolvedNameLastUsed,
                     activations: saturatingAdd(existing.activations, recent.count),
                     lastUsed: max(existing.lastUsed, latest)
                 )
             } else {
-                merged[app.bundleID] = (
-                    name: names[app.bundleID] ?? app.name,
+                merged[bundleID] = (
+                    name: incomingName,
+                    nameLastUsed: incomingName != nil ? latest : nil,
                     activations: recent.count,
                     lastUsed: latest
                 )
@@ -82,8 +163,9 @@ public final class UsageStore: @unchecked Sendable {
 
         return merged.keys.sorted().compactMap { bundleID in
             guard let entry = merged[bundleID] else { return nil }
+            let resolvedName = canonicalNames[bundleID] ?? entry.name ?? bundleID
             return UsageRecord(
-                app: AppRef(bundleID: bundleID, name: entry.name),
+                app: AppRef(bundleID: bundleID, name: resolvedName),
                 activations: entry.activations,
                 lastUsed: entry.lastUsed
             )
@@ -96,6 +178,7 @@ public final class UsageStore: @unchecked Sendable {
     }
 
     public func recordActivation(of app: AppRef) {
+        guard let bid = Self.normalizedBundleID(app.bundleID) else { return }
         queue.sync {
             var blob = loadBlob()
             let now = currentDate()
@@ -104,8 +187,17 @@ public final class UsageStore: @unchecked Sendable {
             // time but never wrote the filtered view back, so the on-disk
             // representation kept every activation forever.
             blob = pruned(blob, now: now)
-            blob.timestamps[app, default: []].append(now)
-            blob.names[app.bundleID] = app.name
+            let incomingName = Self.normalizedDisplayName(app.name)
+            let existingName = blob.names[bid].flatMap(Self.normalizedDisplayName)
+                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
+            let resolvedName = incomingName ?? existingName ?? bid
+            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
+            blob.timestamps[canonicalApp, default: []].append(now)
+            if let incomingName {
+                blob.names[bid] = incomingName
+            } else if blob.names[bid].flatMap(Self.normalizedDisplayName) == nil {
+                blob.names[bid] = resolvedName
+            }
             saveBlob(blob)
         }
     }
@@ -132,15 +224,38 @@ public final class UsageStore: @unchecked Sendable {
 
     private func pruned(_ blob: Blob, now: Date) -> Blob {
         let safeNow = Self.isFiniteDate(now) ? now : Date()
-        var out = blob
-        var prunedNames: [String: String] = [:]
-        out.timestamps = out.timestamps.compactMapValues { stamps -> [Date]? in
+        let canonicalNames = Self.normalizedNames(blob.names)
+        var prunedTimestamps: [AppRef: [Date]] = [:]
+        var activeBundleIDs: Set<String> = []
+
+        for (app, stamps) in blob.timestamps {
+            guard let bid = Self.normalizedBundleID(app.bundleID) else { continue }
             let recent = Self.filterRecentFinite(stamps, now: safeNow)
-            return recent.isEmpty ? nil : recent
+            guard !recent.isEmpty else { continue }
+            let resolvedName = Self.normalizedDisplayName(app.name)
+                ?? canonicalNames[bid]
+                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
+                ?? bid
+            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
+            if var existing = prunedTimestamps[canonicalApp] {
+                existing.append(contentsOf: recent)
+                existing.sort()
+                prunedTimestamps[canonicalApp] = existing
+            } else {
+                prunedTimestamps[canonicalApp] = recent
+            }
+            activeBundleIDs.insert(bid)
         }
-        for (app, _) in out.timestamps {
-            if let name = blob.names[app.bundleID] { prunedNames[app.bundleID] = name }
+
+        var prunedNames: [String: String] = [:]
+        for bundleID in activeBundleIDs {
+            if let name = canonicalNames[bundleID] {
+                prunedNames[bundleID] = name
+            }
         }
+
+        var out = Blob()
+        out.timestamps = prunedTimestamps
         out.names = prunedNames
         return out
     }

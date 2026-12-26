@@ -688,6 +688,25 @@ final class PracticeSessionTests: XCTestCase {
 
     // MARK: Window interaction policies
 
+    func test_allowsDigitCommit_coversAllStateCombinations() {
+        for hasFeedback in [false, true] {
+            for isCompleted in [false, true] {
+                for isUnavailable in [false, true] {
+                    let expected = !hasFeedback && !isCompleted && !isUnavailable
+                    XCTAssertEqual(
+                        PracticeSession.allowsDigitCommit(
+                            hasFeedback: hasFeedback,
+                            isCompleted: isCompleted,
+                            isUnavailable: isUnavailable
+                        ),
+                        expected,
+                        "hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
+                    )
+                }
+            }
+        }
+    }
+
     func test_allowsRestartShortcut_allowsActiveAndUnavailable_defersSummaryToResponderChain() {
         XCTAssertTrue(PracticeSession.allowsRestartShortcut(showsSummary: false))
         XCTAssertFalse(PracticeSession.allowsRestartShortcut(showsSummary: true))

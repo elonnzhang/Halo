@@ -21,7 +21,7 @@ struct BindingWheelView: View {
 
     @State private var editingTarget: WheelSlotID? = nil
     @State private var pickerTarget: WheelSlotID? = nil
-    @State private var draggedSlot: Int? = nil
+    @State private var draggedSlot: WheelSlotID? = nil
     @State private var hoverSlot: Int? = nil
     @State private var cachedAppNames: [String: String] = [:]
     @State private var cachedFallbackColors: [String: IdentityColor] = [:]
@@ -327,14 +327,18 @@ struct BindingWheelView: View {
         boxSize: CGFloat,
         showAutoBadge: Bool
     ) -> some View {
+        let activeProfileID = prefs.activeProfileID
         let canPin = slot < prefs.slotCount
         let pinnedID = canPin ? (prefs.pinnedBundleIDs[safe: slot] ?? nil) : nil
         let isPinned = pinnedID != nil
         let canReorder = canPin && isPinned && prefs.slotCount > 1
         let autoApp = isPinned ? nil : resolved?.app
         let effectiveBundleID = pinnedID ?? autoApp?.bundleID
-        let isDragSource = draggedSlot == slot
-        let isDropTarget = canPin && hoverSlot == slot && draggedSlot != nil && draggedSlot != slot
+        let isDragSource = draggedSlot == WheelSlotID(slot: slot, profileID: activeProfileID)
+        let isDropTarget = canPin
+            && hoverSlot == slot
+            && draggedSlot?.profileID == activeProfileID
+            && draggedSlot?.slot != slot
 
         let resolvedColor: Color? = resolved.flatMap {
             $0.hasChromaticColor ? $0.identityColor.swiftUIColor : nil
@@ -399,13 +403,25 @@ struct BindingWheelView: View {
             autoApp: autoApp,
             canPin: canPin
         )))
-        .modifier(SlotReorderAccessibilityActions(slot: slot, enabled: canReorder, prefs: prefs))
+        .modifier(SlotReorderAccessibilityActions(
+            slot: slot,
+            profileID: activeProfileID,
+            slotCount: prefs.slotCount,
+            enabled: canReorder,
+            prefs: prefs
+        ))
         // Only pinned slots can be drag sources — dragging an empty
         // slot would surprise users by clearing an unrelated pin via
         // the swap semantic.
-        .modifier(SlotDragSource(slot: slot, enabled: isPinned && canPin, draggedSlot: $draggedSlot))
+        .modifier(SlotDragSource(
+            slot: slot,
+            profileID: activeProfileID,
+            enabled: isPinned && canPin,
+            draggedSlot: $draggedSlot
+        ))
         .onDrop(of: [UTType.plainText], delegate: SlotDropDelegate(
             targetSlot: slot,
+            targetProfileID: activeProfileID,
             enabled: canPin,
             prefs: prefs,
             draggedSlot: $draggedSlot,
@@ -808,6 +824,8 @@ struct BindingWheelView: View {
 /// counter-clockwise or clockwise without opening `SlotEditorPopover`.
 private struct SlotReorderAccessibilityActions: ViewModifier {
     let slot: Int
+    let profileID: UUID
+    let slotCount: Int
     let enabled: Bool
     let prefs: AppPreferences
 
@@ -818,18 +836,18 @@ private struct SlotReorderAccessibilityActions: ViewModifier {
                     if let target = SlotCycle.adjacentSlot(
                         from: slot,
                         delta: -1,
-                        slotCount: prefs.slotCount
+                        slotCount: slotCount
                     ) {
-                        prefs.swapPins(at: slot, and: target)
+                        prefs.swapPins(at: slot, and: target, for: profileID)
                     }
                 }
                 .accessibilityAction(named: Text("Move slot clockwise")) {
                     if let target = SlotCycle.adjacentSlot(
                         from: slot,
                         delta: 1,
-                        slotCount: prefs.slotCount
+                        slotCount: slotCount
                     ) {
-                        prefs.swapPins(at: slot, and: target)
+                        prefs.swapPins(at: slot, and: target, for: profileID)
                     }
                 }
         } else {
@@ -846,13 +864,14 @@ private struct SlotReorderAccessibilityActions: ViewModifier {
 /// as SwiftUI starts the drag.
 private struct SlotDragSource: ViewModifier {
     let slot: Int
+    let profileID: UUID
     let enabled: Bool
-    @Binding var draggedSlot: Int?
+    @Binding var draggedSlot: WheelSlotID?
 
     func body(content: Content) -> some View {
         if enabled {
             content.onDrag {
-                draggedSlot = slot
+                draggedSlot = WheelSlotID(slot: slot, profileID: profileID)
                 return NSItemProvider(object: String(slot) as NSString)
             }
         } else {
@@ -866,18 +885,23 @@ private struct SlotDragSource: ViewModifier {
 /// don't read the NSItemProvider payload because the binding is
 /// always available within the same view tree and avoids the async
 /// load-back dance. `performDrop` routes through
-/// `AppPreferences.swapPins(at:and:)` so the active profile is
-/// mutated atomically.
+/// `AppPreferences.swapPins(at:and:for:)` so the originating profile is
+/// mutated atomically even if an auto-switch occurs mid-drag.
 private struct SlotDropDelegate: DropDelegate {
     let targetSlot: Int
+    let targetProfileID: UUID
     let enabled: Bool
     let prefs: AppPreferences
-    @Binding var draggedSlot: Int?
+    @Binding var draggedSlot: WheelSlotID?
     @Binding var hoverSlot: Int?
 
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedSlot != nil
+    }
+
     func dropEntered(info: DropInfo) {
-        guard enabled, let source = draggedSlot else { return }
-        hoverSlot = source == targetSlot ? nil : targetSlot
+        guard enabled, let source = draggedSlot, source.profileID == targetProfileID else { return }
+        hoverSlot = source.slot == targetSlot ? nil : targetSlot
     }
 
     func dropExited(info: DropInfo) {
@@ -885,7 +909,7 @@ private struct SlotDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard enabled, draggedSlot != nil else {
+        guard enabled, let source = draggedSlot, source.profileID == targetProfileID else {
             return DropProposal(operation: .forbidden)
         }
         return DropProposal(operation: .move)
@@ -896,9 +920,9 @@ private struct SlotDropDelegate: DropDelegate {
             draggedSlot = nil
             hoverSlot = nil
         }
-        guard enabled, let source = draggedSlot else { return false }
-        if source != targetSlot {
-            prefs.swapPins(at: source, and: targetSlot)
+        guard enabled, let source = draggedSlot, source.profileID == targetProfileID else { return false }
+        if source.slot != targetSlot {
+            prefs.swapPins(at: source.slot, and: targetSlot, for: targetProfileID)
         }
         return true
     }
@@ -908,7 +932,7 @@ private struct SlotDropDelegate: DropDelegate {
 /// the hub, gaps, or margin around slots resets `draggedSlot` and `hoverSlot`
 /// cleanly instead of leaving the source slot permanently dimmed.
 private struct WheelContainerDropDelegate: DropDelegate {
-    @Binding var draggedSlot: Int?
+    @Binding var draggedSlot: WheelSlotID?
     @Binding var hoverSlot: Int?
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -963,15 +987,19 @@ private struct SlotEditorPopover: View {
         targetProfile?.slotSource ?? .usageAndPins
     }
 
+    private var effectiveCanPin: Bool {
+        canPin && (targetProfile == nil || slot < slotCount)
+    }
+
     private var pinnedBundleID: String? {
-        guard canPin, let profile = targetProfile, slot < slotCount else { return nil }
+        guard effectiveCanPin, let profile = targetProfile else { return nil }
         return profile.pinnedBundleIDs[safe: slot] ?? nil
     }
 
     private var isPinned: Bool { pinnedBundleID != nil }
 
     private var canReorder: Bool {
-        canPin && isPinned && slotCount > 1
+        effectiveCanPin && isPinned && slotCount > 1
     }
 
     private var bundleID: String? {
@@ -1024,7 +1052,7 @@ private struct SlotEditorPopover: View {
 
             if !isPinned, autoApp != nil {
                 Text(
-                    !canPin
+                    !effectiveCanPin
                     ? "Dynamic ring slot synced from apps currently open in the Dock. You can customize its identity colour here."
                     : (slotSource == .runningDockApps
                         ? "Filled automatically from apps currently open in the Dock. Pin it to keep it locked in this direction."
@@ -1119,7 +1147,7 @@ private struct SlotEditorPopover: View {
                 }
             }
 
-            if canPin {
+            if effectiveCanPin {
                 Divider()
 
                 // Action row

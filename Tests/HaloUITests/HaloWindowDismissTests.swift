@@ -410,4 +410,114 @@ final class HaloWindowDismissTests: XCTestCase {
         window.restoreFallbackFrontApp(nil)
         XCTAssertEqual(spy.activateCalls, 1)
     }
+
+    // MARK: - visibleCanvasBounds non-finite & valid math guards
+
+    func test_visibleCanvasBounds_rejectsNullInfiniteNonFiniteAndNonPositiveInputs() {
+        let validScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let validPanel = CGRect(x: -100, y: 200, width: 600, height: 600)
+
+        let invalidRects: [CGRect] = [
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 500, height: 500),
+            CGRect(x: 0, y: CGFloat.nan, width: 500, height: 500),
+            CGRect(x: 0, y: 0, width: CGFloat.nan, height: 500),
+            CGRect(x: 0, y: 0, width: 500, height: CGFloat.nan),
+            CGRect(x: CGFloat.infinity, y: 0, width: 500, height: 500),
+            CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 500),
+            CGRect(x: 0, y: 0, width: 0, height: 500),
+            CGRect(x: 0, y: 0, width: 500, height: 0),
+            CGRect(x: 0, y: 0, width: -10, height: 500),
+            CGRect(x: 0, y: 0, width: 500, height: -10),
+        ]
+        for badRect in invalidRects {
+            XCTAssertNil(
+                HaloWindow.visibleCanvasBounds(
+                    visibleFrame: badRect,
+                    panelFrame: validPanel,
+                    wheelScale: 1,
+                    canvasDiameter: 600
+                ),
+                "expected nil for bad visibleFrame \(badRect)"
+            )
+            XCTAssertNil(
+                HaloWindow.visibleCanvasBounds(
+                    visibleFrame: validScreen,
+                    panelFrame: badRect,
+                    wheelScale: 1,
+                    canvasDiameter: 600
+                ),
+                "expected nil for bad panelFrame \(badRect)"
+            )
+        }
+
+        let invalidScalars: [CGFloat] = [0, -0.5, -100, .nan, .infinity, -.infinity]
+        for badScale in invalidScalars {
+            XCTAssertNil(
+                HaloWindow.visibleCanvasBounds(
+                    visibleFrame: validScreen,
+                    panelFrame: validPanel,
+                    wheelScale: badScale,
+                    canvasDiameter: 600
+                ),
+                "expected nil for bad wheelScale \(badScale)"
+            )
+        }
+        for badDiameter in invalidScalars {
+            XCTAssertNil(
+                HaloWindow.visibleCanvasBounds(
+                    visibleFrame: validScreen,
+                    panelFrame: validPanel,
+                    wheelScale: 1,
+                    canvasDiameter: badDiameter
+                ),
+                "expected nil for bad canvasDiameter \(badDiameter)"
+            )
+        }
+    }
+
+    func test_visibleCanvasBounds_preservesExactMathOnValidInputs() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Entire canvas inside visibleFrame → nil.
+        let centeredPanel = CGRect(x: 420, y: 150, width: 600, height: 600)
+        XCTAssertNil(
+            HaloWindow.visibleCanvasBounds(
+                visibleFrame: screen,
+                panelFrame: centeredPanel,
+                wheelScale: 1,
+                canvasDiameter: 600
+            )
+        )
+
+        // Entire canvas outside visibleFrame → nil.
+        let offscreenPanel = CGRect(x: 2000, y: 2000, width: 600, height: 600)
+        XCTAssertNil(
+            HaloWindow.visibleCanvasBounds(
+                visibleFrame: screen,
+                panelFrame: offscreenPanel,
+                wheelScale: 1,
+                canvasDiameter: 600
+            )
+        )
+
+        // Clipped on left and top edges with scale = 2.0:
+        // panel mid = (200, 700), canvas = [-300, 300] x [-300, 300]
+        // minX = (0 - 200) / 2 = -100, maxX = (1440 - 200) / 2 = 620 -> clamped to [-100, 300] (width 400)
+        // minY = (700 - 900) / 2 = -100, maxY = (700 - 0) / 2 = 350 -> clamped to [-100, 300] (height 400)
+        let clippedPanel = CGRect(x: -400, y: 100, width: 1200, height: 1200)
+        let bounds = try XCTUnwrap(
+            HaloWindow.visibleCanvasBounds(
+                visibleFrame: screen,
+                panelFrame: clippedPanel,
+                wheelScale: 2,
+                canvasDiameter: 600
+            )
+        )
+        XCTAssertEqual(bounds.origin.x, -100, accuracy: 0.001)
+        XCTAssertEqual(bounds.origin.y, -100, accuracy: 0.001)
+        XCTAssertEqual(bounds.size.width, 400, accuracy: 0.001)
+        XCTAssertEqual(bounds.size.height, 400, accuracy: 0.001)
+    }
 }

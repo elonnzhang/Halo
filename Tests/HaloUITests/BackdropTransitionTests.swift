@@ -980,4 +980,45 @@ final class BackdropTransitionTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         host.displayIfNeeded()
     }
+
+    // MARK: - StudioActivity test-run isolation & profile pruning
+
+    @MainActor
+    func test_studioActivity_shouldReport_excludesTestDryRuns() {
+        XCTAssertFalse(StudioActivity.shouldReport(isTest: true))
+        XCTAssertTrue(StudioActivity.shouldReport(isTest: false))
+    }
+
+    @MainActor
+    func test_studioActivity_prune_removesDeletedProfilesAndClearsPublishedWhenActivePruned() {
+        let activity = StudioActivity()
+        let profileA = UUID()
+        let profileB = UUID()
+        let profileC = UUID()
+
+        activity.selectProfile(profileA)
+        activity.report(.running, tool: "Codex", for: profileA)
+        activity.report(.needsInput, tool: "Claude", for: profileB)
+        activity.report(.failed, tool: "sd-cli", for: profileC)
+
+        // Pruning only C keeps A (active) and B intact, including published status/tool.
+        activity.prune(keeping: [profileA, profileB])
+        XCTAssertNil(activity.entry(for: profileC))
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+
+        // Pruning the active profile A removes A and clears published status/tool while retaining B.
+        activity.prune(keeping: [profileB])
+        XCTAssertNil(activity.entry(for: profileA))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+
+        // Selecting remaining live profile B restores B's published status/tool.
+        activity.selectProfile(profileB)
+        XCTAssertEqual(activity.status, .needsInput)
+        XCTAssertEqual(activity.tool, "Claude")
+    }
 }

@@ -238,7 +238,7 @@ struct ProfileBar<Page: View>: View {
         } else {
             let isActive = profile.id == prefs.activeProfileID
             let pinnedIDs = profile.pinnedBundleIDs.compactMap { $0 }
-            let canLaunchScene = !pinnedIDs.isEmpty
+            let canLaunchScene = !pinnedIDs.isEmpty && !isLaunchingScene
             let canDelete = prefs.profiles.count > 1
             Button { select(profile) } label: {
                 SceneChip(
@@ -380,7 +380,7 @@ struct ProfileBar<Page: View>: View {
         } label: {
             Label("Launch Scene", systemImage: "play.circle")
         }
-        .disabled(pinnedIDs.isEmpty)
+        .disabled(pinnedIDs.isEmpty || isLaunchingScene)
         Divider()
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
@@ -567,11 +567,13 @@ struct ProfileBar<Page: View>: View {
     private func startExportProfiles(_ profiles: [BindingProfile], suggestedFileName: String) {
         guard !isExportingProfile else { return }
         isExportingProfile = true
+        let actions = prefs.allActionBindings
         Task { @MainActor in
             defer { isExportingProfile = false }
             await ProfileTransferUI.exportProfiles(
                 profiles,
-                suggestedFileName: suggestedFileName
+                suggestedFileName: suggestedFileName,
+                actions: actions
             )
         }
     }
@@ -786,12 +788,18 @@ private struct ProfileChipDropDelegate: DropDelegate {
     @Binding var draggedID: UUID?
     @Binding var dropTargetID: UUID?
 
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedID != nil
+    }
+
     func dropEntered(info: DropInfo) {
+        guard draggedID != nil else { return }
         dropTargetID = targetID
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+        guard draggedID != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
     }
 
     func dropExited(info: DropInfo) {

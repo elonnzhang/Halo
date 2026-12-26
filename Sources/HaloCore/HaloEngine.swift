@@ -15,22 +15,34 @@ public struct HaloEngine: Sendable {
         self.pinned = pinned
     }
 
+    private static func normalizedBundleID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedDisplayName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     public func top(n: Int, from records: [UsageRecord]) -> [AppRef] {
         precondition((4...12).contains(n), "N must be in 4...12")
 
         var result: [AppRef] = []
-        // Dedupe by bundleID, not by AppRef. Two activations of the same
-        // app under different localized names (system language change, app
-        // rename, or transient `localizedName` from the OS) used to hash
-        // as different `AppRef` values and slipped through the previous
-        // `Set<AppRef>` filter, surfacing duplicate slots in Halo.
+        // Dedupe by normalized bundleID, not by AppRef. Two activations of the
+        // same app under different localized names (system language change, app
+        // rename, or transient `localizedName` from the OS) or whitespace-padded
+        // bundle IDs used to surface duplicate slots in Halo.
         var seenIDs: Set<String> = []
 
-        // 1. Pinned occupy first slots, in pin order, deduped by bundleID.
-        for app in pinned where !seenIDs.contains(app.bundleID) {
+        // 1. Pinned occupy first slots, in pin order, skipping blanks and deduping by normalized bundleID.
+        for app in pinned {
+            guard let id = Self.normalizedBundleID(app.bundleID),
+                  !seenIDs.contains(id)
+            else { continue }
             if result.count == n { break }
-            result.append(app)
-            seenIDs.insert(app.bundleID)
+            result.append(AppRef(bundleID: id, name: app.name))
+            seenIDs.insert(id)
         }
         if result.count == n { return result }
 
@@ -111,53 +123,82 @@ public struct HaloEngine: Sendable {
         return .orderedSame
     }
 
-    /// Collapse `UsageRecord`s that share a bundleID into one. Activations
+    /// Collapse `UsageRecord`s that share a normalized bundleID into one,
+    /// skipping records with blank/whitespace-only bundleIDs. Activations
     /// are clamped to non-negative counts and summed with saturation at
     /// `Int.max`; `lastUsed` keeps the most recent finite timestamp; the
-    /// canonical `AppRef` is chosen deterministically (matching
-    /// `UsageStore.allRecords()`): strictly newer finite `lastUsed` wins, and
-    /// equal-timestamp (or both non-finite) ties break by lexicographically
-    /// greater `app.name`. Returned records are sorted by `bundleID`.
+    /// canonical `AppRef` uses the normalized bundleID and prefers non-empty
+    /// trimmed display names (strictly newer finite `lastUsed` wins, and
+    /// equal-timestamp or both non-finite ties break by lexicographically
+    /// greater trimmed name, falling back to `bundleID` when all names are
+    /// blank). Returned records are sorted by normalized `bundleID`.
     public static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
-        var byID: [String: UsageRecord] = [:]
+        struct MergedEntry {
+            var name: String?
+            var nameLastUsed: Date?
+            var activations: Int
+            var lastUsed: Date
+        }
+
+        var byID: [String: MergedEntry] = [:]
         for record in records {
-            let id = record.app.bundleID
+            guard let id = normalizedBundleID(record.app.bundleID) else { continue }
             let activations = max(0, record.activations)
+            let incomingName = normalizedDisplayName(record.app.name)
             if let existing = byID[id] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
                 let mergedActivations = overflow ? Int.max : sum
-                let preferredApp: AppRef
                 let mergedLastUsed: Date
                 switch compareDatesDescending(record.lastUsed, existing.lastUsed) {
                 case .orderedAscending:
-                    preferredApp = record.app
                     mergedLastUsed = record.lastUsed
-                case .orderedDescending:
-                    preferredApp = existing.app
+                case .orderedDescending, .orderedSame:
                     mergedLastUsed = existing.lastUsed
-                case .orderedSame:
-                    if record.app.name > existing.app.name {
-                        preferredApp = record.app
-                        mergedLastUsed = record.lastUsed
+                }
+                var resolvedName = existing.name
+                var resolvedNameDate = existing.nameLastUsed
+                if let incomingName {
+                    if let existingName = existing.name, let existingNameDate = existing.nameLastUsed {
+                        switch compareDatesDescending(record.lastUsed, existingNameDate) {
+                        case .orderedAscending:
+                            resolvedName = incomingName
+                            resolvedNameDate = record.lastUsed
+                        case .orderedDescending:
+                            break
+                        case .orderedSame:
+                            if incomingName > existingName {
+                                resolvedName = incomingName
+                                resolvedNameDate = record.lastUsed
+                            }
+                        }
                     } else {
-                        preferredApp = existing.app
-                        mergedLastUsed = existing.lastUsed
+                        resolvedName = incomingName
+                        resolvedNameDate = record.lastUsed
                     }
                 }
-                byID[id] = UsageRecord(
-                    app: preferredApp,
+                byID[id] = MergedEntry(
+                    name: resolvedName,
+                    nameLastUsed: resolvedNameDate,
                     activations: mergedActivations,
                     lastUsed: mergedLastUsed
                 )
             } else {
-                byID[id] = UsageRecord(
-                    app: record.app,
+                byID[id] = MergedEntry(
+                    name: incomingName,
+                    nameLastUsed: incomingName != nil ? record.lastUsed : nil,
                     activations: activations,
                     lastUsed: record.lastUsed
                 )
             }
         }
-        return byID.keys.sorted().compactMap { byID[$0] }
+        return byID.keys.sorted().compactMap { id in
+            guard let entry = byID[id] else { return nil }
+            return UsageRecord(
+                app: AppRef(bundleID: id, name: entry.name ?? id),
+                activations: entry.activations,
+                lastUsed: entry.lastUsed
+            )
+        }
     }
 
     private func quotas(for remaining: Int) -> (mfu: Int, mru: Int) {

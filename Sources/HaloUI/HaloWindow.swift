@@ -865,13 +865,35 @@ public final class HaloWindow {
 
     /// The part of the panel canvas inside `visibleFrame`, in unscaled
     /// canvas points (origin at the wheel centre, SwiftUI y-down). Returns
-    /// nil when the whole canvas is on screen, or when none of it is.
+    /// nil when the whole canvas is on screen, when none of it is, or when
+    /// any input geometry is non-finite or non-positive.
     static func visibleCanvasBounds(
         visibleFrame: CGRect,
         panelFrame: CGRect,
         wheelScale: CGFloat,
         canvasDiameter: CGFloat
     ) -> CGRect? {
+        guard !visibleFrame.isNull,
+              !visibleFrame.isInfinite,
+              visibleFrame.origin.x.isFinite,
+              visibleFrame.origin.y.isFinite,
+              visibleFrame.size.width.isFinite,
+              visibleFrame.size.height.isFinite,
+              visibleFrame.size.width > 0,
+              visibleFrame.size.height > 0,
+              !panelFrame.isNull,
+              !panelFrame.isInfinite,
+              panelFrame.origin.x.isFinite,
+              panelFrame.origin.y.isFinite,
+              panelFrame.size.width.isFinite,
+              panelFrame.size.height.isFinite,
+              panelFrame.size.width > 0,
+              panelFrame.size.height > 0,
+              wheelScale.isFinite,
+              wheelScale > 0,
+              canvasDiameter.isFinite,
+              canvasDiameter > 0
+        else { return nil }
         let scale = max(wheelScale, 0.001)
         let half = canvasDiameter / 2
         let canvas = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
@@ -880,9 +902,19 @@ public final class HaloWindow {
         let maxX = (visibleFrame.maxX - panelFrame.midX) / scale
         let minY = (panelFrame.midY - visibleFrame.maxY) / scale
         let maxY = (panelFrame.midY - visibleFrame.minY) / scale
-        let visible = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else { return nil }
+        let spanW = maxX - minX
+        let spanH = maxY - minY
+        guard spanW.isFinite, spanH.isFinite else { return nil }
+        let visible = CGRect(x: minX, y: minY, width: spanW, height: spanH)
             .intersection(canvas)
-        guard !visible.isNull, !visible.isEmpty else { return nil }
+        guard !visible.isNull,
+              !visible.isEmpty,
+              visible.origin.x.isFinite,
+              visible.origin.y.isFinite,
+              visible.width.isFinite,
+              visible.height.isFinite
+        else { return nil }
         let tolerance: CGFloat = 0.5
         let coversCanvas = visible.minX <= canvas.minX + tolerance
             && visible.maxX >= canvas.maxX - tolerance

@@ -672,4 +672,178 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(decoded.entries.map(\.app), [safari])
         XCTAssertEqual(decoded.names, [safari.bundleID: safari.name])
     }
+
+    // MARK: - Wave-53: Bundle ID normalization & display name preservation
+
+    func test_recordActivation_blankBundleID_isIgnoredWithZeroDiskWrites() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        for rawID in ["", "   ", "\n\t  "] {
+            store.recordActivation(of: AppRef(bundleID: rawID, name: "Ghost"))
+        }
+        store.flush()
+
+        XCTAssertEqual(writes.value, 0)
+        XCTAssertNil(defaults.data(forKey: UsageStore.storageKey))
+        XCTAssertTrue(store.allRecords().isEmpty)
+    }
+
+    func test_paddedBundleIDs_mergeIntoCanonicalRecordAcrossRecordMergeAndAllRecords() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        var current = t1
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: AppRef(bundleID: " com.apple.Safari ", name: " Safari "))
+        current = t2
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+        current = t3
+        store.recordActivation(of: AppRef(bundleID: "\tcom.apple.Safari\n", name: "Safari Tech"))
+        store.flush()
+
+        for records in [store.allRecords(), UsageStore(defaults: defaults, clock: { current }).allRecords()] {
+            XCTAssertEqual(records.count, 1)
+            let rec = try XCTUnwrap(records.first)
+            XCTAssertEqual(rec.app, AppRef(bundleID: "com.apple.Safari", name: "Safari Tech"))
+            XCTAssertEqual(rec.activations, 3)
+            XCTAssertEqual(rec.lastUsed, t3)
+        }
+
+        // Direct mergeRecords: canonical key in `names` takes precedence over padded duplicate;
+        // blank bundleIDs and blank names are ignored.
+        let merged = UsageStore.mergeRecords(
+            timestamps: [
+                AppRef(bundleID: "   ", name: "Ignored"): [t3],
+                AppRef(bundleID: " com.apple.Safari ", name: "Old"): [t1],
+                AppRef(bundleID: "com.apple.Safari", name: "  "): [t2, t3],
+                AppRef(bundleID: " com.apple.Notes ", name: "  "): [t2],
+            ],
+            names: [
+                "   ": "Ghost",
+                " com.apple.Safari ": "Padded Safari",
+                "com.apple.Safari": "Canonical Safari",
+                "com.apple.Notes": "   ",
+                " com.apple.Notes ": " Notes ",
+            ],
+            now: t3
+        )
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].app, AppRef(bundleID: "com.apple.Notes", name: "Notes"))
+        XCTAssertEqual(merged[0].activations, 1)
+        XCTAssertEqual(merged[0].lastUsed, t2)
+        XCTAssertEqual(merged[1].app, AppRef(bundleID: "com.apple.Safari", name: "Canonical Safari"))
+        XCTAssertEqual(merged[1].activations, 3)
+        XCTAssertEqual(merged[1].lastUsed, t3)
+    }
+
+    func test_recordActivation_blankDisplayName_preservesExistingValidName() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        var current = t1
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: safari)
+        current = t2
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: ""))
+        current = t3
+        store.recordActivation(of: AppRef(bundleID: " com.apple.Safari ", name: "  \n\t "))
+        store.flush()
+
+        for records in [store.allRecords(), UsageStore(defaults: defaults, clock: { current }).allRecords()] {
+            XCTAssertEqual(records.count, 1)
+            let rec = try XCTUnwrap(records.first)
+            XCTAssertEqual(rec.app, safari)
+            XCTAssertEqual(rec.activations, 3)
+            XCTAssertEqual(rec.lastUsed, t3)
+        }
+
+        // First activation with blank name falls back to canonical bundleID, and a later valid name replaces it.
+        let freshDefaults = makeIsolatedDefaults()
+        let freshStore = UsageStore(defaults: freshDefaults, clock: { current })
+        freshStore.recordActivation(of: AppRef(bundleID: " com.apple.Notes ", name: "   "))
+        XCTAssertEqual(freshStore.allRecords().first?.app, AppRef(bundleID: "com.apple.Notes", name: "com.apple.Notes"))
+
+        freshStore.recordActivation(of: AppRef(bundleID: "com.apple.Notes", name: " Notes "))
+        XCTAssertEqual(freshStore.allRecords().first?.app, AppRef(bundleID: "com.apple.Notes", name: "Notes"))
+        XCTAssertEqual(freshStore.allRecords().first?.activations, 2)
+    }
+
+    func test_compact_cleansAndMergesDirtyPersistedBlob_whileCleanCompactIsZeroWrite() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let now = t1.addingTimeInterval(120)
+        let defaults = makeIsolatedDefaults()
+
+        let dirty = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: "   ", name: "Blank"), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: " com.apple.Safari ", name: " Safari "), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: "com.apple.Safari", name: "Safari"), stamps: [t1]),
+            ],
+            names: [
+                "   ": "Ghost",
+                " com.apple.Safari ": "Padded Safari",
+                "com.apple.Safari": "Safari",
+                "com.example.orphan": "Orphan",
+            ]
+        )
+        defaults.set(try JSONEncoder().encode(dirty), forKey: UsageStore.storageKey)
+
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        store.compact()
+        store.flush()
+
+        XCTAssertGreaterThanOrEqual(writes.value, 1)
+        let cleanedData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: cleanedData)
+        XCTAssertEqual(decoded.entries.count, 1)
+        XCTAssertEqual(decoded.entries[0].app, safari)
+        XCTAssertEqual(decoded.entries[0].stamps, [t1, t2])
+        XCTAssertEqual(decoded.names, [safari.bundleID: safari.name])
+
+        // Second compact (in-memory and reloaded) on the now-clean blob must write zero times.
+        let writesAfterClean = writes.value
+        store.compact()
+        store.flush()
+        let reloaded = UsageStore(defaults: defaults, clock: { now })
+        reloaded.compact()
+        reloaded.flush()
+
+        XCTAssertEqual(writes.value, writesAfterClean)
+        XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), cleanedData)
+    }
 }

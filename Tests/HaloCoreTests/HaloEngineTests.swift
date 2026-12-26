@@ -292,4 +292,61 @@ final class HaloEngineTests: XCTestCase {
             XCTAssertEqual(reversed, expectedIDs, "profile=\(profile)")
         }
     }
+
+    func test_canonicalise_dropsBlankBundleIDs_mergesPaddedDuplicates_andPrefersNonEmptyName() {
+        let t1 = Date(timeIntervalSince1970: 10_000)
+        let t2 = t1.addingTimeInterval(120)
+        let t3 = t1.addingTimeInterval(240)
+
+        let blank1 = UsageRecord(app: AppRef(bundleID: "", name: "Empty"), activations: 10, lastUsed: t3)
+        let blank2 = UsageRecord(app: AppRef(bundleID: " \n\t ", name: "Spaces"), activations: 20, lastUsed: t3)
+        let paddedOlder = UsageRecord(app: AppRef(bundleID: " com.apple.Safari ", name: " Safari "), activations: 3, lastUsed: t1)
+        let canonicalNewerBlankName = UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "   "), activations: 4, lastUsed: t2)
+        let negativePadded = UsageRecord(app: AppRef(bundleID: "\tcom.apple.Safari\n", name: ""), activations: -5, lastUsed: t3)
+        let allBlankName = UsageRecord(app: AppRef(bundleID: " com.apple.Notes ", name: "  "), activations: 2, lastUsed: t1)
+
+        for perm in [
+            [blank1, paddedOlder, canonicalNewerBlankName, blank2, negativePadded, allBlankName],
+            [allBlankName, negativePadded, canonicalNewerBlankName, paddedOlder, blank2, blank1],
+        ] {
+            let out = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(out.count, 2)
+            XCTAssertEqual(out[0].app, AppRef(bundleID: "com.apple.Notes", name: "com.apple.Notes"))
+            XCTAssertEqual(out[0].activations, 2)
+            XCTAssertEqual(out[0].lastUsed, t1)
+
+            XCTAssertEqual(out[1].app, AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+            XCTAssertEqual(out[1].activations, 7)
+            XCTAssertEqual(out[1].lastUsed, t3)
+        }
+    }
+
+    func test_top_dropsBlankBundleIDs_andDeduplicatesPaddedPinsAndRecords() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let engine = HaloEngine(
+            profile: .balanced,
+            pinned: [
+                AppRef(bundleID: "", name: "Empty"),
+                AppRef(bundleID: "   ", name: "Whitespace"),
+                AppRef(bundleID: " com.apple.Safari ", name: "Safari"),
+                AppRef(bundleID: "com.apple.Safari", name: "Safari Dup"),
+                AppRef(bundleID: "\tcom.apple.Notes\n", name: "Notes"),
+            ]
+        )
+        let records = [
+            UsageRecord(app: AppRef(bundleID: "  ", name: "Blank"), activations: 100, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: "com.apple.Safari  ", name: "Safari Rec"), activations: 90, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: " com.apple.Notes ", name: "Notes Rec"), activations: 80, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: " com.apple.mail ", name: " Mail "), activations: 20, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.mail", name: "Mail"), activations: 15, lastUsed: now),
+        ]
+
+        let top = engine.top(n: 4, from: records)
+        XCTAssertEqual(top.map(\.bundleID), [
+            "com.apple.Safari",
+            "com.apple.Notes",
+            "com.apple.mail",
+        ])
+        XCTAssertEqual(top.map(\.name), ["Safari", "Notes", "Mail"])
+    }
 }

@@ -928,5 +928,120 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertEqual(warmOrigin, .icon(bundleID: originID))
         XCTAssertEqual(state.withLock { $0.calls }, 2)
     }
+
+    // MARK: - Aspect-fit rasterization & DominantColorExtractor AppKit hardening
+
+    func test_aspectFittedRect_handlesWideTallSquareZeroAndNonFiniteSizes() {
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+
+        let wide = AppIconResolver.aspectFittedRect(for: CGSize(width: 200, height: 100), in: bounds)
+        XCTAssertEqual(wide.origin.x, 0, accuracy: 0.001)
+        XCTAssertEqual(wide.origin.y, 25, accuracy: 0.001)
+        XCTAssertEqual(wide.width, 100, accuracy: 0.001)
+        XCTAssertEqual(wide.height, 50, accuracy: 0.001)
+
+        let tall = AppIconResolver.aspectFittedRect(for: CGSize(width: 100, height: 200), in: bounds)
+        XCTAssertEqual(tall.origin.x, 25, accuracy: 0.001)
+        XCTAssertEqual(tall.origin.y, 0, accuracy: 0.001)
+        XCTAssertEqual(tall.width, 50, accuracy: 0.001)
+        XCTAssertEqual(tall.height, 100, accuracy: 0.001)
+
+        let square = AppIconResolver.aspectFittedRect(for: CGSize(width: 64, height: 64), in: bounds)
+        XCTAssertEqual(square.origin.x, 0, accuracy: 0.001)
+        XCTAssertEqual(square.origin.y, 0, accuracy: 0.001)
+        XCTAssertEqual(square.width, 100, accuracy: 0.001)
+        XCTAssertEqual(square.height, 100, accuracy: 0.001)
+
+        let zero = AppIconResolver.aspectFittedRect(for: .zero, in: bounds)
+        XCTAssertEqual(zero, bounds)
+
+        let nanSize = AppIconResolver.aspectFittedRect(for: CGSize(width: CGFloat.nan, height: 100), in: bounds)
+        XCTAssertEqual(nanSize, bounds)
+
+        let infSize = AppIconResolver.aspectFittedRect(for: CGSize(width: 100, height: CGFloat.infinity), in: bounds)
+        XCTAssertEqual(infSize, bounds)
+    }
+
+    func test_rasterize_wideDrawingHandlerNSImage_preservesTransparentLetterboxing() throws {
+        let wideImage = NSImage(size: NSSize(width: 200, height: 100), flipped: false) { rect in
+            NSColor(srgbRed: 0.15, green: 0.55, blue: 0.95, alpha: 1.0).setFill()
+            rect.fill()
+            return true
+        }
+
+        let side = 64
+        let cg = try XCTUnwrap(AppIconResolver.rasterize(wideImage, pixelSide: side))
+        XCTAssertEqual(cg.width, side)
+        XCTAssertEqual(cg.height, side)
+
+        // Read back RGBA pixels to verify top/bottom letterboxing bands are transparent
+        // while the center band (rows 16..<48) is opaque.
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let readCtx = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        readCtx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        func alphaAt(x: Int, y: Int) -> UInt8 {
+            pixels[(y * side + x) * 4 + 3]
+        }
+
+        let midX = side / 2
+        XCTAssertEqual(alphaAt(x: midX, y: 4), 0, "Top letterbox band should be transparent")
+        XCTAssertEqual(alphaAt(x: midX, y: side - 5), 0, "Bottom letterbox band should be transparent")
+        XCTAssertEqual(alphaAt(x: midX, y: side / 2), 255, "Center band should be opaque")
+    }
+
+    func test_dominantColorExtractor_handlesDegenerateSizesNonSquareColorAndRestoresGraphicsContext() throws {
+        let extractor = DominantColorExtractor()
+
+        // Zero and NaN sizes return nil cleanly.
+        let zeroImage = NSImage(size: .zero)
+        XCTAssertNil(extractor.extract(from: zeroImage))
+
+        let nanImage = NSImage(size: NSSize(width: CGFloat.nan, height: 64))
+        XCTAssertNil(extractor.extract(from: nanImage))
+
+        // Set a sentinel graphics context and verify extract(from:) restores it.
+        let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let sentinelCG = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 8,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let sentinelContext = NSGraphicsContext(cgContext: sentinelCG, flipped: false)
+        let priorContext = NSGraphicsContext.current
+        NSGraphicsContext.current = sentinelContext
+        defer { NSGraphicsContext.current = priorContext }
+
+        // Non-square vivid orange image (200×100) should extract an orange hue (~35–60° in OKLCH)
+        // without stretching or clobbering NSGraphicsContext.current.
+        let nonSquareOrange = NSImage(size: NSSize(width: 200, height: 100), flipped: false) { rect in
+            NSColor(srgbRed: 0.98, green: 0.45, blue: 0.08, alpha: 1.0).setFill()
+            rect.fill()
+            return true
+        }
+        let extracted = try XCTUnwrap(extractor.extract(from: nonSquareOrange))
+        XCTAssertGreaterThan(extracted.chroma, 0.08)
+        XCTAssertTrue(
+            extracted.hue >= 20 && extracted.hue <= 75,
+            "Expected orange hue in OKLCH, got \(extracted.hue)"
+        )
+        XCTAssertTrue(
+            NSGraphicsContext.current === sentinelContext,
+            "DominantColorExtractor.extract(from:) must restore NSGraphicsContext.current"
+        )
+    }
 }
 

@@ -324,15 +324,17 @@ final class GridModeController {
     /// Dismiss ALL and the hidden wheel without restoring the pre-summon app
     /// so an external destination (Finder) or one of Halo's own secondary
     /// windows stays on top.
-    func dismissForExternalAction() {
+    @discardableResult
+    func dismissForExternalAction() -> NSRunningApplication? {
         invalidateWheelFade()
-        wheel.dismiss(animated: false, restorePreviousFront: false)
+        let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
         gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
         state.gridState.endVisit()
         onDidDismissForExternalAction?()
+        return fallbackApp
     }
 
     private static func quittableRunningApps(forBundleID bundleID: String) -> [NSRunningApplication] {

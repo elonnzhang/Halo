@@ -146,6 +146,22 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             || !overflowPinnedBundleIDs.isEmpty
             || !identityOverrides.isEmpty
     }
+
+    /// Launchable pinned bundle IDs visible on the active wheel: capped to
+    /// `slotCount` (clamped to `4...12`), trimmed of whitespace/newlines,
+    /// omitting blank entries, and deduplicated in slot order.
+    public var launchablePinnedBundleIDs: [String] {
+        let limit = max(4, min(12, slotCount))
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in pinnedBundleIDs.prefix(limit) {
+            guard let raw else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
 }
 
 extension BindingProfile {

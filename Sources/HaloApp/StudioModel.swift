@@ -283,6 +283,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var saving = false
     @Published private(set) var generating = false
+    private var generatingIsTest = false
     @Published private(set) var importing = false
     @Published var tab: Tab = .wheel {
         didSet {
@@ -519,6 +520,7 @@ final class StudioModel: ObservableObject {
         pendingReview = pendingReview.filter { liveIDs.contains($0.key) }
         appliedByTool = appliedByTool.filter { liveIDs.contains($0.key) }
         loadedProfiles = loadedProfiles.intersection(liveIDs)
+        activity.prune(keeping: liveIDs)
 
         guard isWindowOpen else {
             if !liveIDs.contains(profileID) {
@@ -724,11 +726,15 @@ final class StudioModel: ObservableObject {
         revision = UUID()
         var clearedMutation = false
         if generating {
+            let wasTest = generatingIsTest
             job?.cancel()
             job = nil
             generating = false
+            generatingIsTest = false
             clearedMutation = true
-            syncActivityForCurrentDraft()
+            if StudioActivity.shouldReport(isTest: wasTest) {
+                syncActivityForCurrentDraft()
+            }
         }
         if importing {
             importTask?.cancel()
@@ -755,7 +761,7 @@ final class StudioModel: ObservableObject {
         drafts[profileID] = draft
         syncHandlesVisibility(for: next.shape)
         hydrateArtwork(for: profileID, theme: next)
-        syncActivityForCurrentDraft()
+        syncActivityForCurrentDraft(clearingFailed: true)
     }
 
     func endGesture() {
@@ -784,7 +790,7 @@ final class StudioModel: ObservableObject {
         drafts[profileID] = draft
         syncHandlesVisibility(for: theme.shape)
         hydrateArtwork(for: profileID, theme: theme)
-        syncActivityForCurrentDraft()
+        syncActivityForCurrentDraft(clearingFailed: true)
     }
 
     func toggleLock(_ layer: StudioTheme.Layer) {
@@ -803,7 +809,7 @@ final class StudioModel: ObservableObject {
         artwork = StudioArtwork()
         wheel.artwork = artwork
         loading = false
-        syncActivityForCurrentDraft()
+        syncActivityForCurrentDraft(clearingFailed: true)
         message = NSLocalizedString("Could not load this theme. Using the built-in style.", comment: "")
     }
 
@@ -846,7 +852,7 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    private func syncActivityForCurrentDraft() {
+    private func syncActivityForCurrentDraft(clearingFailed: Bool = false) {
         guard !generating else { return }
         if draft.modified, let pending = pendingReview[profileID], draft.theme == pending.theme {
             activity.report(.needsInput, tool: pending.tool, for: profileID)
@@ -854,7 +860,8 @@ final class StudioModel: ObservableObject {
             activity.report(.done, tool: done.tool, for: profileID)
         } else {
             let current = activity.entry(for: profileID)?.status
-            if current == .needsInput || current == .done || current == .running {
+            if current == .needsInput || current == .done || current == .running
+                || (clearingFailed && current == .failed) {
                 activity.report(nil, tool: "", for: profileID)
             }
         }
@@ -1030,7 +1037,7 @@ final class StudioModel: ObservableObject {
                 self.syncHandlesVisibility(for: next.shape)
                 self.artwork = importedArtwork
                 self.wheel.artwork = importedArtwork
-                self.syncActivityForCurrentDraft()
+                self.syncActivityForCurrentDraft(clearingFailed: true)
                 self.message = NSLocalizedString("Imported into preview. Apply when ready.", comment: "")
             } catch {
                 guard let self, !Task.isCancelled,
@@ -1109,9 +1116,13 @@ final class StudioModel: ObservableObject {
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
         let requestID = UUID()
+        let shouldReportActivity = StudioActivity.shouldReport(isTest: test)
         revision = requestID
         generating = true
-        activity.report(.running, tool: tool, for: targetProfile)
+        generatingIsTest = test
+        if shouldReportActivity {
+            activity.report(.running, tool: tool, for: targetProfile)
+        }
         message = NSLocalizedString("Generating…", comment: "")
         job = Task { [weak self, draft, profileApps, storage] in
             var wroteAssets = false
@@ -1120,8 +1131,11 @@ final class StudioModel: ObservableObject {
                 if let self {
                     if self.revision == requestID, self.generating {
                         self.generating = false
+                        self.generatingIsTest = false
                         self.job = nil
-                        self.syncActivityForCurrentDraft()
+                        if shouldReportActivity {
+                            self.syncActivityForCurrentDraft()
+                        }
                     }
                     if wroteAssets && !committedToDraft {
                         Self.requestAssetPrune(storage: self.storage, prefs: self.prefs)
@@ -1166,9 +1180,9 @@ final class StudioModel: ObservableObject {
                       self.isCurrentMutation(profile: targetProfile, revision: requestID)
                 else { return }
                 self.generating = false
+                self.generatingIsTest = false
                 self.job = nil
                 if test {
-                    self.syncActivityForCurrentDraft()
                     self.message = NSLocalizedString("Test succeeded. Your draft is unchanged.", comment: "")
                     return
                 }
@@ -1194,8 +1208,11 @@ final class StudioModel: ObservableObject {
                       self.isCurrentMutation(profile: targetProfile, revision: requestID)
                 else { return }
                 self.generating = false
+                self.generatingIsTest = false
                 self.job = nil
-                self.activity.report(.failed, tool: tool, for: targetProfile)
+                if shouldReportActivity {
+                    self.activity.report(.failed, tool: tool, for: targetProfile)
+                }
                 let key = (error as? StudioCLIError)?.localizationKey ?? "Invalid theme response. Try a simpler request."
                 self.message = NSLocalizedString(key, comment: "")
             }

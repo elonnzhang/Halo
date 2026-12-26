@@ -553,6 +553,18 @@ public struct PracticeSession: Equatable, Sendable {
 
     // MARK: - Window interaction policies
 
+    /// Whether Practice Arena's digit-key quick-commit shortcut may highlight
+    /// and submit a wheel slot. Blocked while feedback is animating, once the
+    /// run is completed, or when the mode is unavailable so digit presses never
+    /// play `.slide` audio or leak hover state (especially in Color Memory).
+    public static func allowsDigitCommit(
+        hasFeedback: Bool,
+        isCompleted: Bool,
+        isUnavailable: Bool
+    ) -> Bool {
+        !hasFeedback && !isCompleted && !isUnavailable
+    }
+
     /// Whether the Practice window's local `⌘R` shortcut should trigger
     /// `playAgain()` directly. When the summary screen is visible, its
     /// "Play Again" button binds `⌘R` through the responder chain.

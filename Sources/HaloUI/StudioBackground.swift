@@ -413,9 +413,25 @@ public final class StudioActivity: ObservableObject {
 
     public init() {}
 
+    public static func shouldReport(isTest: Bool) -> Bool { !isTest }
+
     public func selectProfile(_ profileID: UUID) {
         activeProfileID = profileID
         syncPublished()
+    }
+
+    public func prune(keeping liveProfileIDs: Set<UUID>) {
+        let filtered = entries.filter { liveProfileIDs.contains($0.key) }
+        let removedAny = filtered.count != entries.count
+        if removedAny {
+            entries = filtered
+        }
+        if let active = activeProfileID, !liveProfileIDs.contains(active) {
+            activeProfileID = nil
+            syncPublished()
+        } else if activeProfileID == nil && removedAny {
+            syncPublished()
+        }
     }
 
     public func report(_ status: Status?, tool: String, for profileID: UUID? = nil) {

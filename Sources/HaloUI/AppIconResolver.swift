@@ -391,15 +391,40 @@ public enum AppIconResolver {
         _ = cgIcon(for: bundleID, url: url)
     }
 
+    /// Computes an aspect-ratio-preserving rect centered inside `bounds`.
+    /// Falls back to `bounds` if either `contentSize` or `bounds` is non-finite
+    /// or non-positive.
+    internal static func aspectFittedRect(for contentSize: CGSize, in bounds: CGRect) -> CGRect {
+        guard contentSize.width.isFinite, contentSize.height.isFinite,
+              contentSize.width > 0, contentSize.height > 0,
+              bounds.origin.x.isFinite, bounds.origin.y.isFinite,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width > 0, bounds.height > 0
+        else {
+            return bounds
+        }
+        let scale = min(bounds.width / contentSize.width, bounds.height / contentSize.height)
+        guard scale.isFinite, scale > 0 else { return bounds }
+        let w = contentSize.width * scale
+        let h = contentSize.height * scale
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return bounds }
+        return CGRect(
+            x: bounds.minX + (bounds.width - w) / 2,
+            y: bounds.minY + (bounds.height - h) / 2,
+            width: w,
+            height: h
+        )
+    }
+
     /// Rasterize an `NSImage` into a premultiplied BGRA sRGB `CGImage`
     /// matching Apple Silicon Metal's native texture format.
-    private static func rasterize(_ image: NSImage, pixelSide: Int) -> CGImage? {
+    internal static func rasterize(_ image: NSImage, pixelSide: Int) -> CGImage? {
         guard pixelSide > 0 else { return nil }
-        let size = NSSize(width: pixelSide, height: pixelSide)
-        // Prefer pulling the exact CGImage representation first when available,
-        // then draw into a clean premultiplied BGRA bitmap so every icon has
-        // identical GPU texture format and crisp scaling.
-        var rect = NSRect(origin: .zero, size: size)
+        let drawRect = CGRect(x: 0, y: 0, width: pixelSide, height: pixelSide)
+        // Request the CGImage representation at an aspect-fitted size so
+        // vector or drawing-handler NSImages do not stretch into a square.
+        let proposedSize = aspectFittedRect(for: image.size, in: drawRect).size
+        var rect = NSRect(origin: .zero, size: proposedSize)
         let sourceCG = image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
 
         guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
@@ -416,30 +441,19 @@ public enum AppIconResolver {
         else { return sourceCG }
 
         ctx.interpolationQuality = .high
-        let drawRect = CGRect(x: 0, y: 0, width: pixelSide, height: pixelSide)
         if let sourceCG {
             // Preserve aspect ratio if an icon rep isn't strictly square.
-            let sw = CGFloat(sourceCG.width)
-            let sh = CGFloat(sourceCG.height)
-            if sw > 0, sh > 0 {
-                let scale = min(drawRect.width / sw, drawRect.height / sh)
-                let w = sw * scale
-                let h = sh * scale
-                let fitted = CGRect(
-                    x: (drawRect.width - w) / 2,
-                    y: (drawRect.height - h) / 2,
-                    width: w,
-                    height: h
-                )
-                ctx.draw(sourceCG, in: fitted)
-            } else {
-                ctx.draw(sourceCG, in: drawRect)
-            }
+            let fitted = aspectFittedRect(
+                for: CGSize(width: sourceCG.width, height: sourceCG.height),
+                in: drawRect
+            )
+            ctx.draw(sourceCG, in: fitted)
         } else {
             let prev = NSGraphicsContext.current
             defer { NSGraphicsContext.current = prev }
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            image.draw(in: drawRect, from: .zero, operation: .copy, fraction: 1.0)
+            let fitted = aspectFittedRect(for: image.size, in: drawRect)
+            image.draw(in: fitted, from: .zero, operation: .copy, fraction: 1.0)
         }
         return ctx.makeImage()
     }

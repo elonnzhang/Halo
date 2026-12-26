@@ -13,7 +13,10 @@ public extension DominantColorExtractor {
     }
 
     private static func rasterize(image: NSImage, side: Int) -> CGImage? {
-        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+        guard side > 0,
+              image.size.width.isFinite, image.size.height.isFinite,
+              image.size.width > 0, image.size.height > 0,
+              let cs = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
                 data: nil,
                 width: side,
@@ -25,13 +28,12 @@ public extension DominantColorExtractor {
               )
         else { return nil }
 
+        let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        let fitted = AppIconResolver.aspectFittedRect(for: image.size, in: bounds)
         let prev = NSGraphicsContext.current
+        defer { NSGraphicsContext.current = prev }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        image.draw(in: CGRect(x: 0, y: 0, width: side, height: side),
-                   from: .zero,
-                   operation: .copy,
-                   fraction: 1.0)
-        NSGraphicsContext.current = prev
+        image.draw(in: fitted, from: .zero, operation: .copy, fraction: 1.0)
         return ctx.makeImage()
     }
 }

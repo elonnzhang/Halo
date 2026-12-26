@@ -616,7 +616,7 @@ final class PracticeArenaModel: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
         let targetProfileID = appliedProfile.id
-        if let delegate = NSApp.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
+        if let delegate = NSApp?.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
             wheelState.artwork = delegate.activeArtwork
         } else {
             wheelState.artwork = .init()
@@ -891,7 +891,7 @@ final class PracticeArenaModel: ObservableObject {
 
     func openAppsSettings() {
         SettingsFocusCoordinator.shared.requestFocus(.apps)
-        (NSApp.delegate as? AppDelegate)?.openSettings()
+        (NSApp?.delegate as? AppDelegate)?.openSettings()
     }
 
     func stop() {
@@ -1013,6 +1013,11 @@ final class PracticeArenaModel: ObservableObject {
             return true
         default:
             if prefs.numberKeyCommit, let slot = Self.digitSlot(forKeyCode: keyCode) {
+                guard PracticeSession.allowsDigitCommit(
+                    hasFeedback: feedback != nil,
+                    isCompleted: session.isCompleted,
+                    isUnavailable: session.isUnavailable
+                ) else { return true }
                 if slot < slotCount {
                     wheelState.updateHover(slot: slot)
                     choose(slot: slot)
@@ -1112,7 +1117,7 @@ final class PracticeArenaModel: ObservableObject {
         if practicedProfileID != targetProfile.id {
             practicedProfileID = targetProfile.id
         }
-        if let delegate = NSApp.delegate as? AppDelegate {
+        if let delegate = NSApp?.delegate as? AppDelegate {
             return (targetProfile.name, targetProfile.tint, delegate.wheelSnapshot(profile: targetProfile, cachedColorsOnly: true))
         }
         // Fallback for previews/standalone hosts: uses the exact same

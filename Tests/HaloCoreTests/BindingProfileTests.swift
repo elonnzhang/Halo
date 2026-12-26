@@ -509,4 +509,55 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
         XCTAssertTrue(prefs.activeProfile.identityOverrides.isEmpty)
     }
+
+    // MARK: - launchablePinnedBundleIDs
+
+    func test_launchablePinnedBundleIDs_capsTrimsDropsBlanksAndDeduplicatesInOrder() {
+        // Empty / all-nil / all-blank returns [].
+        XCTAssertEqual(BindingProfile.freshDefault().launchablePinnedBundleIDs, [])
+        let blanksOnly = BindingProfile(
+            name: "Blanks",
+            pinnedBundleIDs: [nil, "", "   ", "\n\t "],
+            slotCount: 4
+        )
+        XCTAssertEqual(blanksOnly.launchablePinnedBundleIDs, [])
+
+        // Caps to slotCount, trims whitespace, skips nil/blanks, and deduplicates in slot order.
+        let mixed = BindingProfile(
+            name: "Mixed",
+            pinnedBundleIDs: [
+                " com.apple.Safari ",
+                nil,
+                "   ",
+                "\tcom.apple.Notes\n",
+                "com.apple.Safari",
+                "com.apple.Terminal",
+                "com.apple.Mail",      // beyond slotCount (6)
+                "com.apple.Finder",    // beyond slotCount (6)
+            ],
+            slotCount: 6
+        )
+        XCTAssertEqual(mixed.launchablePinnedBundleIDs, [
+            "com.apple.Safari",
+            "com.apple.Notes",
+            "com.apple.Terminal",
+        ])
+
+        // Out-of-range mutated slotCount clamps to 4...12.
+        var tiny = BindingProfile(
+            name: "Tiny",
+            pinnedBundleIDs: ["a", "b", "c", "d", "e"],
+            slotCount: 4
+        )
+        tiny.slotCount = 1
+        XCTAssertEqual(tiny.launchablePinnedBundleIDs, ["a", "b", "c", "d"])
+
+        var huge = BindingProfile(
+            name: "Huge",
+            pinnedBundleIDs: (0..<15).map { "app.\($0)" },
+            slotCount: 12
+        )
+        huge.slotCount = 99
+        XCTAssertEqual(huge.launchablePinnedBundleIDs, (0..<12).map { "app.\($0)" })
+    }
 }

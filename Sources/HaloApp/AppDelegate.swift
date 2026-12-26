@@ -257,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 cancel: { [weak self] in self?.cancel() },
                 commit: { [weak self] in self?.commitSelection() },
                 cycleProfile: { [weak self] delta in self?.cycleProfileWhileSummoned(by: delta) },
-                dismissForLocalWindowInteraction: { [weak self] in self?.dismissActiveLauncherForLocalWindow() }
+                dismissForLocalWindowInteraction: { [weak self] in _ = self?.dismissActiveLauncherForLocalWindow() }
             )
         )
         menuBar = MenuBarController(
@@ -547,7 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let activeProfile = prefs.activeProfile
         menuBar.setLaunchScene(
             profileName: activeProfile.name,
-            hasPinnedApps: activeProfile.pinnedBundleIDs.contains { $0 != nil }
+            hasPinnedApps: !activeProfile.launchablePinnedBundleIDs.isEmpty
         )
         menuBar.setPresenterMode(prefs.presenterModeEnabled)
         let slotsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
@@ -643,17 +643,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Launch every non-running pinned app in the currently active profile.
     private func launchActiveScene() {
-        dismissActiveLauncherForLocalWindow()
-        guard !isLaunchingScene else { return }
+        let fallbackApp = dismissActiveLauncherForLocalWindow()
+        guard !isLaunchingScene else {
+            window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            return
+        }
         let profile = prefs.activeProfile
-        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
-        guard !pinned.isEmpty else { return }
+        let pinned = profile.launchablePinnedBundleIDs
+        guard !pinned.isEmpty else {
+            window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            return
+        }
         isLaunchingScene = true
         let sw = switcher
         Task { @MainActor [weak self] in
             defer { self?.isLaunchingScene = false }
             let summary = await sw.launchScene(bundleIDs: pinned)
             HaloLog.switcher.info("Menu bar launchScene '\(profile.name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
+            if summary.shouldRestorePreviousFront {
+                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
     }
 
@@ -671,7 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+        let pinned = profile.launchablePinnedBundleIDs
         if !pinned.isEmpty {
             menu.addItem(ProfileMenuItem(
                 title: MenuBarFocusPresentation.launchSceneTitle(profileName: profile.name)
@@ -724,7 +733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !isLaunchingScene,
               let profile = prefs.profiles.first(where: { $0.id == profileID })
         else { return }
-        let pinned = profile.pinnedBundleIDs.compactMap { $0 }
+        let pinned = profile.launchablePinnedBundleIDs
         guard !pinned.isEmpty else { return }
         let fallbackApp = dismissWheelForProfileMenuAction()
         isLaunchingScene = true
@@ -1572,8 +1581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (Settings, Studio, Practice, Welcome, Pin Picker) or launching a scene
     /// from the menu bar never leaves a `.popUpMenu` launcher floating on top
     /// or yanks focus back to the pre-summon app.
-    private func dismissActiveLauncherForLocalWindow() {
-        guard state.phase != .hidden || state.isGridMode else { return }
+    @discardableResult
+    private func dismissActiveLauncherForLocalWindow() -> NSRunningApplication? {
+        guard state.phase != .hidden || state.isGridMode else { return nil }
         HaloLog.summon.debug("dismiss launcher for local window interaction")
         cancelPendingLaunchCommit()
         hotkey?.resetHoldState()
@@ -1583,10 +1593,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.scrollAnchor = nil
         arc.hideArc()
         if state.isGridMode {
-            grid.dismissForExternalAction()
-            return
+            return grid.dismissForExternalAction()
         }
-        window.dismiss(animated: true, restorePreviousFront: false)
+        return window.dismiss(animated: true, restorePreviousFront: false)
     }
 
     func openStudio() {
