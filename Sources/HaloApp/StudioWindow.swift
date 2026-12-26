@@ -5,6 +5,9 @@ import HaloUI
 
 @MainActor
 final class StudioWindowController: NSObject, NSWindowDelegate {
+    private static let preferredContentSize = NSSize(width: 1140, height: 760)
+    private static let minContentSize = NSSize(width: 900, height: 600)
+
     private let window: NSWindow
     private let model: StudioModel
 
@@ -12,7 +15,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
          snapshot: @escaping (BindingProfile) -> WheelSlotSnapshot,
          applied: @escaping (UUID, StudioArtwork) -> Void) {
         model = StudioModel(prefs: prefs, storage: storage, activity: activity, snapshot: snapshot, applied: applied)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1140, height: 760),
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.preferredContentSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.title = NSLocalizedString("Halo Studio", comment: "Theme editor title")
@@ -25,18 +28,60 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         })
         host.sizingOptions = []
         window.contentViewController = host
-        window.contentMinSize = NSSize(width: 900, height: 600)
-        window.setContentSize(NSSize(width: 1140, height: 760))
+        window.contentMinSize = Self.minContentSize
+        window.setContentSize(Self.preferredContentSize)
         window.center()
     }
 
     func show() {
         let wasOpen = window.isVisible || window.isMiniaturized
-        if !wasOpen { model.open(activeProfileID: model.prefs.activeProfileID) }
+        if !wasOpen {
+            model.open(activeProfileID: model.prefs.activeProfileID)
+            positionOnCurrentScreen()
+        }
         NSApp.setActivationPolicy(.regular)
         if window.isMiniaturized { window.deminiaturize(nil) }
+        if wasOpen {
+            clampToScreenIfNeeded()
+        }
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func positionOnCurrentScreen() {
+        let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
+        guard let visible = screen?.visibleFrame else { return }
+        let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
+        let fitted = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: Self.preferredContentSize,
+            minContentSize: Self.minContentSize,
+            chromeSize: chrome,
+            in: visible,
+            margin: 16
+        )
+        window.contentMinSize = NSSize(
+            width: min(Self.minContentSize.width, max(0, fitted.width - chrome.width)),
+            height: min(Self.minContentSize.height, max(0, fitted.height - chrome.height))
+        )
+        window.setFrame(fitted, display: true)
+    }
+
+    private func clampToScreenIfNeeded() {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let screen = window.screen
+            ?? SecondaryWindowPlacement.screen(
+                containing: CGPoint(x: window.frame.midX, y: window.frame.midY)
+            )
+        guard let visible = screen?.visibleFrame else { return }
+        let clamped = SecondaryWindowPlacement.clampedFrame(window.frame, in: visible)
+        if clamped != window.frame {
+            let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
+            window.contentMinSize = NSSize(
+                width: min(Self.minContentSize.width, max(0, clamped.width - chrome.width)),
+                height: min(Self.minContentSize.height, max(0, clamped.height - chrome.height))
+            )
+            window.setFrame(clamped, display: true)
+        }
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) { model.immersive = true }
@@ -46,9 +91,9 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         model.prepareForClose()
-        if !NSApp.windows.contains(where: {
-            $0 !== window && $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized)
-        }) { NSApp.setActivationPolicy(.accessory) }
+        if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 }
 

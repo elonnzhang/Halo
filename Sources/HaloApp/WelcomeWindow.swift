@@ -49,6 +49,10 @@ final class WelcomeWindowController {
         let wasDismissing = pendingDismissGeneration != nil
         pendingDismissGeneration = nil
 
+        // Mount on the display the cursor is currently on.
+        let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
+        let targetFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
         if let existing = window {
             if wasDismissing {
                 // Replayed mid-fade: the model was stopped in `dismiss()`,
@@ -64,6 +68,9 @@ final class WelcomeWindowController {
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
             }
+            if existing.frame != targetFrame {
+                existing.setFrame(targetFrame, display: true)
+            }
             // The permission step may have dropped it to `.normal` for
             // System Settings; a replay must come back on top.
             existing.level = .modalPanel
@@ -72,12 +79,7 @@ final class WelcomeWindowController {
             return
         }
 
-        // Mount on the display the cursor is currently on.
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) }
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = targetFrame
 
         let panel = WelcomeOverlayPanel(
             contentRect: frame,
@@ -158,10 +160,7 @@ final class WelcomeWindowController {
         window = nil
         model = nil
         pendingDismissGeneration = nil
-        let otherWindowVisible = NSApp.windows.contains {
-            $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
-        }
-        if !otherWindowVisible {
+        if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -178,6 +177,16 @@ final class WelcomeWindowController {
 /// A plain borderless NSPanel sometimes refuses to become key on older
 /// macOS; force the override so our local `keyDown` monitor fires.
 private final class WelcomeOverlayPanel: NSPanel {
+    override init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        self.identifier = SecondaryWindowPlacement.secondaryWindowIdentifier
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }

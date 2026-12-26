@@ -18,6 +18,8 @@ public struct HoneycombGridView: View {
     @ObservedObject var gridState: GridState
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var entryTask: Task<Void, Never>?
 
@@ -25,6 +27,96 @@ public struct HoneycombGridView: View {
     public static let baseSpacing = HoneycombLensGeometry.baseSpacing
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
+
+    /// Shared High Contrast and appearance tokens for ALL Launchpad capsule
+    /// surfaces (`searchPill`, `runningFilterPill`, `SelectionBadgeOverlay`,
+    /// `ZoomBadgeOverlay`, and `GlassCapsuleSurface`).
+    internal struct CapsuleChromeStyle: Equatable, Sendable {
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let containerOpacity: Double
+        let primaryInkOpacity: Double
+        let secondaryInkOpacity: Double
+        let glassBackingOpacity: Double
+        let fallbackBackingOpacity: Double
+        let activeAccentBorderOpacity: Double
+        let activeAccentTintOpacity: Double
+    }
+
+    /// Computes the horizontal width cap for `ProfileTabBar` inside the ALL
+    /// viewport so scaled multi-profile strips stay within `viewportWidth`
+    /// with 16pt breathing room on each edge.
+    internal static func profileTabBarMaxWidth(
+        viewportWidth: CGFloat,
+        scale: CGFloat
+    ) -> CGFloat {
+        guard viewportWidth.isFinite, viewportWidth > 0,
+              scale.isFinite, scale > 0 else {
+            return 0
+        }
+        let clampedScale = min(max(scale, 0.5), 1.15)
+        let available = max(0, (viewportWidth - 32) / clampedScale)
+        return available.isFinite ? available : 0
+    }
+
+    /// Resolves capsule border, foreground ink, container opacity, and backing
+    /// plate strength for ALL Launchpad pills. Preserves the default refined
+    /// appearance when `highContrast == false` and boosts contrast across
+    /// macOS 26 Liquid Glass and macOS 13–25 fallbacks when `highContrast == true`.
+    internal static func capsuleChromeStyle(
+        highContrast: Bool,
+        isDark: Bool,
+        isActive: Bool
+    ) -> CapsuleChromeStyle {
+        if !highContrast {
+            return CapsuleChromeStyle(
+                borderOpacity: isActive ? 0.16 : 0.08,
+                borderWidth: isActive ? 0.8 : 0.6,
+                containerOpacity: isActive ? 1.0 : 0.72,
+                primaryInkOpacity: isActive ? 0.96 : 0.76,
+                secondaryInkOpacity: isActive ? 0.62 : 0.45,
+                glassBackingOpacity: 0.0,
+                fallbackBackingOpacity: isActive ? 0.36 : 0.24,
+                activeAccentBorderOpacity: 0.48,
+                activeAccentTintOpacity: 0.28
+            )
+        }
+        return CapsuleChromeStyle(
+            borderOpacity: isActive ? (isDark ? 0.72 : 0.78) : (isDark ? 0.56 : 0.64),
+            borderWidth: isActive ? 1.5 : 1.25,
+            containerOpacity: 1.0,
+            primaryInkOpacity: 1.0,
+            secondaryInkOpacity: isActive ? 0.92 : 0.86,
+            glassBackingOpacity: isDark ? (isActive ? 0.62 : 0.54) : (isActive ? 0.72 : 0.64),
+            fallbackBackingOpacity: isDark ? (isActive ? 0.74 : 0.66) : (isActive ? 0.80 : 0.72),
+            activeAccentBorderOpacity: 0.88,
+            activeAccentTintOpacity: 0.38
+        )
+    }
+
+    /// Combines localized Running and Pinned states for VoiceOver announcements
+    /// on the ALL selection badge without introducing new localization keys.
+    internal static func selectionAccessibilityValue(
+        isRunning: Bool,
+        isPinned: Bool
+    ) -> String {
+        var parts: [String] = []
+        if isRunning {
+            parts.append(NSLocalizedString("Running", comment: "App running status for VoiceOver"))
+        }
+        if isPinned {
+            parts.append(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver"))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private var isHighContrast: Bool {
+        prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
+
+    private var isDark: Bool {
+        colorScheme == .dark
+    }
 
     public init(state: HaloState) {
         self.state = state
@@ -67,7 +159,7 @@ public struct HoneycombGridView: View {
                     }
                 }
 
-                topChrome
+                topChrome(viewportWidth: proxy.size.width)
                 bottomChrome
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -125,15 +217,22 @@ public struct HoneycombGridView: View {
     // MARK: - Unified top chrome (ProfileTabBar + subtle search bar row)
 
     @ViewBuilder
-    private var topChrome: some View {
+    private func topChrome(viewportWidth: CGFloat) -> some View {
+        let tabBarScale = min(max(HaloUI.Geometry.panelScale, 0.5), 1.15)
+        let tabBarMaxWidth = Self.profileTabBarMaxWidth(
+            viewportWidth: viewportWidth,
+            scale: tabBarScale
+        )
         VStack(spacing: 10) {
             if state.profilePills.count > 1 {
                 ProfileTabBar(
                     pills: state.profilePills,
                     activeID: state.activeProfileID,
-                    onSwitch: { id in state.onSwitchProfile?(id) }
+                    onSwitch: { id in state.onSwitchProfile?(id) },
+                    maxWidth: tabBarMaxWidth
                 )
-                .scaleEffect(min(HaloUI.Geometry.panelScale, 1.15))
+                .frame(maxWidth: tabBarMaxWidth > 0 ? min(viewportWidth, tabBarMaxWidth) : nil)
+                .scaleEffect(tabBarScale)
             }
             searchBarRow
         }
@@ -153,19 +252,32 @@ public struct HoneycombGridView: View {
     @ViewBuilder
     private var searchPill: some View {
         let hasQuery = !gridState.searchQuery.isEmpty
+        let highContrast = isHighContrast
+        let dark = isDark
+        let style = Self.capsuleChromeStyle(
+            highContrast: highContrast,
+            isDark: dark,
+            isActive: hasQuery
+        )
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: hasQuery ? 13 : 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(hasQuery ? 0.88 : 0.45))
+                .foregroundStyle(
+                    Color.white.opacity(
+                        hasQuery
+                            ? (highContrast ? style.primaryInkOpacity : 0.88)
+                            : style.secondaryInkOpacity
+                    )
+                )
 
             if hasQuery {
                 Text(gridState.searchQuery)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.96))
+                    .foregroundStyle(Color.white.opacity(style.primaryInkOpacity))
                     .lineLimit(1)
 
                 if let summary = gridState.searchMatchSummary {
-                    searchMatchSummaryBadge(summary)
+                    searchMatchSummaryBadge(summary, style: style, highContrast: highContrast)
                 }
 
                 Button {
@@ -173,47 +285,68 @@ public struct HoneycombGridView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Clear search"))
             } else {
                 Text("Type to search")
                     .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .foregroundStyle(Color.white.opacity(style.secondaryInkOpacity))
 
                 if let summary = gridState.searchMatchSummary {
-                    searchMatchSummaryBadge(summary)
+                    searchMatchSummaryBadge(summary, style: style, highContrast: highContrast)
                 }
             }
         }
         .padding(.horizontal, hasQuery ? 14 : 12)
         .padding(.vertical, hasQuery ? 7 : 5)
         .frame(minHeight: 27)
-        .background(GlassCapsuleSurface(emphasized: hasQuery))
+        .background(
+            GlassCapsuleSurface(
+                emphasized: hasQuery,
+                highContrast: highContrast,
+                isDark: dark
+            )
+        )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(Color.white.opacity(hasQuery ? 0.16 : 0.08), lineWidth: 0.6)
+                .strokeBorder(
+                    Color.white.opacity(style.borderOpacity),
+                    lineWidth: highContrast ? style.borderWidth : 0.6
+                )
         )
         .shadow(color: .black.opacity(hasQuery ? 0.36 : 0.16), radius: hasQuery ? 10 : 5, y: 2)
-        .opacity(hasQuery ? 1.0 : 0.72)
+        .opacity(style.containerOpacity)
         .allowsHitTesting(hasQuery)
         .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: hasQuery)
         .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: gridState.runningOnlyFilter)
     }
 
     @ViewBuilder
-    private func searchMatchSummaryBadge(_ summary: (matched: Int, total: Int)) -> some View {
+    private func searchMatchSummaryBadge(
+        _ summary: (matched: Int, total: Int),
+        style: CapsuleChromeStyle,
+        highContrast: Bool
+    ) -> some View {
         let noMatch = summary.matched == 0
         Text(verbatim: "\(summary.matched) / \(summary.total)")
             .font(.system(size: 11, weight: .medium).monospacedDigit())
-            .foregroundStyle(noMatch ? Color.orange.opacity(0.85) : Color.white.opacity(0.62))
+            .foregroundStyle(
+                noMatch
+                    ? Color.orange.opacity(highContrast ? 1.0 : 0.85)
+                    : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.62)
+            )
             .fixedSize()
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(
                 Capsule(style: .continuous)
-                    .fill(noMatch ? Color.orange.opacity(0.14) : Color.white.opacity(0.10))
+                    .fill(
+                        noMatch
+                            ? Color.orange.opacity(highContrast ? 0.28 : 0.14)
+                            : Color.white.opacity(highContrast ? 0.20 : 0.10)
+                    )
             )
             .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
     }
@@ -222,6 +355,13 @@ public struct HoneycombGridView: View {
     private var runningFilterPill: some View {
         let isActive = gridState.runningOnlyFilter
         let runningCount = gridState.runningAppsCount
+        let highContrast = isHighContrast
+        let dark = isDark
+        let style = Self.capsuleChromeStyle(
+            highContrast: highContrast,
+            isDark: dark,
+            isActive: isActive
+        )
         let tooltip = NSLocalizedString(
             "Show running apps only (⌘L)",
             bundle: .main,
@@ -234,7 +374,11 @@ public struct HoneycombGridView: View {
             HStack(spacing: 6) {
                 Image(systemName: "circle.fill")
                     .font(.system(size: 6, weight: .regular))
-                    .foregroundStyle(isActive ? Self.runningDotGreen : Self.runningDotGreen.opacity(0.75))
+                    .foregroundStyle(
+                        (isActive || highContrast)
+                            ? Self.runningDotGreen
+                            : Self.runningDotGreen.opacity(0.75)
+                    )
                     .shadow(
                         color: Self.runningDotGreen.opacity(isActive ? 0.85 : 0.35),
                         radius: isActive ? 3 : 1.5
@@ -242,14 +386,14 @@ public struct HoneycombGridView: View {
 
                 Text("Running")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(isActive ? 0.96 : 0.76))
+                    .foregroundStyle(Color.white.opacity(style.primaryInkOpacity))
 
                 Text(verbatim: "\(runningCount)")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         isActive
-                            ? Self.runningDotGreen.opacity(0.95)
-                            : Color.white.opacity(0.55)
+                            ? Self.runningDotGreen.opacity(highContrast ? 1.0 : 0.95)
+                            : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55)
                     )
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
@@ -257,8 +401,8 @@ public struct HoneycombGridView: View {
                         Capsule(style: .continuous)
                             .fill(
                                 isActive
-                                    ? Self.runningDotGreen.opacity(0.18)
-                                    : Color.white.opacity(0.09)
+                                    ? Self.runningDotGreen.opacity(highContrast ? 0.28 : 0.18)
+                                    : Color.white.opacity(highContrast ? 0.20 : 0.09)
                             )
                     )
             }
@@ -268,17 +412,19 @@ public struct HoneycombGridView: View {
             .background(
                 GlassCapsuleSurface(
                     emphasized: isActive,
-                    tint: isActive ? Self.runningDotGreen.opacity(0.28) : nil,
-                    interactive: true
+                    tint: isActive ? Self.runningDotGreen.opacity(style.activeAccentTintOpacity) : nil,
+                    interactive: true,
+                    highContrast: highContrast,
+                    isDark: dark
                 )
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
                         isActive
-                            ? Self.runningDotGreen.opacity(0.48)
-                            : Color.white.opacity(0.10),
-                        lineWidth: isActive ? 0.8 : 0.6
+                            ? Self.runningDotGreen.opacity(style.activeAccentBorderOpacity)
+                            : Color.white.opacity(highContrast ? style.borderOpacity : 0.10),
+                        lineWidth: style.borderWidth
                     )
             )
             .shadow(
@@ -289,7 +435,7 @@ public struct HoneycombGridView: View {
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
-        .opacity(isActive ? 1.0 : 0.82)
+        .opacity(highContrast ? style.containerOpacity : (isActive ? 1.0 : 0.82))
         .fixedSize()
         .help(tooltip)
         .accessibilityLabel(Text("Running"))
@@ -301,14 +447,21 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private var emptyRunningView: some View {
+        let highContrast = isHighContrast
+        let dark = isDark
+        let style = Self.capsuleChromeStyle(
+            highContrast: highContrast,
+            isDark: dark,
+            isActive: true
+        )
         VStack(spacing: 10) {
             Image(systemName: "circle.fill")
                 .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(Self.runningDotGreen.opacity(0.45))
+                .foregroundStyle(Self.runningDotGreen.opacity(highContrast ? 0.90 : 0.45))
 
             Text("No running apps")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.86))
+                .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.86))
 
             Button {
                 gridState.toggleRunningOnlyFilter()
@@ -319,21 +472,31 @@ public struct HoneycombGridView: View {
                         .font(.system(size: 12, weight: .medium))
                     Text(verbatim: "⌘L")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.62))
+                        .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.62))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.white.opacity(0.12))
+                                .fill(Color.white.opacity(highContrast ? 0.22 : 0.12))
                         )
                 }
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.92))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .compatGlassBackground(Color.white.opacity(0.12), in: Capsule(style: .continuous), interactive: true)
+                .background(
+                    GlassCapsuleSurface(
+                        emphasized: true,
+                        interactive: true,
+                        highContrast: highContrast,
+                        isDark: dark
+                    )
+                )
                 .overlay(
                     Capsule(style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                        .strokeBorder(
+                            Color.white.opacity(highContrast ? style.borderOpacity : 0.18),
+                            lineWidth: highContrast ? style.borderWidth : 0.6
+                        )
                 )
                 .contentShape(Capsule(style: .continuous))
             }
@@ -346,13 +509,21 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private var bottomChrome: some View {
+        let highContrast = isHighContrast
+        let dark = isDark
         VStack(spacing: 8) {
-            ZoomBadgeOverlay(lens: gridState.lens)
+            ZoomBadgeOverlay(
+                lens: gridState.lens,
+                highContrast: highContrast,
+                isDark: dark
+            )
             SelectionBadgeOverlay(
                 gridState: gridState,
                 selection: gridState.selection,
                 runningBundleIDs: gridState.runningBundleIDs,
-                appsRevision: gridState.filteredAppsRevision
+                appsRevision: gridState.filteredAppsRevision,
+                highContrast: highContrast,
+                isDark: dark
             )
         }
         .compatGlassEffectContainer(spacing: 8)
@@ -427,6 +598,8 @@ private struct SelectionBadgeOverlay: View {
     @ObservedObject var selection: GridState.SelectionState
     let runningBundleIDs: Set<String>
     let appsRevision: UInt64
+    let highContrast: Bool
+    let isDark: Bool
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -439,6 +612,11 @@ private struct SelectionBadgeOverlay: View {
             let _ = selection.iconCacheRevision
             let isRunning = runningBundleIDs.contains(selected.bundleID)
             let isPinned = prefs.slotSource == .usageAndPins && prefs.isPinnedInActiveProfile(selected.bundleID)
+            let style = HoneycombGridView.capsuleChromeStyle(
+                highContrast: highContrast,
+                isDark: isDark,
+                isActive: true
+            )
             HStack(spacing: 8) {
                 if let cgIcon = AppIconResolver.cachedCGIcon(for: selected.bundleID) {
                     Image(decorative: cgIcon, scale: 1)
@@ -448,7 +626,7 @@ private struct SelectionBadgeOverlay: View {
                 } else {
                     Image(systemName: "app.fill")
                         .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.28))
+                        .foregroundStyle(Color.white.opacity(highContrast ? 0.65 : 0.28))
                         .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                         .onAppear {
@@ -460,13 +638,13 @@ private struct SelectionBadgeOverlay: View {
                 }
                 Text(selected.name)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.95))
+                    .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.95))
                     .lineLimit(1)
 
                 if isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.76))
+                        .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.76))
                         .accessibilityHidden(true)
                 }
 
@@ -475,27 +653,44 @@ private struct SelectionBadgeOverlay: View {
                         .fill(Self.runningDotGreen)
                         .frame(width: 5.5, height: 5.5)
                         .shadow(color: Self.runningDotGreen.opacity(0.75), radius: 2.5)
+                        .accessibilityHidden(true)
                 }
 
                 Text("↵")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.10))
+                            .fill(Color.white.opacity(highContrast ? 0.22 : 0.10))
                     )
                     .accessibilityHidden(true)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(isPinned ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
+            .accessibilityValue(
+                Text(
+                    verbatim: HoneycombGridView.selectionAccessibilityValue(
+                        isRunning: isRunning,
+                        isPinned: isPinned
+                    )
+                )
+            )
             .padding(.horizontal, 13)
             .padding(.vertical, 7)
-            .background(GlassCapsuleSurface(emphasized: true))
+            .background(
+                GlassCapsuleSurface(
+                    emphasized: true,
+                    highContrast: highContrast,
+                    isDark: isDark
+                )
+            )
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                    .strokeBorder(
+                        Color.white.opacity(highContrast ? style.borderOpacity : 0.14),
+                        lineWidth: highContrast ? style.borderWidth : 0.6
+                    )
             )
             .shadow(color: .black.opacity(0.36), radius: 10, y: 3)
             .fixedSize()
@@ -509,23 +704,39 @@ private struct SelectionBadgeOverlay: View {
 /// zoom updates never invalidate `HoneycombGridView`'s backdrop or top chrome.
 private struct ZoomBadgeOverlay: View {
     @ObservedObject var lens: HoneycombLensModel
+    let highContrast: Bool
+    let isDark: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let pct = lens.zoomBadgePercent {
+            let style = HoneycombGridView.capsuleChromeStyle(
+                highContrast: highContrast,
+                isDark: isDark,
+                isActive: false
+            )
             HStack(spacing: 5) {
                 Image(systemName: pct < 100 ? "minus.magnifyingglass" : "plus.magnifyingglass")
                     .font(.system(size: 10, weight: .semibold))
                 Text("\(pct)%")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
             }
-            .foregroundStyle(Color.white.opacity(0.88))
+            .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.88))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(GlassCapsuleSurface(emphasized: false))
+            .background(
+                GlassCapsuleSurface(
+                    emphasized: false,
+                    highContrast: highContrast,
+                    isDark: isDark
+                )
+            )
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                    .strokeBorder(
+                        Color.white.opacity(highContrast ? style.borderOpacity : 0.12),
+                        lineWidth: highContrast ? style.borderWidth : 0.6
+                    )
             )
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
         }
@@ -538,12 +749,32 @@ private struct GlassCapsuleSurface: View {
     let emphasized: Bool
     var tint: Color? = nil
     var interactive: Bool = false
+    var highContrast: Bool = false
+    var isDark: Bool = true
 
     var body: some View {
+        let style = HoneycombGridView.capsuleChromeStyle(
+            highContrast: highContrast,
+            isDark: isDark,
+            isActive: emphasized
+        )
         if #available(macOS 26.0, *) {
-            Capsule(style: .continuous)
-                .fill(.clear)
-                .glassEffect(.regular.tint(tint).interactive(interactive), in: Capsule(style: .continuous))
+            let glassTint: Color? = style.glassBackingOpacity > 0 ? nil : tint
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(.clear)
+                    .glassEffect(.regular.tint(glassTint).interactive(interactive), in: Capsule(style: .continuous))
+
+                if style.glassBackingOpacity > 0 {
+                    Capsule(style: .continuous)
+                        .fill(Color.black.opacity(style.glassBackingOpacity))
+
+                    if let tint {
+                        Capsule(style: .continuous)
+                            .fill(tint)
+                    }
+                }
+            }
         } else {
             ZStack {
                 VisualEffectBackground(
@@ -554,7 +785,7 @@ private struct GlassCapsuleSurface: View {
                 .clipShape(Capsule(style: .continuous))
 
                 Capsule(style: .continuous)
-                    .fill(Color.black.opacity(emphasized ? 0.36 : 0.24))
+                    .fill(Color.black.opacity(style.fallbackBackingOpacity))
 
                 if let tint {
                     Capsule(style: .continuous)

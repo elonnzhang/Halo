@@ -11,6 +11,9 @@ import HaloUI
 /// when the window closes.
 @MainActor
 final class SettingsWindowController {
+    private static let preferredContentSize = NSSize(width: 960, height: 760)
+    private static let minContentSize = NSSize(width: 900, height: 640)
+
     private let window: NSWindow
     private let prefs: AppPreferences
     nonisolated(unsafe) private var keyMonitor: Any?
@@ -18,7 +21,7 @@ final class SettingsWindowController {
     init(prefs: AppPreferences) {
         self.prefs = prefs
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 760),
+            contentRect: NSRect(origin: .zero, size: Self.preferredContentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -38,8 +41,8 @@ final class SettingsWindowController {
         host.sizingOptions = []
         w.contentViewController = host
         w.isReleasedWhenClosed = false
-        w.contentMinSize = NSSize(width: 900, height: 640)
-        w.setContentSize(NSSize(width: 960, height: 760))
+        w.contentMinSize = Self.minContentSize
+        w.setContentSize(Self.preferredContentSize)
         w.isRestorable = false
         self.window = w
     }
@@ -61,10 +64,13 @@ final class SettingsWindowController {
         let wasOpen = window.isVisible || window.isMiniaturized
         NSApp.setActivationPolicy(.regular)
         if !wasOpen {
-            centerOnCurrentScreen()
+            positionOnCurrentScreen()
         }
         if window.isMiniaturized {
             window.deminiaturize(nil)
+        }
+        if wasOpen {
+            clampToScreenIfNeeded()
         }
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) {
@@ -76,10 +82,7 @@ final class SettingsWindowController {
         WindowCloseObserver.attach(window: window) { [weak self, weak window] in
             self?.removeKeyMonitor()
             SettingsToastCenter.shared.dismiss()
-            let otherWindowVisible = NSApp.windows.contains {
-                $0 !== window && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
-            }
-            if !otherWindowVisible {
+            if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                 NSApp.setActivationPolicy(.accessory)
             }
         }
@@ -115,8 +118,13 @@ final class SettingsWindowController {
         }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods == .command,
-           let chars = event.charactersIgnoringModifiers,
-           let section = SettingsSection.section(forShortcutDigit: chars) {
+           let index = KeyboardLayoutResolver.settingsTabIndex(
+               characters: event.characters,
+               charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+               keyCode: event.keyCode,
+               maxCount: SettingsSection.allCases.count
+           ),
+           let section = SettingsSection.allCases[safe: index] {
             SettingsFocusCoordinator.shared.requestFocus(section)
             return nil
         }
@@ -143,15 +151,40 @@ final class SettingsWindowController {
         SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: bundleID)
     }
 
-    private func centerOnCurrentScreen() {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+    private func positionOnCurrentScreen() {
+        let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         guard let visible = screen?.visibleFrame else { return }
-        let size = window.frame.size
-        window.setFrameOrigin(NSPoint(
-            x: visible.midX - size.width / 2,
-            y: visible.midY - size.height / 2
-        ))
+        let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
+        let fitted = SecondaryWindowPlacement.fittedFrame(
+            preferredContentSize: Self.preferredContentSize,
+            minContentSize: Self.minContentSize,
+            chromeSize: chrome,
+            in: visible,
+            margin: 16
+        )
+        window.contentMinSize = NSSize(
+            width: min(Self.minContentSize.width, max(0, fitted.width - chrome.width)),
+            height: min(Self.minContentSize.height, max(0, fitted.height - chrome.height))
+        )
+        window.setFrame(fitted, display: true)
+    }
+
+    private func clampToScreenIfNeeded() {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let screen = window.screen
+            ?? SecondaryWindowPlacement.screen(
+                containing: CGPoint(x: window.frame.midX, y: window.frame.midY)
+            )
+        guard let visible = screen?.visibleFrame else { return }
+        let clamped = SecondaryWindowPlacement.clampedFrame(window.frame, in: visible)
+        if clamped != window.frame {
+            let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
+            window.contentMinSize = NSSize(
+                width: min(Self.minContentSize.width, max(0, clamped.width - chrome.width)),
+                height: min(Self.minContentSize.height, max(0, clamped.height - chrome.height))
+            )
+            window.setFrame(clamped, display: true)
+        }
     }
 }
 

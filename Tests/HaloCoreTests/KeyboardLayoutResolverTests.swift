@@ -469,6 +469,351 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         }
     }
 
+    // MARK: - settingsTabIndex
+
+    func test_settingsTabIndex_internationalMatrixAndBounds() {
+        // US QWERTY / German QWERTZ / Dvorak / Colemak / JIS digits 1–7
+        let ansiDigitCodes: [(String, UInt16, Int)] = [
+            ("1", 18, 0),
+            ("2", 19, 1),
+            ("3", 20, 2),
+            ("4", 21, 3),
+            ("5", 23, 4),
+            ("6", 22, 5),
+            ("7", 26, 6),
+        ]
+        for (digit, code, expected) in ansiDigitCodes {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: digit,
+                    charactersIgnoringModifiers: digit,
+                    keyCode: code,
+                    maxCount: 7
+                ),
+                expected
+            )
+        }
+
+        // French AZERTY unshifted top row (& é " ' ( § è ! ç) falls back to ANSI digit keyCodes
+        let azertyTopRow: [(String, UInt16, Int)] = [
+            ("&", 18, 0),
+            ("é", 19, 1),
+            ("\"", 20, 2),
+            ("'", 21, 3),
+            ("(", 23, 4),
+            ("§", 22, 5),
+            ("è", 26, 6),
+            ("!", 28, 7),
+            ("ç", 25, 8),
+        ]
+        for (symbol, code, expected) in azertyTopRow {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: symbol,
+                    charactersIgnoringModifiers: symbol,
+                    keyCode: code,
+                    maxCount: 9
+                ),
+                expected,
+                "AZERTY '\(symbol)' (keyCode \(code)) should resolve to tab \(expected)"
+            )
+        }
+
+        // Numpad digits (83..89, 91, 92) work both via ASCII digit and hardware keyCode fallback
+        let numpadCodes: [(UInt16, Int)] = [
+            (83, 0), (84, 1), (85, 2), (86, 3), (87, 4),
+            (88, 5), (89, 6), (91, 7), (92, 8),
+        ]
+        for (code, expected) in numpadCodes {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: "\(expected + 1)",
+                    charactersIgnoringModifiers: "\(expected + 1)",
+                    keyCode: code,
+                    maxCount: 9
+                ),
+                expected
+            )
+            XCTAssertEqual(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: nil,
+                    charactersIgnoringModifiers: nil,
+                    keyCode: code,
+                    maxCount: 9
+                ),
+                expected
+            )
+        }
+
+        // Cyrillic & Pinyin IME (non-ASCII / fullwidth / empty characters) fall back cleanly
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "１",
+                charactersIgnoringModifiers: "１",
+                keyCode: 18,
+                maxCount: 7
+            ),
+            0
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "",
+                charactersIgnoringModifiers: nil,
+                keyCode: 22,
+                maxCount: 7
+            ),
+            5
+        )
+        // Character takes precedence over keyCode on custom remapped layouts
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "3",
+                charactersIgnoringModifiers: "3",
+                keyCode: 18,
+                maxCount: 7
+            ),
+            2
+        )
+
+        // Respects maxCount and rejects 0, out-of-range, and non-digit keys
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "8",
+                charactersIgnoringModifiers: "8",
+                keyCode: 28,
+                maxCount: 7
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "0",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                maxCount: 9
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "1",
+                charactersIgnoringModifiers: "1",
+                keyCode: 18,
+                maxCount: 0
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "a",
+                charactersIgnoringModifiers: "a",
+                keyCode: 0,
+                maxCount: 7
+            )
+        )
+    }
+
+    // MARK: - gridZoomAction
+
+    func test_gridZoomAction_usQwerty() {
+        // ⌘= and ⌘+ (⌘⇧=) zoom in
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "=", keyCode: 24, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 24, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "+", keyCode: 24, hasShift: true),
+            .zoomIn
+        )
+        // ⌘- zooms out; ⌘⇧- (_) does not
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 27, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "_", charactersIgnoringModifiers: "_", keyCode: 27, hasShift: true)
+        )
+        // ⌘0 resets; ⌘⇧0 ()) does not
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: false),
+            .reset
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: ")", charactersIgnoringModifiers: ")", keyCode: 29, hasShift: true)
+        )
+    }
+
+    func test_gridZoomAction_germanQwertz() {
+        // German QWERTZ: + is keyCode 30, - is keyCode 44, 0 is keyCode 29
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 30, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 44, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: false),
+            .reset
+        )
+        // German ⌘⇧0 produces `=` and MUST NOT zoom in or reset
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: true)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "=", keyCode: 29, hasShift: true)
+        )
+    }
+
+    func test_gridZoomAction_frenchAzerty() {
+        // French AZERTY: = is keyCode 44 (Shift+= is +), - is keyCode 24, unshifted 0 key (29) is `à`
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "=", keyCode: 44, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 44, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 24, hasShift: false),
+            .zoomOut
+        )
+        // Physical 0 key on AZERTY emits `à` unshifted — must still reset zoom!
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "à", charactersIgnoringModifiers: "à", keyCode: 29, hasShift: false),
+            .reset
+        )
+        // AZERTY keyCode 27 is ASCII `)` and must NOT zoom out
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: ")", charactersIgnoringModifiers: ")", keyCode: 27, hasShift: false)
+        )
+    }
+
+    func test_gridZoomAction_dvorakAndJis() {
+        // Dvorak: =/+ is keyCode 30, - is keyCode 41, 0 is keyCode 29
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "=", keyCode: 30, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 30, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 41, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: false),
+            .reset
+        )
+        // Dvorak `[` (27) and `]` (24) are ASCII and must NOT trigger zoom
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "[", charactersIgnoringModifiers: "[", keyCode: 27, hasShift: false)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "]", charactersIgnoringModifiers: "]", keyCode: 24, hasShift: false)
+        )
+
+        // Dvorak - QWERTY ⌘: Command layer restores QWERTY `characters` while
+        // `charactersIgnoringModifiers` retains Dvorak. `⌘]` (keyCode 30) and
+        // `⌘'` (keyCode 41) must NOT falsely zoom, while `⌘=` (keyCode 24) and
+        // `⌘-` (keyCode 27) follow the QWERTY Command layer.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "]", charactersIgnoringModifiers: "=", keyCode: 30, hasShift: false)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "'", charactersIgnoringModifiers: "-", keyCode: 41, hasShift: false)
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "]", keyCode: 24, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "[", keyCode: 27, hasShift: false),
+            .zoomOut
+        )
+
+        // JIS: + is Shift+; (keyCode 41), - is keyCode 27, 0 is keyCode 29
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 41, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 27, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: false),
+            .reset
+        )
+    }
+
+    func test_gridZoomAction_numpadCyrillicAndPinyinIME() {
+        // Numpad always resolves regardless of characters
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 69, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 78, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 82, hasShift: false),
+            .reset
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: nil, charactersIgnoringModifiers: nil, keyCode: 69, hasShift: false),
+            .zoomIn
+        )
+        // Shift + Numpad - / 0 must NOT trigger zoomOut or reset; Shift + Numpad + still zooms in.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "+", keyCode: 69, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "-", keyCode: 78, hasShift: true)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 82, hasShift: true)
+        )
+
+        // Cyrillic / Pinyin non-ASCII & fullwidth fallback to ANSI keyCodes 24/27/29
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "＝", charactersIgnoringModifiers: "＝", keyCode: 24, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "＋", charactersIgnoringModifiers: "＋", keyCode: 24, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "－", charactersIgnoringModifiers: "－", keyCode: 27, hasShift: false),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "０", charactersIgnoringModifiers: "０", keyCode: 29, hasShift: false),
+            .reset
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "", charactersIgnoringModifiers: "", keyCode: 24, hasShift: false),
+            .zoomIn
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "－", charactersIgnoringModifiers: "－", keyCode: 27, hasShift: true)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "０", charactersIgnoringModifiers: "０", keyCode: 29, hasShift: true)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "ф", charactersIgnoringModifiers: "ф", keyCode: 0, hasShift: false)
+        )
+    }
+
     // MARK: - RunningDockOrder
 
     func test_runningDockOrder_finderFirstLaunchDateAscendingNilLastTieBreakDedupAndBlankFiltering() {

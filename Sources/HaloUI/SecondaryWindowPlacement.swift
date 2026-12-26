@@ -1,0 +1,192 @@
+import AppKit
+
+/// Pure, finite-safe multi-display placement and window-lifecycle helpers
+/// shared across Halo's secondary windows (Settings, Studio, Practice Arena,
+/// Pin Picker, Welcome Guide, and the Onboarding tip overlay).
+public enum SecondaryWindowPlacement {
+    /// Explicit identifier for borderless secondary windows (such as
+    /// `WelcomeOverlayPanel`) so they remain recognized as open secondary
+    /// windows even when temporarily lowered to `.normal` (e.g. during
+    /// Accessibility permission guidance).
+    public static let secondaryWindowIdentifier = NSUserInterfaceItemIdentifier("com.halo.secondaryWindow")
+
+    private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && !rect.isEmpty
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
+    }
+
+    /// Resolves the screen owning `point` via `RadialPanelFrame.screenIndex`,
+    /// handling multi-display outer edges (`maxX` / `maxY`), shared borders,
+    /// and nearest-display fallback before falling back to `fallback` or
+    /// `screens.first`.
+    @MainActor
+    public static func screen(
+        containing point: CGPoint,
+        screens: [NSScreen] = NSScreen.screens,
+        fallback: NSScreen? = NSScreen.main
+    ) -> NSScreen? {
+        if let index = RadialPanelFrame.screenIndex(containing: point, in: screens.map(\.frame)) {
+            return screens[index]
+        }
+        return fallback ?? screens.first
+    }
+
+    /// Computes window chrome dimensions (title bar and border) for `styleMask`.
+    @MainActor
+    public static func chromeSize(for styleMask: NSWindow.StyleMask) -> CGSize {
+        let probe = NSRect(x: 0, y: 0, width: 400, height: 400)
+        let frame = NSWindow.frameRect(forContentRect: probe, styleMask: styleMask)
+        return CGSize(
+            width: max(0, frame.width - probe.width),
+            height: max(0, frame.height - probe.height)
+        )
+    }
+
+    /// Computes a centered window frame (content + chrome) that fits cleanly
+    /// inside `visibleFrame` with `margin` breathing room on each edge.
+    ///
+    /// - Guards non-finite or degenerate inputs cleanly.
+    /// - Relaxes `margin` gracefully when `visibleFrame` is smaller than
+    ///   `2 * margin` or when needed to honor `minContentSize`.
+    /// - Never returns a frame larger than `visibleFrame.size` or extending
+    ///   past any edge of `visibleFrame`.
+    public static func fittedFrame(
+        preferredContentSize: CGSize,
+        minContentSize: CGSize = .zero,
+        chromeSize: CGSize = .zero,
+        in visibleFrame: CGRect,
+        margin: CGFloat = 16
+    ) -> CGRect {
+        let prefW = preferredContentSize.width.isFinite ? max(0, preferredContentSize.width) : 0
+        let prefH = preferredContentSize.height.isFinite ? max(0, preferredContentSize.height) : 0
+        let minW = minContentSize.width.isFinite ? max(0, minContentSize.width) : 0
+        let minH = minContentSize.height.isFinite ? max(0, minContentSize.height) : 0
+        let chromeW = chromeSize.width.isFinite ? max(0, chromeSize.width) : 0
+        let chromeH = chromeSize.height.isFinite ? max(0, chromeSize.height) : 0
+        let safeMargin = margin.isFinite ? max(0, margin) : 0
+
+        let desiredContentW = max(prefW, minW)
+        let desiredContentH = max(prefH, minH)
+
+        guard isValidFiniteRect(visibleFrame) else {
+            return CGRect(
+                origin: .zero,
+                size: CGSize(width: desiredContentW + chromeW, height: desiredContentH + chromeH)
+            )
+        }
+
+        let availableW = visibleFrame.width > 2 * safeMargin
+            ? visibleFrame.width - 2 * safeMargin
+            : visibleFrame.width
+        let availableH = visibleFrame.height > 2 * safeMargin
+            ? visibleFrame.height - 2 * safeMargin
+            : visibleFrame.height
+
+        let marginedContentW = max(0, floor(availableW - chromeW))
+        let marginedContentH = max(0, floor(availableH - chromeH))
+        let hardMaxContentW = max(0, floor(visibleFrame.width - chromeW))
+        let hardMaxContentH = max(0, floor(visibleFrame.height - chromeH))
+
+        let effectiveMinW = min(minW, hardMaxContentW)
+        let effectiveMinH = min(minH, hardMaxContentH)
+
+        let maxContentW = max(effectiveMinW, marginedContentW)
+        let maxContentH = max(effectiveMinH, marginedContentH)
+
+        let contentW = min(desiredContentW, maxContentW)
+        let contentH = min(desiredContentH, maxContentH)
+
+        let frameW = min(visibleFrame.width, contentW + chromeW)
+        let frameH = min(visibleFrame.height, contentH + chromeH)
+
+        let rawOriginX = floor(visibleFrame.midX - frameW / 2)
+        let rawOriginY = floor(visibleFrame.midY - frameH / 2)
+        let originX = max(visibleFrame.minX, min(visibleFrame.maxX - frameW, rawOriginX))
+        let originY = max(visibleFrame.minY, min(visibleFrame.maxY - frameH, rawOriginY))
+
+        return CGRect(x: originX, y: originY, width: frameW, height: frameH)
+    }
+
+    /// Clamps an existing window `frame` into `visibleFrame`, shrinking its
+    /// size only if it exceeds the available bounds and shifting its origin so
+    /// titlebar and edges stay on-screen. Leaves already-contained finite
+    /// frames untouched.
+    public static func clampedFrame(
+        _ frame: CGRect,
+        in visibleFrame: CGRect,
+        margin: CGFloat = 0
+    ) -> CGRect {
+        let frameHasFiniteOrigin = !frame.isNull
+            && !frame.isInfinite
+            && frame.origin.x.isFinite
+            && frame.origin.y.isFinite
+        let frameHasFiniteSize = !frame.isNull
+            && !frame.isInfinite
+            && frame.size.width.isFinite
+            && frame.size.height.isFinite
+            && frame.size.width >= 0
+            && frame.size.height >= 0
+
+        guard isValidFiniteRect(visibleFrame) else {
+            if frameHasFiniteOrigin && frameHasFiniteSize {
+                return frame
+            }
+            return .zero
+        }
+
+        let safeMargin = margin.isFinite ? max(0, margin) : 0
+        let insetX = visibleFrame.width > 2 * safeMargin ? safeMargin : 0
+        let insetY = visibleFrame.height > 2 * safeMargin ? safeMargin : 0
+        let bounds = CGRect(
+            x: visibleFrame.minX + insetX,
+            y: visibleFrame.minY + insetY,
+            width: visibleFrame.width - 2 * insetX,
+            height: visibleFrame.height - 2 * insetY
+        )
+
+        let rawW = frameHasFiniteSize ? frame.size.width : 0
+        let rawH = frameHasFiniteSize ? frame.size.height : 0
+        let width = min(rawW, bounds.width)
+        let height = min(rawH, bounds.height)
+
+        let rawX = frameHasFiniteOrigin ? frame.origin.x : floor(bounds.midX - width / 2)
+        let rawY = frameHasFiniteOrigin ? frame.origin.y : floor(bounds.midY - height / 2)
+        let originX = max(bounds.minX, min(bounds.maxX - width, rawX))
+        let originY = max(bounds.minY, min(bounds.maxY - height, rawY))
+
+        return CGRect(x: originX, y: originY, width: width, height: height)
+    }
+
+    /// Returns `true` when any secondary window other than `closing` (and not
+    /// attached to `closing` as a sheet or child window) is still open
+    /// (visible or miniaturized in the Dock), including borderless
+    /// `.modalPanel` or `secondaryWindowIdentifier` overlays like
+    /// `WelcomeOverlayPanel`. Used on window close to decide whether
+    /// `NSApp.activationPolicy` can drop back to `.accessory`.
+    @MainActor
+    public static func hasVisibleSecondaryWindow(
+        excluding closing: NSWindow?,
+        in windows: [NSWindow] = NSApp.windows
+    ) -> Bool {
+        windows.contains { window in
+            guard window !== closing,
+                  window.sheetParent !== closing,
+                  window.parent !== closing else { return false }
+            guard window.isVisible || window.isMiniaturized else { return false }
+            return window.identifier == secondaryWindowIdentifier
+                || window.styleMask.contains(.titled)
+                || window.level == .modalPanel
+        }
+    }
+}

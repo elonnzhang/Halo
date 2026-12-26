@@ -19,13 +19,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         return Character("\(index + 1)")
     }
 
-    /// Maps a single digit character (`"1"`…`"7"`) to the matching section.
-    static func section(forShortcutDigit character: String) -> SettingsSection? {
-        guard character.count == 1,
-              let digit = character.first else { return nil }
-        return Self.allCases.first { $0.shortcutDigit == digit }
-    }
-
     var localizedTitle: String {
         switch self {
         case .controls:   NSLocalizedString("Controls", comment: "Settings sidebar label")

@@ -164,9 +164,13 @@ public final class OnboardingOverlay {
             width: chipSize.width + 2 * panelMargin,
             height: chipSize.height + 2 * panelMargin
         )
+        let targetScreen = halo.screen
+            ?? SecondaryWindowPlacement.screen(
+                containing: CGPoint(x: halo.frame.midX, y: halo.frame.midY)
+            )
         let frame = Self.chipFrame(
             forHalo: halo.frame,
-            in: (halo.screen ?? NSScreen.main)?.visibleFrame ?? .zero,
+            in: targetScreen?.visibleFrame ?? .zero,
             chipSize: chipSize,
             panelSize: panelSize
         )

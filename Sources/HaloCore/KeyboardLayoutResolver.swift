@@ -135,6 +135,123 @@ public enum KeyboardLayoutResolver {
         }
     }
 
+    /// Resolve Settings tab navigation shortcuts `⌘1`…`⌘<maxCount>` to a
+    /// 0-based tab index (`0..<maxCount`) across US, French AZERTY (unshifted
+    /// top-row symbols `& é " ' ( § è ! ç`), German QWERTZ, Dvorak, Colemak,
+    /// JIS, non-Latin IMEs (Cyrillic / Pinyin), and numeric keypads.
+    ///
+    /// Prefers an ASCII digit character (`"1"`…`"9"`) from `characters` or
+    /// `charactersIgnoringModifiers` first, falling back to ANSI top-row digit
+    /// keyCodes (`18, 19, 20, 21, 23, 22, 26, 28, 25`) and numpad digit
+    /// keyCodes (`83…89, 91, 92`).
+    public static func settingsTabIndex(
+        characters: String?,
+        charactersIgnoringModifiers: String?,
+        keyCode: UInt16,
+        maxCount: Int
+    ) -> Int? {
+        guard maxCount > 0 else { return nil }
+        let index: Int?
+        if let charIndex = asciiDigitTabIndex(characters)
+            ?? asciiDigitTabIndex(charactersIgnoringModifiers) {
+            index = charIndex
+        } else {
+            index = hardwareDigitTabIndex(forKeyCode: keyCode)
+        }
+        guard let index, index < maxCount else { return nil }
+        return index
+    }
+
+    /// Zoom command resolved for the ALL honeycomb grid (`⌘+`/`⌘=`, `⌘-`, `⌘0`).
+    public enum GridZoomAction: Equatable, Sendable {
+        case zoomIn
+        case zoomOut
+        case reset
+    }
+
+    /// Resolve ALL honeycomb grid zoom shortcuts (`⌘+` / `⌘=` / `⌘-` / `⌘0`)
+    /// across US, French AZERTY, German QWERTZ, Dvorak, Colemak, JIS, numpad,
+    /// and non-Latin IMEs (Cyrillic / Pinyin).
+    ///
+    /// - Numpad keyCodes (`69` → `.zoomIn`, `78` → `.zoomOut` when `!hasShift`,
+    ///   `82` → `.reset` when `!hasShift`) resolve directly.
+    /// - Layout characters resolve next: `"+"` in either `characters` or
+    ///   `charactersIgnoringModifiers` (any Shift state) → `.zoomIn`; unshifted
+    ///   `"="` / `"-"` / `"0"` prefer non-empty `characters` (falling back to
+    ///   `charactersIgnoringModifiers` only when `characters` is nil or empty)
+    ///   so `Dvorak - QWERTY ⌘` `⌘]` / `⌘'` never misroute and German QWERTZ
+    ///   `⌘⇧0` (`=`) never zooms or resets.
+    /// - When the active layout produces non-ASCII or empty characters (such as
+    ///   Cyrillic, Pinyin IME, or French AZERTY's unshifted `à` on keyCode `29`),
+    ///   falls back to ANSI hardware keyCodes (`24` → `.zoomIn`, `27` → `.zoomOut`
+    ///   when `!hasShift`, `29` → `.reset` when `!hasShift`).
+    public static func gridZoomAction(
+        characters: String?,
+        charactersIgnoringModifiers: String?,
+        keyCode: UInt16,
+        hasShift: Bool
+    ) -> GridZoomAction? {
+        switch keyCode {
+        case 69: return .zoomIn
+        case 78: return hasShift ? nil : .zoomOut
+        case 82: return hasShift ? nil : .reset
+        default: break
+        }
+
+        if characters == "+" || charactersIgnoringModifiers == "+" {
+            return .zoomIn
+        }
+
+        let primary = characters
+        let effective = (primary?.isEmpty == false) ? primary : charactersIgnoringModifiers
+        if !hasShift {
+            switch effective {
+            case "=": return .zoomIn
+            case "-": return .zoomOut
+            case "0": return .reset
+            default: break
+            }
+        }
+
+        let hasASCIIChars = effective.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false
+        guard !hasASCIIChars else { return nil }
+
+        switch keyCode {
+        case 24:
+            return .zoomIn
+        case 27:
+            return hasShift ? nil : .zoomOut
+        case 29:
+            return hasShift ? nil : .reset
+        default:
+            return nil
+        }
+    }
+
+    private static func asciiDigitTabIndex(_ chars: String?) -> Int? {
+        guard let chars, chars.count == 1,
+              let scalar = chars.unicodeScalars.first,
+              scalar.value >= 0x31 && scalar.value <= 0x39 else {
+            return nil
+        }
+        return Int(scalar.value - 0x31)
+    }
+
+    private static func hardwareDigitTabIndex(forKeyCode keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18, 83: return 0  // 1 / KP1
+        case 19, 84: return 1  // 2 / KP2
+        case 20, 85: return 2  // 3 / KP3
+        case 21, 86: return 3  // 4 / KP4
+        case 23, 87: return 4  // 5 / KP5
+        case 22, 88: return 5  // 6 / KP6
+        case 26, 89: return 6  // 7 / KP7
+        case 28, 91: return 7  // 8 / KP8
+        case 25, 92: return 8  // 9 / KP9
+        default: return nil
+        }
+    }
+
     private static func modeIndex(forCharacter chars: String?) -> Int? {
         switch chars {
         case "1": return 0

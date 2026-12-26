@@ -676,4 +676,163 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(state.resolveEscapeAction(), .cancel)
         XCTAssertFalse(state.handleGridEscapeIfSearching())
     }
+
+    // MARK: - Wave-21: ALL Launchpad ProfileTabBar width, High Contrast chrome & VoiceOver status
+
+    func test_honeycombGridView_profileTabBarMaxWidth_clampsAcrossViewportsAndScales() {
+        // 1280×800 at 1.0× leaves 16pt horizontal margin on each side.
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: 1.0),
+            1248.0,
+            accuracy: 0.001
+        )
+
+        // 1280×800 at 1.15× scale divides available width by 1.15 so the scaled bar fits inside 1248pt.
+        let scaled115 = HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: 1.15)
+        XCTAssertEqual(scaled115, (1280.0 - 32.0) / 1.15, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(scaled115 * 1.15, 1280.0 - 32.0 + 0.001)
+
+        // Scale above 1.15 clamps to 1.15; scale below 0.5 clamps to 0.5.
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: 1.50),
+            scaled115,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: 0.25),
+            (1280.0 - 32.0) / 0.5,
+            accuracy: 0.001
+        )
+
+        // Narrow viewports shrink cleanly and clamp at 0 when <= 32pt.
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 400, scale: 1.0),
+            368.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 32, scale: 1.0),
+            0.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 16, scale: 1.0),
+            0.0,
+            accuracy: 0.001
+        )
+
+        // Non-finite, zero, and negative inputs safely return 0.
+        for badViewport: CGFloat in [0, -100, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                HoneycombGridView.profileTabBarMaxWidth(viewportWidth: badViewport, scale: 1.0),
+                0.0,
+                "Expected 0 for viewportWidth=\(badViewport)"
+            )
+        }
+        for badScale: CGFloat in [0, -1.0, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: badScale),
+                0.0,
+                "Expected 0 for scale=\(badScale)"
+            )
+        }
+    }
+
+    func test_honeycombGridView_capsuleChromeStyle_highContrastBoostsBordersInkAndBacking() {
+        for isDark in [true, false] {
+            for isActive in [false, true] {
+                let standard = HoneycombGridView.capsuleChromeStyle(
+                    highContrast: false,
+                    isDark: isDark,
+                    isActive: isActive
+                )
+                let hc = HoneycombGridView.capsuleChromeStyle(
+                    highContrast: true,
+                    isDark: isDark,
+                    isActive: isActive
+                )
+
+                XCTAssertGreaterThan(
+                    hc.borderOpacity,
+                    standard.borderOpacity,
+                    "HC border opacity must exceed standard (isDark=\(isDark), isActive=\(isActive))"
+                )
+                XCTAssertGreaterThan(
+                    hc.borderWidth,
+                    standard.borderWidth,
+                    "HC border width must exceed standard (isDark=\(isDark), isActive=\(isActive))"
+                )
+                XCTAssertGreaterThanOrEqual(hc.borderWidth, 1.25)
+                XCTAssertEqual(
+                    hc.containerOpacity,
+                    1.0,
+                    accuracy: 0.0001,
+                    "HC capsules must never be dimmed"
+                )
+                XCTAssertGreaterThanOrEqual(hc.containerOpacity, standard.containerOpacity)
+                XCTAssertGreaterThan(
+                    hc.primaryInkOpacity,
+                    standard.primaryInkOpacity,
+                    "HC primary ink must exceed standard (isDark=\(isDark), isActive=\(isActive))"
+                )
+                XCTAssertGreaterThan(
+                    hc.secondaryInkOpacity,
+                    standard.secondaryInkOpacity,
+                    "HC idle/placeholder ink must exceed standard (isDark=\(isDark), isActive=\(isActive))"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    hc.secondaryInkOpacity,
+                    0.85,
+                    "HC idle/placeholder ink must remain crisp and readable"
+                )
+                XCTAssertGreaterThan(
+                    hc.glassBackingOpacity,
+                    standard.glassBackingOpacity,
+                    "HC must add a backing plate on macOS 26 Liquid Glass"
+                )
+                XCTAssertGreaterThan(
+                    hc.fallbackBackingOpacity,
+                    standard.fallbackBackingOpacity,
+                    "HC must strengthen the backing plate on macOS 13-25 fallback"
+                )
+                XCTAssertGreaterThan(
+                    hc.activeAccentBorderOpacity,
+                    standard.activeAccentBorderOpacity
+                )
+            }
+        }
+
+        // Preserve default idle tokens unchanged when High Contrast is off.
+        let defaultIdle = HoneycombGridView.capsuleChromeStyle(
+            highContrast: false,
+            isDark: true,
+            isActive: false
+        )
+        XCTAssertEqual(defaultIdle.borderOpacity, 0.08, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.secondaryInkOpacity, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.containerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.glassBackingOpacity, 0.0, accuracy: 0.0001)
+    }
+
+    func test_honeycombGridView_selectionAccessibilityValue_combinesRunningAndPinned() {
+        let running = NSLocalizedString("Running", comment: "")
+        let pinned = NSLocalizedString("Pinned", comment: "")
+
+        XCTAssertEqual(
+            HoneycombGridView.selectionAccessibilityValue(isRunning: false, isPinned: false),
+            ""
+        )
+        XCTAssertEqual(
+            HoneycombGridView.selectionAccessibilityValue(isRunning: true, isPinned: false),
+            running
+        )
+        XCTAssertEqual(
+            HoneycombGridView.selectionAccessibilityValue(isRunning: false, isPinned: true),
+            pinned
+        )
+        XCTAssertEqual(
+            HoneycombGridView.selectionAccessibilityValue(isRunning: true, isPinned: true),
+            "\(running), \(pinned)"
+        )
+    }
 }

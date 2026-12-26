@@ -42,6 +42,7 @@ struct ProfileBar<Page: View>: View {
     @State private var pendingImport: PendingProfileImport?
     @State private var sharingCardProfile: BindingProfile?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
         ScrollView {
@@ -54,8 +55,22 @@ struct ProfileBar<Page: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .compatScrollEdgeBar { header }
+        .onContinuousHover { _ in
+            // If a chip drag was cancelled via Esc or dropped outside the bar,
+            // AppKit never calls `performDrop`. Clear stale drag indicators as
+            // soon as the pointer moves without the primary button held.
+            if (draggedID != nil || dropTargetID != nil), (NSEvent.pressedMouseButtons & 1) == 0 {
+                clearDragState()
+            }
+        }
+        .compatOnChange(of: controlActiveState) { state in
+            if state == .inactive {
+                clearDragState()
+            }
+        }
         .onDisappear {
             if let id = renamingID { commitRename(for: id) }
+            clearDragState()
         }
         .sheet(isPresented: $showingNewSheet) { newProfileSheet }
         .sheet(item: $pendingImport) { pending in
@@ -108,6 +123,11 @@ struct ProfileBar<Page: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .compatGlassEffectContainer(spacing: 8)
         .padding(.horizontal, SettingsLayout.pageInset)
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.plainText], delegate: ProfileBarContainerDropDelegate(
+            draggedID: $draggedID,
+            dropTargetID: $dropTargetID
+        ))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Profiles"))
     }
@@ -380,7 +400,13 @@ struct ProfileBar<Page: View>: View {
         .disabled(prefs.profiles.count <= 1)
     }
 
+    private func clearDragState() {
+        draggedID = nil
+        dropTargetID = nil
+    }
+
     private func select(_ profile: BindingProfile) {
+        clearDragState()
         if let id = renamingID, id != profile.id { commitRename(for: id) }
         prefs.switchToProfile(profile.id)
     }
@@ -633,6 +659,36 @@ private struct NewProfileSheet: View {
             }
         }
         .frame(width: 400)
+    }
+}
+
+/// Fallback drop delegate on the chip container so dropping or cancelling a
+/// dragged profile chip outside an individual chip clears `draggedID` and
+/// `dropTargetID` instead of leaving a stuck insertion indicator.
+private struct ProfileBarContainerDropDelegate: DropDelegate {
+    @Binding var draggedID: UUID?
+    @Binding var dropTargetID: UUID?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedID != nil
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard draggedID != nil else { return DropProposal(operation: .forbidden) }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if (NSEvent.pressedMouseButtons & 1) == 0 {
+            draggedID = nil
+            dropTargetID = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedID = nil
+        dropTargetID = nil
+        return false
     }
 }
 

@@ -456,22 +456,20 @@ public struct RadialView: View {
         // this check a user clicking just-below-pill would slip past
         // the strip's empty-space hit-test and hand the event to the
         // wheel's gesture.
-        if practice == nil, idx != nil, state.profilePills.count > 1 {
-            let centeredY = (location.y / scale) - size / 2
-            // SwiftUI gesture coords are y-down (origin top-left of
-            // the view), opposite to the cursor-poll's y-up math
-            // space. Flip the sign before comparing with the y-up
-            // edgeAnchor logic.
-            let centeredYUp = -centeredY
-            let visibleR = layout.visibleOuterRadius
-            let inCorridor: Bool
-            switch state.edgeAnchor {
-            case .top:
-                inCorridor = centeredYUp <= -visibleR
-            case .none, .bottom:
-                inCorridor = centeredYUp >= visibleR
+        if practice == nil, idx != nil {
+            let centered = Self.centeredPoint(
+                forGestureLocation: location,
+                panelScale: scale,
+                canvasDiameter: size
+            )
+            if RadialGeometry.isInProfileStripCorridor(
+                centeredPoint: centered,
+                edgeAnchor: state.edgeAnchor,
+                visibleOuterRadius: layout.visibleOuterRadius,
+                profileCount: state.profilePills.count
+            ) {
+                return nil
             }
-            if inCorridor { return nil }
         }
         return idx
     }

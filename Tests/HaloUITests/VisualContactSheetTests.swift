@@ -33,6 +33,7 @@ import XCTest
 final class VisualContactSheetTests: XCTestCase {
     private static let outputEnvKey = "HALO_VISUAL_SHEET_OUT"
     private static let compactArcOutputEnvKey = "HALO_COMPACT_ARC_OUT"
+    private static let wave21OutputEnvKey = "HALO_WAVE21_SHEET_OUT"
     /// Minimum user-tunable wheel diameter (`AppPreferences.haloDiameter` floor).
     private static let compactWheelDiameter: CGFloat = 280
 
@@ -521,6 +522,486 @@ final class VisualContactSheetTests: XCTestCase {
         XCTAssertEqual(reloaded.width, sheet.width, "Written compact arc PNG width mismatch")
         XCTAssertEqual(reloaded.height, sheet.height, "Written compact arc PNG height mismatch")
         assertValidImage(reloaded, label: "reloaded-compact-arc-png")
+    }
+
+    /// Wave-21 headless visual regression suite covering Dark + Light renders
+    /// with quantitative pixel assertions for:
+    /// 1. 7 long-named profiles `ProfileTabBar` inside a constrained width.
+    /// 2. 18-slot concentric multi-ring wheel + High Contrast outer rim band.
+    /// 3. Zero-blur `SoftMistGlow` outer halo (idle vs active hovered slot).
+    ///
+    /// Default `swift test` writes zero files. Set `HALO_WAVE21_SHEET_OUT`
+    /// to emit a labeled 4×2 contact-sheet PNG for visual inspection.
+    func testWave21RecentVisualSurfacesRenderCleanly() throws {
+        ensureHeadlessAppKit()
+
+        let snapshot = capturePreferences()
+        defer { restorePreferences(snapshot) }
+
+        let envPath = ProcessInfo.processInfo.environment[Self.wave21OutputEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldWritePNG = (envPath?.isEmpty == false)
+        let renderScale: CGFloat = shouldWritePNG ? 2.0 : 1.0
+
+        let longProfiles = Self.makeSevenLongProfilePills()
+        let activeLongProfileID = longProfiles[2].id
+        let constrainedBarMaxWidth: CGFloat = 600
+        let standardCanvas: CGFloat = Self.tileCanvasPoints
+
+        // Verify both wheel-panel maxWidth and 1280×800 ALL viewport maxWidth
+        // constrain ProfileTabBar's layout width strictly within bounds.
+        for cap in [constrainedBarMaxWidth, HoneycombGridView.profileTabBarMaxWidth(viewportWidth: 1280, scale: 1.15)] {
+            let host = NSHostingView(
+                rootView: ProfileTabBar(
+                    pills: longProfiles,
+                    activeID: activeLongProfileID,
+                    onSwitch: { _ in },
+                    maxWidth: cap
+                )
+            )
+            host.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(host.fittingSize.width, 120)
+            XCTAssertLessThanOrEqual(
+                host.fittingSize.width,
+                cap + 1.0,
+                "7 long-named profiles ProfileTabBar overflowed maxWidth=\(cap) (fittingWidth=\(host.fittingSize.width))"
+            )
+        }
+
+        // Prepare 18-slot concentric multi-ring layout & slots.
+        applyCanonicalLayoutPreferences(highContrast: false)
+        let multiRingLayout = RadialGeometry.liveRingLayout(slotCount: 18)
+        XCTAssertTrue(multiRingLayout.isMultiRing, "18 slots must produce a concentric multi-ring layout")
+        XCTAssertEqual(multiRingLayout.rings.count, 2, "18 slots should partition into 2 concentric rings")
+        let multiRingCanvas = multiRingLayout.totalDiameter
+        let multiRingRimRadius = RadialView.highContrastRimDiameter(for: multiRingLayout) / 2
+        let eighteenSlots = Self.makeMultiRingMockSlots(count: 18)
+
+        let modes: [(suffix: String, isDark: Bool, backdrop: BackdropStyle)] = [
+            ("dark", true, .darkDesktop),
+            ("light", false, .lightDesktop),
+        ]
+
+        var sheetTiles: [(spec: TileSpec, image: CGImage)] = []
+        sheetTiles.reserveCapacity(8)
+
+        for mode in modes {
+            // 1. 7 long-named profiles ProfileTabBar inside constrained width.
+            let barView = ZStack {
+                SyntheticBackdropView(style: mode.backdrop)
+                ProfileTabBar(
+                    pills: longProfiles,
+                    activeID: activeLongProfileID,
+                    onSwitch: { _ in },
+                    maxWidth: constrainedBarMaxWidth
+                )
+            }
+            .frame(width: standardCanvas, height: standardCanvas)
+            .clipped()
+            .preferredColorScheme(mode.isDark ? .dark : .light)
+            .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let bareBackdropView = SyntheticBackdropView(style: mode.backdrop)
+                .frame(width: standardCanvas, height: standardCanvas)
+                .clipped()
+                .preferredColorScheme(mode.isDark ? .dark : .light)
+                .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let barImage = try renderOffscreenView(
+                barView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.08,
+                id: "wave21-profilebar-\(mode.suffix)"
+            )
+            let bareBackdropImage = try renderOffscreenView(
+                bareBackdropView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.04,
+                id: "wave21-backdrop-\(mode.suffix)"
+            )
+            assertValidImage(barImage, label: "wave21-profilebar-\(mode.suffix)")
+
+            // Center horizontal strip must show crisp rendered pills.
+            let centerBand = CGRect(
+                x: (standardCanvas - constrainedBarMaxWidth) / 2,
+                y: standardCanvas / 2 - 24,
+                width: constrainedBarMaxWidth,
+                height: 48
+            )
+            let barCenterDelta = Self.rectRegionDelta(
+                barImage,
+                bareBackdropImage,
+                rectPoints: centerBand,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            XCTAssertGreaterThan(
+                barCenterDelta.meanRGBDelta,
+                5.0,
+                "7-profile ProfileTabBar (\(mode.suffix)) center strip appears blank (meanDelta=\(String(format: "%.2f", barCenterDelta.meanRGBDelta)))"
+            )
+
+            // Outer 14pt left & right gutters (well outside the 30pt margins)
+            // must remain untouched — zero overflow or clipping past bounds.
+            let leftGutter = CGRect(x: 0, y: standardCanvas / 2 - 40, width: 14, height: 80)
+            let rightGutter = CGRect(x: standardCanvas - 14, y: standardCanvas / 2 - 40, width: 14, height: 80)
+            let leftDelta = Self.rectRegionDelta(
+                barImage,
+                bareBackdropImage,
+                rectPoints: leftGutter,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            let rightDelta = Self.rectRegionDelta(
+                barImage,
+                bareBackdropImage,
+                rectPoints: rightGutter,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            XCTAssertLessThan(
+                leftDelta.meanRGBDelta,
+                0.5,
+                "7-profile ProfileTabBar (\(mode.suffix)) overflowed into left outer gutter (meanDelta=\(String(format: "%.2f", leftDelta.meanRGBDelta)))"
+            )
+            XCTAssertLessThan(
+                rightDelta.meanRGBDelta,
+                0.5,
+                "7-profile ProfileTabBar (\(mode.suffix)) overflowed into right outer gutter (meanDelta=\(String(format: "%.2f", rightDelta.meanRGBDelta)))"
+            )
+
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave21-profilebar-\(mode.suffix)",
+                    title: "1. 7 Long Profiles TabBar",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · maxWidth=600pt",
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    backdrop: mode.backdrop,
+                    scenario: .multiProfile
+                ),
+                image: barImage
+            ))
+
+            // 2. 18-slot concentric multi-ring wheel + High Contrast outer rim.
+            let makeEighteenSlotState = { () -> HaloState in
+                let s = HaloState()
+                s.slotCount = 18
+                s.slots = eighteenSlots
+                s.summonProgress = 1.0
+                s.dismissProgress = 0.0
+                s.edgeAnchor = .none
+                s.phase = .idle
+                return s
+            }
+
+            applyCanonicalLayoutPreferences(highContrast: false)
+            let standard18View = TileSceneView(
+                state: makeEighteenSlotState(),
+                scenario: .idle,
+                backdrop: mode.backdrop,
+                isDark: mode.isDark,
+                canvasSide: multiRingCanvas
+            )
+            let standard18Image = try renderOffscreenView(
+                standard18View,
+                size: CGSize(width: multiRingCanvas, height: multiRingCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.08,
+                id: "wave21-18slot-std-\(mode.suffix)"
+            )
+            assertValidImage(standard18Image, label: "wave21-18slot-std-\(mode.suffix)")
+
+            applyCanonicalLayoutPreferences(highContrast: true)
+            let hc18View = TileSceneView(
+                state: makeEighteenSlotState(),
+                scenario: .idle,
+                backdrop: mode.backdrop,
+                isDark: mode.isDark,
+                canvasSide: multiRingCanvas
+            )
+            let hc18Image = try renderOffscreenView(
+                hc18View,
+                size: CGSize(width: multiRingCanvas, height: multiRingCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.08,
+                id: "wave21-18slot-hc-\(mode.suffix)"
+            )
+            assertValidImage(hc18Image, label: "wave21-18slot-hc-\(mode.suffix)")
+
+            let rimDelta = Self.annularBandDelta(
+                hc18Image,
+                standard18Image,
+                innerRadiusPoints: multiRingRimRadius - 3.0,
+                outerRadiusPoints: multiRingRimRadius + 3.0,
+                canvasPoints: multiRingCanvas
+            )
+            XCTAssertGreaterThan(
+                rimDelta.pixelCount,
+                400,
+                "18-slot outer rim band (\(mode.suffix)) pixel count unexpectedly small (\(rimDelta.pixelCount))"
+            )
+            XCTAssertGreaterThan(
+                rimDelta.meanRGBDelta,
+                8.0,
+                "18-slot High Contrast rim (\(mode.suffix)) did not visibly alter outer rim band (meanDelta=\(String(format: "%.2f", rimDelta.meanRGBDelta)), p95=\(String(format: "%.2f", rimDelta.p95RGBDelta)))"
+            )
+            XCTAssertGreaterThan(
+                rimDelta.p95RGBDelta,
+                25.0,
+                "18-slot High Contrast rim (\(mode.suffix)) lacks crisp stroke contrast (p95=\(String(format: "%.2f", rimDelta.p95RGBDelta)))"
+            )
+
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave21-18slot-std-\(mode.suffix)",
+                    title: "2. 18-Slot Multi-Ring (Standard)",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · 2 Rings (8 + 10)",
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    backdrop: mode.backdrop,
+                    scenario: .idle
+                ),
+                image: standard18Image
+            ))
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave21-18slot-hc-\(mode.suffix)",
+                    title: "3. 18-Slot Multi-Ring + HC Rim",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · rimD=\(Int(multiRingRimRadius * 2))pt",
+                    isDark: mode.isDark,
+                    highContrast: true,
+                    backdrop: mode.backdrop,
+                    scenario: .highContrastHovered
+                ),
+                image: hc18Image
+            ))
+
+            // 3. Zero-blur SoftMistGlow outer halo (idle vs active hovered slot).
+            applyCanonicalLayoutPreferences(highContrast: false)
+            let layout8 = RadialGeometry.liveRingLayout(slotCount: 8)
+            let haloAccent = IdentityColor.fromSRGB(r: 0.96, g: 0.24, b: 0.44)
+            let idleState = makeState(for: .idle)
+            let hoveredState = makeState(for: .actionArcBaseline)
+            // Use a vivid crimson-coral slot at 3 o'clock (slot 2) so the outer
+            // halo contrasts clearly against both cool dark and pale light backdrops,
+            // while keeping the hover label chip strictly on the right (dx > 0).
+            hoveredState.slots[2] = HaloSlot(
+                id: 2,
+                app: AppRef(bundleID: "com.halo.visual.mock.audio", name: "Audio Studio"),
+                identityColor: haloAccent,
+                runState: .running
+            )
+
+            let idleMistView = TileSceneView(
+                state: idleState,
+                scenario: .idle,
+                backdrop: mode.backdrop,
+                isDark: mode.isDark,
+                canvasSide: standardCanvas
+            )
+            let activeMistView = TileSceneView(
+                state: hoveredState,
+                scenario: .actionArcBaseline,
+                backdrop: mode.backdrop,
+                isDark: mode.isDark,
+                canvasSide: standardCanvas
+            )
+
+            let idleMistImage = try renderOffscreenView(
+                idleMistView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.12,
+                id: "wave21-softmist-idle-\(mode.suffix)"
+            )
+            let activeMistImage = try renderOffscreenView(
+                activeMistView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.18,
+                id: "wave21-softmist-active-\(mode.suffix)"
+            )
+            assertValidImage(idleMistImage, label: "wave21-softmist-idle-\(mode.suffix)")
+            assertValidImage(activeMistImage, label: "wave21-softmist-active-\(mode.suffix)")
+
+            // Measure the zero-blur 6-stop SoftMistHaloView outer halo on the
+            // left semicircle (dx < -20pt, opposite the 3-o'clock hover label):
+            // 1) Halo crown outside the visible disc rim (visibleOuterRadius+8 .. discRadius+24)
+            // 2) Phase-safe outer feather strictly beyond the 380pt disc edge (discRadius+2 .. discRadius+22)
+            let discRadius = layout8.discDiameter / 2
+            let haloCrownDelta = Self.annularBandDelta(
+                activeMistImage,
+                idleMistImage,
+                innerRadiusPoints: layout8.visibleOuterRadius + 8,
+                outerRadiusPoints: discRadius + 24,
+                canvasPoints: standardCanvas,
+                maxMathXPoints: -20
+            )
+            XCTAssertGreaterThan(
+                haloCrownDelta.pixelCount,
+                1000,
+                "SoftMistGlow outer crown sample (\(mode.suffix)) unexpectedly small (\(haloCrownDelta.pixelCount))"
+            )
+            XCTAssertGreaterThan(
+                haloCrownDelta.meanRGBDelta,
+                mode.isDark ? 3.0 : 1.5,
+                "Zero-blur SoftMistGlow outer crown (\(mode.suffix)) too weak (meanDelta=\(String(format: "%.2f", haloCrownDelta.meanRGBDelta)), p95=\(String(format: "%.2f", haloCrownDelta.p95RGBDelta)))"
+            )
+            XCTAssertGreaterThan(
+                haloCrownDelta.p95RGBDelta,
+                mode.isDark ? 6.0 : 3.5,
+                "Zero-blur SoftMistGlow outer crown (\(mode.suffix)) p95 too weak (p95=\(String(format: "%.2f", haloCrownDelta.p95RGBDelta)))"
+            )
+
+            let beyondDiscDelta = Self.annularBandDelta(
+                activeMistImage,
+                idleMistImage,
+                innerRadiusPoints: discRadius + 2,
+                outerRadiusPoints: discRadius + 22,
+                canvasPoints: standardCanvas,
+                maxMathXPoints: -20
+            )
+            XCTAssertGreaterThan(
+                beyondDiscDelta.pixelCount,
+                600,
+                "SoftMistGlow beyond-disc sample (\(mode.suffix)) unexpectedly small (\(beyondDiscDelta.pixelCount))"
+            )
+            XCTAssertGreaterThan(
+                beyondDiscDelta.meanRGBDelta,
+                mode.isDark ? 0.8 : 0.4,
+                "Zero-blur SoftMistGlow beyond-disc feather (\(mode.suffix)) missing (meanDelta=\(String(format: "%.2f", beyondDiscDelta.meanRGBDelta)), p95=\(String(format: "%.2f", beyondDiscDelta.p95RGBDelta)))"
+            )
+            XCTAssertGreaterThan(
+                beyondDiscDelta.p95RGBDelta,
+                mode.isDark ? 2.0 : 1.0,
+                "Zero-blur SoftMistGlow beyond-disc feather (\(mode.suffix)) p95 too weak (p95=\(String(format: "%.2f", beyondDiscDelta.p95RGBDelta)))"
+            )
+
+            // Deterministic rest-pose A/B render (`reduceMotion: true`) of
+            // `SoftMistHaloView` directly over the backdrop — zero wall-clock
+            // TimelineView phase drift — confirming the zero-blur 6-stop
+            // feathered gradient renders cleanly beyond `discRadius`.
+            let restIdleMistView = ZStack {
+                SyntheticBackdropView(style: mode.backdrop)
+                SoftMistHaloView(
+                    identityColor: nil,
+                    isHovering: false,
+                    isPresented: true,
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    reduceMotion: true,
+                    haloDiameter: layout8.discDiameter,
+                    totalDiameter: standardCanvas
+                )
+            }
+            .frame(width: standardCanvas, height: standardCanvas)
+            .clipped()
+            .preferredColorScheme(mode.isDark ? .dark : .light)
+            .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let restActiveMistView = ZStack {
+                SyntheticBackdropView(style: mode.backdrop)
+                SoftMistHaloView(
+                    identityColor: haloAccent,
+                    isHovering: true,
+                    isPresented: true,
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    reduceMotion: true,
+                    haloDiameter: layout8.discDiameter,
+                    totalDiameter: standardCanvas
+                )
+            }
+            .frame(width: standardCanvas, height: standardCanvas)
+            .clipped()
+            .preferredColorScheme(mode.isDark ? .dark : .light)
+            .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let restIdleMistImage = try renderOffscreenView(
+                restIdleMistView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: 1.0,
+                settleInterval: 0.04,
+                id: "wave21-softmist-rest-idle-\(mode.suffix)"
+            )
+            let restActiveMistImage = try renderOffscreenView(
+                restActiveMistView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: 1.0,
+                settleInterval: 0.04,
+                id: "wave21-softmist-rest-active-\(mode.suffix)"
+            )
+            let restBeyondDiscDelta = Self.annularBandDelta(
+                restActiveMistImage,
+                restIdleMistImage,
+                innerRadiusPoints: discRadius + 2,
+                outerRadiusPoints: discRadius + 22,
+                canvasPoints: standardCanvas
+            )
+            XCTAssertGreaterThan(
+                restBeyondDiscDelta.pixelCount,
+                1000,
+                "Deterministic SoftMistHaloView beyond-disc sample (\(mode.suffix)) unexpectedly small (\(restBeyondDiscDelta.pixelCount))"
+            )
+            XCTAssertGreaterThan(
+                restBeyondDiscDelta.meanRGBDelta,
+                mode.isDark ? 1.5 : 0.75,
+                "Deterministic SoftMistHaloView rest-pose beyond-disc feather (\(mode.suffix)) too weak (meanDelta=\(String(format: "%.2f", restBeyondDiscDelta.meanRGBDelta)), p95=\(String(format: "%.2f", restBeyondDiscDelta.p95RGBDelta)))"
+            )
+            XCTAssertGreaterThan(
+                restBeyondDiscDelta.p95RGBDelta,
+                mode.isDark ? 3.5 : 1.8,
+                "Deterministic SoftMistHaloView rest-pose beyond-disc feather (\(mode.suffix)) p95 too weak (p95=\(String(format: "%.2f", restBeyondDiscDelta.p95RGBDelta)))"
+            )
+
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave21-softmist-active-\(mode.suffix)",
+                    title: "4. Zero-Blur SoftMistGlow Halo",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · Active Hover Aura",
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    backdrop: mode.backdrop,
+                    scenario: .actionArcBaseline
+                ),
+                image: activeMistImage
+            ))
+        }
+
+        guard let outputPath = envPath, !outputPath.isEmpty else {
+            return
+        }
+
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let osLabel = "macOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
+        let sheet = try Self.compositeContactSheet(
+            tiles: sheetTiles,
+            columns: 4,
+            rows: 2,
+            headerTitle: "Halo Wave-21 Visual Regression Contact Sheet",
+            headerSubtitle: "8 tiles (4×2 · Dark / Light)  ·  \(osLabel)  ·  7-Profile TabBar · 18-Slot HC Rim · Zero-Blur SoftMistGlow"
+        )
+        assertValidImage(sheet, label: "composited-wave21-sheet")
+
+        let outputURL = URL(fileURLWithPath: outputPath)
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Self.writePNG(sheet, to: outputURL)
+
+        let reloaded = try Self.loadPNG(from: outputURL)
+        XCTAssertEqual(reloaded.width, sheet.width, "Written Wave-21 sheet PNG width mismatch")
+        XCTAssertEqual(reloaded.height, sheet.height, "Written Wave-21 sheet PNG height mismatch")
+        assertValidImage(reloaded, label: "reloaded-wave21-sheet-png")
     }
 
     // MARK: - v1.4 surface regression checks
@@ -1188,38 +1669,61 @@ final class VisualContactSheetTests: XCTestCase {
     /// (`NSVisualEffectView`, `.ultraThinMaterial`, macOS 26 `.glassEffect`)
     /// and `.onAppear` entry animations (`ActionArcView`) render faithfully
     /// without requiring Screen Recording or Accessibility permissions.
-    private func renderTile(
-        _ spec: TileSpec,
-        renderScale: CGFloat,
-        canvasSide: CGFloat = VisualContactSheetTests.tileCanvasPoints
-    ) throws -> CGImage {
-        let state = makeState(for: spec.scenario)
-        let side = canvasSide
-        let appearance = NSAppearance(named: spec.isDark ? .darkAqua : .aqua)
+    private static func makeSevenLongProfilePills() -> [ProfilePill] {
+        let namesAndHues: [(String, Double)] = [
+            ("Engineering & Systems", 220),
+            ("Product Design Studio", 315),
+            ("Communications & Mail", 195),
+            ("Research & Writing Lab", 42),
+            ("Media Production Suite", 350),
+            ("Finance & Operations", 145),
+            ("Personal Productivity", 268),
+        ]
+        var pills: [ProfilePill] = [
+            ProfilePill(id: GridProfile.id, name: GridProfile.displayName, tint: nil),
+        ]
+        for (idx, entry) in namesAndHues.enumerated() {
+            let uuidString = String(format: "33333333-3333-3333-3333-3333333333%02d", idx + 1)
+            let id = UUID(uuidString: uuidString)!
+            let tint = IdentityColor(lightness: 0.62, chroma: 0.19, hue: entry.1)
+            pills.append(ProfilePill(id: id, name: entry.0, tint: tint))
+        }
+        return pills
+    }
 
-        // Pin NSApp.appearance for the duration of this tile render so macOS 26+
-        // Liquid Glass containers (`GlassEffectContainer` / `.glassEffect`) resolve
-        // adaptive `.primary` colors against the tile's target appearance rather
-        // than the host machine's current system appearance.
+    private static func makeMultiRingMockSlots(count: Int) -> [HaloSlot] {
+        (0..<count).map { idx in
+            let hue = Double(idx) * (360.0 / Double(max(count, 1)))
+            return HaloSlot(
+                id: idx,
+                app: AppRef(
+                    bundleID: "com.halo.visual.mock.dockapp.\(idx)",
+                    name: "Dock App \(idx + 1)"
+                ),
+                identityColor: IdentityColor(lightness: 0.66, chroma: 0.19, hue: hue),
+                runState: .running
+            )
+        }
+    }
+
+    private func renderOffscreenView<V: View>(
+        _ rootView: V,
+        size: CGSize,
+        isDark: Bool,
+        renderScale: CGFloat,
+        settleInterval: TimeInterval,
+        id: String
+    ) throws -> CGImage {
+        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         let previousAppAppearance = NSApp.appearance
         NSApp.appearance = appearance
         defer { NSApp.appearance = previousAppAppearance }
 
-        let rootView = TileSceneView(
-            state: state,
-            scenario: spec.scenario,
-            backdrop: spec.backdrop,
-            isDark: spec.isDark,
-            canvasSide: side
-        )
-
         let hostingView = NSHostingView(rootView: rootView)
-        hostingView.frame = NSRect(x: 0, y: 0, width: side, height: side)
+        hostingView.frame = NSRect(origin: .zero, size: size)
         hostingView.appearance = appearance
 
-        // Position far offscreen so the window never flashes or interferes
-        // with the desktop, and use orderBack(nil) so it never steals focus.
-        let windowRect = NSRect(x: -16000, y: -16000, width: side, height: side)
+        let windowRect = NSRect(x: -16000, y: -16000, width: size.width, height: size.height)
         let window = NSWindow(
             contentRect: windowRect,
             styleMask: [.borderless],
@@ -1228,7 +1732,7 @@ final class VisualContactSheetTests: XCTestCase {
         )
         window.appearance = appearance
         window.isOpaque = true
-        window.backgroundColor = spec.isDark ? .black : .white
+        window.backgroundColor = isDark ? .black : .white
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.contentView = hostingView
@@ -1242,32 +1746,29 @@ final class VisualContactSheetTests: XCTestCase {
         hostingView.layoutSubtreeIfNeeded()
         hostingView.displayIfNeeded()
 
-        // Pump the main run loop so SwiftUI completes layout, appearance
-        // propagation, and `.onAppear` animations (Action Arc chip fan-in).
-        RunLoop.main.run(until: Date().addingTimeInterval(spec.settleInterval))
+        RunLoop.main.run(until: Date().addingTimeInterval(settleInterval))
 
         hostingView.layoutSubtreeIfNeeded()
         hostingView.displayIfNeeded()
 
-        let pixelSide = Int((side * renderScale).rounded())
+        let pixelW = Int((size.width * renderScale).rounded())
+        let pixelH = Int((size.height * renderScale).rounded())
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: pixelSide,
-            pixelsHigh: pixelSide,
+            pixelsWide: pixelW,
+            pixelsHigh: pixelH,
             bitsPerSample: 8,
             samplesPerPixel: 4,
             hasAlpha: true,
             isPlanar: false,
             colorSpaceName: .calibratedRGB,
-            bytesPerRow: pixelSide * 4,
+            bytesPerRow: pixelW * 4,
             bitsPerPixel: 32
         ) else {
-            throw VisualHarnessError.bitmapAllocationFailed(spec.id)
+            throw VisualHarnessError.bitmapAllocationFailed(id)
         }
-        rep.size = NSSize(width: side, height: side)
+        rep.size = size
 
-        // Bind appearance during display caching so AppKit draws with the exact
-        // Dark/Light palette regardless of host system appearance.
         if let appearance {
             appearance.performAsCurrentDrawingAppearance {
                 hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
@@ -1277,9 +1778,157 @@ final class VisualContactSheetTests: XCTestCase {
         }
 
         guard let cgImage = rep.cgImage else {
-            throw VisualHarnessError.cgImageExtractionFailed(spec.id)
+            throw VisualHarnessError.cgImageExtractionFailed(id)
         }
         return cgImage
+    }
+
+    private struct RegionDeltaMetrics {
+        let pixelCount: Int
+        let meanRGBDelta: Double
+        let p95RGBDelta: Double
+    }
+
+    private static func rectRegionDelta(
+        _ a: CGImage,
+        _ b: CGImage,
+        rectPoints: CGRect,
+        canvasPoints: CGSize
+    ) -> RegionDeltaMetrics {
+        let w = a.width
+        let h = a.height
+        guard w == b.width, h == b.height, w > 0, h > 0,
+              canvasPoints.width > 0, canvasPoints.height > 0 else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+        let bytesA = extractRGBA(a)
+        let bytesB = extractRGBA(b)
+        guard bytesA.count == bytesB.count, !bytesA.isEmpty else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+
+        let scaleX = CGFloat(w) / canvasPoints.width
+        let scaleY = CGFloat(h) / canvasPoints.height
+        let minX = max(0, Int(floor(rectPoints.minX * scaleX)))
+        let maxX = min(w - 1, Int(ceil(rectPoints.maxX * scaleX)) - 1)
+        let minY = max(0, Int(floor(rectPoints.minY * scaleY)))
+        let maxY = min(h - 1, Int(ceil(rectPoints.maxY * scaleY)) - 1)
+        guard minX <= maxX, minY <= maxY else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+
+        var deltas: [Double] = []
+        deltas.reserveCapacity((maxX - minX + 1) * (maxY - minY + 1))
+        var sum = 0.0
+        for py in minY...maxY {
+            let rowOff = py * w * 4
+            for px in minX...maxX {
+                let off = rowOff + px * 4
+                let dr = abs(Int(bytesA[off]) - Int(bytesB[off]))
+                let dg = abs(Int(bytesA[off + 1]) - Int(bytesB[off + 1]))
+                let db = abs(Int(bytesA[off + 2]) - Int(bytesB[off + 2]))
+                let delta = Double(dr + dg + db) / 3.0
+                deltas.append(delta)
+                sum += delta
+            }
+        }
+        guard !deltas.isEmpty else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+        deltas.sort()
+        let p95 = deltas[min(deltas.count - 1, Int(Double(deltas.count) * 0.95))]
+        return RegionDeltaMetrics(
+            pixelCount: deltas.count,
+            meanRGBDelta: sum / Double(deltas.count),
+            p95RGBDelta: p95
+        )
+    }
+
+    /// Measures RGB delta between `a` and `b` across an annular band
+    /// `[innerRadiusPoints, outerRadiusPoints]` centered on the canvas.
+    /// Optionally restricts samples to `mathX <= maxMathXPoints` (wheel-center
+    /// x-right coordinates) to isolate one side of the wheel.
+    private static func annularBandDelta(
+        _ a: CGImage,
+        _ b: CGImage,
+        innerRadiusPoints: CGFloat,
+        outerRadiusPoints: CGFloat,
+        canvasPoints: CGFloat,
+        maxMathXPoints: CGFloat? = nil
+    ) -> RegionDeltaMetrics {
+        let w = a.width
+        let h = a.height
+        guard w == b.width, h == b.height, w > 0, h > 0, canvasPoints > 0 else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+        let bytesA = extractRGBA(a)
+        let bytesB = extractRGBA(b)
+        guard bytesA.count == bytesB.count, !bytesA.isEmpty else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+
+        let scale = CGFloat(w) / canvasPoints
+        let cx = CGFloat(w) / 2
+        let cy = CGFloat(h) / 2
+        let rInSq = (innerRadiusPoints * scale) * (innerRadiusPoints * scale)
+        let rOutSq = (outerRadiusPoints * scale) * (outerRadiusPoints * scale)
+        let maxDxPx = maxMathXPoints.map { $0 * scale }
+
+        var deltas: [Double] = []
+        var sum = 0.0
+        for py in 0..<h {
+            let dy = CGFloat(py) + 0.5 - cy
+            let dySq = dy * dy
+            if dySq > rOutSq { continue }
+            let rowOff = py * w * 4
+            for px in 0..<w {
+                let dx = CGFloat(px) + 0.5 - cx
+                if let maxDxPx, dx > maxDxPx { continue }
+                let distSq = dx * dx + dySq
+                if distSq < rInSq || distSq > rOutSq { continue }
+
+                let off = rowOff + px * 4
+                let dr = abs(Int(bytesA[off]) - Int(bytesB[off]))
+                let dg = abs(Int(bytesA[off + 1]) - Int(bytesB[off + 1]))
+                let db = abs(Int(bytesA[off + 2]) - Int(bytesB[off + 2]))
+                let delta = Double(dr + dg + db) / 3.0
+                deltas.append(delta)
+                sum += delta
+            }
+        }
+        guard !deltas.isEmpty else {
+            return RegionDeltaMetrics(pixelCount: 0, meanRGBDelta: 0, p95RGBDelta: 0)
+        }
+        deltas.sort()
+        let p95 = deltas[min(deltas.count - 1, Int(Double(deltas.count) * 0.95))]
+        return RegionDeltaMetrics(
+            pixelCount: deltas.count,
+            meanRGBDelta: sum / Double(deltas.count),
+            p95RGBDelta: p95
+        )
+    }
+
+    private func renderTile(
+        _ spec: TileSpec,
+        renderScale: CGFloat,
+        canvasSide: CGFloat = VisualContactSheetTests.tileCanvasPoints
+    ) throws -> CGImage {
+        let state = makeState(for: spec.scenario)
+        let rootView = TileSceneView(
+            state: state,
+            scenario: spec.scenario,
+            backdrop: spec.backdrop,
+            isDark: spec.isDark,
+            canvasSide: canvasSide
+        )
+        return try renderOffscreenView(
+            rootView,
+            size: CGSize(width: canvasSide, height: canvasSide),
+            isDark: spec.isDark,
+            renderScale: renderScale,
+            settleInterval: spec.settleInterval,
+            id: spec.id
+        )
     }
 
     // MARK: - Contact Sheet Compositor

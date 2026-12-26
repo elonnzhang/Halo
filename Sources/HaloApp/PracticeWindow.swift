@@ -18,40 +18,21 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var scrollMonitor: Any?
     private var scrollAccumDelta: Double = 0
 
-    private static let preferredContentWidth: CGFloat = 640
-    private static let preferredContentHeight: CGFloat = 780
-    private static let minimumContentHeight: CGFloat = 360
-    private static let screenVerticalMargin: CGFloat = 24
-
-    private static func fittedContentHeight(
-        for screen: NSScreen?,
-        styleMask: NSWindow.StyleMask
-    ) -> CGFloat {
-        guard let visible = screen?.visibleFrame else { return preferredContentHeight }
-        let chromeHeight = NSWindow.frameRect(
-            forContentRect: NSRect(x: 0, y: 0, width: preferredContentWidth, height: 400),
-            styleMask: styleMask
-        ).height - 400
-        let available = floor(visible.height - chromeHeight - screenVerticalMargin)
-        return min(preferredContentHeight, max(minimumContentHeight, available))
-    }
+    private static let preferredContentSize = CGSize(width: 640, height: 780)
+    private static let minimumContentSize = CGSize(width: 480, height: 360)
+    private static let screenMargin: CGFloat = 12
 
     fileprivate static let verticalScrollThreshold: CGFloat = 560
 
     private static func clampWindowToScreenIfNeeded(_ window: NSWindow) {
-        let screen = window.screen ?? NSScreen.main
+        let screen = window.screen
+            ?? SecondaryWindowPlacement.screen(
+                containing: CGPoint(x: window.frame.midX, y: window.frame.midY)
+            )
         guard let visible = screen?.visibleFrame else { return }
-        let targetContentHeight = fittedContentHeight(for: screen, styleMask: window.styleMask)
-        if window.contentLayoutRect.height > targetContentHeight + 1
-            || window.frame.height > visible.height - 8 {
-            window.setContentSize(NSSize(width: preferredContentWidth, height: targetContentHeight))
-        }
-        let size = window.frame.size
-        let currentOrigin = window.frame.origin
-        let clampedX = max(visible.minX, min(visible.maxX - size.width, currentOrigin.x))
-        let clampedY = min(visible.maxY - size.height, max(visible.minY, currentOrigin.y))
-        if clampedX != currentOrigin.x || clampedY != currentOrigin.y {
-            window.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
+        let clamped = SecondaryWindowPlacement.clampedFrame(window.frame, in: visible)
+        if clamped != window.frame {
+            window.setFrame(clamped, display: true)
         }
     }
 
@@ -59,47 +40,59 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         if let window {
             // Reopening picks up latest wheel state unless a run is mid-way.
             model?.refreshIfNotMidRound()
-            Self.clampWindowToScreenIfNeeded(window)
             NSApp.setActivationPolicy(.regular)
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
+            Self.clampWindowToScreenIfNeeded(window)
             window.makeKeyAndOrderFront(nil)
             activateApp()
             return
         }
 
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        let contentHeight = Self.fittedContentHeight(for: screen, styleMask: styleMask)
+        let chrome = SecondaryWindowPlacement.chromeSize(for: styleMask)
+        let fittedFrame: CGRect? = screen.map { targetScreen in
+            SecondaryWindowPlacement.fittedFrame(
+                preferredContentSize: Self.preferredContentSize,
+                minContentSize: Self.minimumContentSize,
+                chromeSize: chrome,
+                in: targetScreen.visibleFrame,
+                margin: Self.screenMargin
+            )
+        }
+        let initialContentSize: NSSize
+        if let fittedFrame {
+            initialContentSize = NSSize(
+                width: max(0, fittedFrame.width - chrome.width),
+                height: max(0, fittedFrame.height - chrome.height)
+            )
+        } else {
+            initialContentSize = NSSize(
+                width: Self.preferredContentSize.width,
+                height: Self.preferredContentSize.height
+            )
+        }
 
         let model = PracticeArenaModel(prefs: prefs)
         let host = NSHostingController(rootView: PracticeArenaView(model: model, prefs: prefs))
         host.sizingOptions = []
         let w = NSWindow(
-            contentRect: NSRect(
-                x: 0,
-                y: 0,
-                width: Self.preferredContentWidth,
-                height: contentHeight
-            ),
+            contentRect: NSRect(origin: .zero, size: initialContentSize),
             styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
         w.title = NSLocalizedString("Practice Arena — Halo", comment: "Practice window title")
         w.contentViewController = host
-        w.setContentSize(NSSize(width: Self.preferredContentWidth, height: contentHeight))
+        w.setContentSize(initialContentSize)
         w.isReleasedWhenClosed = false
         w.isRestorable = false
         w.delegate = self
 
-        if let visible = screen?.visibleFrame {
-            let size = w.frame.size
-            let originX = max(visible.minX, min(visible.maxX - size.width, visible.midX - size.width / 2))
-            let originY = min(visible.maxY - size.height, max(visible.minY, visible.midY - size.height / 2))
-            w.setFrameOrigin(NSPoint(x: originX, y: originY))
+        if let fittedFrame {
+            w.setFrame(fittedFrame, display: false)
         }
 
         self.window = w
@@ -123,10 +116,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         window = nil
         // Settings may still be open (Practice is launched from there);
         // only drop back to a menu-bar-only app when nothing else is up.
-        let otherWindowVisible = NSApp.windows.contains {
-            $0 !== closing && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
-        }
-        if !otherWindowVisible {
+        if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
             NSApp.setActivationPolicy(.accessory)
         }
     }

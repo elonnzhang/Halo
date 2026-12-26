@@ -1,10 +1,14 @@
 import AppKit
 import SwiftUI
+import HaloUI
 
 /// Tiny modal-ish picker that appears when the user commits onto an empty slot.
 /// Hosted in its own NSWindow so it doesn't depend on the Settings tab being open.
 @MainActor
 final class PinPickerWindowController: NSObject, NSWindowDelegate {
+    private static let preferredContentSize = CGSize(width: 560, height: 640)
+    private static let minContentSize = CGSize(width: 420, height: 420)
+
     private var window: NSWindow?
     private var completion: ((String?) -> Void)?
     private var sessionToken: UInt64 = 0
@@ -36,9 +40,11 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         let host = NSHostingController(rootView: PinPickerView { [weak self] picked in
             self?.finish(with: picked, token: token)
         })
+        host.sizingOptions = []
+        let styleMask: NSWindow.StyleMask = [.titled, .closable]
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(origin: .zero, size: Self.preferredContentSize),
+            styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
@@ -47,21 +53,25 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             slot + 1
         )
         w.contentViewController = host
+        w.setContentSize(Self.preferredContentSize)
         w.isReleasedWhenClosed = false
         w.isRestorable = false
         w.delegate = self
 
-        // Centre on the screen the cursor is currently on — multi-display
-        // users expect the picker to land on their active display, not
-        // always on `NSScreen.main`.
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        // Centre and fit on the screen the cursor is currently on — multi-display
+        // and compact-screen users expect the picker to land cleanly on their
+        // active display without clipping into the menu bar or Dock.
+        let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         if let visible = screen?.visibleFrame {
-            let size = w.frame.size
-            w.setFrameOrigin(NSPoint(
-                x: visible.midX - size.width / 2,
-                y: visible.midY - size.height / 2
-            ))
+            let chrome = SecondaryWindowPlacement.chromeSize(for: styleMask)
+            let fitted = SecondaryWindowPlacement.fittedFrame(
+                preferredContentSize: Self.preferredContentSize,
+                minContentSize: Self.minContentSize,
+                chromeSize: chrome,
+                in: visible,
+                margin: 16
+            )
+            w.setFrame(fitted, display: false)
         }
 
         self.window = w
@@ -104,10 +114,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     }
 
     private func restoreActivationPolicyIfNeeded(excluding closingWindow: NSWindow) {
-        let otherWindowVisible = NSApp.windows.contains {
-            $0 !== closingWindow && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
-        }
-        if !otherWindowVisible {
+        if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closingWindow) {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -120,10 +127,14 @@ private struct PinPickerView: View {
     let onPick: (String?) -> Void
 
     var body: some View {
-            AppListPicker(onPick: onPick)
-            // Explicit frame: the NSHostingController would otherwise collapse
-            // to the content's intrinsic size and the window would show only
-            // chrome + the search row.
-            .frame(width: 560, height: 640)
+        AppListPicker(onPick: onPick)
+            .frame(
+                minWidth: 360,
+                idealWidth: 560,
+                maxWidth: .infinity,
+                minHeight: 320,
+                idealHeight: 640,
+                maxHeight: .infinity
+            )
     }
 }

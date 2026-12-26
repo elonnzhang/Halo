@@ -353,25 +353,23 @@ final class GridModeController {
                     break
                 }
             }
-            switch keyCode {
-            case 24, 69: // = / + (main & keypad); allow ⇧ since + is ⇧=
-                if event.modifierFlags.intersection([.option, .control]).isEmpty {
+            if event.modifierFlags.intersection([.option, .control]).isEmpty,
+               let zoomAction = KeyboardLayoutResolver.gridZoomAction(
+                   characters: event.characters,
+                   charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                   keyCode: event.keyCode,
+                   hasShift: event.modifierFlags.contains(.shift)
+               ) {
+                switch zoomAction {
+                case .zoomIn:
                     state.gridState.lens.zoomBy(factor: 1.18)
-                }
-                return .handled
-            case 27, 78: // - (main & keypad)
-                if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                case .zoomOut:
                     state.gridState.lens.zoomBy(factor: 1 / 1.18)
-                }
-                return .handled
-            case 29, 82: // 0 (main & keypad)
-                if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty {
+                case .reset:
                     state.gridState.lens.resetZoom()
                 }
-                return .handled
-            default:
-                return .handled
             }
+            return .handled
         }
         // Arrow keys → step the keyboard selection. Delta
         // ±1 for ←→, ±columns for ↑↓ so the user can walk
