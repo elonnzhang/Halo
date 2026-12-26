@@ -821,7 +821,7 @@ struct ConfigDoctorSheet: View {
     private var issuesSummaryBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(SettingsLayout.warningInk)
                 .accessibilityHidden(true)
             Text(issueCountLabel(report.issueCount))
                 .font(HaloFont.bodyMedium)
@@ -840,7 +840,7 @@ struct ConfigDoctorSheet: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .fill(Color.orange.opacity(0.10))
+                .fill(SettingsLayout.warningInk.opacity(0.10))
         )
     }
 
@@ -864,7 +864,7 @@ struct ConfigDoctorSheet: View {
             HStack(spacing: 7) {
                 Image(systemName: categoryIcon(category))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(SettingsLayout.warningInk)
                     .accessibilityHidden(true)
                 Text(categoryTitle(category))
                     .font(HaloFont.sectionTitle)

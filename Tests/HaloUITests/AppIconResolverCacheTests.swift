@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import SwiftUI
+import os
 import HaloCore
 @testable import HaloUI
 
@@ -10,6 +11,11 @@ final class AppIconResolverCacheTests: XCTestCase {
     override func setUp() {
         super.setUp()
         AppIconResolver._resetCacheForTests()
+    }
+
+    override func tearDown() {
+        AppIconResolver._resetCacheForTests()
+        super.tearDown()
     }
 
     /// Same bundleID resolved twice should return the exact same NSImage
@@ -86,6 +92,216 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertNotNil(AppIconResolver.cgIcon(for: coldID, url: finderURL))
         XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: coldID))
         XCTAssertNotNil(AppIconResolver.icon(for: coldID))
+    }
+
+    // MARK: - Bounded monotonic negative cache
+
+    func test_negativeCache_suppressesRepeatedLookupsWithinTTL() {
+        let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(1000.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { $0.calls += 1 }
+                return nil
+            }
+        )
+
+        let probe = "com.halo.tests.missing.suppress.\(UUID().uuidString)"
+        XCTAssertEqual(AppIconResolver._missingCacheCountLimit(), 256)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+
+        // First miss hits the URL resolver once and caches the negative result.
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+        XCTAssertNil(AppIconResolver.cachedIcon(for: probe))
+
+        // Subsequent lookups across icon, cgIcon, and prefetchIcon (including
+        // whitespace-padded variants) short-circuit without calling the resolver.
+        state.withLock { $0.now = 1029.5 }
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertNil(AppIconResolver.icon(for: "  \(probe)\n"))
+        XCTAssertNil(AppIconResolver.cgIcon(for: probe))
+        AppIconResolver.prefetchIcon(bundleID: probe)
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+    }
+
+    func test_negativeCache_expiresAfterTTLAndRetriesResolution() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(500.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.resolvedURL
+                }
+            }
+        )
+
+        let probe = "com.halo.tests.missing.expiry.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // App becomes available before expiry, but negative cache holds until TTL elapses.
+        state.withLock {
+            $0.resolvedURL = finderURL
+            $0.now = 529.9
+        }
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // Once monotonic clock reaches expiry, resolver is retried and succeeds.
+        state.withLock { $0.now = 530.0 }
+        let resolved = AppIconResolver.icon(for: probe)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+    }
+
+    func test_negativeCache_invalidateMissingClearsEntryImmediately() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(200.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.resolvedURL
+                }
+            }
+        )
+
+        let probe = "com.halo.tests.missing.invalidate.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+
+        // Invalidating (even with surrounding whitespace) clears the entry before TTL expires.
+        state.withLock {
+            $0.resolvedURL = finderURL
+            $0.now = 205.0
+        }
+        AppIconResolver.invalidateMissing(for: "  \(probe)\t")
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+
+        let resolved = AppIconResolver.icon(for: probe)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+    }
+
+    func test_negativeCache_explicitURLPositiveResolutionClearsNegativeEntry() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(800.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { $0.calls += 1 }
+                return nil
+            }
+        )
+
+        // prefetchIcon with explicit URL clears any negative entry without invoking URL resolver.
+        let probePrefetch = "com.halo.tests.missing.explicitPrefetch.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: probePrefetch))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probePrefetch))
+
+        AppIconResolver.prefetchIcon(bundleID: probePrefetch, url: finderURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probePrefetch))
+        XCTAssertNotNil(AppIconResolver.icon(for: probePrefetch))
+
+        // cgIcon with explicit URL also clears any negative entry without invoking URL resolver.
+        let probeCG = "com.halo.tests.missing.explicitCG.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.cgIcon(for: probeCG))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probeCG))
+
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: probeCG, url: finderURL))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probeCG))
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: probeCG))
+    }
+
+    func test_negativeCache_nonPositiveTTLDisablesNegativeCaching() {
+        for ttl in [0.0, -5.0] {
+            AppIconResolver._resetCacheForTests()
+            let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(100.0), calls: 0))
+            AppIconResolver._setNegativeCacheForTests(
+                ttl: ttl,
+                clock: { state.withLock { $0.now } },
+                urlResolver: { _ in
+                    state.withLock { $0.calls += 1 }
+                    return nil
+                }
+            )
+
+            let probe = "com.halo.tests.missing.disabledTTL.\(UUID().uuidString)"
+            XCTAssertNil(AppIconResolver.icon(for: probe))
+            XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+            XCTAssertNil(AppIconResolver.icon(for: probe))
+            XCTAssertEqual(
+                state.withLock { $0.calls },
+                2,
+                "ttl=\(ttl) must disable negative caching and retry every lookup"
+            )
+        }
+    }
+
+    func test_boundedCache_removeValueDecrementsCostAndRecoversFromIntMaxSaturation() {
+        let cache = AppIconResolver.BoundedCache<Int>(countLimit: 4, totalCostLimit: 0)
+
+        // Removing a missing key is a clean no-op.
+        cache.removeValue(forKey: "absent")
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(cache.totalCost, 0)
+
+        // Normal cost subtraction.
+        cache.setValue(1, forKey: "a", cost: 30)
+        cache.setValue(2, forKey: "b", cost: 45)
+        XCTAssertEqual(cache.totalCost, 75)
+        cache.removeValue(forKey: "a")
+        XCTAssertNil(cache.value(forKey: "a"))
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertEqual(cache.totalCost, 45)
+
+        // Removing a saturated Int.max key recalculates remaining totalCost accurately.
+        cache.setValue(3, forKey: "huge", cost: Int.max)
+        XCTAssertEqual(cache.totalCost, Int.max)
+        cache.removeValue(forKey: "huge")
+        XCTAssertNil(cache.value(forKey: "huge"))
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertEqual(cache.totalCost, 45)
+
+        // Removing the last entry zeroes totalCost cleanly.
+        cache.removeValue(forKey: "b")
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(cache.totalCost, 0)
     }
 
     // MARK: - BoundedCache invariants & saturating cost

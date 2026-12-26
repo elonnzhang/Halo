@@ -298,10 +298,12 @@ struct ActionsTab: View {
                     Image(nsImage: icon)
                         .resizable()
                         .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
                 } else {
                     Image(systemName: "app.dashed")
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
                 }
                 Text(cachedDisplayName(for: id)).lineLimit(1)
                 Spacer(minLength: 4)
@@ -312,6 +314,7 @@ struct ActionsTab: View {
             }
             .padding(.vertical, 5)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
             .help(id)
             .contextMenu {
                 if actionCount < HaloAction.maxCustomChipsPerApp {
@@ -380,10 +383,12 @@ struct ActionsTab: View {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
             } else {
                 Image(systemName: "app.dashed")
                     .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(cachedDisplayName(for: id))
@@ -796,7 +801,7 @@ struct ActionEditorSheet: View {
             switch self {
             case .succeeded: .green
             case .failed: .red
-            case .needsAccessibility: .orange
+            case .needsAccessibility: SettingsLayout.warningInk
             }
         }
     }
@@ -827,7 +832,10 @@ struct ActionEditorSheet: View {
                 subtitle: resolvedAppDisplayName ?? initialAppDisplayName ?? target.bundleID
             ) {
                 if let icon = AppIconResolver.icon(for: target.bundleID) {
-                    Image(nsImage: icon).resizable().frame(width: 32, height: 32)
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -889,16 +897,20 @@ struct ActionEditorSheet: View {
                     }
                 }
             } trailing: {
-                Button("Cancel") { onFinish(nil) }
-                    .keyboardShortcut(.cancelAction)
-                Button(target.existing == nil
-                       ? LocalizedStringKey("Add")
-                       : LocalizedStringKey("Save")) {
-                    onFinish(buildAction())
+                HStack(spacing: 8) {
+                    Button("Cancel") { onFinish(nil) }
+                        .compatGlassButtonStyle()
+                        .keyboardShortcut(.cancelAction)
+                    Button(target.existing == nil
+                           ? LocalizedStringKey("Add")
+                           : LocalizedStringKey("Save")) {
+                        onFinish(buildAction())
+                    }
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!isValid)
                 }
-                .compatGlassProminentButtonStyle()
-                .keyboardShortcut(.defaultAction)
-                .disabled(!isValid)
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: 560)
@@ -1071,6 +1083,7 @@ struct ActionEditorSheet: View {
                 .accessibilityElement(children: .combine)
             }
 
+            let isIncreasedContrast = colorSchemeContrast == .increased
             HStack(spacing: 6) {
                 ForEach(Self.quickPickSymbols) { pick in
                     let isSelected = trimmedSymbol == pick.name
@@ -1083,13 +1096,17 @@ struct ActionEditorSheet: View {
                             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(0.14) : SettingsLayout.controlFill)
+                                    .fill(isSelected ? Color.accentColor.opacity(isIncreasedContrast ? 0.22 : 0.14) : SettingsLayout.controlFill)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(
-                                        isSelected ? Color.accentColor.opacity(0.55) : SettingsLayout.groupStroke,
-                                        lineWidth: isSelected ? 1 : 0.6
+                                        isSelected
+                                            ? Color.accentColor.opacity(isIncreasedContrast ? 0.90 : 0.55)
+                                            : SettingsLayout.groupStroke,
+                                        lineWidth: isSelected
+                                            ? (isIncreasedContrast ? 1.5 : 1)
+                                            : (isIncreasedContrast ? 1 : 0.6)
                                     )
                             )
                     }

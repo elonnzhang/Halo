@@ -69,6 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set when a display change arrives while the wheel or ALL is visible;
     /// `phaseObserver` replays the check once the launcher is hidden again.
     private var pendingDisplayTopologyCheck = false
+    /// Set when an app activates while a cold-launch `.committing` dwell is
+    /// still displaying the wheel; replayed once the wheel hides.
+    private var pendingPostCommitActivationBundleID: String?
+    /// Set when slot refresh work arrives during a cold-launch `.committing`
+    /// dwell; replayed once the wheel hides (or on re-summon).
+    private var pendingSlotRefresh = false
     private var phaseObserver: AnyCancellable?
     private var isLaunchingScene = false
     /// Set while a profile pill context menu is opened so releasing a held
@@ -508,9 +514,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] phase in
                 guard phase == .hidden else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.pendingDisplayTopologyCheck, self.state.phase == .hidden else { return }
-                    self.pendingDisplayTopologyCheck = false
-                    self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+                    guard let self, self.state.phase == .hidden else { return }
+                    if self.pendingDisplayTopologyCheck {
+                        self.pendingDisplayTopologyCheck = false
+                        self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+                    }
+                    let deferredActivation = self.pendingPostCommitActivationBundleID
+                    let needsSlotRefresh = self.pendingSlotRefresh
+                    self.pendingPostCommitActivationBundleID = nil
+                    self.pendingSlotRefresh = false
+                    var switchedProfile = false
+                    if let bid = deferredActivation {
+                        switchedProfile = self.applyFrontmostAutoSwitch(for: bid)
+                    }
+                    if needsSlotRefresh && !switchedProfile {
+                        self.refreshSlots()
+                    }
                 }
             }
 
@@ -833,16 +852,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.activationPolicy == .regular,
-                  let bid = app.bundleIdentifier
+                  let bid = app.bundleIdentifier,
+                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return }
+            let isRegular = app.activationPolicy == .regular
             let localizedName = app.localizedName
+            let isAlive = !app.isTerminated
             Task { @MainActor in
                 guard let self, bid != Bundle.main.bundleIdentifier else { return }
+                AppIconResolver.invalidateMissing(for: bid)
+                guard isRegular else { return }
                 if let localizedName {
                     self.nameCache[bid] = localizedName
                 }
-                self.handleRunningAppsChanged()
+                self.handleRunningAppsChanged(
+                    launchedBundleID: bid,
+                    isLaunchedRegularAlive: isAlive
+                )
             }
         }
         workspaceObservers.append(launchToken)
@@ -853,7 +879,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let bid = app.bundleIdentifier
+                  let bid = app.bundleIdentifier,
+                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return }
             let isRegular = app.activationPolicy == .regular
             Task { @MainActor in
@@ -862,7 +889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     || self.state.slots.contains(where: { $0.app?.bundleID == bid })
                     || (self.state.isGridMode && self.state.gridState.runningBundleIDs.contains(bid))
                 else { return }
-                self.handleRunningAppsChanged()
+                self.handleRunningAppsChanged(terminatedBundleID: bid)
             }
         }
         workspaceObservers.append(terminateToken)
@@ -940,13 +967,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input?.syncShiftState()
     }
 
-    private func handleRunningAppsChanged() {
+    private func handleRunningAppsChanged(
+        launchedBundleID: String? = nil,
+        isLaunchedRegularAlive: Bool = false,
+        terminatedBundleID: String? = nil
+    ) {
         summonGeneration &+= 1
         summonRunningIDs = nil
         if state.isGridMode {
-            state.gridState.runningBundleIDs = Self.regularRunningBundleIDs()
+            if let bid = launchedBundleID {
+                if isLaunchedRegularAlive
+                    && !Self.systemBundleBlocklist.contains(bid)
+                    && !state.gridState.runningBundleIDs.contains(bid) {
+                    state.gridState.runningBundleIDs.insert(bid)
+                }
+            } else if let bid = terminatedBundleID {
+                if state.gridState.runningBundleIDs.contains(bid) {
+                    let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+                        .contains { !$0.isTerminated && $0.activationPolicy == .regular }
+                    if !stillRunning {
+                        state.gridState.runningBundleIDs.remove(bid)
+                    }
+                }
+            } else {
+                state.gridState.runningBundleIDs = Self.regularRunningBundleIDs()
+            }
         }
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
+        if launchCommitTask != nil {
+            pendingSlotRefresh = true
+            if hasDynamicProfile {
+                NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+            }
+            return
+        }
         guard hasDynamicProfile else {
             refreshSlotRunStates()
             return
@@ -1038,7 +1092,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// regular apps ordered by `launchDate` ascending (nil dates last),
     /// tie-broken by `bundleID` ascending, so switching apps never reshuffles
     /// slot positions.
-    static func orderedRunningDockBundleIDs(
+    nonisolated static func orderedRunningDockBundleIDs(
         from runningApplications: [NSRunningApplication] = NSWorkspace.shared.runningApplications
     ) -> [String] {
         let selfBundleID = Bundle.main.bundleIdentifier
@@ -1047,11 +1101,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   app.activationPolicy == .regular,
                   let bid = app.bundleIdentifier,
                   bid != selfBundleID,
-                  !Self.systemBundleBlocklist.contains(bid)
+                  !UsageInsights.systemBundleBlocklist.contains(bid)
             else { return nil }
             return (bid, app.launchDate)
         }
         return RunningDockOrder.orderedBundleIDs(from: candidates)
+    }
+
+    @discardableResult
+    private func applyFrontmostAutoSwitch(for bundleID: String) -> Bool {
+        guard let targetID = self.autoSwitcher.targetProfile(
+            forFrontmostBundleID: bundleID,
+            profiles: self.prefs.profiles,
+            activeProfileID: self.prefs.activeProfileID,
+            isEnabled: self.prefs.autoSwitchProfileEnabled
+        ) else { return false }
+        let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
+        self.prefs.switchToProfile(targetID)
+        HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bundleID)")
+        return true
     }
 
     private func handleActivation(bundleID bid: String, name: String) {
@@ -1059,6 +1127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.usageStore.recordActivation(of: ref)
         self.nameCache[bid] = name
         self.lastFrontmostBundleID = bid
+        if launchCommitTask != nil {
+            pendingPostCommitActivationBundleID = bid
+            pendingSlotRefresh = true
+            self.updateMenuBarFocusState()
+            return
+        }
         let canAutoSwitch: Bool
         if self.state.isGridMode {
             canAutoSwitch = false
@@ -1071,16 +1145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if canAutoSwitch {
-            if let targetID = self.autoSwitcher.targetProfile(
-                forFrontmostBundleID: bid,
-                profiles: self.prefs.profiles,
-                activeProfileID: self.prefs.activeProfileID,
-                isEnabled: self.prefs.autoSwitchProfileEnabled
-            ) {
-                let profileName = self.prefs.profiles.first(where: { $0.id == targetID })?.name ?? targetID.uuidString
-                self.prefs.switchToProfile(targetID)
-                HaloLog.settings.info("Auto-switched profile to \(profileName) for \(bid)")
-            }
+            self.applyFrontmostAutoSwitch(for: bid)
         } else {
             self.autoSwitcher.noteFrontmostApp(bid)
         }
@@ -1154,6 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the work so the activation observer doesn't churn through
         // identity-color extraction during a grid session.
         guard !state.isGridMode else { return }
+        pendingSlotRefresh = false
         // Scan running apps once and share the snapshot across the active
         // wheel, the cross-profile layout envelope, and slot run-state lookup.
         let needsRunningScan = prefs.activeProfile.slotSource == .runningDockApps
@@ -1262,6 +1328,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func summonWheel(at origin: CGPoint?, source: String) {
         HaloLog.summon.debug("summon source=\(source)")
         cancelPendingLaunchCommit()
+        if pendingSlotRefresh {
+            pendingSlotRefresh = false
+            refreshSlots()
+        }
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -1545,6 +1615,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchCommitGeneration &+= 1
         launchCommitTask?.cancel()
         launchCommitTask = nil
+        if let deferredBundleID = pendingPostCommitActivationBundleID {
+            pendingPostCommitActivationBundleID = nil
+            autoSwitcher.noteFrontmostApp(deferredBundleID)
+        }
         if let origin = pendingShakeOrigin {
             pendingShakeOrigin = nil
             window?.panel.setFrameOrigin(origin)

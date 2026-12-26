@@ -417,6 +417,39 @@ public final class StudioActivity: ObservableObject {
 
 public struct StudioWidgets: View {
     public enum Kind: Hashable { case clock, agents }
+
+    /// High Contrast chrome tokens for `StudioWidgets.agentPill`.
+    internal struct AgentPillChromeStyle: Equatable, Sendable {
+        let glassBackingOpacity: Double
+        let fallbackBackingOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let statusTextOpacity: Double
+    }
+
+    /// Resolves backing, rim stroke, and secondary status ink opacity for the
+    /// Studio agent status pill. Preserves the default translucent treatment
+    /// when `highContrast == false` and strengthens legibility on both Liquid
+    /// Glass (macOS 26+) and the macOS 13–25 fallback when `highContrast == true`.
+    internal static func agentPillChromeStyle(highContrast: Bool) -> AgentPillChromeStyle {
+        if !highContrast {
+            return AgentPillChromeStyle(
+                glassBackingOpacity: 0.0,
+                fallbackBackingOpacity: 0.48,
+                borderOpacity: 0.22,
+                borderWidth: 0.8,
+                statusTextOpacity: 0.88
+            )
+        }
+        return AgentPillChromeStyle(
+            glassBackingOpacity: 0.78,
+            fallbackBackingOpacity: 0.84,
+            borderOpacity: 0.68,
+            borderWidth: 1.5,
+            statusTextOpacity: 0.96
+        )
+    }
+
     let theme: StudioTheme
     @ObservedObject var activity: StudioActivity
     let profileID: UUID?
@@ -510,36 +543,12 @@ public struct StudioWidgets: View {
         .onDisappear { focus = nil; dragging = nil; draggingProfileID = nil; origin = nil }
     }
 
-    @ViewBuilder
     private var agentPill: some View {
-        let content = HStack(spacing: 8) {
-            Circle().fill(statusColor).frame(width: 8, height: 8)
-            Text(currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo")
-                .fontWeight(.medium)
-            Spacer(minLength: 6)
-            statusText.foregroundStyle(.white.opacity(0.88))
-        }
-        .font(.system(size: 13.5))
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.regular.tint(.black.opacity(0.36)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
-                )
-        } else {
-            content
-                .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
-                )
-        }
+        StudioAgentPill(
+            toolName: currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo",
+            statusColor: statusColor,
+            statusText: statusText
+        )
     }
 
     private func resolvedFrame(
@@ -663,5 +672,61 @@ public struct StudioWidgets: View {
                 focus = kind
             }
             .position(x: frame.midX, y: frame.midY)
+    }
+}
+
+/// Isolated observer view for the Studio agent status pill so unrelated
+/// `AppPreferences` writes do not re-evaluate `StudioWidgets`'s `GeometryReader`
+/// or clock `TimelineView`.
+private struct StudioAgentPill: View {
+    let toolName: String
+    let statusColor: Color
+    let statusText: Text
+    @ObservedObject private var prefs = AppPreferences.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var effectiveHighContrast: Bool {
+        prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
+
+    var body: some View {
+        let style = StudioWidgets.agentPillChromeStyle(highContrast: effectiveHighContrast)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        HStack(spacing: 8) {
+            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Text(toolName)
+                .fontWeight(.medium)
+            Spacer(minLength: 6)
+            statusText.foregroundStyle(.white.opacity(style.statusTextOpacity))
+        }
+        .font(.system(size: 13.5))
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .padding(.horizontal, 14)
+        .frame(height: 50)
+        .background {
+            if #available(macOS 26.0, *) {
+                ZStack {
+                    shape
+                        .fill(.clear)
+                        .glassEffect(.regular.tint(.black.opacity(0.36)), in: shape)
+                        .allowsHitTesting(false)
+                    if style.glassBackingOpacity > 0 {
+                        shape
+                            .fill(.black.opacity(style.glassBackingOpacity))
+                            .allowsHitTesting(false)
+                    }
+                }
+            } else {
+                shape
+                    .fill(.black.opacity(style.fallbackBackingOpacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(
+            shape
+                .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
+                .allowsHitTesting(false)
+        )
     }
 }

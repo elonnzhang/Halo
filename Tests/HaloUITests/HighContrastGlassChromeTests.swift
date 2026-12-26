@@ -324,4 +324,39 @@ final class HighContrastGlassChromeTests: XCTestCase {
         XCTAssertEqual(hcSelectedMinimized.borderWidth, 1.5, accuracy: 0.0001)
         XCTAssertEqual(hcSelectedMinimized.foregroundOpacity, 1.0, accuracy: 0.0001)
     }
+
+    // MARK: - StudioWidgets.agentPillChromeStyle
+
+    func test_studioWidgets_agentPillChromeStyle_preservesDefaultsWhenHighContrastOff() {
+        let standard = StudioWidgets.agentPillChromeStyle(highContrast: false)
+        XCTAssertEqual(standard.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.fallbackBackingOpacity, 0.48, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.22, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(standard.statusTextOpacity, 0.88, accuracy: 0.0001)
+    }
+
+    func test_studioWidgets_agentPillChromeStyle_highContrastBoostsBackingBorderAndStatusInk() {
+        let standard = StudioWidgets.agentPillChromeStyle(highContrast: false)
+        let hc = StudioWidgets.agentPillChromeStyle(highContrast: true)
+
+        XCTAssertGreaterThan(
+            hc.glassBackingOpacity,
+            standard.glassBackingOpacity,
+            "High Contrast StudioWidgets.agentPill must layer a dark sibling backing plate above Liquid Glass"
+        )
+        XCTAssertGreaterThanOrEqual(hc.glassBackingOpacity, 0.75)
+        XCTAssertGreaterThan(
+            hc.fallbackBackingOpacity,
+            standard.fallbackBackingOpacity,
+            "High Contrast StudioWidgets.agentPill must strengthen macOS 13–25 backing opacity"
+        )
+        XCTAssertGreaterThanOrEqual(hc.fallbackBackingOpacity, 0.80)
+        XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+        XCTAssertGreaterThanOrEqual(hc.borderOpacity, 0.65)
+        XCTAssertEqual(hc.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(hc.statusTextOpacity, standard.statusTextOpacity)
+        XCTAssertGreaterThanOrEqual(hc.statusTextOpacity, 0.94)
+    }
 }

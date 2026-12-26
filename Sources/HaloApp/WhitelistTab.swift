@@ -202,9 +202,14 @@ struct WhitelistTab: View {
             let info = appInfo(for: id)
             HStack(spacing: 10) {
                 if let icon = AppIconResolver.icon(for: id) {
-                    Image(nsImage: icon).resizable().frame(width: 28, height: 28)
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
                 } else {
-                    Image(systemName: "app.dashed").frame(width: 28, height: 28)
+                    Image(systemName: "app.dashed")
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(info.displayName)
@@ -233,6 +238,7 @@ struct WhitelistTab: View {
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
             .help(id)
             .contextMenu {
                 if let cachedURL = info.url {

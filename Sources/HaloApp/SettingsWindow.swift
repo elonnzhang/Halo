@@ -600,7 +600,10 @@ struct AppsTab: View {
                 ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
                     HStack(spacing: 8) {
                         if let icon = AppIconResolver.icon(for: id) {
-                            Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                            Image(nsImage: icon)
+                                .resizable()
+                                .frame(width: 18, height: 18)
+                                .accessibilityHidden(true)
                         }
                         Text(overflowDisplayNames[id] ?? (cachedWheelSnapshot == nil ? resolveDisplayName(for: id) : id))
                             .font(HaloFont.body)
@@ -609,6 +612,7 @@ struct AppsTab: View {
                             .font(HaloFont.monoCaption)
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(SettingsLayout.cardHorizontalPadding)

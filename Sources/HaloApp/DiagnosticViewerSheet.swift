@@ -38,9 +38,20 @@ struct DiagnosticViewerSheet: View {
 
     @State private var selectedTab: Tab = .insights
 
-    private enum CachedAppName {
+    private enum CachedAppName: Sendable, Equatable {
         case resolved(String)
         case missing
+    }
+
+    private struct InsightsFingerprint: Equatable {
+        let activeProfileID: UUID
+        let slotCount: Int
+        let frequencyProfile: FrequencyProfile
+        let pinnedBundleIDs: [String?]
+        let overflowPinnedBundleIDs: [String]
+        let spatialMemoryMode: Bool
+        let slotSource: ProfileSlotSource
+        let identityOverrides: [String: IdentityColor]
     }
 
     // Insights state
@@ -48,6 +59,9 @@ struct DiagnosticViewerSheet: View {
     @State private var runnerUpsExpanded = false
     @State private var confirmingClearUsage = false
     @State private var appNameCache: [String: CachedAppName] = [:]
+    @State private var cachedRunningDockBundleIDs: [String] = []
+    @State private var insightsGeneration: UInt64 = 0
+    @State private var insightsTask: Task<Void, Never>?
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
     @State private var selectedConstellationBundleID: String?
@@ -87,6 +101,19 @@ struct DiagnosticViewerSheet: View {
         f.dateFormat = "HH:mm:ss.SSS"
         return f
     }()
+
+    private var insightsFingerprint: InsightsFingerprint {
+        InsightsFingerprint(
+            activeProfileID: prefs.activeProfileID,
+            slotCount: prefs.slotCount,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            overflowPinnedBundleIDs: prefs.activeProfile.overflowPinnedBundleIDs,
+            spatialMemoryMode: prefs.spatialMemoryMode,
+            slotSource: prefs.slotSource,
+            identityOverrides: prefs.activeProfile.identityOverrides
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,6 +159,8 @@ struct DiagnosticViewerSheet: View {
         }
         .onDisappear {
             pendingLogSearchFocus = false
+            insightsTask?.cancel()
+            insightsTask = nil
             logLoadTask?.cancel()
             logLoadTask = nil
             constellationColorTask?.cancel()
@@ -152,13 +181,12 @@ struct DiagnosticViewerSheet: View {
                 selectedConstellationBundleID = nil
             }
         }
-        .compatOnChange(of: prefs.activeProfileID) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.slotCount) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.frequencyProfile) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.pinnedBundleIDs) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.activeProfile.overflowPinnedBundleIDs) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.spatialMemoryMode) { _ in refreshInsights() }
-        .compatOnChange(of: prefs.slotSource) { _ in refreshInsights() }
+        .compatOnChange(of: insightsFingerprint) { _ in refreshInsights() }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            if prefs.slotSource == .runningDockApps {
+                refreshInsights()
+            }
+        }
         .alert("Clear 7-day usage history?", isPresented: $confirmingClearUsage) {
             Button("Cancel", role: .cancel) {}
             Button("Clear", role: .destructive) {
@@ -970,16 +998,31 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func refreshInsights(resetNameCache: Bool = false) {
-        if resetNameCache {
-            appNameCache.removeAll()
-        }
+        insightsTask?.cancel()
+        insightsTask = nil
+        insightsGeneration &+= 1
+        let generation = insightsGeneration
+
         let now = Date()
         let rawRecords = resolvedUsageStore.allRecords().filter {
             !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
         }
-        let runningBundleIDs = prefs.slotSource == .runningDockApps
-            ? AppDelegate.orderedRunningDockBundleIDs()
+        let slotSource = prefs.slotSource
+        let initialRunningBundleIDs = slotSource == .runningDockApps
+            ? cachedRunningDockBundleIDs
             : []
+
+        // Render immediately from cached display names (retained across
+        // explicit refreshes so rows never flash raw bundle IDs), usage record
+        // names, and the last known running Dock snapshot (no synchronous
+        // NSWorkspace queries on @MainActor).
+        report = buildInsightsReport(
+            rawRecords: rawRecords,
+            runningBundleIDs: initialRunningBundleIDs,
+            now: now
+        )
+        refreshConstellation()
+
         var bundleIDs = Set(
             prefs.pinnedBundleIDs
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -987,19 +1030,91 @@ struct DiagnosticViewerSheet: View {
         )
         bundleIDs.formUnion(rawRecords.map(\.app.bundleID))
         bundleIDs.formUnion(
-            runningBundleIDs
+            initialRunningBundleIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         )
-        for bundleID in bundleIDs where appNameCache[bundleID] == nil {
-            if let resolved = resolvedDisplayName(for: bundleID) {
-                appNameCache[bundleID] = .resolved(resolved)
+        let knownCachedKeys: Set<String> = resetNameCache ? [] : Set(appNameCache.keys)
+        let uncachedBundleIDs = bundleIDs.filter { !knownCachedKeys.contains($0) }
+        let needsRunningDockFetch = slotSource == .runningDockApps
+
+        guard needsRunningDockFetch || !uncachedBundleIDs.isEmpty else { return }
+
+        insightsTask = Task.detached(priority: .userInitiated) {
+            let fetchedRunningBundleIDs: [String]
+            if needsRunningDockFetch {
+                fetchedRunningBundleIDs = Self.fetchRunningDockBundleIDsOffMain()
             } else {
-                appNameCache[bundleID] = .missing
+                fetchedRunningBundleIDs = []
+            }
+            guard !Task.isCancelled else { return }
+
+            var toResolve = uncachedBundleIDs
+            if needsRunningDockFetch {
+                for rawID in fetchedRunningBundleIDs {
+                    let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, !knownCachedKeys.contains(trimmed) {
+                        toResolve.insert(trimmed)
+                    }
+                }
+            }
+
+            var newlyResolved: [String: CachedAppName] = [:]
+            for bundleID in toResolve {
+                guard !Task.isCancelled else { return }
+                if let resolved = Self.resolveDisplayNameOffMain(for: bundleID) {
+                    newlyResolved[bundleID] = .resolved(resolved)
+                } else {
+                    newlyResolved[bundleID] = .missing
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let resolvedNames = newlyResolved
+            await MainActor.run {
+                guard !Task.isCancelled, insightsGeneration == generation else { return }
+                insightsTask = nil
+
+                let previousCache = appNameCache
+                if resetNameCache {
+                    appNameCache = resolvedNames
+                } else {
+                    for (bundleID, entry) in resolvedNames {
+                        appNameCache[bundleID] = entry
+                    }
+                }
+
+                var anyDisplayNameChanged = false
+                for (bundleID, entry) in resolvedNames {
+                    let oldEntry = previousCache[bundleID]
+                    if oldEntry != entry {
+                        if case .resolved = entry {
+                            anyDisplayNameChanged = true
+                        } else if case .resolved = oldEntry {
+                            anyDisplayNameChanged = true
+                        }
+                    }
+                }
+
+                let runningChanged: Bool
+                if needsRunningDockFetch {
+                    runningChanged = fetchedRunningBundleIDs != cachedRunningDockBundleIDs
+                    if runningChanged {
+                        cachedRunningDockBundleIDs = fetchedRunningBundleIDs
+                    }
+                } else {
+                    runningChanged = false
+                }
+
+                guard anyDisplayNameChanged || runningChanged else { return }
+                report = buildInsightsReport(
+                    rawRecords: rawRecords,
+                    runningBundleIDs: needsRunningDockFetch ? fetchedRunningBundleIDs : [],
+                    now: now
+                )
+                refreshConstellation()
             }
         }
-        report = buildInsightsReport(rawRecords: rawRecords, runningBundleIDs: runningBundleIDs, now: now)
-        refreshConstellation()
     }
 
     private func clearUsageHistory() {
@@ -1228,11 +1343,15 @@ struct DiagnosticViewerSheet: View {
         alert.runModal()
     }
 
-    private func resolvedDisplayName(for bundleID: String) -> String? {
+    private nonisolated static func resolveDisplayNameOffMain(for bundleID: String) -> String? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             return nil
         }
         return (url.lastPathComponent as NSString).deletingPathExtension
+    }
+
+    private nonisolated static func fetchRunningDockBundleIDsOffMain() -> [String] {
+        AppDelegate.orderedRunningDockBundleIDs()
     }
 
     private func cachedResolvedName(for bundleID: String) -> String? {

@@ -149,6 +149,17 @@ public enum AppIconResolver {
             return result
         }
 
+        func removeValue(forKey key: String) {
+            var removed: Value?
+            lock.withLockUnchecked { state in
+                if let existing = state.entries.removeValue(forKey: key) {
+                    Self.subtractCost(existing.cost, from: &state)
+                    removed = existing.value
+                }
+            }
+            withExtendedLifetime(removed) {}
+        }
+
         func removeAll() {
             var removed: [Value] = []
             lock.withLockUnchecked { state in
@@ -224,9 +235,60 @@ public enum AppIconResolver {
         totalCostLimit: 36 * 1024 * 1024 // ~36 MB ceiling
     )
 
+    /// Bounded monotonic negative cache for unresolved bundle IDs so missing
+    /// pinned/historical apps do not trigger repeated LaunchServices lookups
+    /// on every render/refresh cycle. Stores monotonic expiration uptime.
+    private static let missingCache = BoundedCache<TimeInterval>(countLimit: 256)
+
+    static let defaultMissingTTL: TimeInterval = 30.0
+
+    private struct NegativeCacheConfig: Sendable {
+        var ttl: TimeInterval = AppIconResolver.defaultMissingTTL
+        var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var urlResolver: @Sendable (String) -> URL? = {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }
+    }
+
+    private static let negativeConfigLock = OSAllocatedUnfairLock(initialState: NegativeCacheConfig())
+
     private static func normalizedBundleID(_ bundleID: String) -> String? {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func isMissingCached(_ key: String, now: TimeInterval) -> Bool {
+        guard let expiresAt = missingCache.value(forKey: key) else { return false }
+        if now < expiresAt {
+            return true
+        }
+        missingCache.removeValue(forKey: key)
+        return false
+    }
+
+    private static func resolveApplicationURL(forKey key: String) -> URL? {
+        let (ttl, clock, resolver) = negativeConfigLock.withLock { config in
+            (config.ttl, config.clock, config.urlResolver)
+        }
+        let now = clock()
+        if isMissingCached(key, now: now) {
+            return nil
+        }
+        guard let url = resolver(key) else {
+            if ttl > 0 {
+                missingCache.setValue(now + ttl, forKey: key)
+            }
+            return nil
+        }
+        missingCache.removeValue(forKey: key)
+        return url
+    }
+
+    /// Clear any cached negative lookup for `bundleID` (for example when an
+    /// application launches or is newly installed).
+    public static func invalidateMissing(for bundleID: String) {
+        guard let key = normalizedBundleID(bundleID) else { return }
+        missingCache.removeValue(forKey: key)
     }
 
     /// Non-blocking `NSImage` cache lookup with zero LaunchServices or disk I/O.
@@ -240,7 +302,7 @@ public enum AppIconResolver {
         if let cached = cache.value(forKey: key) {
             return cached
         }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
+        guard let url = resolveApplicationURL(forKey: key)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
         return cache.getOrInsert(image, forKey: key)
@@ -265,10 +327,16 @@ public enum AppIconResolver {
         if let cached = cgCache.value(forKey: key) {
             return cached
         }
-        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
-        else { return nil }
+        let resolvedURL: URL
+        if let explicitURL = url {
+            resolvedURL = explicitURL
+        } else {
+            guard let discoveredURL = resolveApplicationURL(forKey: key) else { return nil }
+            resolvedURL = discoveredURL
+        }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
         guard let cg = rasterize(loaded, pixelSide: bitmapPixelSide) else { return nil }
+        missingCache.removeValue(forKey: key)
         cache.setValueIfAbsent(loaded, forKey: key)
         cgCache.setValue(cg, forKey: key, cost: bitmapPixelSide * bitmapPixelSide * 4)
         return cg
@@ -291,8 +359,15 @@ public enum AppIconResolver {
     public static func prefetchIcon(bundleID: String, url: URL? = nil) {
         guard let key = normalizedBundleID(bundleID) else { return }
         if cache.value(forKey: key) != nil { return }
-        guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: key) else { return }
+        let resolvedURL: URL
+        if let explicitURL = url {
+            resolvedURL = explicitURL
+        } else {
+            guard let discoveredURL = resolveApplicationURL(forKey: key) else { return }
+            resolvedURL = discoveredURL
+        }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
+        missingCache.removeValue(forKey: key)
         _ = cache.getOrInsert(loaded, forKey: key)
     }
 
@@ -358,7 +433,31 @@ public enum AppIconResolver {
     public static func _resetCacheForTests() {
         cache.removeAll()
         cgCache.removeAll()
+        missingCache.removeAll()
+        negativeConfigLock.withLock { $0 = NegativeCacheConfig() }
     }
+
+    internal static func _setNegativeCacheForTests(
+        ttl: TimeInterval = defaultMissingTTL,
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        urlResolver: @escaping @Sendable (String) -> URL? = {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }
+    ) {
+        negativeConfigLock.withLock { config in
+            config.ttl = ttl
+            config.clock = clock
+            config.urlResolver = urlResolver
+        }
+    }
+
+    internal static func _isMissingCachedForTests(_ bundleID: String) -> Bool {
+        guard let key = normalizedBundleID(bundleID) else { return false }
+        let clock = negativeConfigLock.withLock { $0.clock }
+        return isMissingCached(key, now: clock())
+    }
+
+    internal static func _missingCacheCountLimit() -> Int { missingCache.countLimit }
 
     public static func _cacheCountLimit() -> Int { cache.countLimit }
 }

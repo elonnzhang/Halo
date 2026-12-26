@@ -260,7 +260,7 @@ actor StudioStorage {
     /// dangling symlinks (`ELOOP`), non-regular files, and oversized files fail
     /// closed by throwing `error`.
     private func readBoundedIfPresent(_ url: URL, maxBytes: Int, error: StudioError) throws -> Data? {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT { return nil }
             throw error

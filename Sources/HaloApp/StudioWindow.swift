@@ -23,7 +23,12 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         window.isRestorable = false
         window.collectionBehavior = .fullScreenPrimary
         window.delegate = self
-        let host = NSHostingController(rootView: StudioEditor(model: model, prefs: prefs) { [weak self] in
+        let win = window
+        let host = NSHostingController(rootView: StudioEditor(
+            model: model,
+            prefs: prefs,
+            isWindowOpen: { [weak win] in win?.isVisible == true }
+        ) { [weak self] in
             self?.window.toggleFullScreen(nil)
         })
         host.sizingOptions = []
@@ -100,8 +105,10 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 private struct StudioEditor: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var prefs: AppPreferences
+    let isWindowOpen: @MainActor () -> Bool
     let togglePreview: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var composerExpanded = false
     @FocusState private var composerFocused: Bool
 
@@ -167,6 +174,13 @@ private struct StudioEditor: View {
         .compatOnChange(of: prefs.profiles) { profiles in
             model.syncProfiles(profiles)
         }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            guard isWindowOpen() else { return }
+            if let profile = prefs.profiles.first(where: { $0.id == model.profileID }),
+               profile.slotSource == .runningDockApps {
+                model.refreshSlots(profile)
+            }
+        }
         .compatOnChange(of: composerExpanded) { expanded in
             if !expanded { composerFocused = false }
         }
@@ -215,6 +229,9 @@ private struct StudioEditor: View {
 
     @ViewBuilder
     private var fullscreenButton: some View {
+        let isHighContrast = colorSchemeContrast == .increased
+        let borderOpacity = isHighContrast ? 0.72 : 0.32
+        let borderWidth: CGFloat = isHighContrast ? 1.5 : 0.9
         let icon = model.immersive
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
@@ -230,14 +247,47 @@ private struct StudioEditor: View {
         .accessibilityLabel(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
 
         if #available(macOS 26.0, *) {
-            button
-                .glassEffect(.regular.tint(.black.opacity(0.26)).interactive(), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.32), lineWidth: 0.9))
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            if isHighContrast {
+                button
+                    .background {
+                        ZStack {
+                            Circle()
+                                .fill(.clear)
+                                .glassEffect(.regular.tint(.black.opacity(0.26)), in: Circle())
+                                .allowsHitTesting(false)
+                            Circle()
+                                .fill(.black.opacity(0.78))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(
+                        Circle()
+                            .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            } else {
+                button
+                    .glassEffect(.regular.tint(.black.opacity(0.26)).interactive(), in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            }
         } else {
             button
-                .background(.black.opacity(0.56), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.32), lineWidth: 0.9))
+                .background(
+                    Circle()
+                        .fill(.black.opacity(isHighContrast ? 0.84 : 0.56))
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
+                        .allowsHitTesting(false)
+                )
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
         }
     }
