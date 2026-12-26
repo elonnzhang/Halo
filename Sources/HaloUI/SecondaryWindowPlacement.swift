@@ -168,6 +168,113 @@ public enum SecondaryWindowPlacement {
         return CGRect(x: originX, y: originY, width: width, height: height)
     }
 
+    /// Computes a safe, finite `contentMinSize` that fits inside
+    /// `clampedFrameSize` after subtracting `chromeSize`. Shrinks gracefully on
+    /// compact displays so AppKit does not resist `setFrame(_:display:)`, and
+    /// restores `defaultMinContentSize` on larger displays.
+    public static func clampedContentMinSize(
+        defaultMinContentSize: CGSize,
+        clampedFrameSize: CGSize,
+        chromeSize: CGSize
+    ) -> CGSize {
+        let defaultW = defaultMinContentSize.width.isFinite ? max(1, defaultMinContentSize.width) : 1
+        let defaultH = defaultMinContentSize.height.isFinite ? max(1, defaultMinContentSize.height) : 1
+        let frameW = clampedFrameSize.width.isFinite ? max(0, clampedFrameSize.width) : 0
+        let frameH = clampedFrameSize.height.isFinite ? max(0, clampedFrameSize.height) : 0
+        let chromeW = chromeSize.width.isFinite ? max(0, chromeSize.width) : 0
+        let chromeH = chromeSize.height.isFinite ? max(0, chromeSize.height) : 0
+
+        let maxContentW = max(1, frameW - chromeW)
+        let maxContentH = max(1, frameH - chromeH)
+        return CGSize(
+            width: min(defaultW, maxContentW),
+            height: min(defaultH, maxContentH)
+        )
+    }
+
+    /// Clamps a live secondary window into the visible bounds of its current
+    /// (or fallback) display, updating `contentMinSize` first when provided so
+    /// AppKit permits shrinking on compact screens and cleanly restores
+    /// `defaultMinContentSize` when returning to a larger display.
+    ///
+    /// Defaults to `margin: 0` so edge-snapped, tiled, or zoomed windows that
+    /// already fit inside `visibleFrame` are left completely untouched.
+    @MainActor
+    public static func clampWindowToVisibleScreen(
+        _ window: NSWindow,
+        defaultMinContentSize: CGSize? = nil,
+        margin: CGFloat = 0
+    ) {
+        guard window.isVisible,
+              !window.isMiniaturized,
+              !window.styleMask.contains(.fullScreen)
+        else { return }
+
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+
+        let targetScreen: NSScreen?
+        if let owning = window.screen, screens.contains(where: { $0 === owning }) {
+            targetScreen = owning
+        } else {
+            let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+            targetScreen = screen(
+                containing: center,
+                screens: screens,
+                fallback: NSScreen.main ?? screens.first
+            )
+        }
+        guard let visibleFrame = targetScreen?.visibleFrame, isValidFiniteRect(visibleFrame) else { return }
+
+        let safeMargin = margin.isFinite ? max(0, margin) : 0
+        let insetX = visibleFrame.width > 2 * safeMargin ? safeMargin : 0
+        let insetY = visibleFrame.height > 2 * safeMargin ? safeMargin : 0
+        let availableFrameSize = CGSize(
+            width: max(1, visibleFrame.width - 2 * insetX),
+            height: max(1, visibleFrame.height - 2 * insetY)
+        )
+
+        let currentFrame = window.frame
+        var clamped = clampedFrame(currentFrame, in: visibleFrame, margin: safeMargin)
+
+        if let defaultMinContentSize {
+            let contentSize = window.contentRect(forFrameRect: currentFrame).size
+            let chrome = CGSize(
+                width: max(0, currentFrame.width - contentSize.width),
+                height: max(0, currentFrame.height - contentSize.height)
+            )
+            let nextMinSize = clampedContentMinSize(
+                defaultMinContentSize: defaultMinContentSize,
+                clampedFrameSize: availableFrameSize,
+                chromeSize: chrome
+            )
+            let minFrameWidth = min(availableFrameSize.width, nextMinSize.width + chrome.width)
+            let minFrameHeight = min(availableFrameSize.height, nextMinSize.height + chrome.height)
+            if clamped.width < minFrameWidth || clamped.height < minFrameHeight {
+                let expanded = CGRect(
+                    x: clamped.origin.x,
+                    y: clamped.origin.y,
+                    width: max(clamped.width, minFrameWidth),
+                    height: max(clamped.height, minFrameHeight)
+                )
+                clamped = clampedFrame(expanded, in: visibleFrame, margin: safeMargin)
+            }
+            if abs(window.contentMinSize.width - nextMinSize.width) > 0.5
+                || abs(window.contentMinSize.height - nextMinSize.height) > 0.5 {
+                window.contentMinSize = nextMinSize
+            }
+        }
+
+        let liveFrame = window.frame
+        let frameChanged = abs(clamped.origin.x - liveFrame.origin.x) > 0.5
+            || abs(clamped.origin.y - liveFrame.origin.y) > 0.5
+            || abs(clamped.size.width - liveFrame.size.width) > 0.5
+            || abs(clamped.size.height - liveFrame.size.height) > 0.5
+        if frameChanged {
+            window.setFrame(clamped, display: true)
+        }
+    }
+
     /// Returns `true` when any secondary window other than `closing` (and not
     /// attached to `closing` as a sheet or child window) is still open
     /// (visible or miniaturized in the Dock), including borderless

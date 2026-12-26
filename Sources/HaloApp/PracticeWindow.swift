@@ -16,6 +16,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var model: PracticeArenaModel?
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     private var scrollAccumulator = SlotScrollAccumulator()
     private var pendingInitialAnnouncement = false
 
@@ -25,16 +26,38 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     fileprivate static let verticalScrollThreshold: CGFloat = 560
 
-    private static func clampWindowToScreenIfNeeded(_ window: NSWindow) {
-        let screen = window.screen
-            ?? SecondaryWindowPlacement.screen(
-                containing: CGPoint(x: window.frame.midX, y: window.frame.midY)
-            )
-        guard let visible = screen?.visibleFrame else { return }
-        let clamped = SecondaryWindowPlacement.clampedFrame(window.frame, in: visible)
-        if clamped != window.frame {
-            window.setFrame(clamped, display: true)
+    deinit {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
+    }
+
+    private func installScreenObserver() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clampToScreenIfNeeded()
+            }
+        }
+    }
+
+    private func removeScreenObserver() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+
+    private func clampToScreenIfNeeded() {
+        guard let window else { return }
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            window,
+            defaultMinContentSize: Self.minimumContentSize
+        )
     }
 
     func show(prefs: AppPreferences) {
@@ -45,8 +68,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
-            Self.clampWindowToScreenIfNeeded(window)
             window.makeKeyAndOrderFront(nil)
+            clampToScreenIfNeeded()
+            installScreenObserver()
             activateApp()
             announceInitialTargetWhenReady()
             return
@@ -106,6 +130,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         self.window = w
         self.model = model
         installMonitors(prefs: prefs)
+        installScreenObserver()
 
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -134,6 +159,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         pendingInitialAnnouncement = false
+        removeScreenObserver()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil

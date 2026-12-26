@@ -18,7 +18,11 @@ final class GridModeController {
     enum KeyOutcome {
         case handled
         case commitRequested
+        case passThrough
     }
+
+    var isActive: Bool { state.isGridMode }
+    var panel: NSPanel { gridWindow.panel }
 
     private let state: HaloState
     private let prefs: AppPreferences
@@ -209,7 +213,7 @@ final class GridModeController {
         // The grid keeps its layout and the launch highlight while it
         // fades; the next entry resets it. Also clear the wheel's
         // previousFrontApp / hiddenForSummon state without restoring focus.
-        wheel.dismiss(animated: false, restorePreviousFront: false)
+        let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
         gridWindow.dismiss(animated: true)
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
@@ -217,6 +221,7 @@ final class GridModeController {
         let outcome = switcher.switchTo(bundleID: bundleID)
         if outcome == .failed {
             HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
+            wheel.restoreFallbackFrontApp(fallbackApp)
         }
     }
 
@@ -303,8 +308,9 @@ final class GridModeController {
     }
 
     /// Dismiss ALL and the hidden wheel without restoring the pre-summon app
-    /// so an external destination like Finder stays on top.
-    private func dismissForExternalAction() {
+    /// so an external destination (Finder) or one of Halo's own secondary
+    /// windows stays on top.
+    func dismissForExternalAction() {
         invalidateWheelFade()
         wheel.dismiss(animated: false, restorePreviousFront: false)
         gridWindow.dismiss(animated: true)
@@ -357,18 +363,46 @@ final class GridModeController {
     // MARK: - Input
 
     /// Keystrokes while the grid is up (ESC and Tab are handled by the
-    /// caller first). Return commits the icon under the cursor / keyboard
-    /// focus; Space does too until a search is under way, after which it
-    /// types (app names have spaces). Every key is consumed.
+    /// caller first). Bare Return commits the icon under the cursor / keyboard
+    /// focus; bare Space does too until a search is under way, after which it
+    /// types (app names have spaces). System shortcuts (`⌃Space` IME switch,
+    /// `⌘Space`, `⌥Space`, modified Return, and `⌃←`/`⌃→` Spaces) pass through.
     func handleKeyDown(_ event: NSEvent) -> KeyOutcome {
+        let flags = event.modifierFlags
         let keyCode = Int(event.keyCode)
-        if keyCode == 36 || keyCode == 76
-            || (keyCode == 49 && state.gridState.searchQuery.isEmpty) {
+        switch GridKeyRouting.classify(
+            keyCode: event.keyCode,
+            hasCommand: flags.contains(.command),
+            hasControl: flags.contains(.control),
+            hasOption: flags.contains(.option),
+            hasShift: flags.contains(.shift),
+            searchIsEmpty: state.gridState.searchQuery.isEmpty
+        ) {
+        case .commit:
             return .commitRequested
+        case .passThrough:
+            return .passThrough
+        case .stepArrow:
+            // Arrow keys → step the keyboard selection. Delta
+            // ±1 for ←→, ±columns for ↑↓ so the user can walk
+            // the cluster row-by-row in addition to mousing.
+            let cols = columnsEstimate()
+            let delta: Int
+            switch keyCode {
+            case 123: delta = -1                   // ←
+            case 124: delta =  1                   // →
+            case 126: delta = -cols                // ↑
+            case 125: delta =  cols                // ↓
+            default: delta = 0
+            }
+            stepSelection(by: delta, columns: cols)
+            return .handled
+        case .continueHandling:
+            break
         }
         // Backspace → trim the search query; ⌘⌫ clears it completely.
         if keyCode == 51 {
-            if event.modifierFlags.contains(.command) {
+            if flags.contains(.command) {
                 state.gridState.clearSearch()
             } else {
                 state.gridState.backspaceSearch()
@@ -377,8 +411,8 @@ final class GridModeController {
         }
         // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0, plus ALL
         // action shortcuts (⌘L / ⌘P / ⌘R / ⌘Q).
-        if event.modifierFlags.contains(.command) {
-            if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty,
+        if flags.contains(.command) {
+            if flags.intersection([.shift, .option, .control]).isEmpty,
                let letter = Self.commandShortcutLetter(for: event) {
                 switch letter {
                 case "l":
@@ -412,12 +446,12 @@ final class GridModeController {
                     break
                 }
             }
-            if event.modifierFlags.intersection([.option, .control]).isEmpty,
+            if flags.intersection([.option, .control]).isEmpty,
                let zoomAction = KeyboardLayoutResolver.gridZoomAction(
                    characters: event.characters,
                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                    keyCode: event.keyCode,
-                   hasShift: event.modifierFlags.contains(.shift)
+                   hasShift: flags.contains(.shift)
                ) {
                 switch zoomAction {
                 case .zoomIn:
@@ -430,29 +464,13 @@ final class GridModeController {
             }
             return .handled
         }
-        // Arrow keys → step the keyboard selection. Delta
-        // ±1 for ←→, ±columns for ↑↓ so the user can walk
-        // the cluster row-by-row in addition to mousing.
-        if [123, 124, 125, 126].contains(keyCode) {
-            let cols = columnsEstimate()
-            let delta: Int
-            switch keyCode {
-            case 123: delta = -1                   // ←
-            case 124: delta =  1                   // →
-            case 126: delta = -cols                // ↑
-            case 125: delta =  cols                // ↓
-            default: delta = 0
-            }
-            stepSelection(by: delta, columns: cols)
-            return .handled
-        }
         // Cmd-anything stays a shortcut; don't capture as
         // search input. Live-key character routing for the
         // remaining keystrokes goes through `characters`
         // (NOT charactersIgnoringModifiers) so ⇧ produces
         // capital letters. Filter to printable ASCII so we
         // don't pollute the query with control glyphs.
-        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+        if !flags.intersection([.command, .control, .option]).isEmpty {
             return .handled
         }
         if let chars = event.characters, !chars.isEmpty {

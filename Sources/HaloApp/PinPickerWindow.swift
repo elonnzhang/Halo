@@ -10,6 +10,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     private static let minContentSize = CGSize(width: 420, height: 420)
 
     nonisolated(unsafe) private var window: NSWindow?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     private var completion: ((String?) -> Void)?
     private var sessionToken: UInt64 = 0
 
@@ -18,6 +19,9 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     }
 
     deinit {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
         guard let window else { return }
         let handle = WindowHandle(window: window)
         let cleanup: @MainActor () -> Void = {
@@ -41,6 +45,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         sessionToken &+= 1
         let token = sessionToken
         if let priorWindow = window {
+            removeScreenObserver()
             priorWindow.delegate = nil
             window = nil
             let priorCompletion = self.completion
@@ -107,6 +112,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         self.window = w
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
+        installScreenObserver()
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
@@ -114,8 +120,37 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func installScreenObserver() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clampToScreenIfNeeded()
+            }
+        }
+    }
+
+    private func removeScreenObserver() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+
+    private func clampToScreenIfNeeded() {
+        guard let window else { return }
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            window,
+            defaultMinContentSize: Self.minContentSize
+        )
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow, closingWindow === window else { return }
+        removeScreenObserver()
         closingWindow.delegate = nil
         window = nil
         let pendingCompletion = completion
@@ -133,6 +168,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     }
 
     private func close() {
+        removeScreenObserver()
         let closingWindow = window
         closingWindow?.delegate = nil
         window = nil

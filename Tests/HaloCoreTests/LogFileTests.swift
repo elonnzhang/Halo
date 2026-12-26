@@ -778,4 +778,78 @@ final class LogFileTests: XCTestCase {
         )
         XCTAssertTrue(directHeader.contains("Generated: \(fixedNow)\n"), directHeader)
     }
+
+    // MARK: - DiagnosticEscapeAction two-stage Esc resolution
+
+    func test_diagnosticEscapeAction_resolvesAllTabAndSelectionCombinationsWithTabIsolation() {
+        // Activity Log tab: clears log search first; constellation selection on the
+        // inactive Insights tab never blocks dismissal.
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: true,
+                hasSearchText: true,
+                hasSelectedConstellationNode: false
+            ),
+            .clearLogSearch
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: true,
+                hasSearchText: true,
+                hasSelectedConstellationNode: true
+            ),
+            .clearLogSearch
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: true,
+                hasSearchText: false,
+                hasSelectedConstellationNode: false
+            ),
+            .dismiss
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: true,
+                hasSearchText: false,
+                hasSelectedConstellationNode: true
+            ),
+            .dismiss
+        )
+
+        // Ranking Insights tab: clears pinned constellation node first; non-empty
+        // log search query on the inactive Log tab never blocks dismissal.
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: false,
+                hasSearchText: false,
+                hasSelectedConstellationNode: true
+            ),
+            .clearConstellationSelection
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: false,
+                hasSearchText: true,
+                hasSelectedConstellationNode: true
+            ),
+            .clearConstellationSelection
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: false,
+                hasSearchText: false,
+                hasSelectedConstellationNode: false
+            ),
+            .dismiss
+        )
+        XCTAssertEqual(
+            DiagnosticEscapeAction.resolve(
+                isLogTab: false,
+                hasSearchText: true,
+                hasSelectedConstellationNode: false
+            ),
+            .dismiss
+        )
+    }
 }

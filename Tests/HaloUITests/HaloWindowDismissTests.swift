@@ -151,4 +151,151 @@ final class HaloWindowDismissTests: XCTestCase {
         XCTAssertEqual(studioWin.orderBackCalls, 1)
         XCTAssertEqual(studioWin.orderFrontCalls, 0)
     }
+
+    // MARK: - Fallback previousFrontApp restoration on commit/launch failure
+
+    private final class SpyRunningApplication: NSRunningApplication, @unchecked Sendable {
+        var simulatedTerminated = false
+        var activateCalls = 0
+
+        override var isTerminated: Bool { simulatedTerminated }
+
+        override func activate(options: NSApplication.ActivationOptions = []) -> Bool {
+            activateCalls += 1
+            return true
+        }
+    }
+
+    func test_shouldRestoreFallbackFrontApp_enforcesAllGuards() {
+        XCTAssertTrue(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: false,
+                haloIsActive: false
+            )
+        )
+        XCTAssertTrue(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: true,
+                haloIsActive: true
+            )
+        )
+        // Must not restore if launcher re-summoned (not hidden).
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: false,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: false,
+                haloIsActive: true
+            )
+        )
+        // Must not restore over active ALL grid.
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: true,
+                targetTerminated: false,
+                requireHaloActive: false,
+                haloIsActive: true
+            )
+        )
+        // Must not restore a terminated target app.
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: true,
+                requireHaloActive: false,
+                haloIsActive: true
+            )
+        )
+        // Async failure paths (e.g. AX window raise) must not steal focus if user switched elsewhere.
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: true,
+                haloIsActive: false
+            )
+        )
+    }
+
+    func test_dismiss_returnsCapturedPreviousFrontAppOnlyWhenDeferredAndVisible() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+
+        // Commit path (restorePreviousFront: false) returns captured app and clears storage.
+        let spyCommit = SpyRunningApplication()
+        state.phase = .committing(0)
+        window.previousFrontApp = spyCommit
+        let fallback = window.dismiss(animated: false, restorePreviousFront: false)
+        XCTAssertTrue(fallback === spyCommit)
+        XCTAssertNil(window.previousFrontApp)
+        XCTAssertEqual(spyCommit.activateCalls, 0)
+
+        // A second dismiss while already hidden returns nil.
+        XCTAssertNil(window.dismiss(animated: false, restorePreviousFront: false))
+
+        // Cancel path (restorePreviousFront: true) activates immediately and returns nil.
+        let spyCancel = SpyRunningApplication()
+        state.phase = .idle
+        window.previousFrontApp = spyCancel
+        let cancelFallback = window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertNil(cancelFallback)
+        XCTAssertNil(window.previousFrontApp)
+        XCTAssertEqual(spyCancel.activateCalls, 1)
+
+        // Dismiss while already hidden clears any stale previousFrontApp and returns nil.
+        let spyStale = SpyRunningApplication()
+        state.phase = .hidden
+        window.previousFrontApp = spyStale
+        XCTAssertNil(window.dismiss(animated: false, restorePreviousFront: false))
+        XCTAssertNil(window.previousFrontApp)
+        XCTAssertEqual(spyStale.activateCalls, 0)
+    }
+
+    func test_restoreFallbackFrontApp_activatesOnlyWhenGuardsPass() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        let spy = SpyRunningApplication()
+
+        // Hidden, non-grid, live target → restores.
+        state.phase = .hidden
+        state.isGridMode = false
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 1)
+
+        // Terminated target → skipped.
+        spy.simulatedTerminated = true
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 1)
+        spy.simulatedTerminated = false
+
+        // Launcher visible → skipped.
+        state.phase = .idle
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 1)
+        state.phase = .hidden
+
+        // Grid active (via parameter or state) → skipped.
+        window.restoreFallbackFrontApp(spy, isGridMode: true)
+        XCTAssertEqual(spy.activateCalls, 1)
+        state.isGridMode = true
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 1)
+        state.isGridMode = false
+
+        // Nil app → safe no-op.
+        window.restoreFallbackFrontApp(nil)
+        XCTAssertEqual(spy.activateCalls, 1)
+    }
 }

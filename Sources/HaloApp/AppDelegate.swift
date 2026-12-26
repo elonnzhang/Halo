@@ -256,7 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             handlers: .init(
                 cancel: { [weak self] in self?.cancel() },
                 commit: { [weak self] in self?.commitSelection() },
-                cycleProfile: { [weak self] delta in self?.cycleProfileWhileSummoned(by: delta) }
+                cycleProfile: { [weak self] delta in self?.cycleProfileWhileSummoned(by: delta) },
+                dismissForLocalWindowInteraction: { [weak self] in self?.dismissActiveLauncherForLocalWindow() }
             )
         )
         menuBar = MenuBarController(
@@ -385,6 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
+        dismissActiveLauncherForLocalWindow()
         welcome.showAgain()
     }
 
@@ -641,6 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Launch every non-running pinned app in the currently active profile.
     private func launchActiveScene() {
+        dismissActiveLauncherForLocalWindow()
         guard !isLaunchingScene else { return }
         let profile = prefs.activeProfile
         let pinned = profile.pinnedBundleIDs.compactMap { $0 }
@@ -1559,7 +1562,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Dismiss an active Wheel or ALL overlay without restoring
+    /// `previousFrontApp`, so clicking or opening Halo's own secondary windows
+    /// (Settings, Studio, Practice, Welcome, Pin Picker) or launching a scene
+    /// from the menu bar never leaves a `.popUpMenu` launcher floating on top
+    /// or yanks focus back to the pre-summon app.
+    private func dismissActiveLauncherForLocalWindow() {
+        guard state.phase != .hidden || state.isGridMode else { return }
+        HaloLog.summon.debug("dismiss launcher for local window interaction")
+        cancelPendingLaunchCommit()
+        hotkey?.resetHoldState()
+        doubleTapMonitor?.resetState()
+        onboarding.dismiss()
+        input.resetScrollAccumulator()
+        state.scrollAnchor = nil
+        arc.hideArc()
+        if state.isGridMode {
+            grid.dismissForExternalAction()
+            return
+        }
+        window.dismiss(animated: true, restorePreviousFront: false)
+    }
+
     func openStudio() {
+        dismissActiveLauncherForLocalWindow()
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
                 activity: state.studioActivity, snapshot: { [unowned self] profile in
@@ -1575,10 +1601,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openPractice() {
+        dismissActiveLauncherForLocalWindow()
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {
+        dismissActiveLauncherForLocalWindow()
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(prefs: prefs)
         }
@@ -1724,10 +1752,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // starts drawing immediately. The target app taking focus would yank
         // Halo off-screen otherwise, eating the fade.
         window.fireRipple(color: slot.identityColor)
-        window.dismiss()
+        let fallbackApp = window.dismiss()
         let outcome = switcher.switchTo(bundleID: app.bundleID)
         if outcome == .failed {
             updateSlot(slotID: i) { $0.runState = .failed }
+            window.restoreFallbackFrontApp(fallbackApp)
         }
     }
 
@@ -1804,7 +1833,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
 
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            window.dismiss()
+            let shouldRestore = (NSApp?.isActive ?? false) && pendingPostCommitActivationBundleID == nil
+            window.dismiss(animated: true, restorePreviousFront: shouldRestore)
             return
         }
 
@@ -1835,7 +1865,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
         pendingShakeOrigin = nil
         window.panel.setFrameOrigin(origin)
-        window.dismiss()
+        let shouldRestore = (NSApp?.isActive ?? false) && pendingPostCommitActivationBundleID == nil
+        window.dismiss(animated: true, restorePreviousFront: shouldRestore)
     }
 
     /// Cycle the active profile while Halo is summoned. Resets per-summon

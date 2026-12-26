@@ -1,0 +1,97 @@
+import Foundation
+
+/// Pure routing decision for local mouse-down events inside Halo's own process.
+///
+/// AppKit's global event monitors never receive clicks aimed at Halo's own
+/// secondary windows (Settings, Halo Studio, Practice Arena, Pin Picker,
+/// Welcome, or the status bar item). Evaluating this policy from a local
+/// monitor dismisses an active Wheel or ALL overlay before the click lands on
+/// the secondary window, without interfering with clicks inside the launcher
+/// panels themselves or open context menus.
+public enum LauncherLocalClickDismissPolicy {
+    public static func shouldDismiss(
+        isVisible: Bool,
+        isProfileMenuOpen: Bool,
+        isGridContextMenuOpen: Bool,
+        clickTimestamp: TimeInterval,
+        profileMenuClosedAt: TimeInterval,
+        hasTargetWindow: Bool,
+        isTargetLauncherPanel: Bool
+    ) -> Bool {
+        isVisible
+            && !isProfileMenuOpen
+            && !isGridContextMenuOpen
+            && clickTimestamp > profileMenuClosedAt
+            && hasTargetWindow
+            && !isTargetLauncherPanel
+    }
+}
+
+/// Pure keyboard routing policy for the full-screen ALL Launchpad grid.
+///
+/// Guards modifier combinations so macOS system shortcuts — especially
+/// `⌃Space` (IME switch), `⌘Space` (Spotlight / launcher), `⌥Space`, modified
+/// `Return`/`Enter`, and `⌃←`/`⌃→` (Spaces) — pass straight through instead of
+/// committing an app or being swallowed.
+public enum GridKeyRouting {
+    public enum Action: Equatable, Sendable {
+        case commit
+        case stepArrow
+        case passThrough
+        case continueHandling
+    }
+
+    public static func classify(
+        keyCode: UInt16,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool,
+        searchIsEmpty: Bool
+    ) -> Action {
+        switch keyCode {
+        case 49: // Space
+            if hasControl || hasCommand || hasOption {
+                return .passThrough
+            }
+            if searchIsEmpty {
+                return hasShift ? .passThrough : .commit
+            }
+            return .continueHandling
+        case 36, 76: // Return / keypad Enter
+            return (!hasCommand && !hasControl && !hasOption) ? .commit : .passThrough
+        case 123, 124, 125, 126: // ← → ↓ ↑
+            return (!hasCommand && !hasControl && !hasOption) ? .stepArrow : .passThrough
+        default:
+            return .continueHandling
+        }
+    }
+}
+
+/// Pure keyboard routing guards for the Layer-1 Wheel and Action Arc.
+///
+/// Prevents modified `Space` / `Return` / arrow shortcuts (`⌃Space` IME,
+/// `⌘Space`, `⌥Space`, `⌃←`/`⌃→` Spaces, `⌥←`/`⌥→`) from being hijacked while
+/// keeping bare commit keys and bare or `⌘`-held arrow navigation working.
+public enum WheelKeyRouting {
+    public static func allowsCommitKey(
+        keyCode: UInt16,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool
+    ) -> Bool {
+        switch keyCode {
+        case 36, 49, 76:
+            return !hasCommand && !hasControl && !hasOption
+        default:
+            return false
+        }
+    }
+
+    public static func allowsArrowKey(
+        hasControl: Bool,
+        hasOption: Bool
+    ) -> Bool {
+        !hasControl && !hasOption
+    }
+}

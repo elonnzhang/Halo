@@ -211,43 +211,56 @@ public final class AppPreferences: ObservableObject {
     private func invalidateCachesIfExternal() {
         guard _internalWriteDepth == 0 else { return }
 
+        var didInvalidate = false
+
         if _haloDiameterCache != nil,
            readLayoutRaw(forKey: Keys.haloDiameter).snapshot != _haloDiameterSnapshot {
             _haloDiameterCache = nil
             _haloDiameterSnapshot = nil
+            didInvalidate = true
         }
         if _iconSizeCache != nil,
            readLayoutRaw(forKey: Keys.iconSize).snapshot != _iconSizeSnapshot {
             _iconSizeCache = nil
             _iconSizeSnapshot = nil
+            didInvalidate = true
         }
         if _iconRadiusRawCache != nil,
            readLayoutRaw(forKey: Keys.iconRadius).snapshot != _iconRadiusSnapshot {
             _iconRadiusRawCache = nil
             _iconRadiusSnapshot = nil
+            didInvalidate = true
         }
         if _panelScaleCache != nil,
            readLayoutRaw(forKey: Keys.panelScale).snapshot != _panelScaleSnapshot {
             _panelScaleCache = nil
             _panelScaleSnapshot = nil
+            didInvalidate = true
         }
 
         if _whitelistCache != nil,
            defaults.data(forKey: Keys.whitelist) != _whitelistDefaultsSnapshot {
             _whitelistCache = nil
             _whitelistDefaultsSnapshot = nil
+            didInvalidate = true
         }
 
         if _actionMapCache != nil,
            defaults.data(forKey: Keys.actionBindings) != _actionMapDefaultsSnapshot {
             _actionMapCache = nil
             _actionMapDefaultsSnapshot = nil
+            didInvalidate = true
         }
 
         if _profilesLoaded,
            currentProfilesDefaultsSnapshot() != _profilesDefaultsSnapshot {
             _profilesLoaded = false
             _profilesDefaultsSnapshot = nil
+            didInvalidate = true
+        }
+
+        if didInvalidate {
+            objectWillChange.send()
         }
     }
 

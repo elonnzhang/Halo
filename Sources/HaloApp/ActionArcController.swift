@@ -134,7 +134,7 @@ final class ActionArcController {
         }
     }
 
-    private func hideArc() {
+    func hideArc() {
         cancelInFlightFetches()
         state.hideArc()
     }
@@ -245,11 +245,12 @@ final class ActionArcController {
         // Match layer-1's running-app commit order: fire fade first so the
         // ripple plays, then dispatch the action (synchronous / fire-and-forget).
         wheel.fireRipple(color: rippleColor(forChip: chip, arc: arc))
-        wheel.dismiss(animated: true, restorePreviousFront: restorePreviousFront)
+        let fallbackApp = wheel.dismiss(animated: true, restorePreviousFront: restorePreviousFront)
 
         let outcome = arcExecutor.execute(chip: chip, forBundleID: arc.bundleID)
         if outcome == .failed {
             HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
+            wheel.restoreFallbackFrontApp(fallbackApp)
         }
         hideArc()
     }
@@ -266,12 +267,15 @@ final class ActionArcController {
         SoundEffectPlayer.shared.play(.commit)
         state.phase = .committing(arc.slotIndex)
         wheel.fireRipple(color: slotColor(arc))
-        wheel.dismiss()
+        let fallbackApp = wheel.dismiss()
         hideArc()
         let switcher = windowSwitcher
-        Task {
+        Task { [weak self] in
             let ok = await switcher.raise(windowID: windowID, bundleID: bundleID)
             HaloLog.switcher.info("arc window raise bundleID=\(bundleID) → \(ok ? "ok" : "FAILED")")
+            if !ok {
+                self?.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
     }
 

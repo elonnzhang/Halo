@@ -559,6 +559,245 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         )
     }
 
+    // MARK: - clampedContentMinSize
+
+    func test_clampedContentMinSize_preservesShrinksRestoresAndGuardsNonFiniteInputs() {
+        let defaultMin = CGSize(width: 900, height: 640)
+        let titledChrome = CGSize(width: 0, height: 28)
+
+        // Normal display: clamped frame has plenty of room -> default min preserved.
+        let normal = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: defaultMin,
+            clampedFrameSize: CGSize(width: 1140, height: 788),
+            chromeSize: titledChrome
+        )
+        XCTAssertEqual(normal, defaultMin)
+
+        // Compact display: shrinks min size to fit inside clamped frame minus chrome.
+        let compact = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: defaultMin,
+            clampedFrameSize: CGSize(width: 800, height: 600),
+            chromeSize: titledChrome
+        )
+        XCTAssertEqual(compact, CGSize(width: 800, height: 572))
+
+        // Larger display again: restores default min size cleanly.
+        let restored = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: defaultMin,
+            clampedFrameSize: CGSize(width: 1400, height: 900),
+            chromeSize: titledChrome
+        )
+        XCTAssertEqual(restored, defaultMin)
+
+        // Frame smaller than chrome clamps safely to >= 1pt.
+        let tiny = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: defaultMin,
+            clampedFrameSize: CGSize(width: 10, height: 12),
+            chromeSize: titledChrome
+        )
+        XCTAssertEqual(tiny, CGSize(width: 10, height: 1))
+
+        // Non-finite and negative inputs always yield finite positive dimensions >= 1pt.
+        let nonFiniteCases: [(CGSize, CGSize, CGSize)] = [
+            (
+                CGSize(width: CGFloat.nan, height: CGFloat.infinity),
+                CGSize(width: 960, height: 760),
+                CGSize(width: 0, height: 28)
+            ),
+            (
+                CGSize(width: -100, height: 0),
+                CGSize(width: 960, height: 760),
+                CGSize(width: 0, height: 0)
+            ),
+            (
+                defaultMin,
+                CGSize(width: CGFloat.nan, height: -50),
+                CGSize(width: -10, height: CGFloat.infinity)
+            ),
+            (
+                defaultMin,
+                CGSize(width: 500, height: 400),
+                CGSize(width: CGFloat.nan, height: -20)
+            ),
+        ]
+        for (minSize, frameSize, chrome) in nonFiniteCases {
+            let result = SecondaryWindowPlacement.clampedContentMinSize(
+                defaultMinContentSize: minSize,
+                clampedFrameSize: frameSize,
+                chromeSize: chrome
+            )
+            XCTAssertTrue(result.width.isFinite && result.width >= 1, "Invalid width: \(result)")
+            XCTAssertTrue(result.height.isFinite && result.height >= 1, "Invalid height: \(result)")
+        }
+    }
+
+    // MARK: - clampWindowToVisibleScreen
+
+    private final class StubClampWindow: NSWindow {
+        var stubIsVisible: Bool?
+        var stubIsMiniaturized: Bool?
+        var stubStyleMask: NSWindow.StyleMask?
+
+        override var isVisible: Bool {
+            stubIsVisible ?? super.isVisible
+        }
+
+        override var isMiniaturized: Bool {
+            stubIsMiniaturized ?? super.isMiniaturized
+        }
+
+        override var styleMask: NSWindow.StyleMask {
+            get { stubStyleMask ?? super.styleMask }
+            set {
+                stubStyleMask = nil
+                super.styleMask = newValue
+            }
+        }
+    }
+
+    @MainActor
+    func test_clampWindowToVisibleScreen_skipsHiddenFullscreenAndMiniaturizedAndClampsVisibleWindow() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let offscreenOrigin = NSPoint(x: 50_000, y: 50_000)
+        let initialMin = NSSize(width: 900, height: 640)
+
+        // 1. Non-visible window is skipped cleanly.
+        let hiddenWindow = StubClampWindow(
+            contentRect: NSRect(origin: offscreenOrigin, size: NSSize(width: 600, height: 500)),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hiddenWindow.contentMinSize = initialMin
+        let hiddenInitialFrame = hiddenWindow.frame
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            hiddenWindow,
+            defaultMinContentSize: CGSize(width: 400, height: 400),
+            margin: 12
+        )
+        XCTAssertEqual(hiddenWindow.frame, hiddenInitialFrame)
+        XCTAssertEqual(hiddenWindow.contentMinSize, initialMin)
+
+        // 2. Fullscreen window is skipped cleanly.
+        let fullscreenWindow = StubClampWindow(
+            contentRect: NSRect(origin: offscreenOrigin, size: NSSize(width: 600, height: 500)),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        fullscreenWindow.stubIsVisible = true
+        fullscreenWindow.stubStyleMask = [.titled, .closable, .resizable, .fullScreen]
+        fullscreenWindow.contentMinSize = initialMin
+        let fullscreenInitialFrame = fullscreenWindow.frame
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            fullscreenWindow,
+            defaultMinContentSize: CGSize(width: 400, height: 400),
+            margin: 12
+        )
+        XCTAssertEqual(fullscreenWindow.frame, fullscreenInitialFrame)
+        XCTAssertEqual(fullscreenWindow.contentMinSize, initialMin)
+
+        // 3. Miniaturized window is skipped cleanly.
+        let miniaturizedWindow = StubClampWindow(
+            contentRect: NSRect(origin: offscreenOrigin, size: NSSize(width: 600, height: 500)),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        miniaturizedWindow.stubIsVisible = true
+        miniaturizedWindow.stubIsMiniaturized = true
+        miniaturizedWindow.contentMinSize = initialMin
+        let miniaturizedInitialFrame = miniaturizedWindow.frame
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            miniaturizedWindow,
+            defaultMinContentSize: CGSize(width: 400, height: 400),
+            margin: 12
+        )
+        XCTAssertEqual(miniaturizedWindow.frame, miniaturizedInitialFrame)
+        XCTAssertEqual(miniaturizedWindow.contentMinSize, initialMin)
+
+        // 4. Visible offscreen/oversized window is clamped inside its display's visibleFrame.
+        guard let fallbackScreen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let visible = fallbackScreen.visibleFrame
+        let oversized = NSSize(width: visible.width + 400, height: visible.height + 300)
+        let liveWindow = NSWindow(
+            contentRect: NSRect(origin: offscreenOrigin, size: oversized),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        liveWindow.contentMinSize = NSSize(width: visible.width + 200, height: visible.height + 200)
+        defer { liveWindow.orderOut(nil) }
+
+        liveWindow.orderFrontRegardless()
+        XCTAssertTrue(liveWindow.isVisible)
+
+        let defaultMin = CGSize(width: visible.width + 200, height: visible.height + 200)
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            liveWindow,
+            defaultMinContentSize: defaultMin
+        )
+
+        let targetScreen = liveWindow.screen ?? fallbackScreen
+        let targetVisible = targetScreen.visibleFrame
+        assertContained(liveWindow.frame, in: targetVisible)
+        XCTAssertLessThanOrEqual(liveWindow.contentMinSize.width, targetVisible.width)
+        XCTAssertLessThanOrEqual(liveWindow.contentMinSize.height, targetVisible.height)
+
+        // 5. Window snapped to or filling visibleFrame keeps its exact frame unchanged under default margin (0).
+        let chrome = SecondaryWindowPlacement.chromeSize(for: liveWindow.styleMask)
+        let reasonableMin = CGSize(
+            width: min(400, max(1, targetVisible.width - chrome.width)),
+            height: min(300, max(1, targetVisible.height - chrome.height))
+        )
+        liveWindow.contentMinSize = reasonableMin
+        let tiledFrame = NSRect(
+            x: targetVisible.minX,
+            y: targetVisible.minY,
+            width: targetVisible.width,
+            height: targetVisible.height
+        )
+        liveWindow.setFrame(tiledFrame, display: false)
+        let snappedBefore = liveWindow.frame
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            liveWindow,
+            defaultMinContentSize: reasonableMin
+        )
+        XCTAssertEqual(liveWindow.frame, snappedBefore)
+        XCTAssertEqual(liveWindow.contentMinSize, reasonableMin)
+
+        // 6. Previously shrunk window moving to a larger display restores defaultMinContentSize
+        // and expands frame to accommodate it without exceeding visibleFrame.
+        let restoreMin = CGSize(
+            width: min(500, max(1, targetVisible.width - chrome.width)),
+            height: min(360, max(1, targetVisible.height - chrome.height))
+        )
+        if restoreMin.width >= 260 && restoreMin.height >= 200 {
+            let shrunkMin = NSSize(width: restoreMin.width - 120, height: restoreMin.height - 100)
+            liveWindow.contentMinSize = shrunkMin
+            liveWindow.setFrame(
+                NSRect(
+                    x: targetVisible.maxX - shrunkMin.width,
+                    y: targetVisible.maxY - (shrunkMin.height + chrome.height),
+                    width: shrunkMin.width,
+                    height: shrunkMin.height + chrome.height
+                ),
+                display: false
+            )
+            SecondaryWindowPlacement.clampWindowToVisibleScreen(
+                liveWindow,
+                defaultMinContentSize: restoreMin
+            )
+            XCTAssertEqual(liveWindow.contentMinSize.width, restoreMin.width, accuracy: 0.5)
+            XCTAssertEqual(liveWindow.contentMinSize.height, restoreMin.height, accuracy: 0.5)
+            assertContained(liveWindow.frame, in: targetVisible)
+            XCTAssertGreaterThanOrEqual(liveWindow.frame.width + 0.5, restoreMin.width + chrome.width)
+            XCTAssertGreaterThanOrEqual(liveWindow.frame.height + 0.5, restoreMin.height + chrome.height)
+        }
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

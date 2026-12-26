@@ -23,7 +23,7 @@ public final class HaloWindow {
     /// target app has become frontmost.
     private var cursorGeneration: UInt = 0
     private var pointerGate = PointerReclaimGate()
-    private var previousFrontApp: NSRunningApplication?
+    internal var previousFrontApp: NSRunningApplication?
     /// One ripple panel reused by every commit: building a panel and its
     /// hosting view costs ~1.6 ms on the path between release and switch.
     private lazy var ripplePanel: NSPanel = makeRipplePanel()
@@ -446,7 +446,43 @@ public final class HaloWindow {
         }
     }
 
-    public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) {
+    /// Pure decision helper governing whether a failed commit / launch / arc /
+    /// window-raise path should reactivate the pre-summon frontmost app so a
+    /// windowless Halo process does not stay frontmost.
+    public static func shouldRestoreFallbackFrontApp(
+        isLauncherHidden: Bool,
+        isGridMode: Bool,
+        targetTerminated: Bool,
+        requireHaloActive: Bool,
+        haloIsActive: Bool
+    ) -> Bool {
+        isLauncherHidden
+            && !isGridMode
+            && !targetTerminated
+            && (!requireHaloActive || haloIsActive)
+    }
+
+    /// Reactivate `app` after a failed switch/launch/action when Halo is
+    /// hidden and (if `requireHaloActive` is set) still the active app.
+    public func restoreFallbackFrontApp(
+        _ app: NSRunningApplication?,
+        isGridMode: Bool = false,
+        requireHaloActive: Bool = false
+    ) {
+        guard let app else { return }
+        guard Self.shouldRestoreFallbackFrontApp(
+            isLauncherHidden: state.phase == .hidden,
+            isGridMode: isGridMode || state.isGridMode,
+            targetTerminated: app.isTerminated,
+            requireHaloActive: requireHaloActive,
+            haloIsActive: NSApp?.isActive ?? false
+        ) else { return }
+        app.activate(options: [])
+    }
+
+    @discardableResult
+    public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) -> NSRunningApplication? {
+        let wasHidden = state.phase == .hidden
         hideBackdrop(animated: animated)
         summonAnchor = nil
         summonEdgeAnchor = nil
@@ -454,8 +490,10 @@ public final class HaloWindow {
         uninstallCursorTimer()
         state.phase = .hidden
         state.summonOriginBundleID = nil
-        let restore = restorePreviousFront ? previousFrontApp : nil
+        let captured = previousFrontApp
         previousFrontApp = nil
+        let restore = restorePreviousFront ? captured : nil
+        let fallback = (restorePreviousFront || wasHidden) ? nil : captured
 
         // Restore any Halo windows we hid on summon (macOS 12 / 13 path).
         // On cancel, bring them back with `orderFront(nil)`; on commit, return
@@ -527,6 +565,7 @@ public final class HaloWindow {
         if let app = restore, !app.isTerminated {
             app.activate(options: [])
         }
+        return fallback
     }
 
     private func finishDismiss(presentation: UInt) {

@@ -17,6 +17,7 @@ final class SettingsWindowController {
     private let window: NSWindow
     private let prefs: AppPreferences
     nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -48,6 +49,9 @@ final class SettingsWindowController {
     }
 
     deinit {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
         if let keyMonitor {
             if Thread.isMainThread {
                 NSEvent.removeMonitor(keyMonitor)
@@ -69,18 +73,20 @@ final class SettingsWindowController {
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
+        window.makeKeyAndOrderFront(nil)
         if wasOpen {
             clampToScreenIfNeeded()
         }
-        window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
         installKeyMonitor()
+        installScreenObserver()
         WindowCloseObserver.attach(window: window) { [weak self, weak window] in
             self?.removeKeyMonitor()
+            self?.removeScreenObserver()
             SettingsToastCenter.shared.dismiss()
             if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                 NSApp.setActivationPolicy(.accessory)
@@ -162,29 +168,39 @@ final class SettingsWindowController {
             in: visible,
             margin: 16
         )
-        window.contentMinSize = NSSize(
-            width: min(Self.minContentSize.width, max(0, fitted.width - chrome.width)),
-            height: min(Self.minContentSize.height, max(0, fitted.height - chrome.height))
+        window.contentMinSize = SecondaryWindowPlacement.clampedContentMinSize(
+            defaultMinContentSize: Self.minContentSize,
+            clampedFrameSize: fitted.size,
+            chromeSize: chrome
         )
         window.setFrame(fitted, display: true)
     }
 
-    private func clampToScreenIfNeeded() {
-        guard !window.styleMask.contains(.fullScreen) else { return }
-        let screen = window.screen
-            ?? SecondaryWindowPlacement.screen(
-                containing: CGPoint(x: window.frame.midX, y: window.frame.midY)
-            )
-        guard let visible = screen?.visibleFrame else { return }
-        let clamped = SecondaryWindowPlacement.clampedFrame(window.frame, in: visible)
-        if clamped != window.frame {
-            let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
-            window.contentMinSize = NSSize(
-                width: min(Self.minContentSize.width, max(0, clamped.width - chrome.width)),
-                height: min(Self.minContentSize.height, max(0, clamped.height - chrome.height))
-            )
-            window.setFrame(clamped, display: true)
+    private func installScreenObserver() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clampToScreenIfNeeded()
+            }
         }
+    }
+
+    private func removeScreenObserver() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+
+    private func clampToScreenIfNeeded() {
+        SecondaryWindowPlacement.clampWindowToVisibleScreen(
+            window,
+            defaultMinContentSize: Self.minContentSize
+        )
     }
 }
 

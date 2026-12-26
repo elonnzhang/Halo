@@ -67,6 +67,7 @@ struct DiagnosticViewerSheet: View {
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
     @State private var selectedConstellationBundleID: String?
+    @State private var constellationResetToken: UInt64 = 0
     @State private var constellationGeneration: UInt64 = 0
     @State private var constellationColorTask: Task<Void, Never>?
     /// Icon-extracted identity colours, kept across refreshes so stars don't
@@ -155,8 +156,19 @@ struct DiagnosticViewerSheet: View {
                 .buttonStyle(.plain)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+
+                Button(action: {
+                    handleEscape()
+                }) {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                .keyboardShortcut((confirmingClearUsage || logSearchFocused) ? nil : .cancelAction)
+                .buttonStyle(.plain)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
+        .onExitCommand(perform: handleEscape)
         .onAppear {
             isSheetVisible = true
             refreshInsights()
@@ -239,7 +251,6 @@ struct DiagnosticViewerSheet: View {
                         dismiss()
                     }
                     .compatGlassButtonStyle()
-                    .keyboardShortcut(confirmingClearUsage ? nil : .cancelAction)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
@@ -424,7 +435,8 @@ struct DiagnosticViewerSheet: View {
                 },
                 onSelectionChange: { bundleID in
                     selectedConstellationBundleID = bundleID
-                }
+                },
+                clearSelectionToken: constellationResetToken
             )
             .frame(height: 210)
             .padding(.top, 6)
@@ -1014,6 +1026,27 @@ struct DiagnosticViewerSheet: View {
             selectedTab = .log
         } else {
             logSearchFocused = true
+        }
+    }
+
+    private func handleEscape() {
+        guard !confirmingClearUsage else { return }
+        let hasSelectedConstellationNode = constellationExpanded
+            && (selectedConstellationBundleID.map { id in
+                constellationNodes.contains { $0.id == id }
+            } ?? false)
+        switch DiagnosticEscapeAction.resolve(
+            isLogTab: selectedTab == .log,
+            hasSearchText: !searchText.isEmpty,
+            hasSelectedConstellationNode: hasSelectedConstellationNode
+        ) {
+        case .clearLogSearch:
+            searchText = ""
+        case .clearConstellationSelection:
+            selectedConstellationBundleID = nil
+            constellationResetToken &+= 1
+        case .dismiss:
+            dismiss()
         }
     }
 

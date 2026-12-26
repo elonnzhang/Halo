@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -592,5 +593,138 @@ final class AppPreferencesTests: XCTestCase {
         // Unrelated write after self-heal preserves the newly self-healed profiles cache.
         defaults.set(Data("{\"usage\":4}".utf8), forKey: UsageStore.storageKey)
         XCTAssertTrue(prefs._profilesLoaded)
+    }
+
+    func test_externalUserDefaultsMutation_emitsObjectWillChangeWithFreshValuesAndSkipsUnrelatedKeys() async throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Warm all 7 selectively tracked cache slots.
+        prefs.haloDiameter = 360
+        prefs.iconSize = 48
+        prefs.iconRadius = 112
+        prefs.panelScale = 1.10
+        prefs.whitelistedBundleIDs = ["com.initial.app"]
+        let initialAction = HaloAction(
+            id: UUID(),
+            label: "Initial",
+            kind: .openURL,
+            payload: "https://example.com",
+            sfSymbol: "star"
+        )
+        prefs.setActions([initialAction], forBundleID: "com.apple.Safari")
+        _ = prefs.activeProfile
+
+        var emissionCount = 0
+        var onWillChange: (() -> Void)?
+        let cancellable = prefs.objectWillChange.sink {
+            emissionCount += 1
+            onWillChange?()
+        }
+        defer { cancellable.cancel() }
+
+        // Unrelated external writes (main thread & background queue) must emit 0 events.
+        defaults.set(Data("{\"usage\":1}".utf8), forKey: UsageStore.storageKey)
+        defaults.set(99, forKey: "halo.practice.stats.v1")
+        defaults.set("100 200 600 400 0 0 1440 900 ", forKey: "NSWindow Frame Settings")
+        defaults.removeObject(forKey: "halo.practice.stats.v1")
+        XCTAssertEqual(emissionCount, 0)
+
+        nonisolated(unsafe) let suiteDefaults = defaults
+        await Task.detached(priority: .utility) {
+            suiteDefaults.set(Data("{\"usage\":2}".utf8), forKey: UsageStore.storageKey)
+        }.value
+        await Task.yield()
+        XCTAssertEqual(emissionCount, 0)
+
+        // 1. Layout external mutations each emit objectWillChange AFTER invalidation,
+        // so reading `prefs` synchronously inside the sink observes the fresh value.
+        var observedDiameter: CGFloat?
+        onWillChange = { observedDiameter = prefs.haloDiameter }
+        defaults.set(332.0, forKey: AppPreferences.Keys.haloDiameter)
+        XCTAssertEqual(emissionCount, 1)
+        XCTAssertEqual(observedDiameter ?? 0, 332, accuracy: 0.001)
+
+        var observedIconSize: CGFloat?
+        onWillChange = { observedIconSize = prefs.iconSize }
+        defaults.set(56.0, forKey: AppPreferences.Keys.iconSize)
+        XCTAssertEqual(emissionCount, 2)
+        XCTAssertEqual(observedIconSize ?? 0, 56, accuracy: 0.001)
+
+        var observedIconRadius: CGFloat?
+        onWillChange = { observedIconRadius = prefs.iconRadius }
+        defaults.set(104.0, forKey: AppPreferences.Keys.iconRadius)
+        XCTAssertEqual(emissionCount, 3)
+        XCTAssertEqual(observedIconRadius ?? 0, 104, accuracy: 0.001)
+
+        var observedPanelScale: CGFloat?
+        onWillChange = { observedPanelScale = prefs.panelScale }
+        defaults.set(1.35, forKey: AppPreferences.Keys.panelScale)
+        XCTAssertEqual(emissionCount, 4)
+        XCTAssertEqual(observedPanelScale ?? 0, 1.35, accuracy: 0.001)
+
+        // Removing a cached layout key also emits and reflects the default inside the sink.
+        observedPanelScale = nil
+        defaults.removeObject(forKey: AppPreferences.Keys.panelScale)
+        XCTAssertEqual(emissionCount, 5)
+        XCTAssertEqual(observedPanelScale ?? 0, 1.0, accuracy: 0.001)
+
+        // 2. External whitelist mutation emits and returns fresh whitelist inside sink.
+        var observedWhitelist: [String]?
+        onWillChange = { observedWhitelist = prefs.whitelistedBundleIDs }
+        let encodedWhitelist = try JSONEncoder().encode(["com.external.sink"])
+        defaults.set(encodedWhitelist, forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 6)
+        XCTAssertEqual(observedWhitelist, ["com.external.sink"])
+
+        // 3. External action bindings mutation emits and returns fresh actions inside sink.
+        var observedActionLabels: [String]?
+        onWillChange = {
+            observedActionLabels = prefs.actions(forBundleID: "com.apple.Notes").map(\.label)
+        }
+        let externalAction = HaloAction(
+            id: UUID(),
+            label: "External Sink Action",
+            kind: .openURL,
+            payload: "https://halo.test",
+            sfSymbol: "bolt"
+        )
+        let encodedActions = try JSONEncoder().encode(["com.apple.Notes": [externalAction]])
+        defaults.set(encodedActions, forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 7)
+        XCTAssertEqual(observedActionLabels, ["External Sink Action"])
+
+        // 4. External profiles & activeProfileID mutations emit and reflect fresh profiles inside sink.
+        let externalA = BindingProfile(
+            name: "Sink Profile A",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            slotSource: .usageAndPins
+        )
+        let externalB = BindingProfile(
+            name: "Sink Profile B",
+            pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil, nil, nil],
+            slotCount: 6,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        var observedProfileNames: [String]?
+        onWillChange = { observedProfileNames = prefs.profiles.map(\.name) }
+        let encodedProfiles = try JSONEncoder().encode([externalA, externalB])
+        defaults.set(encodedProfiles, forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertEqual(emissionCount, 8)
+        XCTAssertEqual(observedProfileNames, ["Sink Profile A", "Sink Profile B"])
+
+        var observedActiveID: UUID?
+        onWillChange = { observedActiveID = prefs.activeProfileID }
+        defaults.set(externalB.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertEqual(emissionCount, 9)
+        XCTAssertEqual(observedActiveID, externalB.id)
+
+        // Trailing unrelated write still emits zero extra events.
+        onWillChange = nil
+        defaults.set(Data("{\"usage\":3}".utf8), forKey: UsageStore.storageKey)
+        XCTAssertEqual(emissionCount, 9)
     }
 }

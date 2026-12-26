@@ -361,3 +361,23 @@ extension DiagnosticLogParser {
         )
     }
 }
+
+/// Two-stage `Esc` action resolution for the Diagnostics sheet so active log
+/// search queries or pinned App Constellation selections clear before
+/// dismissing the sheet.
+public enum DiagnosticEscapeAction: Equatable, Sendable {
+    case clearLogSearch
+    case clearConstellationSelection
+    case dismiss
+
+    public static func resolve(
+        isLogTab: Bool,
+        hasSearchText: Bool,
+        hasSelectedConstellationNode: Bool
+    ) -> DiagnosticEscapeAction {
+        if isLogTab {
+            return hasSearchText ? .clearLogSearch : .dismiss
+        }
+        return hasSelectedConstellationNode ? .clearConstellationSelection : .dismiss
+    }
+}

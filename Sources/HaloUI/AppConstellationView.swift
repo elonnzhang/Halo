@@ -37,6 +37,7 @@ public struct AppConstellationView: View {
     public var pinnedBundleIDs: Set<String>? = nil
     public var onTogglePin: ((String) -> Void)? = nil
     public var onSelectionChange: ((String?) -> Void)? = nil
+    public var clearSelectionToken: UInt64 = 0
     public var highContrastOverride: Bool? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -110,6 +111,7 @@ public struct AppConstellationView: View {
         pinnedBundleIDs: Set<String>? = nil,
         onTogglePin: ((String) -> Void)? = nil,
         onSelectionChange: ((String?) -> Void)? = nil,
+        clearSelectionToken: UInt64 = 0,
         highContrastOverride: Bool? = nil
     ) {
         self.nodes = nodes
@@ -117,6 +119,7 @@ public struct AppConstellationView: View {
         self.pinnedBundleIDs = pinnedBundleIDs
         self.onTogglePin = onTogglePin
         self.onSelectionChange = onSelectionChange
+        self.clearSelectionToken = clearSelectionToken
         self.highContrastOverride = highContrastOverride
     }
 
@@ -137,6 +140,11 @@ public struct AppConstellationView: View {
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: selectedID)
         .compatOnChange(of: selectedID) { newID in
             onSelectionChange?(newID)
+        }
+        .compatOnChange(of: clearSelectionToken) { _ in
+            if selectedID != nil {
+                selectedID = nil
+            }
         }
         .compatOnChange(of: nodes) { newNodes in
             if let hoveredID, !newNodes.contains(where: { $0.id == hoveredID }) {

@@ -23,6 +23,7 @@ final class InputMonitorCoordinator {
         var cancel: @MainActor () -> Void
         var commit: @MainActor () -> Void
         var cycleProfile: @MainActor (_ delta: Int) -> Void
+        var dismissForLocalWindowInteraction: @MainActor () -> Void
     }
 
     private let state: HaloState
@@ -35,6 +36,7 @@ final class InputMonitorCoordinator {
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var flagsMonitor: Any?
     nonisolated(unsafe) private var rightMouseMonitor: Any?
+    nonisolated(unsafe) private var localClickOutsideMonitor: Any?
     nonisolated(unsafe) private var clickOutsideMonitor: Any?
     nonisolated(unsafe) private var scrollMonitor: Any?
     nonisolated(unsafe) private var magnifyMonitor: Any?
@@ -73,6 +75,7 @@ final class InputMonitorCoordinator {
             keyMonitor,
             flagsMonitor,
             rightMouseMonitor,
+            localClickOutsideMonitor,
             clickOutsideMonitor,
             scrollMonitor,
             magnifyMonitor,
@@ -101,6 +104,7 @@ final class InputMonitorCoordinator {
         installKeyMonitor()
         installFlagsMonitor()
         installRightMouseMonitor()
+        installLocalClickOutsideMonitor()
         installScrollMonitor()
         installMagnifyMonitor()
         observeGlobalMonitorDemand()
@@ -111,12 +115,13 @@ final class InputMonitorCoordinator {
         isInstalled = false
         globalMonitorObserver?.cancel()
         globalMonitorObserver = nil
-        for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, clickOutsideMonitor, scrollMonitor, magnifyMonitor, gridGestureGlobalMonitor] {
+        for monitor in [keyMonitor, flagsMonitor, rightMouseMonitor, localClickOutsideMonitor, clickOutsideMonitor, scrollMonitor, magnifyMonitor, gridGestureGlobalMonitor] {
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
         keyMonitor = nil
         flagsMonitor = nil
         rightMouseMonitor = nil
+        localClickOutsideMonitor = nil
         clickOutsideMonitor = nil
         scrollMonitor = nil
         magnifyMonitor = nil
@@ -219,14 +224,19 @@ final class InputMonitorCoordinator {
             handlers.cycleProfile(delta)
             return nil
         }
-        // Grid mode: route keystrokes to search + arrow nav. Every key is
-        // consumed. ESC and Tab were handled above.
+        // Grid mode: route keystrokes to search + arrow nav. System chords
+        // (⌃Space IME, ⌘Space, ⌃←/⌃→ Spaces, modified Return) pass through.
+        // ESC and Tab were handled above.
         if state.isGridMode {
             switch grid.handleKeyDown(event) {
-            case .commitRequested: handlers.commit()
-            case .handled: break
+            case .commitRequested:
+                handlers.commit()
+                return nil
+            case .handled:
+                return nil
+            case .passThrough:
+                return event
             }
-            return nil
         }
         // ⌘P → pin / unpin the hovered slot's app in the active profile.
         // Uses the shared layout-aware shortcut resolver so Dvorak / Colemak /
@@ -240,18 +250,24 @@ final class InputMonitorCoordinator {
             togglePinUnderCursor()
             return nil
         }
-        // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
-        // across the capsules; ←/→ fall through to `advanceSelection`, which
-        // clears both `arcSelectedWindowIndex` and `arcHoverChip`.
-        if state.activeArc != nil {
-            if keyCode == 126, state.stepArcWindowSelection(by: -1) { return nil }
-            if keyCode == 125, state.stepArcWindowSelection(by: 1) { return nil }
+        let flags = event.modifierFlags
+        let hasCommand = flags.contains(.command)
+        let hasControl = flags.contains(.control)
+        let hasOption = flags.contains(.option)
+        if WheelKeyRouting.allowsArrowKey(hasControl: hasControl, hasOption: hasOption) {
+            // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
+            // across the capsules; ←/→ fall through to `advanceSelection`, which
+            // clears both `arcSelectedWindowIndex` and `arcHoverChip`.
+            if state.activeArc != nil {
+                if keyCode == 126, state.stepArcWindowSelection(by: -1) { return nil }
+                if keyCode == 125, state.stepArcWindowSelection(by: 1) { return nil }
+            }
+            // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
+            // the keyboard path honours `scrollAnchor` (frontmost slot) on the
+            // first press, matching the scroll-wheel path.
+            if keyCode == 123 || keyCode == 126 { state.advanceSelection(by: -1); return nil }
+            if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
         }
-        // ←↑ cycle -1, →↓ cycle +1. Routes through `advanceSelection` so
-        // the keyboard path honours `scrollAnchor` (frontmost slot) on the
-        // first press, matching the scroll-wheel path.
-        if keyCode == 123 || keyCode == 126 { state.advanceSelection(by: -1); return nil }
-        if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
         // Action Arc up: digits 1–6 pick the chip at that index directly
         // (matching the chip badges), independent of the Navigation
         // setting, and never fall through to a slot switch.
@@ -282,8 +298,15 @@ final class InputMonitorCoordinator {
             }
         }
         // Return / Space → commit whatever is highlighted (AppDelegate gives
-        // keyboard-focused Action Arc window capsules priority #1).
-        if keyCode == 36 || keyCode == 49 || keyCode == 76 {
+        // keyboard-focused Action Arc window capsules priority #1), while
+        // letting system shortcuts (⌃Space IME, ⌘Space, ⌥Space, modified Return)
+        // pass through untouched.
+        if WheelKeyRouting.allowsCommitKey(
+            keyCode: event.keyCode,
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption
+        ) {
             handlers.commit()
             return nil
         }
@@ -496,6 +519,43 @@ final class InputMonitorCoordinator {
                     break
                 }
             }
+        }
+    }
+
+    /// Local monitor that dismisses an active Wheel or ALL overlay when the
+    /// user clicks one of Halo's own secondary windows (Settings, Studio,
+    /// Practice, Pin Picker, Welcome, or the menu bar status item). Global
+    /// click-outside monitors never see clicks aimed at Halo's own windows.
+    /// The click event is always returned untouched so it still lands on the
+    /// target window.
+    private func installLocalClickOutsideMonitor() {
+        localClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            guard let self else { return event }
+            let isVisible = self.state.phase != .hidden || self.grid.isActive
+            let clickTimestamp = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
+            let targetWindow = event.window
+            let isTargetLauncherPanel: Bool
+            if let targetWindow {
+                isTargetLauncherPanel = targetWindow === self.wheel.panel
+                    || targetWindow.parent === self.wheel.panel
+                    || (self.grid.isActive && (targetWindow === self.grid.panel || targetWindow.parent === self.grid.panel))
+            } else {
+                isTargetLauncherPanel = false
+            }
+            if LauncherLocalClickDismissPolicy.shouldDismiss(
+                isVisible: isVisible,
+                isProfileMenuOpen: self.state.isProfileMenuOpen,
+                isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+                clickTimestamp: clickTimestamp,
+                profileMenuClosedAt: self.state.profileMenuClosedAt,
+                hasTargetWindow: targetWindow != nil,
+                isTargetLauncherPanel: isTargetLauncherPanel
+            ) {
+                self.handlers.dismissForLocalWindowInteraction()
+            }
+            return event
         }
     }
 
