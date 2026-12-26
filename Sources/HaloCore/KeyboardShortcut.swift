@@ -34,45 +34,129 @@ public struct KeyboardShortcut: Equatable, Sendable {
 
     /// Permissive parser. Accepts:
     ///   - `cmd+shift+n` — English tokens with `+` / `-` / space separators
-    ///   - `⌃⌥F` — symbol modifiers packed against the key
-    ///   - mixed forms like `cmd+⇧+n`
-    /// Returns nil for empty input, unknown key glyphs, or two non-modifier tokens.
+    ///   - `⌃⌥F`, `⌘-`, `⌘Page Up` — symbol modifiers packed against the key
+    ///   - mixed forms like `cmd+⇧+n` and literal ANSI punctuation like `cmd+-`
+    /// Returns nil for empty input, unknown key glyphs, dangling separators,
+    /// a bare `"-"` without modifiers, or multiple non-modifier tokens that do
+    /// not form a multi-word key name.
     public static func parse(_ input: String) -> KeyboardShortcut? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         var flags: UInt64 = 0
-        var working = trimmed
+        var rest = Substring(trimmed)
+        var hasLeadingSymbolModifier = false
 
         // Peel symbol-form modifier glyphs off the front. `⌃⌥F` becomes
-        // flags = ctrl|opt with working = "F".
-        while let first = working.first, let mask = symbolMask(first) {
+        // flags = ctrl|opt with rest = "F".
+        while let first = rest.first, let mask = symbolMask(first) {
             flags |= mask
-            working = String(working.dropFirst())
+            hasLeadingSymbolModifier = true
+            rest = rest.dropFirst()
         }
 
-        let parts = working
-            .split(whereSeparator: { $0 == "+" || $0 == "-" || $0 == " " })
-            .filter { !$0.isEmpty }
+        guard !rest.isEmpty else { return nil }
 
-        var keyToken: String?
-        for part in parts {
-            let token = String(part)
+        // Packed symbol modifiers immediately followed by literal `"-"`
+        // (e.g. `"⌘-"`, `"⇧⌘-"`). Note `"⌘-n"` continues below because
+        // `rest` has more than one character.
+        if hasLeadingSymbolModifier && rest == "-" {
+            return KeyboardShortcut(keyCode: 27, modifierMask: flags)
+        }
+
+        // Allow a single separator right after leading symbol modifiers
+        // (e.g. `"⌘+opt+enter"`, `"⌘+-"`, `"⌘ -"`, `"⌘--"`, `"⌘-n"`).
+        if hasLeadingSymbolModifier, consumeSeparator(from: &rest) != nil {
+            guard !rest.isEmpty else { return nil }
+        }
+
+        var keyTokens: [String] = []
+        var lastSeparator: TokenSeparator?
+
+        while !rest.isEmpty {
+            let token: String
+            if rest == "-" {
+                // Literal `"-"` key requires at least one modifier so a bare
+                // `"-"` is rejected rather than accepted as an unmodified key.
+                guard flags != 0 else { return nil }
+                token = "-"
+                rest = rest.dropFirst()
+            } else {
+                let end = rest.firstIndex(where: { $0 == "+" || $0 == "-" || $0 == " " || $0 == "\t" }) ?? rest.endIndex
+                guard end > rest.startIndex else { return nil }
+                token = String(rest[..<end])
+                rest = rest[end...]
+            }
+
             let lower = token.lowercased()
-            if let mod = modifierMask(for: lower) {
+            if keyTokens.isEmpty, let mod = modifierMask(for: lower) {
                 flags |= mod
-            } else if token.count == 1, let first = token.first, let mask = symbolMask(first) {
+            } else if keyTokens.isEmpty, token.count == 1, let first = token.first, let mask = symbolMask(first) {
                 // Inline symbol modifier inside an otherwise tokenised form.
                 flags |= mask
-            } else if keyToken == nil {
-                keyToken = lower
+            } else if keyTokens.isEmpty {
+                keyTokens.append(lower)
+            } else if lastSeparator == .space {
+                // Multi-word key names emitted by `displaySymbols` /
+                // `displayKeyName` (`"Page Up"`, `"Page Down"`, `"Forward Delete"`).
+                keyTokens.append(lower)
             } else {
                 return nil
             }
+
+            if !rest.isEmpty {
+                guard let sep = consumeSeparator(from: &rest), !rest.isEmpty else {
+                    return nil
+                }
+                lastSeparator = sep
+            }
         }
 
-        guard let key = keyToken, let kc = keyCode(for: key) else { return nil }
+        guard !keyTokens.isEmpty else { return nil }
+        let keyName = keyTokens.joined(separator: " ")
+        guard let kc = keyCode(for: keyName) else { return nil }
         return KeyboardShortcut(keyCode: kc, modifierMask: flags)
+    }
+
+    private enum TokenSeparator {
+        case plus
+        case hyphen
+        case space
+    }
+
+    /// Consumes a single separator (`+`, `-`, or one-or-more horizontal spaces)
+    /// from the start of `rest`, allowing optional spaces around `+` or `-`.
+    /// Returns `nil` when `rest` does not begin with a separator.
+    private static func consumeSeparator(from rest: inout Substring) -> TokenSeparator? {
+        var sawSpace = false
+        while rest.first == " " || rest.first == "\t" {
+            sawSpace = true
+            rest = rest.dropFirst()
+        }
+
+        if rest.first == "+" {
+            rest = rest.dropFirst()
+            while rest.first == " " || rest.first == "\t" {
+                rest = rest.dropFirst()
+            }
+            return .plus
+        }
+
+        if rest.first == "-" {
+            // If whitespace already separated the previous token and `"-"` is
+            // the final character (e.g. `"cmd -"` or `"⌘ -"`), keep `"-"` as
+            // the literal minus key token instead of eating it as a separator.
+            if sawSpace && rest.count == 1 {
+                return .space
+            }
+            rest = rest.dropFirst()
+            while rest.first == " " || rest.first == "\t" {
+                rest = rest.dropFirst()
+            }
+            return .hyphen
+        }
+
+        return sawSpace ? .space : nil
     }
 
     private static func symbolMask(_ glyph: Character) -> UInt64? {
@@ -95,10 +179,11 @@ public struct KeyboardShortcut: Equatable, Sendable {
         }
     }
 
-    /// Maps a single-character or named key to a virtual key code.
-    /// Covers the ASCII alphabet, digit row, and the most common named
-    /// keys; F1..F12 included so the user can bind window-management
-    /// combos that often use function keys.
+    /// Maps a single-character, compact symbol, or named key to a virtual key
+    /// code. Covers the ASCII alphabet, digit row, all 11 US ANSI punctuation
+    /// keys, navigation/special keys (including compact `displaySymbols`
+    /// glyphs), and F1..F20 so every key supported by `displayKeyName` /
+    /// `displaySymbols` round-trips cleanly through `parse(_:)`.
     private static func keyCode(for token: String) -> UInt16? {
         switch token {
         // Letters (US layout virtual codes)
@@ -113,33 +198,43 @@ public struct KeyboardShortcut: Equatable, Sendable {
         case "1": return 18; case "2": return 19; case "3": return 20; case "4": return 21
         case "5": return 23; case "6": return 22; case "7": return 26; case "8": return 28
         case "9": return 25; case "0": return 29
-        // Named keys
-        case "space":  return 49
-        case "return", "enter": return 36
-        case "tab":    return 48
-        case "escape", "esc": return 53
-        case "delete", "backspace": return 51
-        case "forwarddelete", "fwddelete", "fdel": return 117
-        case "left",   "←": return 123
-        case "right",  "→": return 124
-        case "down",   "↓": return 125
-        case "up",     "↑": return 126
-        case "comma":  return 43
-        case "period", "dot": return 47
-        case "slash":  return 44
-        case "backslash": return 42
-        case "semicolon": return 41
-        case "quote":  return 39
-        case "leftbracket":  return 33
-        case "rightbracket": return 30
-        case "minus":  return 27
-        case "equal":  return 24
-        case "grave":  return 50
-        // F1..F12
+        // Named & compact-symbol special keys
+        case "space": return 49
+        case "return", "enter", "↩": return 36
+        case "tab", "⇥": return 48
+        case "escape", "esc", "⎋": return 53
+        case "delete", "backspace", "⌫": return 51
+        case "forwarddelete", "forward delete", "fwddelete", "fdel", "⌦": return 117
+        // Arrows
+        case "left",  "←": return 123
+        case "right", "→": return 124
+        case "down",  "↓": return 125
+        case "up",    "↑": return 126
+        // Navigation
+        case "home", "↖": return 115
+        case "end",  "↘": return 119
+        case "pageup", "page up", "pgup", "⇞": return 116
+        case "pagedown", "page down", "pgdn", "⇟": return 121
+        // ANSI punctuation (named + literal US ANSI characters)
+        case "comma", ",": return 43
+        case "period", "dot", ".": return 47
+        case "slash", "/": return 44
+        case "backslash", "\\": return 42
+        case "semicolon", ";": return 41
+        case "quote", "'": return 39
+        case "leftbracket", "[": return 33
+        case "rightbracket", "]": return 30
+        case "minus", "-": return 27
+        case "equal", "=": return 24
+        case "grave", "`": return 50
+        // F1..F20
         case "f1": return 122; case "f2": return 120; case "f3": return 99
         case "f4": return 118; case "f5": return 96;  case "f6": return 97
         case "f7": return 98;  case "f8": return 100; case "f9": return 101
         case "f10": return 109; case "f11": return 103; case "f12": return 111
+        case "f13": return 105; case "f14": return 107; case "f15": return 113
+        case "f16": return 106; case "f17": return 64;  case "f18": return 79
+        case "f19": return 80;  case "f20": return 90
         default: return nil
         }
     }

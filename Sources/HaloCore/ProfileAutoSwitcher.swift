@@ -12,15 +12,16 @@ public struct DisplayTopology: Equatable, Sendable {
     }
 
     /// Returns whether this display topology satisfies `trigger`.
-    /// `.any` never triggers an automatic switch on its own.
+    /// `.any` never triggers an automatic switch on its own, and a transient
+    /// zero-screen snapshot (`screenCount == 0`) matches no display trigger.
     public func matches(_ trigger: ProfileDisplayTrigger) -> Bool {
         switch trigger {
         case .any:
             return false
         case .builtInOnly:
-            return !hasExternalDisplay
+            return screenCount > 0 && !hasExternalDisplay
         case .externalDisplay:
-            return hasExternalDisplay
+            return screenCount > 0 && hasExternalDisplay
         }
     }
 }
@@ -113,14 +114,19 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
     ///
     /// - Returns: The first matching profile's UUID whose `displayTrigger` is
     ///   not `.any`, matches `topology`, and differs from `activeProfileID`;
-    ///   otherwise `nil`. Duplicate notifications with `topology == lastTopology`
-    ///   return `nil` without mutating state.
+    ///   otherwise `nil`. Transient zero-screen snapshots (`screenCount == 0`)
+    ///   and duplicate notifications (`topology == lastTopology`) return `nil`
+    ///   without mutating state.
     public mutating func targetProfile(
         forDisplayTopology topology: DisplayTopology,
         profiles: [BindingProfile],
         activeProfileID: UUID,
         isEnabled: Bool
     ) -> UUID? {
+        guard topology.screenCount > 0 else {
+            return nil
+        }
+
         if topology == lastTopology {
             return nil
         }

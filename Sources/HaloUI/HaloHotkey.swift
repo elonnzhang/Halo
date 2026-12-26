@@ -1,6 +1,7 @@
 import Foundation
 import Carbon.HIToolbox
 import AppKit
+import HaloCore
 
 /// Global hotkey monitor that emits an engaged/released pair.
 ///
@@ -34,6 +35,13 @@ public final class HaloHotkey {
     private static var nextID: UInt32 = 1
     nonisolated(unsafe) private var assignedID: UInt32?
     private static var handlerInstalled = false
+    /// Test seam overriding `InstallEventHandler` so unit tests can exercise
+    /// handler-installation failure and retry without touching Carbon.
+    internal static var installEventHandlerOverride: (() -> OSStatus)?
+    internal static var isHandlerInstalledForTesting: Bool {
+        get { handlerInstalled }
+        set { handlerInstalled = newValue }
+    }
 
     /// When this returns true, the hotkey's `.holdEngaged` / `.holdReleased`
     /// events are silently dropped. Used by AppDelegate to honour the
@@ -98,9 +106,14 @@ public final class HaloHotkey {
         // If a previous registration exists, drop it before claiming a new chord.
         if hotKeyRef != nil || assignedID != nil { unregister() }
 
+        guard Self.installHandlerIfNeeded() else {
+            self.listener = nil
+            self.holdEngaged = false
+            return false
+        }
+
         self.listener = listener
         self.holdEngaged = false
-        Self.installHandlerIfNeeded()
         Self.pruneRegistry()
 
         let id = Self.allocateID()
@@ -177,47 +190,82 @@ public final class HaloHotkey {
 
     // MARK: - Carbon glue
 
-    private static func installHandlerIfNeeded() {
-        guard !handlerInstalled else { return }
+    internal static func installHandlerIfNeeded() -> Bool {
+        if handlerInstalled { return true }
+
+        let status: OSStatus
+        if let override = installEventHandlerOverride {
+            status = override()
+        } else {
+            var specs = [
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                              eventKind: UInt32(kEventHotKeyPressed)),
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                              eventKind: UInt32(kEventHotKeyReleased)),
+            ]
+
+            status = InstallEventHandler(
+                GetApplicationEventTarget(),
+                { _, eventRef, _ -> OSStatus in
+                    guard let eventRef = eventRef else { return OSStatus(eventNotHandledErr) }
+                    var hotKeyID = EventHotKeyID()
+                    let status = GetEventParameter(
+                        eventRef,
+                        EventParamName(kEventParamDirectObject),
+                        EventParamType(typeEventHotKeyID),
+                        nil,
+                        MemoryLayout<EventHotKeyID>.size,
+                        nil,
+                        &hotKeyID
+                    )
+                    guard status == noErr, hotKeyID.signature == HaloHotkey.signature else {
+                        return OSStatus(eventNotHandledErr)
+                    }
+
+                    let kind = GetEventKind(eventRef)
+                    HaloHotkey.dispatchFromCarbonCallback(hotKeyID: hotKeyID.id, kind: kind)
+                    return noErr
+                },
+                specs.count,
+                &specs,
+                nil,
+                nil
+            )
+        }
+
+        guard status == noErr else {
+            HaloLog.hotkey.error("InstallEventHandler failed (OSStatus=\(status))")
+            return false
+        }
         handlerInstalled = true
+        return true
+    }
 
-        var specs = [
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
-                          eventKind: UInt32(kEventHotKeyPressed)),
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
-                          eventKind: UInt32(kEventHotKeyReleased)),
-        ]
-
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, eventRef, _ -> OSStatus in
-                guard let eventRef = eventRef else { return OSStatus(eventNotHandledErr) }
-                var hotKeyID = EventHotKeyID()
-                let status = GetEventParameter(
-                    eventRef,
-                    EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID),
-                    nil,
-                    MemoryLayout<EventHotKeyID>.size,
-                    nil,
-                    &hotKeyID
+    /// Dispatches a validated Carbon hotkey event onto `MainActor`.
+    ///
+    /// Carbon delivers application hotkey events on the main thread, so we
+    /// enter `MainActor.assumeIsolated` synchronously with zero `Task`
+    /// allocation and no out-of-order race against synchronous `resetHoldState()`
+    /// or local `NSEvent` monitors. Non-main callers defensively hop to the
+    /// main queue.
+    nonisolated internal static func dispatchFromCarbonCallback(hotKeyID: UInt32, kind: UInt32) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                dispatch(
+                    hotKeyID: EventHotKeyID(signature: HaloHotkey.signature, id: hotKeyID),
+                    kind: kind
                 )
-                guard status == noErr, hotKeyID.signature == HaloHotkey.signature else {
-                    return OSStatus(eventNotHandledErr)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    dispatch(
+                        hotKeyID: EventHotKeyID(signature: HaloHotkey.signature, id: hotKeyID),
+                        kind: kind
+                    )
                 }
-
-                let capturedHotKeyID = hotKeyID
-                let kind = GetEventKind(eventRef)
-                Task { @MainActor in
-                    HaloHotkey.dispatch(hotKeyID: capturedHotKeyID, kind: kind)
-                }
-                return noErr
-            },
-            specs.count,
-            &specs,
-            nil,
-            nil
-        )
+            }
+        }
     }
 
     /// Internal test seam: registers this instance in `registry` without calling

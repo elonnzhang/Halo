@@ -902,6 +902,54 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: bogusAction), HaloActionKind.openFolder.defaultSFSymbol)
     }
 
+    func test_actionArcView_publicResolvedCustomSymbolName_trimsAndFallsBackForEveryKind() {
+        // Explicit type annotation confirms the public static API signature
+        // shared with `ActionsSettingsTab`.
+        let resolver: (HaloAction, (String) -> Bool) -> String = ActionArcView.resolvedCustomSymbolName(for:isAvailable:)
+
+        for kind in HaloActionKind.allCases {
+            // Every kind's default symbol must exist on the host macOS and
+            // short-circuit without needing an availability probe.
+            let defaultAction = HaloAction(label: "Default", kind: kind, payload: "p", sfSymbol: kind.defaultSFSymbol)
+            XCTAssertNotNil(
+                NSImage(systemSymbolName: kind.defaultSFSymbol, accessibilityDescription: nil),
+                "Default SF Symbol '\(kind.defaultSFSymbol)' for \(kind) must be available on macOS 13+"
+            )
+            XCTAssertEqual(
+                resolver(defaultAction, { _ in
+                    XCTFail("Default symbol for \(kind) should short-circuit without calling isAvailable")
+                    return false
+                }),
+                kind.defaultSFSymbol
+            )
+
+            // Valid custom symbol with surrounding whitespace/newlines is trimmed and preserved.
+            let paddedValid = HaloAction(label: "Valid", kind: kind, payload: "p", sfSymbol: "\n  bolt.fill\t ")
+            XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: paddedValid), "bolt.fill")
+
+            // Blank / whitespace-only symbols fall back to `kind.defaultSFSymbol`.
+            for blank in [nil, "", "   ", "\n\t "] as [String?] {
+                let blankAction = HaloAction(label: "Blank", kind: kind, payload: "p", sfSymbol: blank)
+                XCTAssertEqual(
+                    ActionArcView.resolvedCustomSymbolName(for: blankAction),
+                    kind.defaultSFSymbol,
+                    "Blank symbol \(String(describing: blank)) must fall back for \(kind)"
+                )
+            }
+
+            // Unavailable custom symbol falls back to `kind.defaultSFSymbol` using
+            // both the default NSImage probe and an injected probe.
+            let unavailable = HaloAction(
+                label: "Future",
+                kind: kind,
+                payload: "p",
+                sfSymbol: "  com.halo.unavailable.symbol.\(kind.rawValue)  "
+            )
+            XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: unavailable), kind.defaultSFSymbol)
+            XCTAssertEqual(resolver(unavailable, { _ in false }), kind.defaultSFSymbol)
+        }
+    }
+
     // MARK: - Practice Arena compact-label isolation from global active profile
 
     func test_radialView_shouldShowCompactSlotLabels_liveWheelRespectsSpatialMemoryAndPresenterMode() {

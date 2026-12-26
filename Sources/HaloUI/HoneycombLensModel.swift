@@ -322,6 +322,11 @@ public final class HoneycombLensModel: ObservableObject {
             return nil
         }
         let safeInset = max(0, topSafeInset)
+        // Points above the top safe inset belong to the floating chrome band
+        // (ProfileTabBar / search pill / running filter pill); zoomed or panned
+        // honeycomb icons whose hit circles intrude upward must never hijack
+        // hover, clicks, or context menus there.
+        guard safeInset < viewSize.height, viewPoint.y >= safeInset else { return nil }
         let effectiveHeight = max(1, viewSize.height - safeInset)
         let centre = CGPoint(x: viewSize.width / 2, y: safeInset + effectiveHeight / 2)
         var hitMetrics = metrics

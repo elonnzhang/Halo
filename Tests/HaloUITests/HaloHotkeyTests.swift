@@ -200,4 +200,116 @@ final class HaloHotkeyTests: XCTestCase {
         XCTAssertNil(weakHotkey)
         XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: assignedID))
     }
+
+    func test_dispatchFromCarbonCallback_synchronousPressResetRelease_emitsOnlyPress() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        hotkey.listener = { events.append($0) }
+        let assignedID = hotkey.installInRegistryForTesting()
+        defer { hotkey.unregister() }
+
+        XCTAssertTrue(Thread.isMainThread)
+
+        // Press delivers synchronously on the main thread (no async Task hop),
+        // so an immediate `resetHoldState()` clears the active hold and the
+        // following release must NOT emit a stale `.holdReleased`.
+        HaloHotkey.dispatchFromCarbonCallback(
+            hotKeyID: assignedID,
+            kind: UInt32(kEventHotKeyPressed)
+        )
+        XCTAssertEqual(events, [.holdEngaged])
+        XCTAssertTrue(hotkey.holdEngaged)
+
+        hotkey.resetHoldState()
+        XCTAssertFalse(hotkey.holdEngaged)
+
+        HaloHotkey.dispatchFromCarbonCallback(
+            hotKeyID: assignedID,
+            kind: UInt32(kEventHotKeyReleased)
+        )
+        XCTAssertEqual(events, [.holdEngaged])
+        XCTAssertFalse(hotkey.holdEngaged)
+    }
+
+    func test_dispatchFromCarbonCallback_rapidPressRelease_deliversStrictlyInOrderSynchronously() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        hotkey.listener = { events.append($0) }
+        let assignedID = hotkey.installInRegistryForTesting()
+        defer { hotkey.unregister() }
+
+        XCTAssertTrue(Thread.isMainThread)
+
+        // Rapid back-to-back press/release cycles must complete synchronously
+        // in strict order with zero async Task flushing.
+        for cycle in 1...4 {
+            HaloHotkey.dispatchFromCarbonCallback(
+                hotKeyID: assignedID,
+                kind: UInt32(kEventHotKeyPressed)
+            )
+            XCTAssertEqual(events.count, cycle * 2 - 1)
+            XCTAssertEqual(events.last, .holdEngaged)
+
+            HaloHotkey.dispatchFromCarbonCallback(
+                hotKeyID: assignedID,
+                kind: UInt32(kEventHotKeyReleased)
+            )
+            XCTAssertEqual(events.count, cycle * 2)
+            XCTAssertEqual(events.last, .holdReleased)
+        }
+
+        XCTAssertEqual(
+            events,
+            [
+                .holdEngaged, .holdReleased,
+                .holdEngaged, .holdReleased,
+                .holdEngaged, .holdReleased,
+                .holdEngaged, .holdReleased,
+            ]
+        )
+        XCTAssertFalse(hotkey.holdEngaged)
+    }
+
+    func test_installHandlerIfNeeded_failureDoesNotLatchAndAllowsCleanRetry() {
+        let previousInstalled = HaloHotkey.isHandlerInstalledForTesting
+        let previousOverride = HaloHotkey.installEventHandlerOverride
+        defer {
+            HaloHotkey.installEventHandlerOverride = previousOverride
+            HaloHotkey.isHandlerInstalledForTesting = previousInstalled
+        }
+
+        HaloHotkey.isHandlerInstalledForTesting = false
+        var installAttempts = 0
+        HaloHotkey.installEventHandlerOverride = {
+            installAttempts += 1
+            return OSStatus(eventInternalErr)
+        }
+
+        let hotkey = HaloHotkey()
+        let registered = hotkey.register(
+            keyCode: UInt32(kVK_Space),
+            carbonModifiers: UInt32(cmdKey | optionKey),
+            listener: { _ in }
+        )
+
+        XCTAssertFalse(registered)
+        XCTAssertEqual(installAttempts, 1)
+        XCTAssertFalse(HaloHotkey.isHandlerInstalledForTesting)
+        XCTAssertNil(hotkey.listener)
+        XCTAssertFalse(hotkey.holdEngaged)
+
+        // Retry after transient failure must attempt InstallEventHandler again
+        // and latch `handlerInstalled = true` only once it returns `noErr`.
+        HaloHotkey.installEventHandlerOverride = {
+            installAttempts += 1
+            return noErr
+        }
+        XCTAssertTrue(HaloHotkey.installHandlerIfNeeded())
+        XCTAssertEqual(installAttempts, 2)
+        XCTAssertTrue(HaloHotkey.isHandlerInstalledForTesting)
+
+        // Subsequent calls short-circuit once installed.
+        XCTAssertTrue(HaloHotkey.installHandlerIfNeeded())
+        XCTAssertEqual(installAttempts, 2)
+    }
 }

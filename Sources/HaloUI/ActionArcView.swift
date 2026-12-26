@@ -463,7 +463,7 @@ public struct ActionArcView: View {
     /// Resolves a custom action's SF Symbol name, falling back to its kind's
     /// guaranteed macOS 13+ default symbol when an imported `.haloprofile`
     /// references a symbol unavailable on the running macOS version.
-    static func resolvedCustomSymbolName(
+    public static func resolvedCustomSymbolName(
         for action: HaloAction,
         isAvailable: (String) -> Bool = { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
     ) -> String {

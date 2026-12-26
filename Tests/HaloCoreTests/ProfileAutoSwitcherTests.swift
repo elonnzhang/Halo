@@ -656,17 +656,80 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         let negative = DisplayTopology(screenCount: -3, hasExternalDisplay: false)
         XCTAssertEqual(negative.screenCount, 0)
         XCTAssertFalse(negative.hasExternalDisplay)
-        XCTAssertTrue(negative.matches(.builtInOnly))
+        XCTAssertFalse(negative.matches(.builtInOnly))
         XCTAssertFalse(negative.matches(.externalDisplay))
         XCTAssertFalse(negative.matches(.any))
 
         let minInt = DisplayTopology(screenCount: Int.min, hasExternalDisplay: true)
         XCTAssertEqual(minInt.screenCount, 0)
-        XCTAssertTrue(minInt.matches(.externalDisplay))
+        XCTAssertFalse(minInt.matches(.externalDisplay))
         XCTAssertFalse(minInt.matches(.builtInOnly))
+        XCTAssertFalse(minInt.matches(.any))
 
         // Negative screenCount normalizes to the same DisplayTopology as 0 for deduplication.
         XCTAssertEqual(negative, DisplayTopology(screenCount: 0, hasExternalDisplay: false))
+    }
+
+    func test_displayTopology_zeroScreenTransientSnapshot_doesNotSwitchOrMutateState() {
+        let mobile = BindingProfile(name: "Mobile", displayTrigger: .builtInOnly)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+        let profiles = [mobile, desk]
+
+        let external = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+        let builtIn = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+        let transientZero = DisplayTopology(screenCount: 0, hasExternalDisplay: false)
+        let transientZeroExternal = DisplayTopology(screenCount: 0, hasExternalDisplay: true)
+
+        var switcher = ProfileAutoSwitcher(lastTopology: external)
+        switcher.noteManualSwitch(whileFrontmost: "com.apple.dt.Xcode")
+
+        // Transient zero-screen snapshot (e.g. lid close, sleep/wake, or HDMI
+        // renegotiation) must NOT switch away from Desk to Mobile, must NOT
+        // overwrite `lastTopology`, and must NOT clear `manualOverrideAppBundleID`.
+        let duringGlitch = switcher.targetProfile(
+            forDisplayTopology: transientZero,
+            profiles: profiles,
+            activeProfileID: desk.id,
+            isEnabled: true
+        )
+        XCTAssertNil(duringGlitch)
+        XCTAssertEqual(switcher.lastTopology, external)
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Same guard holds if `hasExternalDisplay` is true while `screenCount == 0`.
+        let duringExternalGlitch = switcher.targetProfile(
+            forDisplayTopology: transientZeroExternal,
+            profiles: profiles,
+            activeProfileID: mobile.id,
+            isEnabled: true
+        )
+        XCTAssertNil(duringExternalGlitch)
+        XCTAssertEqual(switcher.lastTopology, external)
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Returning to the same external topology after the transient glitch is
+        // still deduplicated (no redundant switch, manual override stays intact).
+        let backToExternal = switcher.targetProfile(
+            forDisplayTopology: external,
+            profiles: profiles,
+            activeProfileID: mobile.id,
+            isEnabled: true
+        )
+        XCTAssertNil(backToExternal)
+        XCTAssertEqual(switcher.lastTopology, external)
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Transitioning to a genuinely new built-in-only topology DOES switch
+        // and clears the manual override.
+        let toBuiltIn = switcher.targetProfile(
+            forDisplayTopology: builtIn,
+            profiles: profiles,
+            activeProfileID: desk.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(toBuiltIn, mobile.id)
+        XCTAssertEqual(switcher.lastTopology, builtIn)
+        XCTAssertNil(switcher.manualOverrideAppBundleID)
     }
 
     func test_profileAutoSwitcher_normalizesWhitespaceAndEmptyBundleIDs() {

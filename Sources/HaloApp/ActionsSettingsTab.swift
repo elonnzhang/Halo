@@ -577,7 +577,7 @@ struct ActionsTab: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 14)
                     .help(shownOnArc ? "Number key on the open Action Arc" : "Not shown on the Action Arc")
-                Image(systemName: action.effectiveSFSymbol)
+                Image(systemName: ActionArcView.resolvedCustomSymbolName(for: action))
                     .frame(width: 22, height: 22)
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {

@@ -125,8 +125,146 @@ final class KeyboardShortcutTests: XCTestCase {
         )
     }
 
+    func test_parse_literalANSIPunctuationAndMinusVariants() {
+        let cmd: UInt64 = 0x100000
+        let shift: UInt64 = 0x020000
+        let ctrl: UInt64 = 0x040000
+
+        let literalCases: [(String, UInt16, UInt64, String)] = [
+            ("cmd+-", 27, cmd, "⌘-"),
+            ("⌘-", 27, cmd, "⌘-"),
+            ("cmd -", 27, cmd, "⌘-"),
+            ("cmd + -", 27, cmd, "⌘-"),
+            ("cmd--", 27, cmd, "⌘-"),
+            ("⌘⇧-", 27, cmd | shift, "⇧⌘-"),
+            ("ctrl+shift+-", 27, ctrl | shift, "⌃⇧-"),
+            ("ctrl-shift--", 27, ctrl | shift, "⌃⇧-"),
+            ("⌘+-", 27, cmd, "⌘-"),
+            ("⌘ -", 27, cmd, "⌘-"),
+            ("⌘--", 27, cmd, "⌘-"),
+            ("cmd+=", 24, cmd, "⌘="),
+            ("cmd+[", 33, cmd, "⌘["),
+            ("cmd+]", 30, cmd, "⌘]"),
+            ("cmd+/", 44, cmd, "⌘/"),
+            ("cmd+\\", 42, cmd, "⌘\\"),
+            ("cmd+,", 43, cmd, "⌘,"),
+            ("cmd+.", 47, cmd, "⌘."),
+            ("cmd+;", 41, cmd, "⌘;"),
+            ("cmd+'", 39, cmd, "⌘'"),
+            ("cmd+`", 50, cmd, "⌘`"),
+        ]
+
+        for (input, expectedCode, expectedMask, expectedDisplay) in literalCases {
+            let parsed = KeyboardShortcut.parse(input)
+            XCTAssertEqual(
+                parsed,
+                KeyboardShortcut(keyCode: expectedCode, modifierMask: expectedMask),
+                "Failed to parse \(input.debugDescription)"
+            )
+            XCTAssertEqual(parsed?.displaySymbols, expectedDisplay, input)
+        }
+    }
+
+    func test_parse_navigationCompactSymbolsAndExtendedFunctionKeys() {
+        let cmd: UInt64 = 0x100000
+        let cases: [(String, UInt16, String)] = [
+            ("cmd+home", 115, "⌘Home"),
+            ("cmd+↖", 115, "⌘Home"),
+            ("cmd+end", 119, "⌘End"),
+            ("cmd+↘", 119, "⌘End"),
+            ("cmd+pageup", 116, "⌘Page Up"),
+            ("cmd+pgup", 116, "⌘Page Up"),
+            ("cmd+page up", 116, "⌘Page Up"),
+            ("cmd+⇞", 116, "⌘Page Up"),
+            ("cmd+pagedown", 121, "⌘Page Down"),
+            ("cmd+pgdn", 121, "⌘Page Down"),
+            ("cmd+page down", 121, "⌘Page Down"),
+            ("cmd+⇟", 121, "⌘Page Down"),
+            ("cmd+forwarddelete", 117, "⌘⌦"),
+            ("cmd+fwddelete", 117, "⌘⌦"),
+            ("cmd+forward delete", 117, "⌘⌦"),
+            ("cmd+⌦", 117, "⌘⌦"),
+            ("cmd+↩", 36, "⌘↩"),
+            ("cmd+⇥", 48, "⌘⇥"),
+            ("cmd+⎋", 53, "⌘⎋"),
+            ("cmd+⌫", 51, "⌘⌫"),
+            ("cmd+f13", 105, "⌘F13"),
+            ("cmd+f14", 107, "⌘F14"),
+            ("cmd+f15", 113, "⌘F15"),
+            ("cmd+f16", 106, "⌘F16"),
+            ("cmd+f17", 64, "⌘F17"),
+            ("cmd+f18", 79, "⌘F18"),
+            ("cmd+f19", 80, "⌘F19"),
+            ("cmd+f20", 90, "⌘F20"),
+        ]
+        for (input, expectedCode, expectedDisplay) in cases {
+            let parsed = KeyboardShortcut.parse(input)
+            XCTAssertEqual(
+                parsed,
+                KeyboardShortcut(keyCode: expectedCode, modifierMask: cmd),
+                "Failed to parse \(input.debugDescription)"
+            )
+            XCTAssertEqual(parsed?.displaySymbols, expectedDisplay, input)
+        }
+    }
+
+    func test_displaySymbols_roundTripsEverySupportedKeyCode() {
+        let supportedKeyCodes: [UInt16] = (0...127).filter { code in
+            KeyboardShortcut.displayKeyName(for: UInt32(code)) != "key:\(code)"
+        }
+        // 26 letters + 10 digits + 6 special + 4 arrows + 4 nav + 11 punctuation + 20 F-keys
+        XCTAssertEqual(supportedKeyCodes.count, 81)
+
+        let modifierMasks: [UInt64] = [
+            0x100000,                       // ⌘
+            0x020000 | 0x100000,            // ⇧⌘
+            0x040000 | 0x080000 | 0x100000, // ⌃⌥⌘
+        ]
+
+        for mask in modifierMasks {
+            for code in supportedKeyCodes {
+                let original = KeyboardShortcut(keyCode: code, modifierMask: mask)
+                let rendered = original.displaySymbols
+                let reparsed = KeyboardShortcut.parse(rendered)
+                XCTAssertEqual(
+                    reparsed,
+                    original,
+                    "Round-trip failed for keyCode \(code) (\(rendered.debugDescription))"
+                )
+            }
+        }
+    }
+
     func test_parse_invalidInputsReturnNil() {
-        for invalid in ["", "   ", "\n", "cmd", "⌘⇧", "cmd+unknownkey", "cmd+a+b", "+++"] {
+        let invalidInputs = [
+            "",
+            "   ",
+            "\n",
+            "cmd",
+            "⌘⇧",
+            "cmd+unknownkey",
+            "cmd+a+b",
+            "+++",
+            "---",
+            "-",
+            "+",
+            "cmd+",
+            "cmd++",
+            "⌘+",
+            "⌘++",
+            "cmd-",
+            "cmd---",
+            "⌘---",
+            "cmd+a-",
+            "cmd+a+",
+            "cmd+a -",
+            "cmd++n",
+            "cmd--n",
+            "-cmd",
+            "-a",
+            "+a",
+        ]
+        for invalid in invalidInputs {
             XCTAssertNil(KeyboardShortcut.parse(invalid), "Expected nil for \(invalid.debugDescription)")
         }
     }
