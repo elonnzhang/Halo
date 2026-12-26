@@ -704,10 +704,21 @@ public enum DiagnosticLogParser {
             let readCap = Int(min(windowBytes, maxWindowBytes))
             guard let data = readBoundedBytes(from: fd, maxBytes: readCap) else { return [] }
 
-            var chunk = String(decoding: data, as: UTF8.self)
-            if offset > 0, let nl = chunk.firstIndex(of: "\n") {
-                chunk = String(chunk[chunk.index(after: nl)...])
+            let slice: Data.SubSequence
+            if offset > 0 {
+                if let nl = data.firstIndex(of: 0x0A) {
+                    slice = data[data.index(after: nl)...]
+                } else {
+                    var start = data.startIndex
+                    while start < data.endIndex, (data[start] & 0xC0) == 0x80 {
+                        data.formIndex(after: &start)
+                    }
+                    slice = data[start...]
+                }
+            } else {
+                slice = data[...]
             }
+            let chunk = String(decoding: slice, as: UTF8.self)
             let parsed = parse(chunk)
             lastParsed = parsed
             if offset == 0 || parsed.count > limit || windowBytes >= maxWindowBytes {

@@ -219,6 +219,97 @@ final class MultiRingThemeTests: XCTestCase {
         }
     }
 
+    func testMultiRingGlassRespectsRimLengthAndPreservesClassic() {
+        for slotCount in [18, 28, 36] {
+            let layout = Self.makeLayout(slotCount: slotCount)
+            let rect = CGRect(x: 0, y: 0, width: layout.discDiameter, height: layout.discDiameter)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+
+            var glassTheme = StudioTheme()
+            glassTheme.shape = .glass
+            var classicTheme = StudioTheme()
+            classicTheme.shape = .classic
+
+            for ring in layout.rings {
+                let band = ring.outerRadius - ring.innerRadius
+                let expectedOut84 = max(ring.innerRadius + 0.5, ring.innerRadius + band * 0.84)
+
+                for localIndex in 0..<ring.count {
+                    let glass84 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: glassTheme, length: 0.84
+                    ).path(in: rect)
+                    let glass100 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: glassTheme, length: 1.0
+                    ).path(in: rect)
+                    let glass102 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: glassTheme, length: 1.02
+                    ).path(in: rect)
+                    let glassNaN = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: glassTheme, length: .nan
+                    ).path(in: rect)
+
+                    // Every vertex of `.glass` at length 0.84 stays within [rIn, expectedOut84].
+                    var maxRadius84: CGFloat = 0
+                    glass84.forEach { element in
+                        let endpoint: CGPoint?
+                        switch element {
+                        case .move(let p), .line(let p), .quadCurve(let p, _), .curve(let p, _, _):
+                            endpoint = p
+                        case .closeSubpath:
+                            endpoint = nil
+                        }
+                        if let pt = endpoint {
+                            let r = hypot(pt.x - center.x, pt.y - center.y)
+                            maxRadius84 = max(maxRadius84, r)
+                            XCTAssertGreaterThanOrEqual(r, ring.innerRadius - 0.25)
+                            XCTAssertLessThanOrEqual(r, expectedOut84 + 0.25)
+                        }
+                    }
+                    XCTAssertEqual(maxRadius84, expectedOut84, accuracy: 0.5)
+
+                    // Mid-ray probe inside the trimmed outer strip is excluded from length 0.84 but inside 1.0.
+                    let angle = 2 * .pi / Double(ring.count) * Double(localIndex)
+                    let trimmedStripR = (expectedOut84 + ring.outerRadius) / 2
+                    let trimmedProbe = CGPoint(
+                        x: center.x + sin(angle) * trimmedStripR,
+                        y: center.y - cos(angle) * trimmedStripR
+                    )
+                    XCTAssertFalse(glass84.contains(trimmedProbe))
+                    XCTAssertTrue(glass100.contains(trimmedProbe))
+
+                    // length = 1.02 and non-finite fallback match length = 1.0 and never cross rOut.
+                    XCTAssertEqual(glass102.boundingRect, glass100.boundingRect)
+                    XCTAssertEqual(glassNaN.boundingRect, glass100.boundingRect)
+                    let outsideProbe = CGPoint(
+                        x: center.x + sin(angle) * (ring.outerRadius + 1.0),
+                        y: center.y - cos(angle) * (ring.outerRadius + 1.0)
+                    )
+                    XCTAssertFalse(glass102.contains(outsideProbe))
+
+                    // `.classic` ignores rim length and remains unchanged.
+                    let classic84 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: classicTheme, length: 0.84
+                    ).path(in: rect)
+                    let classic100 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: classicTheme, length: 1.0
+                    ).path(in: rect)
+                    let classic102 = Self.makeSector(
+                        ring: ring, localIndex: localIndex, discDiameter: layout.discDiameter,
+                        theme: classicTheme, length: 1.02
+                    ).path(in: rect)
+                    XCTAssertEqual(classic84.boundingRect, classic100.boundingRect)
+                    XCTAssertEqual(classic102.boundingRect, classic100.boundingRect)
+                }
+            }
+        }
+    }
+
     // MARK: - 4. Multi-ring `.bubble` non-overlap (radially & circumferentially)
 
     func testMultiRingBubblesNeverOverlapRadiallyOrCircumferentially() {

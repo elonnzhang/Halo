@@ -381,6 +381,32 @@ final class PracticeArenaModel: ObservableObject {
     /// right after a local profile switch.
     private var lastAppliedProfile: BindingProfile?
 
+    /// Subset of `BindingProfile` fields that affect the wheel's rendered
+    /// slots, labels, colours, or ambient tint. Pure metadata edits (profile
+    /// name, auto-switch trigger apps, display triggers) leave this unchanged
+    /// so they never reshuffle an open round or wipe a completed summary.
+    private struct WheelStructureSignature: Equatable {
+        let slotCount: Int
+        let slotSource: ProfileSlotSource
+        let pinnedBundleIDs: [String?]
+        let overflowPinnedBundleIDs: [String]
+        let frequencyProfile: FrequencyProfile
+        let spatialMemoryMode: Bool
+        let tint: IdentityColor?
+        let identityOverrides: [String: IdentityColor]
+
+        init(_ profile: BindingProfile) {
+            self.slotCount = profile.slotCount
+            self.slotSource = profile.slotSource
+            self.pinnedBundleIDs = profile.pinnedBundleIDs
+            self.overflowPinnedBundleIDs = profile.overflowPinnedBundleIDs
+            self.frequencyProfile = profile.frequencyProfile
+            self.spatialMemoryMode = profile.spatialMemoryMode
+            self.tint = profile.tint
+            self.identityOverrides = profile.identityOverrides
+        }
+    }
+
     init(
         prefs: AppPreferences,
         snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))? = nil,
@@ -633,10 +659,13 @@ final class PracticeArenaModel: ObservableObject {
         if profileName != updated.name {
             profileName = updated.name
         }
-        if updated == lastAppliedProfile {
-            return
-        }
-        if !isMidRound {
+        let previous = lastAppliedProfile
+        lastAppliedProfile = updated
+        let structureChanged = previous.map {
+            WheelStructureSignature($0) != WheelStructureSignature(updated)
+        } ?? true
+        guard structureChanged else { return }
+        if !isMidRound && !showsSummary && feedback == nil {
             start(mode: mode)
         }
     }

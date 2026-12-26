@@ -417,6 +417,65 @@ final class AppIdentityColorTests: XCTestCase {
         let extracted = extractor.extract(from: finiteRed)
         XCTAssertNotNil(extracted)
     }
+
+    func test_dominantColorExtractor_ciImage_normalizesLargeNonZeroOriginChannelsAndHalfFloat() throws {
+        let extractor = DominantColorExtractor()
+
+        // 1. Large 512x512 CIImage extracts accurately after 96x96 normalization.
+        let largeGreen = CIImage(color: CIColor(red: 0.12, green: 0.80, blue: 0.22, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 512, height: 512))
+        let extractedGreen = try XCTUnwrap(extractor.extract(from: largeGreen))
+        let expectedGreen = IdentityColor.fromSRGB(r: 0.12, g: 0.80, b: 0.22)
+        XCTAssertLessThan(angularHueDiff(extractedGreen.hue, expectedGreen.hue), 10.0)
+
+        // 2. Non-zero origin extent extracts accurately.
+        let offsetOrange = CIImage(color: CIColor(red: 0.92, green: 0.45, blue: 0.10, alpha: 1.0))
+            .cropped(to: CGRect(x: -50, y: 120, width: 200, height: 200))
+        let extractedOrange = try XCTUnwrap(extractor.extract(from: offsetOrange))
+        let expectedOrange = IdentityColor.fromSRGB(r: 0.92, g: 0.45, b: 0.10)
+        XCTAssertLessThan(angularHueDiff(extractedOrange.hue, expectedOrange.hue), 10.0)
+
+        // 3. Pure red vs pure blue CIImage preserve exact R/B channel hue (no BGRA swap).
+        let redCI = CIImage(color: CIColor(red: 0.90, green: 0.10, blue: 0.10, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 128, height: 128))
+        let blueCI = CIImage(color: CIColor(red: 0.10, green: 0.10, blue: 0.90, alpha: 1.0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 128, height: 128))
+        let extractedRed = try XCTUnwrap(extractor.extract(from: redCI))
+        let extractedBlue = try XCTUnwrap(extractor.extract(from: blueCI))
+        let expectedRed = IdentityColor.fromSRGB(r: 0.90, g: 0.10, b: 0.10)
+        let expectedBlue = IdentityColor.fromSRGB(r: 0.10, g: 0.10, b: 0.90)
+        XCTAssertLessThan(angularHueDiff(extractedRed.hue, expectedRed.hue), 10.0)
+        XCTAssertLessThan(angularHueDiff(extractedBlue.hue, expectedBlue.hue), 10.0)
+        XCTAssertGreaterThan(angularHueDiff(extractedRed.hue, extractedBlue.hue), 100.0)
+
+        // 4. 16-bit half-float (RGBAh) CIImage extracts accurately instead of returning nil.
+        // IEEE 754 binary16: 0.875 = 0x3B00, 0.125 = 0x3000, 1.0 = 0x3C00.
+        let side = 32
+        var halfPixels = [UInt16]()
+        halfPixels.reserveCapacity(side * side * 4)
+        for _ in 0..<(side * side) {
+            halfPixels.append(0x3B00) // R = 0.875
+            halfPixels.append(0x3000) // G = 0.125
+            halfPixels.append(0x3000) // B = 0.125
+            halfPixels.append(0x3C00) // A = 1.0
+        }
+        let halfData = halfPixels.withUnsafeBytes { Data($0) }
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let halfFloatCI = CIImage(
+            bitmapData: halfData,
+            bytesPerRow: side * 8,
+            size: CGSize(width: side, height: side),
+            format: .RGBAh,
+            colorSpace: srgb
+        )
+        let extractedHalf = try XCTUnwrap(extractor.extract(from: halfFloatCI))
+        XCTAssertLessThan(angularHueDiff(extractedHalf.hue, expectedRed.hue), 15.0)
+    }
+
+    private func angularHueDiff(_ a: Double, _ b: Double) -> Double {
+        let d = abs(a - b).truncatingRemainder(dividingBy: 360.0)
+        return min(d, 360.0 - d)
+    }
     #endif
 
     // MARK: - WCAG 2.1 contrast math

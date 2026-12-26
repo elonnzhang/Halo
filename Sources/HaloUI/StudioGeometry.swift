@@ -236,8 +236,21 @@ public struct StudioSector: Shape {
         if shape == .bubble {
             return bubblePath(center: CGPoint(x: rect.midX, y: rect.midY), radius: radius)
         }
+
+        let effectiveOut: CGFloat
+        if shape == .glass {
+            let clampedLength = length.isFinite ? min(1.0, max(0.0, length)) : 1.0
+            if clampedLength >= 1.0 {
+                effectiveOut = rOut
+            } else {
+                effectiveOut = min(rOut, max(rIn + 0.5, rIn + band * CGFloat(clampedLength)))
+            }
+        } else {
+            effectiveOut = rOut
+        }
+
         return AnnularSectorShape(
-            index: index, sectorCount: count, innerRadius: rIn, outerRadius: rOut,
+            index: index, sectorCount: count, innerRadius: rIn, outerRadius: effectiveOut,
             gapDegrees: gapDegrees ?? (count == 1 ? 0 : max(0.55, min(1, 12.0 / Double(count))))
         ).path(in: rect)
     }

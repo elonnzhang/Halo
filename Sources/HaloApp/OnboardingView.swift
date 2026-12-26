@@ -967,6 +967,24 @@ private struct AimStep: View {
         prefs.numberKeyCommit && (model.aimTarget == nil || model.aimTargetKeyLabel != nil)
     }
 
+    /// WCAG-AA adaptive amber/gold ink for hit progress stars across Light,
+    /// Dark, and Increased Contrast appearances (matching `PracticePalette.record`).
+    private var hitStarColor: Color {
+        let isIncreased = colorSchemeContrast == .increased
+        if colorScheme == .dark {
+            return isIncreased
+                ? Color(nsColor: NSColor(srgbRed: 1.00, green: 0.86, blue: 0.38, alpha: 1.0))
+                : Color(nsColor: NSColor(srgbRed: 0.98, green: 0.78, blue: 0.26, alpha: 1.0))
+        }
+        return isIncreased
+            ? Color(nsColor: NSColor(srgbRed: 0.45, green: 0.25, blue: 0.00, alpha: 1.0))
+            : Color(nsColor: NSColor(srgbRed: 0.56, green: 0.34, blue: 0.00, alpha: 1.0))
+    }
+
+    private var unlitStarColor: Color {
+        Color.primary.opacity(colorSchemeContrast == .increased ? 0.48 : 0.22)
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             StepHeader(
@@ -990,7 +1008,7 @@ private struct AimStep: View {
                     ForEach(0..<OnboardingFlow.aimHitsRequired, id: \.self) { i in
                         Image(systemName: i < model.flow.aimHits ? "star.fill" : "star")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(i < model.flow.aimHits ? Color.yellow : Color.secondary.opacity(0.5))
+                            .foregroundStyle(i < model.flow.aimHits ? hitStarColor : unlitStarColor)
                             .scaleEffect(i < model.flow.aimHits && !reduceMotion ? 1.15 : 1)
                     }
                 }

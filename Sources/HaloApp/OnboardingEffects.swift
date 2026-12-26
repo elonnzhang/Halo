@@ -571,6 +571,8 @@ struct ActionArcDemo: View {
     let tint: Color
     let reduceMotion: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var open = false
     @State private var shiftDown = false
 
@@ -632,16 +634,43 @@ struct ActionArcDemo: View {
     }
 
     private func chipView(icon: String, title: LocalizedStringKey) -> some View {
-        VStack(spacing: 3) {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let shape = Capsule(style: .circular)
+        let foreground: Color = onboardingPrefersLightForeground(
+            for: tint,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
+        let borderColor: Color = isIncreasedContrast
+            ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.62))
+            : Color.primary.opacity(0.35)
+
+        return VStack(spacing: 3) {
             Image(systemName: icon).font(.system(size: 12, weight: .semibold))
             Text(title).font(.system(size: 9, weight: .semibold, design: .rounded)).lineLimit(1)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(foreground)
         .frame(width: 58, height: 40)
         .background(
-            Capsule(style: .circular)
-                .fill(LinearGradient(colors: [tint.opacity(0.75), tint.opacity(0.45)], startPoint: .top, endPoint: .bottom))
-                .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.7))
+            ZStack {
+                // Opaque tint plate prevents bright Light backdrops from bleeding
+                // through and dropping contrast on light or near-threshold tints.
+                shape.fill(tint)
+                shape.fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.75), tint.opacity(0.45)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .overlay(
+                shape.strokeBorder(
+                    borderColor,
+                    lineWidth: isIncreasedContrast ? 1.5 : 0.7
+                )
+            )
         )
         .shadow(color: tint.opacity(0.6), radius: 8)
     }

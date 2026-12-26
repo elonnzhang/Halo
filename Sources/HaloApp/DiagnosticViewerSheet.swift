@@ -173,8 +173,6 @@ struct DiagnosticViewerSheet: View {
             constellationColorTask = nil
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
-            exportLogTask?.cancel()
-            exportLogTask = nil
         }
         .compatOnChange(of: selectedTab) { tab in
             if tab == .log {
@@ -770,11 +768,14 @@ struct DiagnosticViewerSheet: View {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
+                    .fill(logSearchFieldFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
+                    .strokeBorder(
+                        logSearchFieldStroke,
+                        lineWidth: colorSchemeContrast == .increased ? 1.25 : 0.6
+                    )
             )
         }
         .padding(.horizontal, 14)
@@ -1350,20 +1351,54 @@ struct DiagnosticViewerSheet: View {
     private func exportFullLog() {
         guard exportLogTask == nil else { return }
         exportLogTask = SettingsDiagnostics.runExport { result in
-            exportLogTask = nil
+            if isSheetVisible {
+                exportLogTask = nil
+            }
             switch result {
             case .success(let url):
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                if isSheetVisible {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString(
+                            "Diagnostic log exported",
+                            comment: "Toast message shown after exporting diagnostic log"
+                        ),
+                        systemImage: "checkmark.circle.fill",
+                        tone: .success,
+                        duration: 3.5
+                    )
+                }
             case .failure(let error):
-                let alert = NSAlert()
-                alert.messageText = NSLocalizedString(
-                    "Could not export diagnostic log",
-                    comment: "Alert title shown when log export fails"
+                let nsError = error as NSError
+                HaloLog.settings.error(
+                    "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                alert.informativeText = error.localizedDescription
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-                alert.runModal()
+                if isSheetVisible {
+                    let alert = NSAlert()
+                    alert.messageText = NSLocalizedString(
+                        "Could not export diagnostic log",
+                        comment: "Alert title shown when log export fails"
+                    )
+                    alert.informativeText = error.localizedDescription
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+                    alert.runModal()
+                } else {
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Could not export diagnostic log: %@",
+                            comment: "Toast message shown when diagnostic log export fails"
+                        ),
+                        error.localizedDescription
+                    )
+                    SettingsToastCenter.shared.show(
+                        message,
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 5.0
+                    )
+                }
             }
         }
     }
@@ -1385,7 +1420,9 @@ struct DiagnosticViewerSheet: View {
         panel.nameFieldStringValue = DebugSessionSnapshot.defaultFileName
 
         guard panel.runModal() == .OK, let url = panel.url else {
-            isExportingSnapshot = false
+            if isSheetVisible {
+                isExportingSnapshot = false
+            }
             return
         }
 
@@ -1415,17 +1452,45 @@ struct DiagnosticViewerSheet: View {
                     return error
                 }
             }.value
-            isExportingSnapshot = false
+            if isSheetVisible {
+                isExportingSnapshot = false
+            }
             if let exportError {
                 let nsError = exportError as NSError
-                HaloLog.lifecycle.error(
+                HaloLog.settings.error(
                     "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                presentDebugSnapshotError(exportError)
+                if isSheetVisible {
+                    presentDebugSnapshotError(exportError)
+                } else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString(
+                            "Could not export debug snapshot",
+                            comment: "Alert title shown when debug snapshot export fails"
+                        ),
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 4.5
+                    )
+                }
             } else {
-                HaloLog.lifecycle.info("Debug snapshot exported")
+                HaloLog.settings.info("Debug snapshot exported")
                 if isSheetVisible {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Exported “%@”.",
+                            comment: "Toast shown after exporting a debug snapshot"
+                        ),
+                        url.lastPathComponent
+                    )
+                    SettingsToastCenter.shared.show(
+                        message,
+                        systemImage: "checkmark.circle.fill",
+                        tone: .success,
+                        duration: 3.5
+                    )
                 }
             }
         }
@@ -1545,6 +1610,24 @@ struct DiagnosticViewerSheet: View {
             return errorBadgeFill(isActive: true)
         }
         return errorBadgeInk(isActive: false).opacity(increased ? 0.65 : 0.28)
+    }
+
+    private var logSearchFieldFill: Color {
+        if colorSchemeContrast == .increased {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.14)
+                : Color.white.opacity(0.92)
+        }
+        return Color.primary.opacity(0.05)
+    }
+
+    private var logSearchFieldStroke: Color {
+        if colorSchemeContrast == .increased {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.55)
+                : Color.black.opacity(0.48)
+        }
+        return Color.primary.opacity(0.09)
     }
 
     private func errorCountLabel(_ count: Int) -> String {

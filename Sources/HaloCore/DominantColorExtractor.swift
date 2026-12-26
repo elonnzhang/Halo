@@ -47,11 +47,29 @@ public struct DominantColorExtractor {
               extent.origin.x.isFinite,
               extent.origin.y.isFinite,
               extent.width.isFinite,
-              extent.height.isFinite
+              extent.height.isFinite,
+              extent.width > 0,
+              extent.height > 0
         else { return nil }
-        let context = CIContext(options: [.workingColorSpace: NSNull()])
-        guard let cg = context.createCGImage(ciImage, from: extent) else { return nil }
-        return extract(fromBitmap: cg)
+
+        let targetSide = CGFloat(renderSide)
+        let scaleX = targetSide / extent.width
+        let scaleY = targetSide / extent.height
+        guard scaleX.isFinite, scaleY.isFinite, scaleX > 0, scaleY > 0 else { return nil }
+
+        let normalized = ciImage
+            .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let targetRect = CGRect(x: 0, y: 0, width: targetSide, height: targetSide)
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let context = CIContext(options: [.cacheIntermediates: false])
+        guard let cg = context.createCGImage(
+            normalized,
+            from: targetRect,
+            format: .RGBA8,
+            colorSpace: srgb
+        ) else { return nil }
+        return extract(from: cg)
     }
     #endif
 

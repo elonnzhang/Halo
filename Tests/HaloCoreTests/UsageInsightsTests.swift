@@ -549,6 +549,77 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertTrue(multiTail.last?.message.hasPrefix("multi-259\n") == true)
     }
 
+    func test_parser_readTail_utf8SafeAcrossMultiLineAndSingleLongLineBoundaries() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-utf8-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Multi-line UTF-8 log with Chinese + emoji straddling the 256 KB tail boundary.
+        let multiLineURL = dir.appendingPathComponent("utf8-multiline.log")
+        let utf8Payload = String(repeating: "中文🚀", count: 25) // 25 * 10 = 250 UTF-8 bytes
+        var rawLines = (0..<1200).map { idx in
+            "2026-06-15T08:30:00.000Z [INFO ] [usage] entry-\(idx) \(utf8Payload)"
+        }.joined(separator: "\n") + "\n"
+        var rawData = Data(rawLines.utf8)
+        let window256K = 256 * 1024
+        XCTAssertGreaterThan(rawData.count, window256K)
+
+        // Adjust leading ASCII padding so `rawData.count - window256K` lands squarely
+        // on a UTF-8 continuation byte (0b10xxxxxx) inside a multi-byte glyph.
+        var pad = 0
+        while pad < 256 {
+            let candidateOffset = rawData.count - window256K
+            if (rawData[candidateOffset] & 0xC0) == 0x80 {
+                break
+            }
+            rawLines = "a" + rawLines
+            rawData = Data(rawLines.utf8)
+            pad += 1
+        }
+        let multiCutOffset = rawData.count - window256K
+        XCTAssertEqual(rawData[multiCutOffset] & 0xC0, 0x80, "Test setup must cut mid-UTF-8 sequence")
+        try rawData.write(to: multiLineURL, options: .atomic)
+
+        let multiTail = DiagnosticLogParser.readTail(from: multiLineURL, limit: 10, flush: false)
+        XCTAssertEqual(multiTail.count, 10)
+        XCTAssertTrue(multiTail.first?.message.hasPrefix("entry-1190 中文🚀") == true)
+        XCTAssertTrue(multiTail.last?.message.hasPrefix("entry-1199 中文🚀") == true)
+        for entry in multiTail {
+            XCTAssertFalse(entry.message.contains("\u{FFFD}"), "Unexpected UTF-8 replacement char in message")
+            XCTAssertFalse(entry.rawLine.contains("\u{FFFD}"), "Unexpected UTF-8 replacement char in rawLine")
+        }
+
+        // 2. Single very long multi-byte UTF-8 line (no newlines, > 5 MB maxWindowBytes)
+        // straddling the 5 MB boundary mid-character -> skips orphan continuation bytes cleanly.
+        let singleLineURL = dir.appendingPathComponent("utf8-singleline.log")
+        let maxWindow = 5 * 1024 * 1024
+        let rocketBytes: [UInt8] = [0xF0, 0x9F, 0x9A, 0x80] // "🚀" (4-byte UTF-8)
+        let repeatCount = (maxWindow / 4) + 1 // 5,242,884 bytes
+        var singleData = Data()
+        singleData.reserveCapacity(repeatCount * 4 + 1)
+        let block = Data((0..<1024).flatMap { _ in rocketBytes }) // 4096 bytes = 1024 rockets
+        for _ in 0..<(repeatCount / 1024) {
+            singleData.append(block)
+        }
+        for _ in 0..<(repeatCount % 1024) {
+            singleData.append(contentsOf: rocketBytes)
+        }
+        singleData.append(0x7A) // trailing ASCII 'z' -> total = 5,242,885 bytes, offset = 5 (0x9F continuation byte)
+
+        let singleCutOffset = singleData.count - maxWindow
+        XCTAssertEqual(singleCutOffset, 5)
+        XCTAssertEqual(singleData[singleCutOffset] & 0xC0, 0x80, "Test setup must land on orphan continuation byte")
+        try singleData.write(to: singleLineURL, options: .atomic)
+
+        let singleTail = DiagnosticLogParser.readTail(from: singleLineURL, limit: 1, flush: false)
+        XCTAssertEqual(singleTail.count, 1)
+        let line = try XCTUnwrap(singleTail.first?.message)
+        XCTAssertFalse(line.contains("\u{FFFD}"), "Orphan continuation bytes must not produce U+FFFD")
+        XCTAssertTrue(line.hasPrefix("🚀"))
+        XCTAssertTrue(line.hasSuffix("🚀z"))
+    }
+
     func test_parser_readTail_failsClosedOnSymlinksDanglingSymlinksAndFIFOs() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("halo-parser-safety-\(UUID().uuidString)", isDirectory: true)

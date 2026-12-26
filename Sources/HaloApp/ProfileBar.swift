@@ -721,9 +721,11 @@ private struct NewProfileSheet: View {
                     Text("Blank").tag(NewProfileStart.blank)
                     Text(String(format: NSLocalizedString("Clone of %@", comment: ""),
                                 activeProfileName))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .tag(NewProfileStart.cloneActive)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.radioGroup)
             }
             .padding(18)
             Divider()
