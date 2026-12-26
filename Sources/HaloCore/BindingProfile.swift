@@ -138,6 +138,14 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     public var isSpatialMemoryActive: Bool {
         spatialMemoryMode && slotSource == .usageAndPins
     }
+
+    /// Whether this profile has any slot pins, hidden overflow pins, or
+    /// identity-colour overrides that `AppPreferences.clearAllBindings()` clears.
+    public var hasClearableBindings: Bool {
+        pinnedBundleIDs.contains { $0 != nil }
+            || !overflowPinnedBundleIDs.isEmpty
+            || !identityOverrides.isEmpty
+    }
 }
 
 extension BindingProfile {

@@ -1368,4 +1368,57 @@ final class AppPreferencesProfileTests: XCTestCase {
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.profiles.map(\.name), expectedNames)
     }
+
+    // MARK: - Batch 132 / Wave-51: Canonical identityOverrides precedence on load
+
+    func test_loadProfiles_identityOverrides_prefersCanonicalKeyOverWhitespaceDuplicatesAndPersistsRepair() throws {
+        let defaults = freshDefaults()
+        let profileID = UUID()
+        let c1 = IdentityColor(lightness: 0.55, chroma: 0.14, hue: 30)
+        let c2 = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 150)
+        let c3 = IdentityColor(lightness: 0.75, chroma: 0.12, hue: 270)
+
+        let rawJSON = """
+        [
+          {
+            "id": "\(profileID.uuidString)",
+            "name": "Overrides",
+            "pinnedBundleIDs": [null, null, null, null],
+            "overflowPinnedBundleIDs": [],
+            "identityOverrides": {
+              " com.a ": {"lightness": 0.55, "chroma": 0.14, "hue": 30},
+              "com.a": {"lightness": 0.65, "chroma": 0.18, "hue": 150},
+              "com.a ": {"lightness": 0.75, "chroma": 0.12, "hue": 270},
+              "   ": {"lightness": 0.55, "chroma": 0.14, "hue": 30}
+            },
+            "slotCount": 4,
+            "frequencyProfile": "balanced",
+            "triggerBundleIDs": [],
+            "slotSource": "usageAndPins",
+            "displayTrigger": "any",
+            "spatialMemoryMode": false
+          }
+        ]
+        """
+        defaults.set(Data(rawJSON.utf8), forKey: "halo.prefs.profiles.v1")
+        defaults.set(profileID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.activeProfile.identityOverrides, ["com.a": c2])
+        XCTAssertEqual(prefs.identityOverride(for: "com.a"), c2)
+        XCTAssertNotEqual(prefs.identityOverride(for: "com.a"), c1)
+        XCTAssertNotEqual(prefs.identityOverride(for: "com.a"), c3)
+
+        // Verify the repaired canonical map was persisted back to UserDefaults.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedProfiles = try JSONDecoder().decode([BindingProfile].self, from: persistedData)
+        XCTAssertEqual(persistedProfiles.count, 1)
+        XCTAssertEqual(persistedProfiles[0].identityOverrides, ["com.a": c2])
+
+        // Reloading from repaired storage stays stable.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfile.identityOverrides, ["com.a": c2])
+    }
 }

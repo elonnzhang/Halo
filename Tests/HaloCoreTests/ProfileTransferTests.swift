@@ -1947,4 +1947,126 @@ final class ProfileTransferTests: XCTestCase {
         ]))
         XCTAssertEqual(importFallback["com.apple.Safari"]?.map(\.label), ["LeadingPadded"])
     }
+
+    // MARK: - Batch 132 / Wave-51: Preview missing apps in overrides/actions & canonical identityOverrides
+
+    @MainActor
+    func test_importPreview_detectsMissingAppsOnlyInIdentityOverridesAndCustomActions() throws {
+        let overrideColor = IdentityColor(lightness: 0.64, chroma: 0.17, hue: 220)
+        let action = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        let installed: Set<String> = ["com.apple.Safari", "com.apple.Notes"]
+
+        // 1. Uninstalled app appears ONLY in identityOverrides (sorted deterministically).
+        let overrideOnlyDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "OverridesOnly",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+                identityOverrides: [
+                    "com.missing.ZetaOverride": overrideColor,
+                    "com.missing.AlphaOverride": overrideColor,
+                    "com.apple.Notes": overrideColor,
+                ]
+            ),
+        ])
+
+        let overridePreview = ProfileTransfer.preview(
+            overrideOnlyDoc,
+            isAppInstalled: { installed.contains($0) }
+        )
+        XCTAssertTrue(overridePreview.hasMissingApps)
+        XCTAssertEqual(overridePreview.allMissingBundleIDs, ["com.missing.AlphaOverride", "com.missing.ZetaOverride"])
+        XCTAssertEqual(overridePreview.profiles[0].missingBundleIDs, ["com.missing.AlphaOverride", "com.missing.ZetaOverride"])
+        XCTAssertEqual(overridePreview.profiles[0].installedBundleIDs, ["com.apple.Safari", "com.apple.Notes"])
+
+        let prefsSkipOverrides = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsSkipOverrides.importProfiles(from: overrideOnlyDoc, skipMissingApps: { installed.contains($0) })
+        XCTAssertEqual(prefsSkipOverrides.activeProfile.identityOverrides.keys.sorted(), ["com.apple.Notes"])
+
+        let prefsKeepOverrides = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsKeepOverrides.importProfiles(from: overrideOnlyDoc)
+        XCTAssertEqual(
+            prefsKeepOverrides.activeProfile.identityOverrides.keys.sorted(),
+            ["com.apple.Notes", "com.missing.AlphaOverride", "com.missing.ZetaOverride"]
+        )
+
+        // 2. Uninstalled app appears ONLY in customActions (sorted deterministically).
+        let actionOnlyDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "ActionsOnly",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+                customActions: [
+                    "com.missing.ZetaAction": [action],
+                    "com.missing.AlphaAction": [action],
+                    "com.apple.Notes": [action],
+                ]
+            ),
+        ])
+
+        let actionPreview = ProfileTransfer.preview(
+            actionOnlyDoc,
+            isAppInstalled: { installed.contains($0) }
+        )
+        XCTAssertTrue(actionPreview.hasMissingApps)
+        XCTAssertEqual(actionPreview.allMissingBundleIDs, ["com.missing.AlphaAction", "com.missing.ZetaAction"])
+        XCTAssertEqual(actionPreview.profiles[0].missingBundleIDs, ["com.missing.AlphaAction", "com.missing.ZetaAction"])
+        XCTAssertEqual(actionPreview.profiles[0].installedBundleIDs, ["com.apple.Safari", "com.apple.Notes"])
+
+        let prefsSkipActions = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsSkipActions.importProfiles(from: actionOnlyDoc, skipMissingApps: { installed.contains($0) })
+        XCTAssertEqual(prefsSkipActions.actions(forBundleID: "com.apple.Notes"), [action])
+        XCTAssertTrue(prefsSkipActions.actions(forBundleID: "com.missing.AlphaAction").isEmpty)
+        XCTAssertTrue(prefsSkipActions.actions(forBundleID: "com.missing.ZetaAction").isEmpty)
+
+        let prefsKeepActions = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsKeepActions.importProfiles(from: actionOnlyDoc)
+        XCTAssertEqual(prefsKeepActions.actions(forBundleID: "com.apple.Notes"), [action])
+        XCTAssertEqual(prefsKeepActions.actions(forBundleID: "com.missing.AlphaAction"), [action])
+        XCTAssertEqual(prefsKeepActions.actions(forBundleID: "com.missing.ZetaAction"), [action])
+    }
+
+    func test_exportedProfile_identityOverrides_prefersCanonicalKeyOverLeadingAndTrailingWhitespace() throws {
+        let c1 = IdentityColor(lightness: 0.55, chroma: 0.14, hue: 30)
+        let c2 = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 150)
+        let c3 = IdentityColor(lightness: 0.75, chroma: 0.12, hue: 270)
+
+        for _ in 0..<20 {
+            let direct = ExportedProfile(
+                name: "Canonical",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                identityOverrides: [
+                    " com.a ": c1,
+                    "com.a": c2,
+                    "com.a ": c3,
+                    "   ": c1,
+                ]
+            )
+            XCTAssertEqual(direct.identityOverrides, ["com.a": c2])
+        }
+
+        // JSON decode also preserves canonical "com.a" even when trailing-whitespace duplicate sorts after it.
+        let json = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "CanonicalJSON",
+              "slotCount": 4,
+              "pinnedBundleIDs": [null, null, null, null],
+              "identityOverrides": {
+                " com.a ": {"lightness": 0.55, "chroma": 0.14, "hue": 30},
+                "com.a": {"lightness": 0.65, "chroma": 0.18, "hue": 150},
+                "com.a ": {"lightness": 0.75, "chroma": 0.12, "hue": 270},
+                "   ": {"lightness": 0.55, "chroma": 0.14, "hue": 30}
+              }
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(json.utf8))
+        let decodedProfile = try XCTUnwrap(doc.profiles.first)
+        XCTAssertEqual(decodedProfile.identityOverrides, ["com.a": c2])
+    }
 }

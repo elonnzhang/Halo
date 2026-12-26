@@ -706,7 +706,7 @@ struct DiagnosticViewerSheet: View {
 
     private func quotaSummary(for report: UsageInsightsReport) -> String {
         let autoSlots = report.mfuQuota + report.mruQuota
-        guard autoSlots > 0 else {
+        guard !report.allSlotsPinned, autoSlots > 0 else {
             return NSLocalizedString("All slots pinned", comment: "Insights quota summary")
         }
         switch report.frequencyProfile {

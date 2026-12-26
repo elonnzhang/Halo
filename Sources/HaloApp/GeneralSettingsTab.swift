@@ -633,7 +633,10 @@ final class KeyCaptureView: NSView {
             onCancel?()
             return
         }
-        guard !modifiers.isEmpty else {
+        guard KeyboardShortcut.isAcceptableSummonHotkey(
+            keyCode: event.keyCode,
+            modifiers: modifiers
+        ) else {
             NSSound.beep()
             return
         }

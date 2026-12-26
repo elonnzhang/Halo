@@ -62,7 +62,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     func show(prefs: AppPreferences) {
         if let window {
-            // Reopening picks up latest wheel state unless a run is mid-way.
+            // Reopening picks up latest wheel state unless a run, feedback, or summary is active.
             model?.refreshIfNotMidRound(announce: false)
             NSApp.setActivationPolicy(.regular)
             if window.isMiniaturized {
@@ -850,15 +850,23 @@ final class PracticeArenaModel: ObservableObject {
             WheelStructureSignature($0) != WheelStructureSignature(updated)
         } ?? true
         guard structureChanged else { return }
-        if !isMidRound && !showsSummary && feedback == nil {
+        if PracticeSession.canRefreshIdleSession(
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: feedback != nil
+        ) {
             start(mode: mode)
         }
     }
 
     /// Refresh snapshot when reopening the Practice window unless a run is
-    /// already mid-progress.
+    /// already mid-progress, showing feedback, or displaying the completed summary.
     func refreshIfNotMidRound(announce shouldAnnounce: Bool = true) {
-        guard !isMidRound else { return }
+        guard PracticeSession.canRefreshIdleSession(
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: feedback != nil
+        ) else { return }
         start(mode: mode, announce: shouldAnnounce)
     }
 

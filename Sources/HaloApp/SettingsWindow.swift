@@ -559,9 +559,9 @@ struct AppsTab: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 12)
-                    if hasPinnedApps {
+                    if prefs.activeProfile.hasClearableBindings {
                         HStack(spacing: 8) {
-                            if prefs.slotSource == .usageAndPins {
+                            if hasPinnedApps && prefs.slotSource == .usageAndPins {
                                 pinRotationButtons
                                 Rectangle()
                                     .fill(Color.white.opacity(0.18))

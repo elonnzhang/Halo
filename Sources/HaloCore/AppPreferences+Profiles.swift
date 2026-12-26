@@ -236,9 +236,12 @@ extension AppPreferences {
                     return trimmed
                 }
                 var sanitizedOverrides: [String: IdentityColor] = [:]
-                for key in profile.identityOverrides.keys.sorted() {
+                for key in ProfileTransfer.canonicalFirstKeys(in: profile.identityOverrides) {
                     let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, let color = profile.identityOverrides[key] else { continue }
+                    guard !trimmed.isEmpty,
+                          sanitizedOverrides[trimmed] == nil,
+                          let color = profile.identityOverrides[key]
+                    else { continue }
                     sanitizedOverrides[trimmed] = color.sanitized()
                 }
                 var seenTriggers: Set<String> = []

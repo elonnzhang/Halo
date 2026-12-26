@@ -116,10 +116,10 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         }
 
         var cleanedOverrides: [String: IdentityColor] = [:]
-        for bundleID in identityOverrides.keys.sorted() {
+        for bundleID in ProfileTransfer.canonicalFirstKeys(in: identityOverrides) {
             guard let color = identityOverrides[bundleID] else { continue }
             let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
+            guard !trimmed.isEmpty, cleanedOverrides[trimmed] == nil else { continue }
             cleanedOverrides[trimmed] = color.sanitized()
         }
         self.identityOverrides = cleanedOverrides
@@ -428,14 +428,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
             )
             usedNames.append(resolved)
 
-            var seenApps: Set<String> = []
             var installed: [String] = []
             var missing: [String] = []
 
-            for bundleID in profile.pinnedBundleIDs.compactMap({ $0 })
-                + profile.overflowPins
-                + (profile.triggerBundleIDs ?? []) {
-                guard seenApps.insert(bundleID).inserted else { continue }
+            for bundleID in ProfileTransfer.referencedBundleIDs(in: profile) {
                 if isAppInstalled(bundleID) {
                     installed.append(bundleID)
                 } else {
@@ -759,8 +755,8 @@ public enum ProfileTransfer {
             || lower.contains("/private/users/")
     }
 
-    private static func orderedActionKeys(in actions: [String: [HaloAction]]) -> [String] {
-        actions.keys.sorted { lhs, rhs in
+    static func canonicalFirstKeys<Value>(in map: [String: Value]) -> [String] {
+        map.keys.sorted { lhs, rhs in
             let lhsCanonical = lhs == lhs.trimmingCharacters(in: .whitespacesAndNewlines)
             let rhsCanonical = rhs == rhs.trimmingCharacters(in: .whitespacesAndNewlines)
             if lhsCanonical != rhsCanonical {
@@ -768,6 +764,10 @@ public enum ProfileTransfer {
             }
             return lhs < rhs
         }
+    }
+
+    private static func orderedActionKeys(in actions: [String: [HaloAction]]) -> [String] {
+        canonicalFirstKeys(in: actions)
     }
 
     /// Import-side safety net applied to every decoded `customActions` map,
@@ -984,6 +984,36 @@ public enum ProfileTransfer {
         )
     }
 
+    static func referencedBundleIDs(in profile: ExportedProfile) -> [String] {
+        var seen: Set<String> = []
+        var bundleIDs: [String] = []
+        func append(_ raw: String) {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
+            bundleIDs.append(normalized)
+        }
+        for bundleID in profile.pinnedBundleIDs {
+            if let bundleID { append(bundleID) }
+        }
+        for bundleID in profile.overflowPins {
+            append(bundleID)
+        }
+        if let triggers = profile.triggerBundleIDs {
+            for bundleID in triggers {
+                append(bundleID)
+            }
+        }
+        for bundleID in profile.identityOverrides.keys.sorted() {
+            append(bundleID)
+        }
+        if let actions = profile.customActions {
+            for bundleID in actions.keys.sorted() {
+                append(bundleID)
+            }
+        }
+        return bundleIDs
+    }
+
     /// Collect every distinct app bundle ID referenced across `document.profiles`
     /// (visible pins, overflow pins, auto-switch triggers, identity overrides, and
     /// bundled custom actions). Trims whitespace/newlines, skips blank entries,
@@ -992,30 +1022,9 @@ public enum ProfileTransfer {
     public static func referencedBundleIDs(in document: ProfileTransferDocument) -> [String] {
         var seen: Set<String> = []
         var bundleIDs: [String] = []
-        func append(_ raw: String) {
-            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
-            bundleIDs.append(normalized)
-        }
         for profile in document.profiles {
-            for bundleID in profile.pinnedBundleIDs {
-                if let bundleID { append(bundleID) }
-            }
-            for bundleID in profile.overflowPins {
-                append(bundleID)
-            }
-            if let triggers = profile.triggerBundleIDs {
-                for bundleID in triggers {
-                    append(bundleID)
-                }
-            }
-            for bundleID in profile.identityOverrides.keys.sorted() {
-                append(bundleID)
-            }
-            if let actions = profile.customActions {
-                for bundleID in actions.keys.sorted() {
-                    append(bundleID)
-                }
+            for bundleID in referencedBundleIDs(in: profile) where seen.insert(bundleID).inserted {
+                bundleIDs.append(bundleID)
             }
         }
         return bundleIDs

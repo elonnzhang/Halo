@@ -560,6 +560,17 @@ public struct PracticeSession: Equatable, Sendable {
         !showsSummary
     }
 
+    /// Whether Practice Arena is in a clean idle/unavailable state that can
+    /// safely refresh its wheel snapshot without disrupting an active run,
+    /// feedback animation, or completed summary screen.
+    public static func canRefreshIdleSession(
+        isMidRound: Bool,
+        showsSummary: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        !isMidRound && !showsSummary && !hasFeedback
+    }
+
     /// Whether Practice Arena should auto-refresh its wheel snapshot when open
     /// Dock apps change. Applies only to `.runningDockApps` profiles and never
     /// disrupts an in-progress run, feedback animation, or completed summary.
@@ -569,6 +580,10 @@ public struct PracticeSession: Equatable, Sendable {
         showsSummary: Bool,
         hasFeedback: Bool
     ) -> Bool {
-        slotSource == .runningDockApps && !isMidRound && !showsSummary && !hasFeedback
+        slotSource == .runningDockApps && canRefreshIdleSession(
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: hasFeedback
+        )
     }
 }

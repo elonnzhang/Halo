@@ -890,4 +890,90 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(running.slots.compactMap(\.bundleID), ["com.apple.dock", "com.apple.Spotlight"])
         XCTAssertEqual(running.runnerUps.map(\.bundleID), ["com.apple.loginwindow", "com.example.alpha"])
     }
+
+    func test_allSlotsPinned_reflectsSlotSourcesAcrossModes() {
+        let records = makeSampleRecords()
+
+        // Fully pinned .usageAndPins wheel: allSlotsPinned is true while quotas stay unchanged.
+        let fullyPinned = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [
+                "com.example.app0",
+                "com.example.app1",
+                "com.example.app2",
+                "com.example.app3",
+            ],
+            records: records,
+            now: now
+        )
+        XCTAssertTrue(fullyPinned.allSlotsPinned)
+        XCTAssertEqual(fullyPinned.mfuQuota + fullyPinned.mruQuota, 4)
+
+        // Partially pinned .usageAndPins wheel -> false.
+        let partiallyPinned = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, "com.example.app2", nil],
+            records: records,
+            now: now
+        )
+        XCTAssertFalse(partiallyPinned.allSlotsPinned)
+
+        // Unpinned .usageAndPins wheel (with records and without records) -> false.
+        let unpinned = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertFalse(unpinned.allSlotsPinned)
+
+        let unpinnedEmpty = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: [],
+            now: now
+        )
+        XCTAssertFalse(unpinnedEmpty.allSlotsPinned)
+
+        // Spatial Memory with empty slots -> false.
+        let spatialWithEmpty = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil],
+            records: records,
+            now: now,
+            spatialMemoryMode: true
+        )
+        XCTAssertFalse(spatialWithEmpty.allSlotsPinned)
+
+        // .runningDockApps with open apps -> false.
+        let runningDock = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.example.app1", "com.example.app2"]
+        )
+        XCTAssertFalse(runningDock.allSlotsPinned)
+
+        // Empty slots array -> false.
+        let emptySlotsReport = UsageInsightsReport(
+            slotCount: 0,
+            frequencyProfile: .balanced,
+            generatedAt: now,
+            slots: [],
+            runnerUps: [],
+            totalActivations7d: 0,
+            trackedAppCount: 0,
+            mfuQuota: 0,
+            mruQuota: 0
+        )
+        XCTAssertFalse(emptySlotsReport.allSlotsPinned)
+    }
 }

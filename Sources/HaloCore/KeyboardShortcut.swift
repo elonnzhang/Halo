@@ -324,6 +324,29 @@ public struct KeyboardShortcut: Equatable, Sendable {
         }
     }
 
+    private static let functionKeyCodes: Set<UInt16> = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, // F1–F10
+        103, 111, 105, 107, 113, 106, 64, 79, 80, 90, // F11–F20
+    ]
+
+    /// Returns whether `keyCode` + `modifiers` is safe to bind as a global
+    /// Carbon summon hotkey. Rejects unmodified keys and Shift-only non-function
+    /// chords (such as `⇧A`, `⇧Space`, `⇧1`, or `⇧/`) that would intercept
+    /// normal uppercase typing and shifted punctuation system-wide.
+    public static func isAcceptableSummonHotkey(
+        keyCode: UInt16,
+        modifiers: HotkeyModifiers
+    ) -> Bool {
+        guard !modifiers.isEmpty else { return false }
+        if modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control) {
+            return true
+        }
+        if modifiers == [.shift] {
+            return functionKeyCodes.contains(keyCode)
+        }
+        return false
+    }
+
     private static let commonCommandShortcutKeyCodes: Set<UInt16> = [
         12, // Q
         13, // W

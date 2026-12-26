@@ -460,4 +460,53 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertEqual(grownOne.pinnedBundleIDs, ["a", "b", "c", "d", "e"])
         XCTAssertEqual(grownOne.overflowPinnedBundleIDs, ["f", "g"])
     }
+
+    // MARK: - hasClearableBindings
+
+    @MainActor
+    func test_hasClearableBindings_tracksVisiblePinsOverflowPinsIdentityOverridesAndClearing() {
+        // Completely empty profile -> false.
+        let empty = BindingProfile.freshDefault()
+        XCTAssertFalse(empty.hasClearableBindings)
+
+        // Visible pin only -> true.
+        var visibleOnly = BindingProfile.freshDefault()
+        visibleOnly.pinnedBundleIDs[2] = "com.apple.Safari"
+        XCTAssertTrue(visibleOnly.hasClearableBindings)
+
+        // Overflow pin only (e.g. shrunk slotCount then visible slots cleared) -> true.
+        var overflowOnly = BindingProfile.freshDefault()
+        overflowOnly.overflowPinnedBundleIDs = ["com.figma.Desktop"]
+        XCTAssertTrue(overflowOnly.hasClearableBindings)
+
+        // Identity override only (e.g. on an auto-filled / Dock slot) -> true.
+        var overrideOnly = BindingProfile.freshDefault()
+        overrideOnly.identityOverrides = [
+            "com.apple.Terminal": IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210),
+        ]
+        XCTAssertTrue(overrideOnly.hasClearableBindings)
+
+        // End-to-end with AppPreferences.clearAllBindings(): false after clearing each state.
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
+
+        // Overflow-only state cleared cleanly.
+        prefs.mutateProfiles { profiles in
+            profiles[0].overflowPinnedBundleIDs = ["com.apple.Notes"]
+            return true
+        }
+        XCTAssertTrue(prefs.activeProfile.hasClearableBindings)
+        prefs.clearAllBindings()
+        XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
+        XCTAssertTrue(prefs.overflowPinnedBundleIDs.isEmpty)
+
+        // Identity-override-only state cleared cleanly.
+        prefs.setIdentityOverride(IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210), for: "com.apple.Safari")
+        XCTAssertTrue(prefs.activeProfile.hasClearableBindings)
+        prefs.clearAllBindings()
+        XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
+        XCTAssertTrue(prefs.activeProfile.identityOverrides.isEmpty)
+    }
 }

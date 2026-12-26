@@ -89,6 +89,12 @@ public struct UsageInsightsReport: Sendable, Equatable {
     public let mfuQuota: Int
     public let mruQuota: Int
 
+    /// True when the wheel has at least one slot and every visible slot is
+    /// explicitly pinned (so no auto-filled MFU/MRU slots are active).
+    public var allSlotsPinned: Bool {
+        !slots.isEmpty && slots.allSatisfy { $0.source == .pinned }
+    }
+
     public init(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,

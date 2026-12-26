@@ -269,6 +269,86 @@ final class KeyboardShortcutTests: XCTestCase {
         }
     }
 
+    // MARK: - isAcceptableSummonHotkey
+
+    func test_isAcceptableSummonHotkey_rejectsBareKeys() {
+        let sampleKeyCodes: [UInt16] = [
+            0,   // A
+            18,  // 1
+            44,  // /
+            49,  // Space
+            48,  // Tab
+            36,  // Return
+            53,  // Escape
+            122, // F1
+            111, // F12
+            90,  // F20
+        ]
+        for code in sampleKeyCodes {
+            XCTAssertFalse(
+                KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: []),
+                "Bare keyCode \(code) must be rejected"
+            )
+        }
+    }
+
+    func test_isAcceptableSummonHotkey_rejectsShiftOnlyNonFunctionKeys() {
+        let nonFunctionKeyCodes: [UInt16] = [
+            // Letters
+            0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
+            45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+            // Digits
+            18, 19, 20, 21, 23, 22, 26, 28, 25, 29,
+            // Punctuation
+            27, 24, 33, 30, 42, 41, 39, 43, 47, 44, 50,
+            // Special, arrows, navigation
+            49, 48, 36, 53, 51, 117, 123, 124, 125, 126, 115, 119, 116, 121,
+        ]
+        for code in nonFunctionKeyCodes {
+            XCTAssertFalse(
+                KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: [.shift]),
+                "Shift-only keyCode \(code) must be rejected"
+            )
+        }
+    }
+
+    func test_isAcceptableSummonHotkey_allowsShiftOnlyFunctionKeysF1ThroughF20() {
+        let functionKeyCodes: [UInt16] = [
+            122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
+            103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+        ]
+        XCTAssertEqual(functionKeyCodes.count, 20)
+        for code in functionKeyCodes {
+            XCTAssertTrue(
+                KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: [.shift]),
+                "Shift-only function keyCode \(code) should be allowed"
+            )
+        }
+    }
+
+    func test_isAcceptableSummonHotkey_allowsCommandOptionControlChordsWithAndWithoutShift() {
+        let validModifierCombos: [HotkeyModifiers] = [
+            [.command],
+            [.option],
+            [.control],
+            [.command, .shift],
+            [.option, .shift],
+            [.control, .shift],
+            [.command, .option],
+            [.command, .option, .shift],
+            [.command, .option, .control, .shift],
+        ]
+        let sampleKeyCodes: [UInt16] = [0, 18, 44, 49, 48, 36, 53, 123, 122, 90]
+        for mods in validModifierCombos {
+            for code in sampleKeyCodes {
+                XCTAssertTrue(
+                    KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: mods),
+                    "Expected keyCode \(code) with modifiers \(mods) to be accepted"
+                )
+            }
+        }
+    }
+
     // MARK: - summonConflict
 
     func test_summonConflict_defaultAndNonConflictingChordsReturnNil() {

@@ -693,6 +693,25 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertFalse(PracticeSession.allowsRestartShortcut(showsSummary: true))
     }
 
+    func test_canRefreshIdleSession_coversAllStateCombinations() {
+        for isMidRound in [false, true] {
+            for showsSummary in [false, true] {
+                for hasFeedback in [false, true] {
+                    let expected = !isMidRound && !showsSummary && !hasFeedback
+                    XCTAssertEqual(
+                        PracticeSession.canRefreshIdleSession(
+                            isMidRound: isMidRound,
+                            showsSummary: showsSummary,
+                            hasFeedback: hasFeedback
+                        ),
+                        expected,
+                        "isMidRound=\(isMidRound) showsSummary=\(showsSummary) hasFeedback=\(hasFeedback)"
+                    )
+                }
+            }
+        }
+    }
+
     func test_shouldAutoRefreshRunningDock_coversAllModesAndProtectionStates() {
         // Fresh idle or unavailable Open Apps profile -> auto-refresh allowed.
         XCTAssertTrue(
