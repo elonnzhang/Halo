@@ -55,6 +55,7 @@ struct HoneycombLensView: View {
                 } else {
                     HoneycombLensCanvas(
                         gridState: gridState,
+                        selection: gridState.selection,
                         lens: gridState.lens,
                         metrics: lensMetrics,
                         topSafeInset: topSafeInset,
@@ -86,9 +87,6 @@ struct HoneycombLensView: View {
             .compatOnChange(of: gridState.filteredAppsRevision) { _ in
                 guard active else { return }
                 syncModel(lensMetrics, animated: true)
-            }
-            .compatOnChange(of: gridState.hoveredBundleID) { _ in
-                gridState.lens.notifyHoverChanged()
             }
             .compatOnChange(of: gridState.committingBundleID) { target in
                 if target != nil {
@@ -215,7 +213,7 @@ struct HoneycombLensView: View {
     private func requestContextMenu(at viewPoint: CGPoint, screenPoint: CGPoint, viewSize: CGSize) {
         guard gridState.committingBundleID == nil, !gridState.isContextMenuOpen,
               let hitID = gridState.lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
-              let app = gridState.filteredApps.first(where: { $0.bundleID == hitID })
+              let app = gridState.app(forBundleID: hitID)
         else { return }
         gridState.selectedBundleID = hitID
         gridState.onContextMenuRequest?(app, screenPoint)
@@ -234,6 +232,7 @@ struct HoneycombLensView: View {
 /// `HoneycombLensView.body` or its `.compatOnChange` modifiers.
 private struct HoneycombLensCanvas: View {
     @ObservedObject var gridState: GridState
+    @ObservedObject var selection: GridState.SelectionState
     @ObservedObject var lens: HoneycombLensModel
     let metrics: HoneycombLensGeometry.Metrics
     let topSafeInset: CGFloat
@@ -242,6 +241,8 @@ private struct HoneycombLensCanvas: View {
     let onCommit: () -> Void
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
+    private static let contactShadowGradient = Gradient(colors: [Color.black.opacity(0.75), Color.clear])
+    private static let runningDotGlowGradient = Gradient(colors: [runningDotGreen.opacity(0.65), Color.clear])
 
     private struct DrawItem {
         let index: Int
@@ -261,10 +262,10 @@ private struct HoneycombLensCanvas: View {
                 // on direct input, async icon/color completion, or selection changes.
                 _ = lens.inputRevision
                 _ = gridState.filteredAppsRevision
-                _ = gridState.iconCacheRevision
-                _ = gridState.identityColorRevision
-                _ = gridState.selectedBundleID
-                _ = gridState.hoveredBundleID
+                _ = selection.iconCacheRevision
+                _ = selection.identityColorRevision
+                _ = selection.selectedBundleID
+                _ = selection.hoveredBundleID
                 _ = gridState.committingBundleID
 
                 if tickActive && lens.needsDisplayTick {
@@ -278,6 +279,9 @@ private struct HoneycombLensCanvas: View {
                 )
             }
         }
+        .compatOnChange(of: selection.hoveredBundleID) { _ in
+            lens.notifyHoverChanged()
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(NSLocalizedString("All applications", comment: "")))
         .accessibilityValue(accessibilityValueText)
@@ -285,8 +289,8 @@ private struct HoneycombLensCanvas: View {
     }
 
     private var accessibilityValueText: Text {
-        guard let selectedID = gridState.selectedBundleID,
-              let selected = gridState.apps.first(where: { $0.bundleID == selectedID })
+        guard let selectedID = selection.selectedBundleID,
+              let selected = gridState.app(forBundleID: selectedID)
         else { return Text(verbatim: "") }
         if gridState.runningBundleIDs.contains(selected.bundleID) {
             return Text(verbatim: "\(selected.name), \(NSLocalizedString("Running", comment: ""))")
@@ -311,15 +315,20 @@ private struct HoneycombLensCanvas: View {
         let zoom = lens.zoom
         let at = lens.at
         let running = gridState.runningBundleIDs
-        let selectedID = gridState.selectedBundleID
-        let hoveredID = lens.isMoving ? nil : (gridState.hoveredBundleID ?? lens.lastHoveredID)
+        let selectedID = selection.selectedBundleID
+        let hoveredID = lens.isMoving ? nil : (selection.hoveredBundleID ?? lens.lastHoveredID)
         let committingID = gridState.committingBundleID
-        let hoverStrength = reduceMotion ? (gridState.hoveredBundleID == nil ? 0 : 1) : lens.hoverBlend
+        let hoverStrength = reduceMotion ? (selection.hoveredBundleID == nil ? 0 : 1) : lens.hoverBlend
         let entryP = reduceMotion ? CGFloat(1) : lens.entryProgress
         let commitP = lens.commitProgress
 
-        var visible: [DrawItem] = []
-        visible.reserveCapacity(min(apps.count, 160))
+        // Two-bucket zero-sort partition: base (zRank == 0) items are already
+        // in ascending index order; only the <= 3 elevated items (selected /
+        // hovered / committing) are deferred and drawn last above neighbors.
+        var baseVisible: [DrawItem] = []
+        baseVisible.reserveCapacity(min(apps.count, 160))
+        var elevatedVisible: [DrawItem] = []
+        elevatedVisible.reserveCapacity(3)
 
         var hoveredCenter: CGPoint?
         var commitAnchor: CGPoint = centre
@@ -342,7 +351,7 @@ private struct HoneycombLensCanvas: View {
                 if isHov { hoveredCenter = placement.center }
                 if isCom { commitAnchor = placement.center }
                 let zRank = isCom ? 3 : (isHov ? 2 : (isSel ? 1 : 0))
-                visible.append(DrawItem(
+                let item = DrawItem(
                     index: i,
                     app: app,
                     placement: placement,
@@ -351,221 +360,274 @@ private struct HoneycombLensCanvas: View {
                     isCommitting: isCom,
                     isRunning: running.contains(app.bundleID),
                     zRank: zRank
-                ))
+                )
+                if zRank == 0 {
+                    baseVisible.append(item)
+                } else {
+                    elevatedVisible.append(item)
+                }
             }
         }
 
-        // Keep elevated icons (selected / hovered / committing) drawn last so
-        // their glow, shadow, and label float cleanly above neighbors.
-        visible.sort { lhs, rhs in
-            if lhs.zRank != rhs.zRank { return lhs.zRank < rhs.zRank }
-            return lhs.index < rhs.index
+        if elevatedVisible.count > 1 {
+            elevatedVisible.sort { lhs, rhs in
+                if lhs.zRank != rhs.zRank { return lhs.zRank < rhs.zRank }
+                return lhs.index < rhs.index
+            }
         }
 
         let pitch = metrics.spacing * zoom
-        let showSearchLabels = !gridState.searchQuery.isEmpty && visible.count <= 14
-        for item in visible {
-            let entry = entryP >= 0.999
-                ? (center: item.placement.center, scale: CGFloat(1), opacity: CGFloat(1))
-                : HoneycombLensGeometry.entryTransform(
+        let totalVisibleCount = baseVisible.count + elevatedVisible.count
+        let showSearchLabels = !gridState.searchQuery.isEmpty && totalVisibleCount <= 14
+
+        for item in baseVisible {
+            drawItem(
+                item,
+                in: &context,
+                centre: centre,
+                maxRadius: maxRadius,
+                pitch: pitch,
+                hoveredCenter: hoveredCenter,
+                commitAnchor: commitAnchor,
+                committingID: committingID,
+                hoverStrength: hoverStrength,
+                entryP: entryP,
+                commitP: commitP,
+                showSearchLabels: showSearchLabels
+            )
+        }
+        for item in elevatedVisible {
+            drawItem(
+                item,
+                in: &context,
+                centre: centre,
+                maxRadius: maxRadius,
+                pitch: pitch,
+                hoveredCenter: hoveredCenter,
+                commitAnchor: commitAnchor,
+                committingID: committingID,
+                hoverStrength: hoverStrength,
+                entryP: entryP,
+                commitP: commitP,
+                showSearchLabels: showSearchLabels
+            )
+        }
+    }
+
+    private func drawItem(
+        _ item: DrawItem,
+        in context: inout GraphicsContext,
+        centre: CGPoint,
+        maxRadius: CGFloat,
+        pitch: CGFloat,
+        hoveredCenter: CGPoint?,
+        commitAnchor: CGPoint,
+        committingID: String?,
+        hoverStrength: CGFloat,
+        entryP: CGFloat,
+        commitP: CGFloat,
+        showSearchLabels: Bool
+    ) {
+        let entry = entryP >= 0.999
+            ? (center: item.placement.center, scale: CGFloat(1), opacity: CGFloat(1))
+            : HoneycombLensGeometry.entryTransform(
+                for: item.placement,
+                centre: centre,
+                progress: entryP,
+                maxRadius: maxRadius
+            )
+
+        let repulsion: CGSize
+        if !reduceMotion, let hoverPt = hoveredCenter, !item.isHovered, committingID == nil, hoverStrength > 0.01 {
+            let raw = HoneycombLensGeometry.repulsionOffset(
+                for: item.placement.center,
+                from: hoverPt,
+                pitch: pitch
+            )
+            repulsion = CGSize(width: raw.width * hoverStrength, height: raw.height * hoverStrength)
+        } else {
+            repulsion = .zero
+        }
+
+        let commit: (offset: CGSize, scale: CGFloat, opacity: CGFloat)
+        if committingID != nil {
+            if reduceMotion {
+                commit = (.zero, 1, item.isCommitting ? 1 : 0.15)
+            } else {
+                commit = HoneycombLensGeometry.commitTransform(
                     for: item.placement,
-                    centre: centre,
-                    progress: entryP,
-                    maxRadius: maxRadius
+                    anchor: commitAnchor,
+                    isTarget: item.isCommitting,
+                    progress: commitP
                 )
-
-            let repulsion: CGSize
-            if !reduceMotion, let hoverPt = hoveredCenter, !item.isHovered, committingID == nil, hoverStrength > 0.01 {
-                let raw = HoneycombLensGeometry.repulsionOffset(
-                    for: item.placement.center,
-                    from: hoverPt,
-                    pitch: pitch
-                )
-                repulsion = CGSize(width: raw.width * hoverStrength, height: raw.height * hoverStrength)
-            } else {
-                repulsion = .zero
             }
+        } else {
+            commit = (.zero, 1, 1)
+        }
 
-            let commit: (offset: CGSize, scale: CGFloat, opacity: CGFloat)
-            if committingID != nil {
-                if reduceMotion {
-                    commit = (.zero, 1, item.isCommitting ? 1 : 0.15)
-                } else {
-                    commit = HoneycombLensGeometry.commitTransform(
-                        for: item.placement,
-                        anchor: commitAnchor,
-                        isTarget: item.isCommitting,
-                        progress: commitP
-                    )
-                }
-            } else {
-                commit = (.zero, 1, 1)
-            }
+        let liftScale: CGFloat
+        if item.isHovered {
+            liftScale = 1 + 0.12 * hoverStrength
+        } else if item.isSelected {
+            liftScale = 1.05
+        } else {
+            liftScale = 1.0
+        }
 
-            let liftScale: CGFloat
-            if item.isHovered {
-                liftScale = 1 + 0.12 * hoverStrength
-            } else if item.isSelected {
-                liftScale = 1.05
-            } else {
-                liftScale = 1.0
-            }
+        let finalAlpha = Double(item.placement.opacity * entry.opacity * commit.opacity)
+        guard finalAlpha > 0.01 else { return }
 
-            let finalAlpha = Double(item.placement.opacity * entry.opacity * commit.opacity)
-            guard finalAlpha > 0.01 else { continue }
+        let drawSide = item.placement.size * entry.scale * commit.scale * liftScale
+        let drawCenter = CGPoint(
+            x: entry.center.x + repulsion.width + commit.offset.width,
+            y: entry.center.y + repulsion.height + commit.offset.height
+        )
+        let active = item.isHovered || item.isSelected || item.isCommitting
 
-            let drawSide = item.placement.size * entry.scale * commit.scale * liftScale
-            let drawCenter = CGPoint(
-                x: entry.center.x + repulsion.width + commit.offset.width,
-                y: entry.center.y + repulsion.height + commit.offset.height
+        // 1. Identity-color ambient glow behind active icon ("lit from within")
+        if active {
+            let accent = gridState.identityColor(for: item.app.bundleID)
+            let haloColor = accent?.swiftUIColor ?? Color.white
+            let haloStrength = item.isCommitting
+                ? 1.0
+                : (item.isHovered ? Double(0.4 + 0.6 * hoverStrength) : 0.65)
+            let haloRadius = drawSide * 0.80
+            let haloRect = CGRect(
+                x: drawCenter.x - haloRadius,
+                y: drawCenter.y - haloRadius,
+                width: haloRadius * 2,
+                height: haloRadius * 2
             )
-            let active = item.isHovered || item.isSelected || item.isCommitting
-
-            // 1. Identity-color ambient glow behind active icon ("lit from within")
-            if active {
-                let accent = gridState.identityColor(for: item.app.bundleID)
-                let haloColor = accent?.swiftUIColor ?? Color.white
-                let haloStrength = item.isCommitting
-                    ? 1.0
-                    : (item.isHovered ? Double(0.4 + 0.6 * hoverStrength) : 0.65)
-                let haloRadius = drawSide * 0.80
-                let haloRect = CGRect(
-                    x: drawCenter.x - haloRadius,
-                    y: drawCenter.y - haloRadius,
-                    width: haloRadius * 2,
-                    height: haloRadius * 2
+            var glowCtx = context
+            glowCtx.opacity = finalAlpha * haloStrength
+            glowCtx.blendMode = .plusLighter
+            glowCtx.fill(
+                Path(ellipseIn: haloRect),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        haloColor.opacity(0.52),
+                        haloColor.opacity(0.18),
+                        Color.clear,
+                    ]),
+                    center: drawCenter,
+                    startRadius: drawSide * 0.12,
+                    endRadius: haloRadius
                 )
-                var glowCtx = context
-                glowCtx.opacity = finalAlpha * haloStrength
-                glowCtx.blendMode = .plusLighter
-                glowCtx.fill(
-                    Path(ellipseIn: haloRect),
-                    with: .radialGradient(
-                        Gradient(colors: [
-                            haloColor.opacity(0.52),
-                            haloColor.opacity(0.18),
-                            Color.clear,
-                        ]),
-                        center: drawCenter,
-                        startRadius: drawSide * 0.12,
-                        endRadius: haloRadius
-                    )
-                )
-            }
-
-            // 2. Fast contact shadow disc (zero offscreen Gaussian blur pass)
-            if drawSide >= 24 {
-                let shadowR = drawSide * (active ? 0.58 : 0.50)
-                let shadowCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * (active ? 0.11 : 0.07))
-                let shadowRect = CGRect(
-                    x: shadowCenter.x - shadowR,
-                    y: shadowCenter.y - shadowR,
-                    width: shadowR * 2,
-                    height: shadowR * 2
-                )
-                var shadowCtx = context
-                shadowCtx.opacity = finalAlpha * (active ? 0.42 : 0.28)
-                shadowCtx.fill(
-                    Path(ellipseIn: shadowRect),
-                    with: .radialGradient(
-                        Gradient(colors: [Color.black.opacity(0.75), Color.clear]),
-                        center: shadowCenter,
-                        startRadius: shadowR * 0.18,
-                        endRadius: shadowR
-                    )
-                )
-            }
-
-            // 3. Pre-decoded native macOS icon bitmap. Cache misses queue an
-            // off-main decode and draw a placeholder until the batch lands.
-            let iconRect = CGRect(
-                x: drawCenter.x - drawSide / 2,
-                y: drawCenter.y - drawSide / 2,
-                width: drawSide,
-                height: drawSide
             )
-            var iconCtx = context
-            iconCtx.opacity = finalAlpha
-            let resolvedCG = AppIconResolver.cachedCGIcon(for: item.app.bundleID)
-            if resolvedCG == nil {
-                gridState.requestIconDecode(bundleID: item.app.bundleID, url: item.app.url)
-            }
-            if let cg = resolvedCG {
-                iconCtx.draw(Image(decorative: cg, scale: 2.0), in: iconRect)
-            } else {
-                iconCtx.fill(
-                    Path(roundedRect: iconRect, cornerRadius: drawSide * 0.22),
-                    with: .color(Color.white.opacity(0.08))
-                )
-            }
+        }
 
-            // 4. Running status green dot
-            let dotAlpha = item.isRunning ? Double(min(max((drawSide - 26) / 22, 0), 1)) : 0
-            let dotSize = max(4, min(6, drawSide * 0.08))
-            if dotAlpha > 0.02 {
-                let dotCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * 0.5 + dotSize * 0.85)
-                let glowR = dotSize * 1.4
-                var dotCtx = context
-                dotCtx.opacity = finalAlpha * dotAlpha
-                dotCtx.fill(
-                    Path(ellipseIn: CGRect(
-                        x: dotCenter.x - glowR,
-                        y: dotCenter.y - glowR,
-                        width: glowR * 2,
-                        height: glowR * 2
-                    )),
-                    with: .radialGradient(
-                        Gradient(colors: [Self.runningDotGreen.opacity(0.65), Color.clear]),
-                        center: dotCenter,
-                        startRadius: dotSize * 0.3,
-                        endRadius: glowR
-                    )
+        // 2. Fast contact shadow disc (zero offscreen Gaussian blur pass)
+        if drawSide >= 24 {
+            let shadowR = drawSide * (active ? 0.58 : 0.50)
+            let shadowCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * (active ? 0.11 : 0.07))
+            let shadowRect = CGRect(
+                x: shadowCenter.x - shadowR,
+                y: shadowCenter.y - shadowR,
+                width: shadowR * 2,
+                height: shadowR * 2
+            )
+            var shadowCtx = context
+            shadowCtx.opacity = finalAlpha * (active ? 0.42 : 0.28)
+            shadowCtx.fill(
+                Path(ellipseIn: shadowRect),
+                with: .radialGradient(
+                    Self.contactShadowGradient,
+                    center: shadowCenter,
+                    startRadius: shadowR * 0.18,
+                    endRadius: shadowR
                 )
-                dotCtx.fill(
-                    Path(ellipseIn: CGRect(
-                        x: dotCenter.x - dotSize / 2,
-                        y: dotCenter.y - dotSize / 2,
-                        width: dotSize,
-                        height: dotSize
-                    )),
-                    with: .color(Self.runningDotGreen)
-                )
-            }
+            )
+        }
 
-            // 5. Crisp inline micro-label on hover or narrowed search
-            let labelAlpha: Double
-            if item.isHovered && committingID == nil && drawSide >= 38 {
-                labelAlpha = Double(hoverStrength)
-            } else if showSearchLabels && committingID == nil && drawSide >= 40 {
-                labelAlpha = 0.92
-            } else {
-                labelAlpha = 0
-            }
+        // 3. Pre-decoded native macOS icon bitmap. Cache misses queue an
+        // off-main decode and draw a placeholder until the batch lands.
+        let iconRect = CGRect(
+            x: drawCenter.x - drawSide / 2,
+            y: drawCenter.y - drawSide / 2,
+            width: drawSide,
+            height: drawSide
+        )
+        var iconCtx = context
+        iconCtx.opacity = finalAlpha
+        let resolvedCG = AppIconResolver.cachedCGIcon(for: item.app.bundleID)
+        if resolvedCG == nil {
+            gridState.requestIconDecode(bundleID: item.app.bundleID, url: item.app.url)
+        }
+        if let cg = resolvedCG {
+            iconCtx.draw(Image(decorative: cg, scale: 2.0), in: iconRect)
+        } else {
+            iconCtx.fill(
+                Path(roundedRect: iconRect, cornerRadius: drawSide * 0.22),
+                with: .color(Color.white.opacity(0.08))
+            )
+        }
 
-            if labelAlpha > 0.03 {
-                let resolvedText = context.resolve(
-                    Text(item.app.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.96))
+        // 4. Running status green dot
+        let dotAlpha = item.isRunning ? Double(min(max((drawSide - 26) / 22, 0), 1)) : 0
+        let dotSize = max(4, min(6, drawSide * 0.08))
+        if dotAlpha > 0.02 {
+            let dotCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * 0.5 + dotSize * 0.85)
+            let glowR = dotSize * 1.4
+            var dotCtx = context
+            dotCtx.opacity = finalAlpha * dotAlpha
+            dotCtx.fill(
+                Path(ellipseIn: CGRect(
+                    x: dotCenter.x - glowR,
+                    y: dotCenter.y - glowR,
+                    width: glowR * 2,
+                    height: glowR * 2
+                )),
+                with: .radialGradient(
+                    Self.runningDotGlowGradient,
+                    center: dotCenter,
+                    startRadius: dotSize * 0.3,
+                    endRadius: glowR
                 )
-                let textSize = resolvedText.measure(in: CGSize(width: 140, height: 20))
-                let pillW = min(textSize.width, 136) + 14
-                let pillH = textSize.height + 5
-                let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
-                let pillRect = CGRect(
-                    x: drawCenter.x - pillW / 2,
-                    y: labelY - pillH / 2,
-                    width: pillW,
-                    height: pillH
-                )
-                var labelCtx = context
-                labelCtx.opacity = finalAlpha * labelAlpha
-                labelCtx.fill(
-                    Path(roundedRect: pillRect, cornerRadius: pillH / 2),
-                    with: .color(Color.black.opacity(0.52))
-                )
-                labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
-            }
+            )
+            dotCtx.fill(
+                Path(ellipseIn: CGRect(
+                    x: dotCenter.x - dotSize / 2,
+                    y: dotCenter.y - dotSize / 2,
+                    width: dotSize,
+                    height: dotSize
+                )),
+                with: .color(Self.runningDotGreen)
+            )
+        }
+
+        // 5. Crisp inline micro-label on hover or narrowed search
+        let labelAlpha: Double
+        if item.isHovered && committingID == nil && drawSide >= 38 {
+            labelAlpha = Double(hoverStrength)
+        } else if showSearchLabels && committingID == nil && drawSide >= 40 {
+            labelAlpha = 0.92
+        } else {
+            labelAlpha = 0
+        }
+
+        if labelAlpha > 0.03 {
+            let resolvedText = context.resolve(
+                Text(item.app.name)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Color.white.opacity(0.96))
+            )
+            let textSize = resolvedText.measure(in: CGSize(width: 140, height: 20))
+            let pillW = min(textSize.width, 136) + 14
+            let pillH = textSize.height + 5
+            let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
+            let pillRect = CGRect(
+                x: drawCenter.x - pillW / 2,
+                y: labelY - pillH / 2,
+                width: pillW,
+                height: pillH
+            )
+            var labelCtx = context
+            labelCtx.opacity = finalAlpha * labelAlpha
+            labelCtx.fill(
+                Path(roundedRect: pillRect, cornerRadius: pillH / 2),
+                with: .color(Color.black.opacity(0.52))
+            )
+            labelCtx.draw(resolvedText, at: CGPoint(x: drawCenter.x, y: labelY), anchor: .center)
         }
     }
 }

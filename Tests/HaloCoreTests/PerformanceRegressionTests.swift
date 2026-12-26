@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import HaloCore
@@ -503,5 +504,84 @@ final class PerformanceRegressionTests: XCTestCase {
         XCTAssertEqual(openApps.slots.filter { $0.source == .pinned }.count, 3)
         XCTAssertEqual(openApps.slots.filter { $0.source == .openApp }.count, 33)
         XCTAssertEqual(openApps.runnerUps.count, 964)
+    }
+
+    // MARK: - 6. DominantColorExtractor (96×96 & 256×256 zero-copy extraction)
+
+    private func makeSyntheticBrandIcon(
+        side: Int,
+        glyphRGBA: (UInt8, UInt8, UInt8, UInt8)
+    ) throws -> CGImage {
+        let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        let inset = side / 4
+        let glyphBounds = inset..<(side - inset)
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = (y * side + x) * 4
+                if glyphBounds.contains(x) && glyphBounds.contains(y) {
+                    // Premultiplied RGBA8 chromatic brand glyph
+                    data[i + 0] = glyphRGBA.0
+                    data[i + 1] = glyphRGBA.1
+                    data[i + 2] = glyphRGBA.2
+                    data[i + 3] = glyphRGBA.3
+                } else {
+                    // Near-white card background (must be ignored by lightnessHigh)
+                    data[i + 0] = 250
+                    data[i + 1] = 250
+                    data[i + 2] = 250
+                    data[i + 3] = 255
+                }
+            }
+        }
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
+    func test_dominantColorExtractor_96And256SyntheticBitmaps_accuracyParityAndBudget() throws {
+        let extractor = DominantColorExtractor()
+        // Vivid cyan-blue brand glyph on white card
+        let icon96 = try makeSyntheticBrandIcon(side: 96, glyphRGBA: (28, 132, 245, 255))
+        // Vivid emerald brand glyph on white card
+        let icon256 = try makeSyntheticBrandIcon(side: 256, glyphRGBA: (32, 196, 98, 255))
+
+        // Direct ctx.data path must be bit-identical to pre-rasterized bitmap path at 96×96.
+        let extracted96 = try XCTUnwrap(extractor.extract(from: icon96))
+        let preRasterized96 = try XCTUnwrap(extractor.extract(fromPreRasterizedBitmap: icon96))
+        XCTAssertEqual(extracted96.lightness, preRasterized96.lightness, accuracy: 1e-12)
+        XCTAssertEqual(extracted96.chroma, preRasterized96.chroma, accuracy: 1e-12)
+        XCTAssertEqual(extracted96.hue, preRasterized96.hue, accuracy: 1e-12)
+
+        let expectedBlue = IdentityColor.fromSRGB(r: 28.0 / 255.0, g: 132.0 / 255.0, b: 245.0 / 255.0)
+        XCTAssertEqual(extracted96.hue, expectedBlue.hue, accuracy: 2.0)
+
+        let extracted256 = try XCTUnwrap(extractor.extract(from: icon256))
+        let expectedGreen = IdentityColor.fromSRGB(r: 32.0 / 255.0, g: 196.0 / 255.0, b: 98.0 / 255.0)
+        XCTAssertEqual(extracted256.hue, expectedGreen.hue, accuracy: 2.0)
+        XCTAssertTrue(extracted256.lightness.isFinite && extracted256.chroma.isFinite && extracted256.hue.isFinite)
+
+        let start = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<40 {
+            let c96 = extractor.extract(from: icon96)
+            XCTAssertEqual(c96, extracted96)
+        }
+        for _ in 0..<20 {
+            let c256 = extractor.extract(from: icon256)
+            XCTAssertEqual(c256, extracted256)
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertLessThan(
+            elapsed,
+            2.0,
+            "40× 96×96 + 20× 256×256 DominantColorExtractor.extract exceeded 2.0s (\(elapsed)s)"
+        )
     }
 }

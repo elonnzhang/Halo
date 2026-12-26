@@ -72,8 +72,20 @@ public struct DominantColorExtractor {
             else { return nil }
             ctx.interpolationQuality = .medium
             ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: renderSide, height: renderSide))
-            guard let scaled = ctx.makeImage() else { return nil }
-            return extract(fromBitmap: scaled)
+            return withExtendedLifetime(ctx) {
+                guard let rawData = ctx.data else { return nil }
+                let (byteCount, overflow) = ctx.height.multipliedReportingOverflow(by: ctx.bytesPerRow)
+                guard !overflow else { return nil }
+                let ptr = rawData.assumingMemoryBound(to: UInt8.self)
+                return extract(
+                    fromRGBA8Bytes: ptr,
+                    byteCount: byteCount,
+                    width: ctx.width,
+                    height: ctx.height,
+                    bytesPerRow: ctx.bytesPerRow,
+                    bytesPerPixel: 4
+                )
+            }
         }
     }
 
@@ -88,17 +100,37 @@ public struct DominantColorExtractor {
     // MARK: - Internals
 
     private func extract(fromBitmap cg: CGImage) -> IdentityColor? {
-        let width = cg.width
-        let height = cg.height
-        let bytesPerRow = cg.bytesPerRow
         let bytesPerPixel = cg.bitsPerPixel / 8
 
-        guard width > 0,
-              height > 0,
-              cg.bitsPerComponent == 8,
+        guard cg.bitsPerComponent == 8,
               cg.bitsPerPixel == 32,
-              bytesPerPixel == 4
+              bytesPerPixel == 4,
+              let provider = cg.dataProvider,
+              let data = provider.data,
+              let ptr = CFDataGetBytePtr(data)
         else { return nil }
+
+        return withExtendedLifetime(data) {
+            extract(
+                fromRGBA8Bytes: ptr,
+                byteCount: CFDataGetLength(data),
+                width: cg.width,
+                height: cg.height,
+                bytesPerRow: cg.bytesPerRow,
+                bytesPerPixel: bytesPerPixel
+            )
+        }
+    }
+
+    private func extract(
+        fromRGBA8Bytes ptr: UnsafePointer<UInt8>,
+        byteCount: Int,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        bytesPerPixel: Int
+    ) -> IdentityColor? {
+        guard width > 0, height > 0, bytesPerPixel == 4 else { return nil }
 
         let (rowByteWidth, rowWidthOverflow) = width.multipliedReportingOverflow(by: bytesPerPixel)
         guard !rowWidthOverflow, bytesPerRow >= rowByteWidth else { return nil }
@@ -107,13 +139,7 @@ public struct DominantColorExtractor {
         guard !rowsOverflow else { return nil }
 
         let (requiredLength, totalOverflow) = leadingRowsBytes.addingReportingOverflow(rowByteWidth)
-        guard !totalOverflow else { return nil }
-
-        guard let provider = cg.dataProvider,
-              let data = provider.data,
-              CFDataGetLength(data) >= requiredLength,
-              let ptr = CFDataGetBytePtr(data)
-        else { return nil }
+        guard !totalOverflow, byteCount >= requiredLength else { return nil }
 
         let binCount = 24
         let binSize = 360.0 / Double(binCount)

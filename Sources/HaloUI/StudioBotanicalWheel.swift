@@ -3,10 +3,35 @@ import HaloCore
 
 /// A single painted surface behind the interactive slots. Paint from the
 /// outside in, so the shorter, upright petals occlude the longer ones.
-struct StudioBotanicalWheel: View {
+struct StudioBotanicalWheel: View, Equatable {
+    private struct SlotKey: Equatable, Sendable {
+        let id: Int
+        let bundleID: String?
+    }
+
     let artwork: StudioArtwork
     let layout: RadialRingLayout
-    let slots: [HaloSlot]
+    private let slotKeys: [SlotKey]
+
+    private static let petalShadeColor = Color(studioHex: "#53112F")
+    private static let leafShadeColor  = Color(studioHex: "#002B23")
+    private static let petalRootColor  = Color(studioHex: "#731239")
+    private static let petalLightColor = Color(studioHex: "#FFF5E9")
+    private static let leafJadeColor   = Color(studioHex: "#00352D")
+    private static let leafSunColor    = Color(studioHex: "#E0F9A4")
+
+    init(artwork: StudioArtwork, layout: RadialRingLayout, slots: [HaloSlot]) {
+        self.artwork = artwork
+        self.layout = layout
+        self.slotKeys = slots.map { SlotKey(id: $0.id, bundleID: $0.app?.bundleID) }
+    }
+
+    nonisolated static func == (lhs: StudioBotanicalWheel, rhs: StudioBotanicalWheel) -> Bool {
+        lhs.artwork.theme == rhs.artwork.theme
+            && lhs.artwork.texture === rhs.artwork.texture
+            && lhs.layout == rhs.layout
+            && lhs.slotKeys == rhs.slotKeys
+    }
 
     private var safeDiscDiameter: CGFloat {
         (layout.discDiameter.isFinite && layout.discDiameter > 0) ? layout.discDiameter : 0
@@ -31,10 +56,10 @@ struct StudioBotanicalWheel: View {
                         context.clip(to: Path(ellipseIn: opening), options: .inverse)
                     }
                 }
-                for slot in slots.reversed() {
+                for slot in slotKeys.reversed() {
                     guard let ring = layout.ring(forSlot: slot.id) else { continue }
                     let theme = artwork.theme
-                    let style = slot.app.flatMap { theme.petals[$0.bundleID] }
+                    let style = slot.bundleID.flatMap { theme.petals[$0] }
                     let rawLength = style?.length ?? 1
                     let safeLength = (rawLength.isFinite && rawLength > 0) ? rawLength : 1
                     let rawIconScale = style?.iconScale ?? 1
@@ -68,7 +93,7 @@ struct StudioBotanicalWheel: View {
         var shadow = context
         shadow.translateBy(x: 1.5, y: 2.5)
         shadow.rotate(by: .radians(blade.angle))
-        let shade = isPetal ? Color(studioHex: "#53112F") : Color(studioHex: "#002B23")
+        let shade = isPetal ? Self.petalShadeColor : Self.leafShadeColor
         shadow.addFilter(.shadow(color: shade.opacity(0.62), radius: 3.2, options: .shadowOnly))
         if isPetal {
             shadow.fill(outline, with: .color(.black))
@@ -110,8 +135,8 @@ struct StudioBotanicalWheel: View {
         let base = blade.base
         guard tip.isFinite, tip > 0, base.isFinite, base >= 0 else { return }
         let startRadius = min(max(0, base * 0.78), tip)
-        let root = Color(studioHex: "#731239")
-        let light = Color(studioHex: "#FFF5E9")
+        let root = Self.petalRootColor
+        let light = Self.petalLightColor
         let gradient = Gradient(stops: [
             .init(color: root.opacity(0.68), location: 0),
             .init(color: root.opacity(0.24), location: 0.32),
@@ -146,8 +171,8 @@ struct StudioBotanicalWheel: View {
                           facing: Double, across: Double) {
         let tip = blade.tip
         guard tip.isFinite, tip > 0 else { return }
-        let jade = Color(studioHex: "#00352D")
-        let sun = Color(studioHex: "#E0F9A4")
+        let jade = Self.leafJadeColor
+        let sun = Self.leafSunColor
         let gradient = Gradient(stops: [
             .init(color: jade.opacity(0.80), location: 0),
             .init(color: jade.opacity(0.28 - facing * 0.15), location: 0.63),

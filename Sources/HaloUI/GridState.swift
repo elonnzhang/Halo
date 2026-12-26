@@ -34,16 +34,45 @@ public final class GridState: ObservableObject {
         }
     }
 
+    /// High-frequency hover, selection, and async-cache revision state isolated
+    /// into its own `ObservableObject` (matching `lens`) so pointer sweeps and
+    /// selection changes only re-evaluate `HoneycombLensCanvas`,
+    /// `GridAtmosphereOverlay`, and `SelectionBadgeOverlay` — never
+    /// `HoneycombGridView.body`, `backdrop`, or `topChrome` (`ProfileTabBar`).
+    @MainActor
+    public final class SelectionState: ObservableObject {
+        @Published public var selectedBundleID: String?
+        @Published public var hoveredBundleID: String?
+        @Published public internal(set) var identityColorRevision: Int = 0
+        @Published public internal(set) var iconCacheRevision: Int = 0
+
+        public init() {}
+    }
+
+    public let selection = SelectionState()
+
     @Published public var apps: [GridApp] = [] {
         didSet {
             guard apps != oldValue else { return }
+            rebuildAppIndexAndRunningCount()
             invalidateFilteredAppsCache()
         }
     }
+    /// O(1) bundle-ID lookup index kept strictly in sync with `apps`.
+    public private(set) var appsByID: [String: GridApp] = [:]
+    /// Cached count of catalogued apps in `apps` that are currently running.
+    public private(set) var runningAppsCount: Int = 0
+
+    /// O(1) lookup for a catalogued app by bundle identifier.
+    public func app(forBundleID id: String) -> GridApp? {
+        appsByID[id]
+    }
+
     /// Regular apps currently running on macOS; refreshed on every ALL entry.
     @Published public var runningBundleIDs: Set<String> = [] {
         didSet {
             guard runningBundleIDs != oldValue else { return }
+            recomputeRunningAppsCount()
             guard runningOnlyFilter else { return }
             invalidateFilteredAppsCache()
             reconcileFilterSelection()
@@ -60,11 +89,23 @@ public final class GridState: ObservableObject {
     public var pointerSelectionSuppressed = false
     /// Bundle ID actively selected (via pointer hover, keyboard navigation,
     /// search, or fallback to the centered app). `commitSelection()` reads this.
-    @Published public var selectedBundleID: String?
+    public var selectedBundleID: String? {
+        get { selection.selectedBundleID }
+        set {
+            guard selection.selectedBundleID != newValue else { return }
+            selection.selectedBundleID = newValue
+        }
+    }
     /// Bundle ID specifically under the live pointer (drives hover lift and
     /// subtle neighbor repulsion). Cleared when moving off an icon, panning,
     /// zooming, or stepping with the keyboard.
-    @Published public var hoveredBundleID: String?
+    public var hoveredBundleID: String? {
+        get { selection.hoveredBundleID }
+        set {
+            guard selection.hoveredBundleID != newValue else { return }
+            selection.hoveredBundleID = newValue
+        }
+    }
     /// True while `loadApps()` is in flight on a background actor.
     @Published public var isLoading: Bool = false
     /// Live search input. Drives fuzzy/acronym filtering and the search bar.
@@ -99,10 +140,16 @@ public final class GridState: ObservableObject {
     private var identityColorInFlight: Set<String> = []
     /// Bumped whenever an async identity-color extraction completes so
     /// observing views (atmosphere / halo) refresh without blocking frames.
-    @Published public private(set) var identityColorRevision: Int = 0
+    public private(set) var identityColorRevision: Int {
+        get { selection.identityColorRevision }
+        set { selection.identityColorRevision = newValue }
+    }
     /// Bumped as background CGImage icon prefetching finishes batches so the
     /// Canvas picks up newly decoded icons cleanly.
-    @Published public private(set) var iconCacheRevision: Int = 0
+    public private(set) var iconCacheRevision: Int {
+        get { selection.iconCacheRevision }
+        set { selection.iconCacheRevision = newValue }
+    }
     /// Monotonic revision bumped whenever `filteredApps` is invalidated
     /// (`apps`, `searchQuery`, `runningOnlyFilter`, or `runningBundleIDs`
     /// while `runningOnlyFilter` is active). Lets `HoneycombLensView` observe
@@ -300,12 +347,39 @@ public final class GridState: ObservableObject {
     private var filteredAppsCacheQuery: String?
     private var filteredAppsCacheRunningOnly: Bool?
 
-    /// Number of catalogued apps in the grid that are currently running.
-    public var runningAppsCount: Int {
-        apps.reduce(into: 0) { count, app in
+    private func rebuildAppIndexAndRunningCount() {
+        var index: [String: GridApp] = [:]
+        index.reserveCapacity(apps.count)
+        var runningCount = 0
+        for app in apps {
+            if index[app.bundleID] == nil {
+                index[app.bundleID] = app
+            }
             if runningBundleIDs.contains(app.bundleID) {
+                runningCount += 1
+            }
+        }
+        appsByID = index
+        runningAppsCount = runningCount
+    }
+
+    private func recomputeRunningAppsCount() {
+        guard !apps.isEmpty, !runningBundleIDs.isEmpty else {
+            runningAppsCount = 0
+            return
+        }
+        if appsByID.count == apps.count && runningBundleIDs.count < apps.count {
+            var count = 0
+            for id in runningBundleIDs where appsByID[id] != nil {
                 count += 1
             }
+            runningAppsCount = count
+        } else {
+            var count = 0
+            for app in apps where runningBundleIDs.contains(app.bundleID) {
+                count += 1
+            }
+            runningAppsCount = count
         }
     }
 

@@ -5,13 +5,14 @@ import HaloCore
 extension RadialView {
     // MARK: - Sector
 
-    func sectorView(slot: HaloSlot) -> some View {
+    func sectorView(slot: HaloSlot, layout: RadialRingLayout) -> some View {
         let isHovered    = isHovered(slot.id)
         let isPreviewing = isPreviewing(slot.id)
         let isCommitting = isCommitting(slot.id)
         let isActive     = isHovered || isPreviewing
         let isFeedbackHit = practice?.feedbackTargetSlot == slot.id
         let isFeedbackWrong = practice?.feedbackWrongSlot == slot.id
+        let showsInnerGlow = isActive || isFeedbackHit || isFeedbackWrong
         let isHiddenIdentity = isIdentityHidden(for: slot.id)
         let hasChromatic = slot.app != nil && slot.identityColor.chroma > 0
 
@@ -50,7 +51,6 @@ extension RadialView {
             outerFill = idleFill
         }
 
-        let layout = ringLayout
         let theme = state.artwork.theme
         let style = slot.app.flatMap { theme.petals[$0.bundleID] }
         let paintSlot = !isHiddenIdentity && !theme.shape.isBotanical &&
@@ -89,12 +89,13 @@ extension RadialView {
                         )
                     )
                     .overlay {
-                        sector
-                            .stroke(accent.opacity(0.55), lineWidth: 5)
-                            .blur(radius: 6)
-                            .mask(sector)
-                            .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
-                            .allowsHitTesting(false)
+                        if showsInnerGlow {
+                            sector
+                                .stroke(accent.opacity(0.55), lineWidth: 5)
+                                .blur(radius: 6)
+                                .mask(sector)
+                                .allowsHitTesting(false)
+                        }
                     }
                     .overlay {
                         if isHighContrast {
@@ -157,12 +158,13 @@ extension RadialView {
                     )
                     // Inner glow on active sectors (and practice feedback sectors).
                     .overlay {
-                        sector
-                            .stroke(accent.opacity(0.55), lineWidth: 6)
-                            .blur(radius: 8)
-                            .mask(sector)
-                            .opacity((isActive || isFeedbackHit || isFeedbackWrong) ? 1 : 0)
-                            .allowsHitTesting(false)
+                        if showsInnerGlow {
+                            sector
+                                .stroke(accent.opacity(0.55), lineWidth: 6)
+                                .blur(radius: 8)
+                                .mask(sector)
+                                .allowsHitTesting(false)
+                        }
                     }
                     .overlay {
                         if isHighContrast {
@@ -341,8 +343,7 @@ extension RadialView {
     }
 
     @ViewBuilder
-    func practicePulsingOverlay(slotIndex: Int) -> some View {
-        let layout = ringLayout
+    func practicePulsingOverlay(slotIndex: Int, layout: RadialRingLayout) -> some View {
         PracticeGuidedPulse(
             index: layout.localIndex(forSlot: slotIndex) ?? slotIndex,
             sectorCount: layout.ring(forSlot: slotIndex)?.count ?? state.slotCount,
@@ -380,7 +381,7 @@ extension RadialView {
     // MARK: - Label overlay & chip (glass capsule)
 
     @ViewBuilder
-    var labelOverlay: some View {
+    func labelOverlay(layout: RadialRingLayout) -> some View {
         // Action Arc up → hide the slot label overlay entirely.
         // Multi-ring wheels (13–36 slots) keep the hover-only label: 20+
         // always-on labels would pile up on the rim and hit ProfileTabBar.
@@ -388,11 +389,11 @@ extension RadialView {
         // hover-only so the resting wheel reads as direction + colour + icon.
         if state.activeArc == nil {
             let spatialFocus = prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
-            if prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !ringLayout.isMultiRing {
+            if prefs.effectiveAlwaysShowSlotLabels && !spatialFocus && !layout.isMultiRing {
                 ZStack {
                     ForEach(state.slots) { slot in
                         if slot.app != nil, !isIdentityHidden(for: slot.id), hoveredSlot?.id != slot.id {
-                            compactSlotLabel(for: slot)
+                            compactSlotLabel(for: slot, layout: layout)
                         }
                     }
                     if let slot = hoveredSlot,
@@ -400,10 +401,10 @@ extension RadialView {
                        !isIdentityHidden(for: slot.id) {
                         if #available(macOS 26.0, *) {
                             GlassEffectContainer {
-                                labelChip(for: slot)
+                                labelChip(for: slot, layout: layout)
                             }
                         } else {
-                            labelChip(for: slot)
+                            labelChip(for: slot, layout: layout)
                         }
                     }
                 }
@@ -412,17 +413,22 @@ extension RadialView {
                       !isIdentityHidden(for: slot.id) {
                 if #available(macOS 26.0, *) {
                     GlassEffectContainer {
-                        labelChip(for: slot)
+                        labelChip(for: slot, layout: layout)
                     }
                 } else {
-                    labelChip(for: slot)
+                    labelChip(for: slot, layout: layout)
                 }
             }
         }
     }
 
-    private func labelPosition(for slot: HaloSlot, chipHalfW: CGFloat, chipHalfH: CGFloat, rimGap: CGFloat) -> CGPoint {
-        let layout = ringLayout
+    private func labelPosition(
+        for slot: HaloSlot,
+        chipHalfW: CGFloat,
+        chipHalfH: CGFloat,
+        rimGap: CGFloat,
+        layout: RadialRingLayout
+    ) -> CGPoint {
         let angle = layout.bearingRadians(forSlot: slot.id)
         let bearingRad = .pi / 2 - angle
         let proj = chipHalfW * CGFloat(abs(sin(bearingRad)))
@@ -438,8 +444,8 @@ extension RadialView {
         )
     }
 
-    private func compactSlotLabel(for slot: HaloSlot) -> some View {
-        let center = labelPosition(for: slot, chipHalfW: 38, chipHalfH: 10, rimGap: 6)
+    private func compactSlotLabel(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
+        let center = labelPosition(for: slot, chipHalfW: 38, chipHalfH: 10, rimGap: 6, layout: layout)
         return Text(slot.app?.name ?? "")
             .font(.system(size: isHighContrast ? 11.5 : 10.5, weight: .semibold))
             .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 1.0 : 0.90))
@@ -484,8 +490,8 @@ extension RadialView {
         slot.isPinned && slotSource == .usageAndPins
     }
 
-    private func labelChip(for slot: HaloSlot) -> some View {
-        let center = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8)
+    private func labelChip(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
+        let center = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8, layout: layout)
         let subtitle = statusSubtitle(for: slot.runState)
         let showsPin = Self.showsPinIndicator(for: slot, slotSource: prefs.slotSource)
         return VStack(spacing: 1) {
@@ -542,9 +548,9 @@ extension RadialView {
     /// on slot-to-slot change so the wedge never spins the long way round the
     /// wheel.
     @ViewBuilder
-    var directionalBeamLayer: some View {
+    func directionalBeamLayer(layout: RadialRingLayout) -> some View {
         let slot = hoveredSlot
-        let geometry = slot.flatMap { beamGeometry(for: $0) }
+        let geometry = slot.flatMap { beamGeometry(for: $0, layout: layout) }
         ZStack {
             if prefs.effectiveDirectionalBeamEnabled,
                !reduceMotion,
@@ -573,8 +579,7 @@ extension RadialView {
     /// `slot`. Works for single-ring and concentric multi-ring layouts: the
     /// beam follows the slot's own ring radius and stops just short of the
     /// icon's inner edge so it never covers the glyph.
-    func beamGeometry(for slot: HaloSlot) -> (bearing: Double, tipRadius: CGFloat)? {
-        let layout = ringLayout
+    func beamGeometry(for slot: HaloSlot, layout: RadialRingLayout) -> (bearing: Double, tipRadius: CGFloat)? {
         guard let ring = layout.ring(forSlot: slot.id) else { return nil }
         let iconCenter = layout.iconCenter(forSlot: slot.id)
         let distance = hypot(iconCenter.x, iconCenter.y)

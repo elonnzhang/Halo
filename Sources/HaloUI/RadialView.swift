@@ -93,23 +93,19 @@ public struct RadialView: View {
     /// single-ring and multi-ring profiles while letting the wheel itself grow
     /// or shrink around the same centre. Practice mode always fits its own
     /// wheel tightly.
-    private var canvasDiameter: CGFloat {
-        if practice != nil {
-            return ringLayout.totalDiameter
+    private func canvasDiameter(for layout: RadialRingLayout) -> CGFloat {
+        if practice != nil || state.effectiveEnvelopeSlotCount == state.slotCount {
+            return layout.totalDiameter
         }
         return RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount).totalDiameter
     }
 
-    private var effectiveScale: CGFloat {
+    private func effectiveScale(for layout: RadialRingLayout) -> CGFloat {
         if let practice {
-            let total = max(ringLayout.totalDiameter, 1)
+            let total = max(layout.totalDiameter, 1)
             return min(1.0, practice.fitDiameter / total)
         }
         return state.wheelScale
-    }
-
-    private var effectiveOuterDiameter: CGFloat {
-        canvasDiameter * effectiveScale
     }
 
     var isPracticeMode: Bool { practice != nil }
@@ -120,26 +116,34 @@ public struct RadialView: View {
     }
 
     public var body: some View {
-        ZStack {
+        let layout = ringLayout
+        let diameter = canvasDiameter(for: layout)
+        let scale = effectiveScale(for: layout)
+        let outerDiameter = diameter * scale
+        let needsIdentityFilter = (practice?.interactive == true) && (practice?.hideIdentities == true)
+        return ZStack {
             haloGlow
             if state.artwork.theme.shape == .classic || state.artwork.theme.shape == .glass {
                 wheelBackground
             } else if state.artwork.theme.shape.isBotanical {
-                StudioBotanicalWheel(artwork: state.artwork, layout: ringLayout,
-                                     slots: state.slots.filter { !isIdentityHidden(for: $0.id) })
+                let botanicalSlots = needsIdentityFilter
+                    ? state.slots.filter { !isIdentityHidden(for: $0.id) }
+                    : state.slots
+                StudioBotanicalWheel(artwork: state.artwork, layout: layout, slots: botanicalSlots)
+                    .equatable()
             }
             // Hue-style directional beam: a soft identity-coloured wedge from
             // the hub toward the hovered slot's icon. Sits above the disc /
             // botanical backdrop and below the sector icons, hub, and label
             // chip so outer-ring beams never wash over inner-ring icons.
-            directionalBeamLayer
+            directionalBeamLayer(layout: layout)
             ForEach(state.slots) { slot in
-                sectorView(slot: slot)
+                sectorView(slot: slot, layout: layout)
             }
             if let practice, practice.interactive,
                let target = practice.pulsingTargetSlot,
                practice.feedbackTargetSlot == nil {
-                practicePulsingOverlay(slotIndex: target)
+                practicePulsingOverlay(slotIndex: target, layout: layout)
             }
             centerHub
             // Only the label sits inside a GlassEffectContainer so the chip
@@ -147,7 +151,7 @@ public struct RadialView: View {
             // a single glass element on its own — no container needed — and
             // the sector icons must NOT be inside any container or they get
             // pulled into the glass sampling and frosted.
-            labelOverlay
+            labelOverlay(layout: layout)
             // Action Arc (layer 2) overlays the wheel when summoned. Lives
             // on top of every slot so chips can extend past the visible
             // disc rim. The wheel itself stays visible underneath.
@@ -156,7 +160,7 @@ public struct RadialView: View {
                     arc: arc,
                     hoverChip: state.arcHoverChip,
                     sectorCount: state.slotCount,
-                    ringLayout: ringLayout,
+                    ringLayout: layout,
                     isHighContrast: isHighContrast,
                     visibleBounds: state.visibleCanvasBounds,
                     selectedWindowIndex: state.arcSelectedWindowIndex
@@ -166,7 +170,7 @@ public struct RadialView: View {
             // panel's breathing-room margin. Anchored to .top so it
             // floats independently of the wheel's centred geometry.
             if practice == nil {
-                profileTabStrip
+                profileTabStrip(canvasDiameter: diameter)
             }
         }
         // Motion ① + ⑤: scale + opacity driven by state.summonProgress
@@ -180,11 +184,11 @@ public struct RadialView: View {
         // not user-visible.
         .scaleEffect(transformScale)
         .opacity(transformOpacity)
-        .frame(width: canvasDiameter,
-               height: canvasDiameter)
-        .scaleEffect(effectiveScale)
-        .frame(width: effectiveOuterDiameter,
-               height: effectiveOuterDiameter)
+        .frame(width: diameter,
+               height: diameter)
+        .scaleEffect(scale)
+        .frame(width: outerDiameter,
+               height: outerDiameter)
         // Not a Circle: that would clip the profile strip's outer pills out of hit-testing.
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
@@ -281,7 +285,7 @@ public struct RadialView: View {
         arcActive
     }
 
-    private var profileTabStrip: some View {
+    private func profileTabStrip(canvasDiameter: CGFloat) -> some View {
         let placeBelow = state.edgeAnchor == .top
         let arcActive = state.activeArc != nil
         return ProfileTabBar(
@@ -373,12 +377,13 @@ public struct RadialView: View {
     }
 
     private func arcChipIndex(atGestureLocation location: CGPoint, for arc: ActiveArc) -> Int? {
-        Self.arcChipIndex(
+        let layout = ringLayout
+        return Self.arcChipIndex(
             atGestureLocation: location,
             for: arc,
-            layout: ringLayout,
-            panelScale: effectiveScale,
-            canvasDiameter: canvasDiameter
+            layout: layout,
+            panelScale: effectiveScale(for: layout),
+            canvasDiameter: canvasDiameter(for: layout)
         )
     }
 
@@ -422,6 +427,8 @@ public struct RadialView: View {
 
     private func sectorIndex(at location: CGPoint) -> Int? {
         let layout = ringLayout
+        let scale = effectiveScale(for: layout)
+        let size = canvasDiameter(for: layout)
         // Same `reachRadius` outer-radius as the global cursor timer in
         // HaloWindow. Within the panel's halo/shadow buffer the cursor
         // still counts as hovering the nearest sector, matching the
@@ -438,9 +445,9 @@ public struct RadialView: View {
         }
         let idx = layout.sectorIndex(
             forGestureLocation: location,
-            panelScale: effectiveScale,
+            panelScale: scale,
             outerReachRadius: reachRadius,
-            canvasDiameter: canvasDiameter
+            canvasDiameter: size
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a
         // click landing in the corridor between the visible disc rim
@@ -449,8 +456,6 @@ public struct RadialView: View {
         // the strip's empty-space hit-test and hand the event to the
         // wheel's gesture.
         if practice == nil, idx != nil, state.profilePills.count > 1 {
-            let scale = effectiveScale
-            let size = canvasDiameter
             let centeredY = (location.y / scale) - size / 2
             // SwiftUI gesture coords are y-down (origin top-left of
             // the view), opposite to the cursor-poll's y-up math

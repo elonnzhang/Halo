@@ -953,4 +953,118 @@ final class GridStateTests: XCTestCase {
         state.runningOnlyFilter = false
         XCTAssertEqual(state.filteredAppsRevision, 7)
     }
+
+    // MARK: - O(1) appsByID index, cached runningAppsCount, observer isolation & 200-app search
+
+    func test_appsByIDAndRunningAppsCount_stayStrictlyInSyncAcrossMutations() {
+        let state = GridState()
+        XCTAssertTrue(state.appsByID.isEmpty)
+        XCTAssertNil(state.app(forBundleID: "com.example.a"))
+        XCTAssertEqual(state.runningAppsCount, 0)
+
+        let a = app("com.example.a", "Alpha")
+        let b = app("com.example.b", "Beta")
+        let c = app("com.example.c", "Gamma")
+        let d = app("com.example.d", "Delta")
+
+        // Setting runningBundleIDs before apps keeps count 0 until apps populate.
+        state.runningBundleIDs = [b.bundleID, "com.example.uncatalogued"]
+        XCTAssertEqual(state.runningAppsCount, 0)
+
+        state.apps = [a, b, c]
+        XCTAssertEqual(state.appsByID.count, 3)
+        XCTAssertEqual(state.app(forBundleID: a.bundleID), a)
+        XCTAssertEqual(state.app(forBundleID: b.bundleID), b)
+        XCTAssertEqual(state.app(forBundleID: c.bundleID), c)
+        XCTAssertNil(state.app(forBundleID: d.bundleID))
+        XCTAssertEqual(state.runningAppsCount, 1)
+
+        // Adding/removing running IDs updates cached runningAppsCount accurately.
+        state.runningBundleIDs = [a.bundleID, b.bundleID, c.bundleID, "com.example.uncatalogued"]
+        XCTAssertEqual(state.runningAppsCount, 3)
+
+        state.runningBundleIDs.remove(b.bundleID)
+        XCTAssertEqual(state.runningAppsCount, 2)
+
+        // Replacing apps removes stale entries from appsByID and recalculates runningAppsCount.
+        state.apps = [b, d]
+        XCTAssertEqual(state.appsByID.count, 2)
+        XCTAssertNil(state.app(forBundleID: a.bundleID))
+        XCTAssertEqual(state.app(forBundleID: d.bundleID), d)
+        XCTAssertEqual(state.runningAppsCount, 0)
+
+        // Reordering via moveApp preserves appsByID and runningAppsCount.
+        state.runningBundleIDs = [d.bundleID]
+        XCTAssertEqual(state.runningAppsCount, 1)
+        state.moveApp(bundleID: d.bundleID, near: b.bundleID)
+        XCTAssertEqual(state.app(forBundleID: d.bundleID), d)
+        XCTAssertEqual(state.runningAppsCount, 1)
+
+        // Clearing apps empties both appsByID and runningAppsCount.
+        state.apps = []
+        XCTAssertTrue(state.appsByID.isEmpty)
+        XCTAssertEqual(state.runningAppsCount, 0)
+    }
+
+    func test_hoverAndSelectionMutations_isolateFromGridStateObjectWillChange() {
+        let state = GridState()
+        let a = app("com.example.a", "Alpha")
+        let b = app("com.example.b", "Beta")
+        state.apps = [a, b]
+
+        var gridChanges = 0
+        var selectionChanges = 0
+        let gridSub = state.objectWillChange.sink { gridChanges += 1 }
+        let selectionSub = state.selection.objectWillChange.sink { selectionChanges += 1 }
+        defer {
+            _ = gridSub
+            _ = selectionSub
+        }
+
+        state.hoveredBundleID = a.bundleID
+        state.selectedBundleID = a.bundleID
+        state.hoveredBundleID = b.bundleID
+        state.selectedBundleID = b.bundleID
+        state.hoveredBundleID = nil
+
+        XCTAssertEqual(gridChanges, 0, "hover/selection sweeps must not invalidate GridState top-level observers")
+        XCTAssertEqual(selectionChanges, 5)
+    }
+
+    func test_200AppSearchPerformance_andLookupConsistency() {
+        let state = GridState()
+        let words = ["Studio", "Monitor", "Editor", "Browser", "Terminal", "Player", "Notes", "Mail", "Design", "Client"]
+        let catalog: [GridState.GridApp] = (0..<200).map { i in
+            let name = "\(words[i % words.count]) Suite \(i)"
+            let id = String(format: "com.bench.suite.%03d", i)
+            return app(id, name)
+        }
+        state.apps = catalog
+        state.runningBundleIDs = Set((0..<200).filter { $0.isMultiple(of: 4) }.map {
+            String(format: "com.bench.suite.%03d", $0)
+        })
+
+        XCTAssertEqual(state.appsByID.count, 200)
+        XCTAssertEqual(state.runningAppsCount, 50)
+        for entry in catalog {
+            XCTAssertEqual(state.app(forBundleID: entry.bundleID), entry)
+        }
+
+        let queries = ["stu", "ms", "editor", "ts1", "com.bench.suite.142", "zzznomatch", ""]
+        let start = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<10 {
+            for query in queries {
+                state.searchQuery = query
+                _ = state.filteredApps
+            }
+            state.runningOnlyFilter = true
+            state.searchQuery = "studio"
+            let runningStudios = state.filteredApps
+            XCTAssertFalse(runningStudios.isEmpty)
+            XCTAssertTrue(runningStudios.allSatisfy { state.runningBundleIDs.contains($0.bundleID) })
+            state.runningOnlyFilter = false
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertLessThan(elapsed, 2.0, "200-app repeated search workload exceeded 2.0s (\(elapsed)s)")
+    }
 }

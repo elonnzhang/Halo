@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 public enum SummonPosition: String, Codable, Sendable, CaseIterable {
     case mouse
@@ -133,6 +134,14 @@ public final class AppPreferences: ObservableObject {
     /// In-memory whitelist cache so `isHaloSuppressed(forFrontmost:)` stays O(1)
     /// on the hotkey / double-tap hot path without decoding UserDefaults JSON.
     internal var _whitelistCache: (ordered: [String], set: Set<String>)?
+    /// In-memory write-through caches for layout UserDefaults keys read heavily
+    /// during 60 Hz pointer polling and RadialView hover recomputations.
+    internal var _haloDiameterCache: CGFloat?
+    internal var _iconSizeCache: CGFloat?
+    internal var _iconRadiusRawCache: CGFloat?
+    internal var _panelScaleCache: CGFloat?
+    internal var _layoutWriteDepth = 0
+    nonisolated(unsafe) private var _defaultsObserver: NSObjectProtocol?
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -142,6 +151,39 @@ public final class AppPreferences: ObservableObject {
         }
         migrateFrequencyIntoProfilesIfNeeded()
         migrateDockDefaultPresetIfNeeded()
+        _defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.invalidateLayoutCachesIfExternal()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.invalidateLayoutCachesIfExternal()
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let observer = _defaultsObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    internal func invalidateLayoutCaches() {
+        _haloDiameterCache = nil
+        _iconSizeCache = nil
+        _iconRadiusRawCache = nil
+        _panelScaleCache = nil
+    }
+
+    private func invalidateLayoutCachesIfExternal() {
+        guard _layoutWriteDepth == 0 else { return }
+        invalidateLayoutCaches()
     }
 
     private func registerDefaults() {

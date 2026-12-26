@@ -322,4 +322,70 @@ final class AppPreferencesBoundsTests: XCTestCase {
         prefs.lensRimFade = 0
         XCTAssertEqual(prefs.lensRimFade, 0, accuracy: 0.001)
     }
+
+    // MARK: In-memory write-through layout cache consistency
+
+    func test_layoutCache_staysInSyncAcrossSettersClampingResetAndFreshReload() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Initial lazy population matches defaults.
+        XCTAssertEqual(prefs.haloDiameter, AppPreferences.defaultHaloDiameter, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconSize, AppPreferences.defaultIconSize, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconRadius, prefs.defaultIconRadius, accuracy: 0.001)
+        XCTAssertEqual(prefs.panelScale, 1.0, accuracy: 0.001)
+        XCTAssertEqual(prefs._haloDiameterCache, AppPreferences.defaultHaloDiameter)
+        XCTAssertEqual(prefs._iconSizeCache, AppPreferences.defaultIconSize)
+        XCTAssertEqual(prefs._iconRadiusRawCache, 0)
+        XCTAssertEqual(prefs._panelScaleCache, 1.0)
+
+        // Write-through setters clamp out-of-range values and keep cache & storage aligned.
+        prefs.haloDiameter = 999 // clamps to 440
+        prefs.iconSize = 12      // clamps to 36
+        prefs.panelScale = 2.5   // clamps to 1.50
+        let wideBounds = prefs.iconRadiusBounds
+        prefs.iconRadius = wideBounds.max + 40 // clamps to wideBounds.max
+
+        XCTAssertEqual(prefs.haloDiameter, 440, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconSize, 36, accuracy: 0.001)
+        XCTAssertEqual(prefs.panelScale, 1.50, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconRadius, wideBounds.max, accuracy: 0.001)
+
+        // Shrinking haloDiameter auto-clamps iconRadius on read; expanding back restores stored radius.
+        prefs.haloDiameter = 280
+        let narrowBounds = prefs.iconRadiusBounds
+        XCTAssertLessThan(narrowBounds.max, wideBounds.max)
+        XCTAssertEqual(prefs.iconRadius, narrowBounds.max, accuracy: 0.001)
+
+        prefs.haloDiameter = 440
+        XCTAssertEqual(prefs.iconRadius, wideBounds.max, accuracy: 0.001)
+
+        // Fresh reload from the same UserDefaults must match every cached value.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.haloDiameter, 440, accuracy: 0.001)
+        XCTAssertEqual(reloaded.iconSize, 36, accuracy: 0.001)
+        XCTAssertEqual(reloaded.iconRadius, wideBounds.max, accuracy: 0.001)
+        XCTAssertEqual(reloaded.panelScale, 1.50, accuracy: 0.001)
+
+        // External UserDefaults mutation invalidates the layout cache immediately.
+        defaults.set(332.0, forKey: AppPreferences.Keys.haloDiameter)
+        XCTAssertEqual(prefs.haloDiameter, 332, accuracy: 0.001)
+
+        // resetLayout clears both caches and persisted keys.
+        prefs.resetLayout()
+        XCTAssertNil(prefs._haloDiameterCache)
+        XCTAssertNil(prefs._iconSizeCache)
+        XCTAssertNil(prefs._iconRadiusRawCache)
+        XCTAssertNil(prefs._panelScaleCache)
+        XCTAssertEqual(prefs.haloDiameter, AppPreferences.defaultHaloDiameter, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconSize, AppPreferences.defaultIconSize, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconRadius, prefs.defaultIconRadius, accuracy: 0.001)
+        XCTAssertEqual(prefs.panelScale, 1.0, accuracy: 0.001)
+
+        let afterReset = AppPreferences(defaults: defaults)
+        XCTAssertEqual(afterReset.haloDiameter, AppPreferences.defaultHaloDiameter, accuracy: 0.001)
+        XCTAssertEqual(afterReset.iconSize, AppPreferences.defaultIconSize, accuracy: 0.001)
+        XCTAssertEqual(afterReset.iconRadius, afterReset.defaultIconRadius, accuracy: 0.001)
+        XCTAssertEqual(afterReset.panelScale, 1.0, accuracy: 0.001)
+    }
 }

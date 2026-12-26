@@ -6,10 +6,13 @@ import HaloCore
 /// Liquid Glass chrome.
 ///
 /// Performance isolation:
-/// - Does NOT observe `HoneycombLensModel` directly, so 120 Hz panning and
-///   zooming never re-evaluate `backdrop`, `topChrome`, `ProfileTabBar`,
-///   `searchPill`, or `selectionBadge`.
-/// - Only the tiny `ZoomBadgeOverlay` subview observes `lens.zoomBadgePercent`.
+/// - Does NOT observe `HoneycombLensModel` or `GridState.SelectionState`
+///   directly, so 120 Hz panning/zooming and pointer hover/selection sweeps
+///   never re-evaluate `HoneycombGridView.body`, `backdrop`, `topChrome`,
+///   `ProfileTabBar`, or `searchPill`.
+/// - Only the dedicated child overlays (`ZoomBadgeOverlay`,
+///   `GridAtmosphereOverlay`, `SelectionBadgeOverlay`) observe those
+///   high-frequency sub-models.
 public struct HoneycombGridView: View {
     @ObservedObject var state: HaloState
     @ObservedObject var gridState: GridState
@@ -39,7 +42,12 @@ public struct HoneycombGridView: View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
                 backdrop
-                gridAtmosphere(in: proxy.size)
+                GridAtmosphereOverlay(
+                    gridState: gridState,
+                    selection: gridState.selection,
+                    viewSize: proxy.size,
+                    topSafeInset: topSafeInset
+                )
 
                 if gridState.isLoading && gridState.apps.isEmpty {
                     loadingHint
@@ -100,35 +108,6 @@ public struct HoneycombGridView: View {
             )
         }
         .ignoresSafeArea()
-    }
-
-    @ViewBuilder
-    private func gridAtmosphere(in viewSize: CGSize) -> some View {
-        let _ = gridState.identityColorRevision
-        let activeID = gridState.hoveredBundleID ?? gridState.selectedBundleID
-        let accent = activeID.flatMap { gridState.identityColor(for: $0) }
-        let tintColor = accent?.swiftUIColor ?? Color.white
-        let hasActiveTint = accent != nil
-        let diameter = min(viewSize.width, viewSize.height) * 0.88
-
-        Circle()
-            .fill(
-                RadialGradient(
-                    colors: [
-                        tintColor.opacity(hasActiveTint ? 0.15 : 0.055),
-                        tintColor.opacity(hasActiveTint ? 0.045 : 0.015),
-                        Color.clear,
-                    ],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: diameter * 0.5
-                )
-            )
-            .frame(width: diameter, height: diameter)
-            .blendMode(.plusLighter)
-            .position(x: viewSize.width / 2, y: topSafeInset + (viewSize.height - topSafeInset) / 2)
-            .allowsHitTesting(false)
-            .animation(reduceMotion ? nil : .Halo.surface(reduceMotion: false), value: activeID)
     }
 
     @ViewBuilder
@@ -369,7 +348,12 @@ public struct HoneycombGridView: View {
     private var bottomChrome: some View {
         VStack(spacing: 8) {
             ZoomBadgeOverlay(lens: gridState.lens)
-            selectionBadge
+            SelectionBadgeOverlay(
+                gridState: gridState,
+                selection: gridState.selection,
+                runningBundleIDs: gridState.runningBundleIDs,
+                appsRevision: gridState.filteredAppsRevision
+            )
         }
         .compatGlassEffectContainer(spacing: 8)
         .padding(.bottom, 24)
@@ -377,12 +361,83 @@ public struct HoneycombGridView: View {
         .allowsHitTesting(false)
     }
 
-    @ViewBuilder
-    private var selectionBadge: some View {
-        if let selectedID = gridState.selectedBundleID,
-           let selected = gridState.apps.first(where: { $0.bundleID == selectedID }) {
-            let _ = gridState.iconCacheRevision
-            let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
+    // MARK: - Brief hover suppression during entry bloom
+
+    private func suppressHoverBriefly() {
+        entryTask?.cancel()
+        gridState.pointerSelectionSuppressed = true
+        entryTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: reduceMotion ? 40_000_000 : 260_000_000) }
+            catch { return }
+            gridState.pointerSelectionSuppressed = false
+        }
+    }
+
+    private func stopEntrySuppression() {
+        entryTask?.cancel()
+        gridState.pointerSelectionSuppressed = false
+    }
+}
+
+/// Isolated subview for the content-aware ambient halo behind the honeycomb so
+/// hover / selection / async identity-color updates never invalidate
+/// `HoneycombGridView.body`, `backdrop`, or `topChrome`.
+private struct GridAtmosphereOverlay: View {
+    let gridState: GridState
+    @ObservedObject var selection: GridState.SelectionState
+    let viewSize: CGSize
+    let topSafeInset: CGFloat
+    @ObservedObject private var prefs = AppPreferences.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let _ = selection.identityColorRevision
+        let activeID = selection.hoveredBundleID ?? selection.selectedBundleID
+        let accent = activeID.flatMap { gridState.identityColor(for: $0) }
+        let tintColor = accent?.swiftUIColor ?? Color.white
+        let hasActiveTint = accent != nil
+        let diameter = min(viewSize.width, viewSize.height) * 0.88
+
+        Circle()
+            .fill(
+                RadialGradient(
+                    colors: [
+                        tintColor.opacity(hasActiveTint ? 0.15 : 0.055),
+                        tintColor.opacity(hasActiveTint ? 0.045 : 0.015),
+                        Color.clear,
+                    ],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: diameter * 0.5
+                )
+            )
+            .frame(width: diameter, height: diameter)
+            .blendMode(.plusLighter)
+            .position(x: viewSize.width / 2, y: topSafeInset + (viewSize.height - topSafeInset) / 2)
+            .allowsHitTesting(false)
+            .animation(reduceMotion ? nil : .Halo.surface(reduceMotion: false), value: activeID)
+    }
+}
+
+/// Isolated subview for the bottom selection capsule so hover / selection /
+/// icon-cache updates never re-evaluate `HoneycombGridView.body`, `backdrop`,
+/// or `topChrome` (`ProfileTabBar`).
+private struct SelectionBadgeOverlay: View {
+    let gridState: GridState
+    @ObservedObject var selection: GridState.SelectionState
+    let runningBundleIDs: Set<String>
+    let appsRevision: UInt64
+    @ObservedObject private var prefs = AppPreferences.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
+
+    var body: some View {
+        let _ = appsRevision
+        if let selectedID = selection.selectedBundleID,
+           let selected = gridState.app(forBundleID: selectedID) {
+            let _ = selection.iconCacheRevision
+            let isRunning = runningBundleIDs.contains(selected.bundleID)
             let isPinned = prefs.slotSource == .usageAndPins && prefs.isPinnedInActiveProfile(selected.bundleID)
             HStack(spacing: 8) {
                 if let cgIcon = AppIconResolver.cachedCGIcon(for: selected.bundleID) {
@@ -447,23 +502,6 @@ public struct HoneycombGridView: View {
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: selectedID)
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isPinned)
         }
-    }
-
-    // MARK: - Brief hover suppression during entry bloom
-
-    private func suppressHoverBriefly() {
-        entryTask?.cancel()
-        gridState.pointerSelectionSuppressed = true
-        entryTask = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: reduceMotion ? 40_000_000 : 260_000_000) }
-            catch { return }
-            gridState.pointerSelectionSuppressed = false
-        }
-    }
-
-    private func stopEntrySuppression() {
-        entryTask?.cancel()
-        gridState.pointerSelectionSuppressed = false
     }
 }
 

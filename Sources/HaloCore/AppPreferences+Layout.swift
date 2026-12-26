@@ -16,33 +16,51 @@ extension AppPreferences {
 
     // MARK: - Layout (user-tunable wheel sizing)
 
+    private func writeLayoutDefault(_ value: Double, forKey key: String) {
+        _layoutWriteDepth += 1
+        defer { _layoutWriteDepth -= 1 }
+        defaults.set(value, forKey: key)
+    }
+
     /// Outer diameter of the radial Halo, in points. Clamped to a usable
     /// range so users can't shrink the wheel below sector legibility or
     /// blow it past a small display.
     public var haloDiameter: CGFloat {
         get {
+            if let cached = _haloDiameterCache {
+                return cached
+            }
             let raw = CGFloat(defaults.double(forKey: Keys.haloDiameter))
             let value = raw == 0 ? Self.defaultHaloDiameter : raw
-            return Self.sanitized(value, default: Self.defaultHaloDiameter, range: 280...440)
+            let clamped = Self.sanitized(value, default: Self.defaultHaloDiameter, range: 280...440)
+            _haloDiameterCache = clamped
+            return clamped
         }
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.defaultHaloDiameter, range: 280...440)
-            defaults.set(Double(clamped), forKey: Keys.haloDiameter)
+            _haloDiameterCache = clamped
+            writeLayoutDefault(Double(clamped), forKey: Keys.haloDiameter)
         }
     }
 
     /// Slot icon dimension, in points.
     public var iconSize: CGFloat {
         get {
+            if let cached = _iconSizeCache {
+                return cached
+            }
             let raw = CGFloat(defaults.double(forKey: Keys.iconSize))
             let value = raw == 0 ? Self.defaultIconSize : raw
-            return Self.sanitized(value, default: Self.defaultIconSize, range: 36...64)
+            let clamped = Self.sanitized(value, default: Self.defaultIconSize, range: 36...64)
+            _iconSizeCache = clamped
+            return clamped
         }
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.defaultIconSize, range: 36...64)
-            defaults.set(Double(clamped), forKey: Keys.iconSize)
+            _iconSizeCache = clamped
+            writeLayoutDefault(Double(clamped), forKey: Keys.iconSize)
         }
     }
 
@@ -54,7 +72,14 @@ extension AppPreferences {
     /// user shrinks the wheel later.
     public var iconRadius: CGFloat {
         get {
-            let raw = CGFloat(defaults.double(forKey: Keys.iconRadius))
+            let raw: CGFloat
+            if let cached = _iconRadiusRawCache {
+                raw = cached
+            } else {
+                let loaded = CGFloat(defaults.double(forKey: Keys.iconRadius))
+                _iconRadiusRawCache = loaded
+                raw = loaded
+            }
             let fallback = defaultIconRadius
             let value = raw == 0 ? fallback : raw
             let bounds = iconRadiusBounds
@@ -64,7 +89,8 @@ extension AppPreferences {
             objectWillChange.send()
             let bounds = iconRadiusBounds
             let clamped = Self.sanitized(newValue, default: defaultIconRadius, range: bounds.min...bounds.max)
-            defaults.set(Double(clamped), forKey: Keys.iconRadius)
+            _iconRadiusRawCache = clamped
+            writeLayoutDefault(Double(clamped), forKey: Keys.iconRadius)
         }
     }
 
@@ -97,24 +123,32 @@ extension AppPreferences {
     /// larger overflows a 13" display.
     public var panelScale: CGFloat {
         get {
+            if let cached = _panelScaleCache {
+                return cached
+            }
             let raw = CGFloat(defaults.double(forKey: Keys.panelScale))
             let value = raw == 0 ? 1.0 : raw
-            return Self.sanitized(value, default: 1.0, range: 0.80...1.50)
+            let clamped = Self.sanitized(value, default: 1.0, range: 0.80...1.50)
+            _panelScaleCache = clamped
+            return clamped
         }
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 1.0, range: 0.80...1.50)
-            defaults.set(Double(clamped), forKey: Keys.panelScale)
+            _panelScaleCache = clamped
+            writeLayoutDefault(Double(clamped), forKey: Keys.panelScale)
         }
     }
 
     /// Restore all layout values (including panelScale) to their defaults.
     public func resetLayout() {
         objectWillChange.send()
+        invalidateLayoutCaches()
         defaults.removeObject(forKey: Keys.haloDiameter)
         defaults.removeObject(forKey: Keys.iconSize)
         defaults.removeObject(forKey: Keys.iconRadius)
         defaults.removeObject(forKey: Keys.panelScale)
+        invalidateLayoutCaches()
         HaloLog.settings.info("Reset wheel layout to defaults")
     }
 
