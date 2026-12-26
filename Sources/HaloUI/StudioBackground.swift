@@ -429,6 +429,7 @@ public struct StudioWidgets: View {
         .compatOnChange(of: onMove == nil) { disabled in
             if disabled { focus = nil; dragging = nil; origin = nil }
         }
+        .onDisappear { focus = nil; dragging = nil; origin = nil }
     }
 
     @ViewBuilder
@@ -448,8 +449,7 @@ public struct StudioWidgets: View {
 
         if #available(macOS 26.0, *) {
             content
-                .background(.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .glassEffect(.regular.tint(.black.opacity(0.36)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
@@ -506,6 +506,16 @@ public struct StudioWidgets: View {
         }
     }
 
+    private func accessibilityValue(for kind: Kind) -> Text {
+        switch kind {
+        case .clock:
+            return Text(Date(), style: .time)
+        case .agents:
+            let toolName = currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo"
+            return Text(verbatim: "\(toolName), ") + statusText
+        }
+    }
+
     private func widget<Content: View>(_ kind: Kind, _ item: StudioTheme.Widget, frame: CGRect,
                                        area: CGRect, @ViewBuilder content: () -> Content) -> some View {
         let scale = max(0.1, unit * item.scale)
@@ -524,6 +534,9 @@ public struct StudioWidgets: View {
             .contentShape(Rectangle())
             .focusable(isInteractive)
             .focused($focus, equals: kind)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(kind == .clock ? Text("Clock") : Text("Agent status"))
+            .accessibilityValue(accessibilityValue(for: kind))
             .onMoveCommand { direction in
                 guard isInteractive else { return }
                 let step: CGSize

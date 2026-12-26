@@ -12,15 +12,28 @@ final class AccessibilityGuide {
     private static let focusSettleDelay: Duration = .milliseconds(200)
 
     private var controller: PermissionFlowController?
+    nonisolated(unsafe) private var pendingTask: Task<Void, Never>?
+
+    deinit {
+        pendingTask?.cancel()
+    }
 
     /// `languageOverride` is `AppPreferences.appLanguageOverride`; `nil`
     /// follows the system language, matching the rest of Halo's UI.
     func present(languageOverride: String?) {
+        pendingTask?.cancel()
         let origin = NSEvent.mouseLocation
-        Task { @MainActor [weak self] in
+        pendingTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.focusSettleDelay)
-            self?.authorize(from: origin, languageOverride: languageOverride)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingTask = nil
+            self.authorize(from: origin, languageOverride: languageOverride)
         }
+    }
+
+    func cancel() {
+        pendingTask?.cancel()
+        pendingTask = nil
     }
 
     private func authorize(from origin: CGPoint, languageOverride: String?) {

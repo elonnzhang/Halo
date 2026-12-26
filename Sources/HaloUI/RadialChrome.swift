@@ -316,7 +316,7 @@ extension RadialView {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: iconSide, height: iconSide)
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 .id(previewed.bundleID)
         } else if let originID = state.summonOriginBundleID,
                   let icon = AppIconResolver.icon(for: originID) {

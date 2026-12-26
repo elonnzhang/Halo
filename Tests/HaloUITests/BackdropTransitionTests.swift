@@ -602,4 +602,107 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertTrue(backdrop.isWindowVisible)
         XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
     }
+
+    // MARK: - RippleView Reduce Motion helpers
+
+    func test_rippleView_initialScaleAndTimings_normalAndReduceMotion() {
+        XCTAssertEqual(RippleView.initialScale(reduceMotion: false), 280.0 / 600.0, accuracy: 0.0001)
+        XCTAssertEqual(RippleView.initialScale(reduceMotion: true), 1.0, accuracy: 0.0001)
+
+        let normal = RippleView.timings(reduceMotion: false)
+        XCTAssertEqual(normal.rise, 0.18, accuracy: 0.0001)
+        XCTAssertEqual(normal.fade, 0.06, accuracy: 0.0001)
+
+        let reduced = RippleView.timings(reduceMotion: true)
+        XCTAssertEqual(reduced.rise, 0.05, accuracy: 0.0001)
+        XCTAssertEqual(reduced.fade, 0.04, accuracy: 0.0001)
+        XCTAssertLessThan(reduced.rise, normal.rise)
+        XCTAssertLessThan(reduced.fade, normal.fade)
+    }
+
+    // MARK: - StudioActivity per-profile isolation
+
+    @MainActor
+    func test_studioActivity_perProfileStatusIsolation() {
+        let activity = StudioActivity()
+        let profileA = UUID()
+        let profileB = UUID()
+        let profileC = UUID()
+
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+        XCTAssertNil(activity.entry(for: nil))
+        XCTAssertNil(activity.entry(for: profileA))
+        XCTAssertNil(activity.entry(for: profileB))
+
+        // Reporting against active profile A updates published state without leaking to B.
+        activity.selectProfile(profileA)
+        activity.report(.running, tool: "Codex")
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertNil(activity.entry(for: profileB))
+
+        // Reporting against background profile B stores its entry without clobbering active A.
+        activity.report(.needsInput, tool: "Claude", for: profileB)
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+
+        // Switching to B surfaces B's status; A remains intact.
+        activity.selectProfile(profileB)
+        XCTAssertEqual(activity.status, .needsInput)
+        XCTAssertEqual(activity.tool, "Claude")
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+
+        // Switching to untouched profile C clears published state without erasing A or B.
+        activity.selectProfile(profileC)
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+        XCTAssertNil(activity.entry(for: profileC))
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+
+        // Clearing A while B is active only clears A.
+        activity.selectProfile(profileB)
+        activity.report(nil, tool: "", for: profileA)
+        XCTAssertNil(activity.entry(for: profileA))
+        XCTAssertEqual(activity.status, .needsInput)
+        XCTAssertEqual(activity.tool, "Claude")
+
+        // Clearing active profile B clears both its stored entry and published state.
+        activity.report(nil, tool: "")
+        XCTAssertNil(activity.entry(for: profileB))
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+
+        // Switching back to A reflects cleared status, and new updates on A stay isolated from B.
+        activity.selectProfile(profileA)
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+
+        activity.report(.done, tool: "Halo", for: profileA)
+        XCTAssertEqual(activity.status, .done)
+        XCTAssertEqual(activity.tool, "Halo")
+        XCTAssertNil(activity.entry(for: profileB))
+
+        activity.selectProfile(profileB)
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+        activity.selectProfile(profileA)
+        XCTAssertEqual(activity.status, .done)
+        XCTAssertEqual(activity.tool, "Halo")
+
+        // Fallback branch when no profile is selected yet (`activeProfileID == nil`).
+        let globalActivity = StudioActivity()
+        globalActivity.report(.running, tool: "Codex")
+        XCTAssertEqual(globalActivity.status, .running)
+        XCTAssertEqual(globalActivity.tool, "Codex")
+        XCTAssertEqual(globalActivity.entry(for: nil), StudioActivity.Entry(status: .running, tool: "Codex"))
+        globalActivity.report(nil, tool: "")
+        XCTAssertNil(globalActivity.status)
+        XCTAssertEqual(globalActivity.tool, "")
+        XCTAssertNil(globalActivity.entry(for: nil))
+    }
 }

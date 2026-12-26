@@ -283,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input?.uninstall()
         doubleTapMonitor?.stop()
         hotkey?.unregister()
+        accessibilityGuide.cancel()
         HaloLog.flush()
         usageStore.flush()
     }

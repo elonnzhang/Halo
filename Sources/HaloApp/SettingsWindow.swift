@@ -51,16 +51,24 @@ final class SettingsWindowController {
     }
 
     func show() {
+        let wasOpen = window.isVisible || window.isMiniaturized
         NSApp.setActivationPolicy(.regular)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        installKeyMonitor()
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.centerOnCurrentScreen()
+        if !wasOpen {
+            centerOnCurrentScreen()
         }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        installKeyMonitor()
         WindowCloseObserver.attach(window: window) { [weak self, weak window] in
             self?.removeKeyMonitor()
+            SettingsToastCenter.shared.dismiss()
             let otherWindowVisible = NSApp.windows.contains {
                 $0 !== window && ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled)
             }
@@ -177,6 +185,9 @@ struct SettingsRootView: View {
         .onAppear {
             applyPendingFocus()
             onSectionChange(selection)
+        }
+        .onDisappear {
+            toastCenter.dismiss()
         }
         .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
         .compatOnChange(of: selection, perform: onSectionChange)

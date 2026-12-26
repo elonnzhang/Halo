@@ -5,12 +5,24 @@ import HaloCore
 /// Per VISUAL §6: 280 → 600pt radius, 0 → 0.12 → 0 opacity, ~180ms ease-out.
 public struct RippleView: View {
     let color: IdentityColor
-    @State private var scale: CGFloat = (280.0 / 600.0)
+    @State private var expanded = false
     @State private var opacity: Double = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(color: IdentityColor) {
         self.color = color
+    }
+
+    nonisolated internal static func initialScale(reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 1.0 : (280.0 / 600.0)
+    }
+
+    nonisolated internal static func timings(reduceMotion: Bool) -> (rise: TimeInterval, fade: TimeInterval) {
+        reduceMotion ? (0.05, 0.04) : (0.18, 0.06)
+    }
+
+    private var currentScale: CGFloat {
+        expanded ? 1.0 : Self.initialScale(reduceMotion: reduceMotion)
     }
 
     public var body: some View {
@@ -23,21 +35,18 @@ public struct RippleView: View {
             startRadius: 0,
             endRadius: 300
         )
-        .scaleEffect(scale)
+        .scaleEffect(currentScale)
         .opacity(opacity)
         .allowsHitTesting(false)
-        .onAppear { runAnimation() }
-    }
-
-    private func runAnimation() {
-        let riseDur = reduceMotion ? 0.05 : 0.18
-        let fadeDur = reduceMotion ? 0.04 : 0.06
-        withAnimation(.easeOut(duration: riseDur)) {
-            scale = 1.0
-            opacity = 1.0
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + riseDur) {
-            withAnimation(.easeOut(duration: fadeDur)) {
+        .task {
+            let timing = Self.timings(reduceMotion: reduceMotion)
+            withAnimation(.easeOut(duration: timing.rise)) {
+                expanded = true
+                opacity = 1.0
+            }
+            try? await Task.sleep(for: .seconds(timing.rise))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: timing.fade)) {
                 opacity = 0.0
             }
         }
