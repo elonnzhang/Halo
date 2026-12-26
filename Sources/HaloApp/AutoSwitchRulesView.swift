@@ -9,6 +9,8 @@ struct AutoSwitchRulesSection: View {
     @ObservedObject var prefs: AppPreferences
 
     @State private var showingPicker = false
+    @State private var reassignmentToastTask: Task<Void, Never>?
+    @State private var reassignmentToastID = UUID()
 
     private var triggerBundleIDs: [String] {
         prefs.triggerBundleIDs(for: prefs.activeProfileID)
@@ -99,6 +101,7 @@ struct AutoSwitchRulesSection: View {
                             )
                             prefs.setDisplayTrigger(newValue, for: prefs.activeProfileID)
                             if !previousOwners.isEmpty {
+                                cancelReassignmentToast()
                                 let triggerLabel = Self.displayTriggerLabel(for: newValue)
                                 let ownersText = ListFormatter.localizedString(byJoining: previousOwners)
                                 let notice = String(
@@ -134,29 +137,64 @@ struct AutoSwitchRulesSection: View {
             AppPickerSheet { picked in
                 showingPicker = false
                 guard let bundleID = picked else { return }
+                let targetProfileID = prefs.activeProfileID
                 let previousOwner = prefs.profiles.first {
-                    $0.id != prefs.activeProfileID && $0.triggerBundleIDs.contains(bundleID)
+                    $0.id != targetProfileID && $0.triggerBundleIDs.contains(bundleID)
                 }?.name
-                prefs.addTriggerApp(bundleID, to: prefs.activeProfileID)
+                prefs.addTriggerApp(bundleID, to: targetProfileID)
                 if let previousOwner {
-                    let appName = ProfileTransferUI.displayName(for: bundleID)
-                    let notice = String(
-                        format: NSLocalizedString(
-                            "Reassigned %@ from \"%@\" to this profile.",
-                            comment: "Auto-switch trigger reassignment notice"
-                        ),
-                        appName,
-                        previousOwner
-                    )
-                    SettingsToastCenter.shared.show(
-                        notice,
-                        systemImage: "arrow.triangle.2.circlepath",
-                        tone: .neutral,
-                        duration: 4.5
-                    )
+                    let taskID = UUID()
+                    reassignmentToastID = taskID
+                    reassignmentToastTask?.cancel()
+                    reassignmentToastTask = Task { @MainActor in
+                        defer {
+                            if reassignmentToastID == taskID {
+                                reassignmentToastTask = nil
+                            }
+                        }
+                        let worker = Task.detached(priority: .userInitiated) { () -> String in
+                            guard !Task.isCancelled else { return bundleID }
+                            return ProfileTransferUI.displayName(for: bundleID)
+                        }
+                        let appName = await withTaskCancellationHandler {
+                            await worker.value
+                        } onCancel: {
+                            worker.cancel()
+                        }
+                        guard !Task.isCancelled,
+                              reassignmentToastID == taskID,
+                              prefs.activeProfileID == targetProfileID
+                        else { return }
+                        let notice = String(
+                            format: NSLocalizedString(
+                                "Reassigned %@ from \"%@\" to this profile.",
+                                comment: "Auto-switch trigger reassignment notice"
+                            ),
+                            appName,
+                            previousOwner
+                        )
+                        SettingsToastCenter.shared.show(
+                            notice,
+                            systemImage: "arrow.triangle.2.circlepath",
+                            tone: .neutral,
+                            duration: 4.5
+                        )
+                    }
                 }
             }
         }
+        .compatOnChange(of: prefs.activeProfileID) { _ in
+            cancelReassignmentToast()
+        }
+        .onDisappear {
+            cancelReassignmentToast()
+        }
+    }
+
+    private func cancelReassignmentToast() {
+        reassignmentToastID = UUID()
+        reassignmentToastTask?.cancel()
+        reassignmentToastTask = nil
     }
 
     private static func displayTriggerLabel(for trigger: ProfileDisplayTrigger) -> String {

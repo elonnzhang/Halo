@@ -1,4 +1,5 @@
 import XCTest
+import HaloCore
 @testable import HaloUI
 
 final class AXRuntimeTests: XCTestCase {
@@ -502,6 +503,295 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertNil(value)
     }
 
+    // MARK: - AXWindowRuntime.collectWindowSummaries & cancellation propagation
+
+    func testCollectWindowSummariesStopsImmediatelyWhenCancelledMidLoop() {
+        var visited: [Int] = []
+        var cancelled = false
+        let summaries = AXWindowRuntime.collectWindowSummaries(
+            count: 20,
+            limit: 10,
+            isCancelled: { cancelled },
+            readWindow: { index in
+                visited.append(index)
+                if index == 2 {
+                    cancelled = true
+                }
+                return AppWindowSummary(id: index, title: "Window \(index)", isMinimized: false)
+            }
+        )
+
+        XCTAssertEqual(visited, [0, 1, 2])
+        XCTAssertEqual(summaries.map(\.id), [0, 1, 2])
+    }
+
+    func testCollectWindowSummariesPreCancelledAndBoundsRespectLimitAndNilSkips() {
+        var preCancelledCalls = 0
+        let preCancelled = AXWindowRuntime.collectWindowSummaries(
+            count: 5,
+            limit: 5,
+            isCancelled: { true },
+            readWindow: { _ in
+                preCancelledCalls += 1
+                return AppWindowSummary(id: 0, title: "Unexpected", isMinimized: false)
+            }
+        )
+        XCTAssertTrue(preCancelled.isEmpty)
+        XCTAssertEqual(preCancelledCalls, 0)
+
+        var zeroCalls = 0
+        XCTAssertTrue(
+            AXWindowRuntime.collectWindowSummaries(
+                count: 0,
+                limit: 4,
+                isCancelled: { false },
+                readWindow: { _ in
+                    zeroCalls += 1
+                    return nil
+                }
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            AXWindowRuntime.collectWindowSummaries(
+                count: 4,
+                limit: 0,
+                isCancelled: { false },
+                readWindow: { _ in
+                    zeroCalls += 1
+                    return nil
+                }
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            AXWindowRuntime.collectWindowSummaries(
+                count: -1,
+                limit: 4,
+                isCancelled: { false },
+                readWindow: { _ in
+                    zeroCalls += 1
+                    return nil
+                }
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            AXWindowRuntime.collectWindowSummaries(
+                count: 4,
+                limit: -1,
+                isCancelled: { false },
+                readWindow: { _ in
+                    zeroCalls += 1
+                    return nil
+                }
+            ).isEmpty
+        )
+        XCTAssertEqual(zeroCalls, 0)
+
+        var visited: [Int] = []
+        let limited = AXWindowRuntime.collectWindowSummaries(
+            count: 8,
+            limit: 2,
+            isCancelled: { false },
+            readWindow: { index in
+                visited.append(index)
+                // Skip odd indices (e.g. untitled/non-standard windows)
+                guard index.isMultiple(of: 2) else { return nil }
+                return AppWindowSummary(id: index, title: "Window \(index)", isMinimized: index == 2)
+            }
+        )
+        XCTAssertEqual(visited, [0, 1, 2])
+        XCTAssertEqual(limited.map(\.id), [0, 2])
+    }
+
+    func testAXWindowRuntimeWithHardTimeoutPropagatesCancellationOnTimeoutAndTaskCancel() async {
+        // 1. Timeout expiry flips `isCancelled()` to true for in-flight work.
+        let timeoutObservedCancel = LockedFlag()
+        let timeoutDone = DispatchSemaphore(value: 0)
+        let timedOutValue = await AXWindowRuntime.withHardTimeout(0.04, fallback: -1) { isCancelled in
+            let deadline = Date().addingTimeInterval(1.0)
+            while !isCancelled() && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            if isCancelled() {
+                timeoutObservedCancel.setTrue()
+            }
+            timeoutDone.signal()
+            return 42
+        }
+        XCTAssertEqual(timedOutValue, -1)
+        XCTAssertEqual(timeoutDone.wait(timeout: .now() + 1.0), .success)
+        XCTAssertTrue(timeoutObservedCancel.value, "Timeout expiry must flip isCancelled() to true")
+
+        // 2. Swift Task cancellation flips `isCancelled()` to true for in-flight work.
+        let taskObservedCancel = LockedFlag()
+        let taskDone = DispatchSemaphore(value: 0)
+        let (startedStream, signalStarted) = makeSignalStream()
+        let task = Task {
+            await AXWindowRuntime.withHardTimeout(2.0, fallback: -2) { isCancelled in
+                signalStarted.yield()
+                signalStarted.finish()
+                let deadline = Date().addingTimeInterval(1.0)
+                while !isCancelled() && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                if isCancelled() {
+                    taskObservedCancel.setTrue()
+                }
+                taskDone.signal()
+                return 99
+            }
+        }
+        for await _ in startedStream { break }
+        task.cancel()
+        let cancelledValue = await task.value
+        XCTAssertEqual(cancelledValue, -2)
+        XCTAssertEqual(taskDone.wait(timeout: .now() + 1.0), .success)
+        XCTAssertTrue(taskObservedCancel.value, "Task cancellation must flip isCancelled() to true")
+    }
+
+    // MARK: - NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost
+
+    func testScheduleKeystrokeIfFrontmostPostsOnceOnImmediateMatch() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+        let scheduler = DeterministicScheduler()
+        let posted = PostedShortcuts()
+
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: scheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { "com.example.target" },
+            post: { posted.append($0) }
+        )
+
+        XCTAssertEqual(scheduler.delays, [NSWorkspaceActionRuntime.keystrokeInitialDelay])
+        XCTAssertEqual(posted.items, [shortcut])
+    }
+
+    func testScheduleKeystrokeIfFrontmostRetriesOnceForSlowSpaceTransition() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+        let scheduler = DeterministicScheduler()
+        let posted = PostedShortcuts()
+        let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: scheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { frontmostChecks.next() },
+            post: { posted.append($0) }
+        )
+
+        XCTAssertEqual(
+            scheduler.delays,
+            [
+                NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                NSWorkspaceActionRuntime.keystrokeRetryDelay,
+            ]
+        )
+        XCTAssertEqual(posted.items, [shortcut])
+    }
+
+    func testScheduleKeystrokeIfFrontmostAbortsWhenWrongAppOnBothChecks() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+        let scheduler = DeterministicScheduler()
+        let posted = PostedShortcuts()
+        let frontmostChecks = FrontmostSequence([nil, "com.example.wrong"])
+
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: scheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { frontmostChecks.next() },
+            post: { posted.append($0) }
+        )
+
+        XCTAssertEqual(
+            scheduler.delays,
+            [
+                NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                NSWorkspaceActionRuntime.keystrokeRetryDelay,
+            ]
+        )
+        XCTAssertTrue(posted.items.isEmpty)
+    }
+
+    func testScheduleKeystrokeIfFrontmostAbortsImmediatelyWhenAXUntrusted() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+        let scheduler = DeterministicScheduler()
+        let posted = PostedShortcuts()
+        let frontmostCalled = LockedFlag()
+
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: scheduler.schedule,
+            isAXTrusted: { false },
+            frontmostBundleID: {
+                frontmostCalled.setTrue()
+                return "com.example.target"
+            },
+            post: { posted.append($0) }
+        )
+
+        XCTAssertTrue(scheduler.delays.isEmpty, "Untrusted AX must abort without scheduling any timer")
+        XCTAssertFalse(frontmostCalled.value)
+        XCTAssertTrue(posted.items.isEmpty)
+    }
+
+    func testScheduleKeystrokeIfFrontmostMatchesCaseInsensitiveAndAbortsIfAXRevokedMidRetry() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+
+        // 1. Case-insensitive & trimmed bundleID match succeeds.
+        let ciScheduler = DeterministicScheduler()
+        let ciPosted = PostedShortcuts()
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "  com.apple.safari  ",
+            scheduleAfter: ciScheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { "com.apple.Safari" },
+            post: { ciPosted.append($0) }
+        )
+        XCTAssertEqual(ciPosted.items, [shortcut])
+
+        // 2. Blank target aborts immediately without scheduling.
+        let blankScheduler = DeterministicScheduler()
+        let blankPosted = PostedShortcuts()
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "   ",
+            scheduleAfter: blankScheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { "com.apple.Safari" },
+            post: { blankPosted.append($0) }
+        )
+        XCTAssertTrue(blankScheduler.delays.isEmpty)
+        XCTAssertTrue(blankPosted.items.isEmpty)
+
+        // 3. AX revoked after initial miss (before retry check) aborts without posting.
+        let revokeScheduler = DeterministicScheduler()
+        let revokePosted = PostedShortcuts()
+        let trustChecks = LockedCounter()
+        let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: revokeScheduler.schedule,
+            isAXTrusted: {
+                // Checks 1 (pre-schedule) and 2 (initial timer) are trusted;
+                // check 3 (retry timer) sees revoked permission.
+                trustChecks.increment() <= 2
+            },
+            frontmostBundleID: { frontmostChecks.next() },
+            post: { revokePosted.append($0) }
+        )
+        XCTAssertEqual(revokeScheduler.delays.count, 2)
+        XCTAssertTrue(revokePosted.items.isEmpty, "Revoked AX before retry must abort keystroke")
+    }
+
     // MARK: - Helpers
 
     private func makeSignalStream() -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {
@@ -542,5 +832,71 @@ private final class EventTrace: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return storage
+    }
+}
+
+private final class DeterministicScheduler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedDelays: [TimeInterval] = []
+
+    var delays: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedDelays
+    }
+
+    func schedule(_ delay: TimeInterval, _ work: @escaping @Sendable () -> Void) {
+        lock.lock()
+        recordedDelays.append(delay)
+        lock.unlock()
+        work()
+    }
+}
+
+private final class PostedShortcuts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [KeyboardShortcut] = []
+
+    func append(_ shortcut: KeyboardShortcut) {
+        lock.lock()
+        storage.append(shortcut)
+        lock.unlock()
+    }
+
+    var items: [KeyboardShortcut] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class FrontmostSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String?]
+    private var index = 0
+
+    init(_ values: [String?]) {
+        self.values = values
+    }
+
+    func next() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard index < values.count else { return values.last ?? nil }
+        let value = values[index]
+        index += 1
+        return value
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
     }
 }

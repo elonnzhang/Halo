@@ -34,6 +34,7 @@ final class VisualContactSheetTests: XCTestCase {
     private static let outputEnvKey = "HALO_VISUAL_SHEET_OUT"
     private static let compactArcOutputEnvKey = "HALO_COMPACT_ARC_OUT"
     private static let wave21OutputEnvKey = "HALO_WAVE21_SHEET_OUT"
+    private static let wave33OutputEnvKey = "HALO_WAVE33_SHEET_OUT"
     /// Minimum user-tunable wheel diameter (`AppPreferences.haloDiameter` floor).
     private static let compactWheelDiameter: CGFloat = 280
 
@@ -1002,6 +1003,359 @@ final class VisualContactSheetTests: XCTestCase {
         XCTAssertEqual(reloaded.width, sheet.width, "Written Wave-21 sheet PNG width mismatch")
         XCTAssertEqual(reloaded.height, sheet.height, "Written Wave-21 sheet PNG height mismatch")
         assertValidImage(reloaded, label: "reloaded-wave21-sheet-png")
+    }
+
+    /// Wave-33 headless visual regression suite covering Dark + Light renders
+    /// with quantitative pixel assertions for:
+    /// 1. `HoneycombGridView` with inline micro-labels + a long search query
+    ///    (exercising Wave-31 `CappedWidthLayout` `searchPill` alongside
+    ///    `runningFilterPill`) in Normal vs High Contrast, verifying non-blank
+    ///    variance, measurable Normal vs HC pixel delta in both top chrome and
+    ///    micro-label grid regions, and zero overflow/bleed into outer gutters.
+    /// 2. `RadialView` with partial pins (Spatial Memory Mode / empty slots)
+    ///    in Normal vs High Contrast, verifying measurable pixel delta inside
+    ///    every empty-slot region for Wave-28 `EmptySlotMark` HC styling.
+    ///
+    /// Default `swift test` writes zero files. Set `HALO_WAVE33_SHEET_OUT`
+    /// to emit a labeled 4×2 contact-sheet PNG for visual inspection.
+    func testWave33RecentVisualSurfacesRenderCleanly() throws {
+        ensureHeadlessAppKit()
+
+        let snapshot = capturePreferences()
+        defer {
+            restorePreferences(snapshot)
+            AppIconResolver._resetCacheForTests()
+        }
+
+        let envPath = ProcessInfo.processInfo.environment[Self.wave33OutputEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldWritePNG = (envPath?.isEmpty == false)
+        let renderScale: CGFloat = shouldWritePNG ? 2.0 : 1.0
+        let standardCanvas: CGFloat = Self.tileCanvasPoints
+
+        let longQuery = "Workspace Studio Architecture Systems Engineering Notes"
+        XCTAssertLessThan(
+            HoneycombGridView.searchQueryMaxWidth(viewportWidth: standardCanvas),
+            360,
+            "660pt viewport should clamp searchQueryMaxWidth below the 360pt ceiling"
+        )
+
+        // Pre-warm the 6 synthetic mock icons deterministically so Normal and HC
+        // renders never race a `.utility` background decode on loaded CI machines.
+        for idx in 0..<6 {
+            _ = AppIconResolver.cgIcon(
+                for: "com.halo.visual.wave33.app.\(idx)",
+                url: URL(fileURLWithPath: "/Applications/Wave33Mock\(idx).app")
+            )
+        }
+
+        func makeWave33HoneycombState() -> HaloState {
+            let s = HaloState()
+            s.isGridMode = true
+            s.profilePills = []
+            let suffixes = ["Core", "Lab", "Deck", "Plan", "Docs", "Flow"]
+            let mockApps: [GridState.GridApp] = suffixes.enumerated().map { idx, suffix in
+                GridState.GridApp(
+                    bundleID: "com.halo.visual.wave33.app.\(idx)",
+                    name: "\(longQuery) \(suffix)",
+                    url: URL(fileURLWithPath: "/Applications/Wave33Mock\(idx).app"),
+                    rank: idx,
+                    usageScore: Double(100 - idx * 10)
+                )
+            }
+            s.gridState.menuBarInset = 0
+            s.gridState.isLoading = false
+            s.gridState.runningOnlyFilter = false
+            s.gridState.apps = mockApps
+            s.gridState.runningBundleIDs = Set(mockApps.prefix(3).map(\.bundleID))
+            s.gridState.searchQuery = longQuery
+            s.gridState.selectedBundleID = mockApps.first?.bundleID
+            s.gridState.lens.reduceMotionOverride = true
+            return s
+        }
+
+        let modes: [(suffix: String, isDark: Bool, backdrop: BackdropStyle)] = [
+            ("dark", true, .darkDesktop),
+            ("light", false, .lightDesktop),
+        ]
+
+        var sheetTiles: [(spec: TileSpec, image: CGImage)] = []
+        sheetTiles.reserveCapacity(8)
+
+        let layout8 = RadialGeometry.liveRingLayout(slotCount: 8)
+        let emptySlotHalfSide = HaloUI.Geometry.iconSize / 2
+
+        for mode in modes {
+            // 1. HoneycombGridView with micro-labels + long search query (Normal vs HC)
+            applyCanonicalLayoutPreferences(highContrast: false)
+            let hcNormalGridState = makeWave33HoneycombState()
+            let gridNormalView = ZStack {
+                SyntheticBackdropView(style: mode.backdrop)
+                HoneycombGridView(state: hcNormalGridState)
+            }
+            .frame(width: standardCanvas, height: standardCanvas)
+            .clipped()
+            .preferredColorScheme(mode.isDark ? .dark : .light)
+            .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let gridNormalImage = try renderOffscreenView(
+                gridNormalView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.12,
+                id: "wave33-honeycomb-normal-\(mode.suffix)"
+            )
+            assertValidImage(gridNormalImage, label: "wave33-honeycomb-normal-\(mode.suffix)")
+
+            applyCanonicalLayoutPreferences(highContrast: true)
+            let hcHighGridState = makeWave33HoneycombState()
+            let gridHCView = ZStack {
+                SyntheticBackdropView(style: mode.backdrop)
+                HoneycombGridView(state: hcHighGridState)
+            }
+            .frame(width: standardCanvas, height: standardCanvas)
+            .clipped()
+            .preferredColorScheme(mode.isDark ? .dark : .light)
+            .environment(\.colorScheme, mode.isDark ? .dark : .light)
+
+            let gridHCImage = try renderOffscreenView(
+                gridHCView,
+                size: CGSize(width: standardCanvas, height: standardCanvas),
+                isDark: mode.isDark,
+                renderScale: renderScale,
+                settleInterval: 0.12,
+                id: "wave33-honeycomb-hc-\(mode.suffix)"
+            )
+            assertValidImage(gridHCImage, label: "wave33-honeycomb-hc-\(mode.suffix)")
+
+            // Top search bar band (searchPill + runningFilterPill) must show measurable HC delta.
+            let searchBarBand = CGRect(x: 24, y: 12, width: standardCanvas - 48, height: 52)
+            let searchBarDelta = Self.rectRegionDelta(
+                gridHCImage,
+                gridNormalImage,
+                rectPoints: searchBarBand,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            XCTAssertGreaterThan(
+                searchBarDelta.meanRGBDelta,
+                1.2,
+                "Wave-33 Honeycomb search bar (\(mode.suffix)) Normal vs HC delta too low (meanDelta=\(String(format: "%.2f", searchBarDelta.meanRGBDelta)), p95=\(String(format: "%.2f", searchBarDelta.p95RGBDelta)))"
+            )
+            XCTAssertGreaterThan(
+                searchBarDelta.p95RGBDelta,
+                8.0,
+                "Wave-33 Honeycomb search bar (\(mode.suffix)) lacks HC capsule stroke/backing contrast (p95=\(String(format: "%.2f", searchBarDelta.p95RGBDelta)))"
+            )
+
+            // Outer 10pt left & right gutters beside the search bar must stay free of pill bleed.
+            let leftSearchGutter = CGRect(x: 0, y: 12, width: 10, height: 52)
+            let rightSearchGutter = CGRect(x: standardCanvas - 10, y: 12, width: 10, height: 52)
+            let leftSearchGutterDelta = Self.rectRegionDelta(
+                gridHCImage,
+                gridNormalImage,
+                rectPoints: leftSearchGutter,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            let rightSearchGutterDelta = Self.rectRegionDelta(
+                gridHCImage,
+                gridNormalImage,
+                rectPoints: rightSearchGutter,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            XCTAssertLessThan(
+                leftSearchGutterDelta.meanRGBDelta,
+                0.5,
+                "Wave-33 Honeycomb long search query (\(mode.suffix)) bled into left outer gutter (meanDelta=\(String(format: "%.2f", leftSearchGutterDelta.meanRGBDelta)))"
+            )
+            XCTAssertLessThan(
+                rightSearchGutterDelta.meanRGBDelta,
+                0.5,
+                "Wave-33 Honeycomb long search query (\(mode.suffix)) bled into right outer gutter (meanDelta=\(String(format: "%.2f", rightSearchGutterDelta.meanRGBDelta)))"
+            )
+
+            // Honeycomb center area (icons + inline micro-labels) must show measurable HC delta.
+            let gridCenterBand = CGRect(x: 70, y: 110, width: standardCanvas - 140, height: standardCanvas - 220)
+            let gridCenterDelta = Self.rectRegionDelta(
+                gridHCImage,
+                gridNormalImage,
+                rectPoints: gridCenterBand,
+                canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+            )
+            XCTAssertGreaterThan(
+                gridCenterDelta.p95RGBDelta,
+                4.0,
+                "Wave-33 Honeycomb micro-labels (\(mode.suffix)) lack measurable HC contrast delta (meanDelta=\(String(format: "%.2f", gridCenterDelta.meanRGBDelta)), p95=\(String(format: "%.2f", gridCenterDelta.p95RGBDelta)))"
+            )
+
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave33-honeycomb-normal-\(mode.suffix)",
+                    title: "1. ALL Long Query + Micro-Labels",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · Normal",
+                    isDark: mode.isDark,
+                    highContrast: false,
+                    backdrop: mode.backdrop,
+                    scenario: .idle
+                ),
+                image: gridNormalImage
+            ))
+            sheetTiles.append((
+                spec: TileSpec(
+                    id: "wave33-honeycomb-hc-\(mode.suffix)",
+                    title: "2. ALL Long Query + Micro-Labels (HC)",
+                    subtitle: "\(mode.isDark ? "Dark" : "Light") · High Contrast",
+                    isDark: mode.isDark,
+                    highContrast: true,
+                    backdrop: mode.backdrop,
+                    scenario: .highContrastHovered
+                ),
+                image: gridHCImage
+            ))
+
+            // 2. RadialView Spatial Memory partial pins (Normal vs HC EmptySlotMark)
+            applyCanonicalLayoutPreferences(highContrast: false)
+            let spatialNormalSpec = TileSpec(
+                id: "wave33-spatial-normal-\(mode.suffix)",
+                title: "3. Spatial Memory Empty Slots",
+                subtitle: "\(mode.isDark ? "Dark" : "Light") · Normal",
+                isDark: mode.isDark,
+                highContrast: false,
+                backdrop: mode.backdrop,
+                scenario: .spatialPartialPins
+            )
+            let spatialNormalImage = try renderTile(
+                spatialNormalSpec,
+                renderScale: renderScale,
+                canvasSide: standardCanvas
+            )
+            assertValidImage(spatialNormalImage, label: spatialNormalSpec.id)
+
+            applyCanonicalLayoutPreferences(highContrast: true)
+            let spatialHCSpec = TileSpec(
+                id: "wave33-spatial-hc-\(mode.suffix)",
+                title: "4. Spatial Memory Empty Slots (HC)",
+                subtitle: "\(mode.isDark ? "Dark" : "Light") · High Contrast EmptySlotMark",
+                isDark: mode.isDark,
+                highContrast: true,
+                backdrop: mode.backdrop,
+                scenario: .spatialPartialPins
+            )
+            let spatialHCImage = try renderTile(
+                spatialHCSpec,
+                renderScale: renderScale,
+                canvasSide: standardCanvas
+            )
+            assertValidImage(spatialHCImage, label: spatialHCSpec.id)
+
+            // Verify measurable pixel delta specifically inside every empty-slot
+            // region (Wave-28 EmptySlotMark HC dashed border & '+' styling).
+            for slotIndex in Self.spatialEmptySlotIndices {
+                let centerMath = layout8.iconCenter(forSlot: slotIndex)
+                let slotRect = CGRect(
+                    x: standardCanvas / 2 + centerMath.x - emptySlotHalfSide,
+                    y: standardCanvas / 2 - centerMath.y - emptySlotHalfSide,
+                    width: emptySlotHalfSide * 2,
+                    height: emptySlotHalfSide * 2
+                )
+                let slotDelta = Self.rectRegionDelta(
+                    spatialHCImage,
+                    spatialNormalImage,
+                    rectPoints: slotRect,
+                    canvasPoints: CGSize(width: standardCanvas, height: standardCanvas)
+                )
+                XCTAssertGreaterThan(
+                    slotDelta.pixelCount,
+                    200,
+                    "Wave-33 Spatial empty slot \(slotIndex) (\(mode.suffix)) sample unexpectedly tiny (\(slotDelta.pixelCount) px)"
+                )
+                XCTAssertGreaterThan(
+                    slotDelta.meanRGBDelta,
+                    2.5,
+                    "Wave-33 Spatial empty slot \(slotIndex) (\(mode.suffix)) EmptySlotMark Normal vs HC mean delta too low (meanDelta=\(String(format: "%.2f", slotDelta.meanRGBDelta)), p95=\(String(format: "%.2f", slotDelta.p95RGBDelta)))"
+                )
+                XCTAssertGreaterThan(
+                    slotDelta.p95RGBDelta,
+                    12.0,
+                    "Wave-33 Spatial empty slot \(slotIndex) (\(mode.suffix)) EmptySlotMark lacks crisp HC stroke/glyph contrast (p95=\(String(format: "%.2f", slotDelta.p95RGBDelta)))"
+                )
+            }
+
+            // Direct isolated A/B check on EmptySlotMark itself (fixed backdrop)
+            // so HC dashed-stroke + '+' contrast is guarded independently of
+            // WheelChrome.highContrastPlate.
+            let markCanvas = CGSize(width: 80, height: 80)
+            let markBg: Color = mode.isDark ? Color(white: 0.14) : Color(white: 0.88)
+            let markNormalImg = try renderOffscreenView(
+                ZStack {
+                    markBg
+                    EmptySlotMark(active: false, highContrast: false)
+                }
+                .frame(width: markCanvas.width, height: markCanvas.height)
+                .preferredColorScheme(mode.isDark ? .dark : .light)
+                .environment(\.colorScheme, mode.isDark ? .dark : .light),
+                size: markCanvas,
+                isDark: mode.isDark,
+                renderScale: 1.0,
+                settleInterval: 0.04,
+                id: "wave33-emptyslotmark-normal-\(mode.suffix)"
+            )
+            let markHCImg = try renderOffscreenView(
+                ZStack {
+                    markBg
+                    EmptySlotMark(active: false, highContrast: true)
+                }
+                .frame(width: markCanvas.width, height: markCanvas.height)
+                .preferredColorScheme(mode.isDark ? .dark : .light)
+                .environment(\.colorScheme, mode.isDark ? .dark : .light),
+                size: markCanvas,
+                isDark: mode.isDark,
+                renderScale: 1.0,
+                settleInterval: 0.04,
+                id: "wave33-emptyslotmark-hc-\(mode.suffix)"
+            )
+            let isolatedMarkDelta = Self.rectRegionDelta(
+                markHCImg,
+                markNormalImg,
+                rectPoints: CGRect(origin: .zero, size: markCanvas),
+                canvasPoints: markCanvas
+            )
+            XCTAssertGreaterThan(
+                isolatedMarkDelta.p95RGBDelta,
+                15.0,
+                "Isolated EmptySlotMark (\(mode.suffix)) Normal vs HC delta too small (mean=\(String(format: "%.2f", isolatedMarkDelta.meanRGBDelta)), p95=\(String(format: "%.2f", isolatedMarkDelta.p95RGBDelta)))"
+            )
+
+            sheetTiles.append((spec: spatialNormalSpec, image: spatialNormalImage))
+            sheetTiles.append((spec: spatialHCSpec, image: spatialHCImage))
+        }
+
+        guard let outputPath = envPath, !outputPath.isEmpty else {
+            return
+        }
+
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let osLabel = "macOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
+        let sheet = try Self.compositeContactSheet(
+            tiles: sheetTiles,
+            columns: 4,
+            rows: 2,
+            headerTitle: "Halo Wave-33 Visual Regression Contact Sheet",
+            headerSubtitle: "8 tiles (4×2 · Dark / Light)  ·  \(osLabel)  ·  ALL CappedWidth + Micro-Labels · Spatial EmptySlotMark HC"
+        )
+        assertValidImage(sheet, label: "composited-wave33-sheet")
+
+        let outputURL = URL(fileURLWithPath: outputPath)
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Self.writePNG(sheet, to: outputURL)
+
+        let reloaded = try Self.loadPNG(from: outputURL)
+        XCTAssertEqual(reloaded.width, sheet.width, "Written Wave-33 sheet PNG width mismatch")
+        XCTAssertEqual(reloaded.height, sheet.height, "Written Wave-33 sheet PNG height mismatch")
+        assertValidImage(reloaded, label: "reloaded-wave33-sheet-png")
     }
 
     // MARK: - v1.4 surface regression checks

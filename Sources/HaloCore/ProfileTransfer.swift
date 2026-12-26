@@ -916,6 +916,43 @@ public enum ProfileTransfer {
         )
     }
 
+    /// Collect every distinct app bundle ID referenced across `document.profiles`
+    /// (visible pins, overflow pins, auto-switch triggers, identity overrides, and
+    /// bundled custom actions). Trims whitespace/newlines, skips blank entries,
+    /// deduplicates preserving first-seen order, and sorts dictionary keys
+    /// (`identityOverrides`, `customActions`) for deterministic output across runs.
+    public static func referencedBundleIDs(in document: ProfileTransferDocument) -> [String] {
+        var seen: Set<String> = []
+        var bundleIDs: [String] = []
+        func append(_ raw: String) {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
+            bundleIDs.append(normalized)
+        }
+        for profile in document.profiles {
+            for bundleID in profile.pinnedBundleIDs {
+                if let bundleID { append(bundleID) }
+            }
+            for bundleID in profile.overflowPins {
+                append(bundleID)
+            }
+            if let triggers = profile.triggerBundleIDs {
+                for bundleID in triggers {
+                    append(bundleID)
+                }
+            }
+            for bundleID in profile.identityOverrides.keys.sorted() {
+                append(bundleID)
+            }
+            if let actions = profile.customActions {
+                for bundleID in actions.keys.sorted() {
+                    append(bundleID)
+                }
+            }
+        }
+        return bundleIDs
+    }
+
     /// Maximum UTF-8 byte length for sanitized export basenames, leaving ample
     /// headroom under macOS `NAME_MAX` (255 bytes) for `.haloprofile` or
     /// `-halo-card.png` suffixes.

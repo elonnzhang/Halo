@@ -20,6 +20,9 @@ struct ActionsTab: View {
     @State private var appNameCache: [String: String] = [:]
     @State private var missingIconBundleIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
+    @State private var revealTask: Task<Void, Never>?
+    @State private var revealRequestID = UUID()
+    @State private var revealingBundleID: String?
 
     private enum Destination: Identifiable {
         case picker
@@ -108,6 +111,12 @@ struct ActionsTab: View {
             if let draftBundleID, newSelection != draftBundleID {
                 self.draftBundleID = nil
             }
+        }
+        .onDisappear {
+            revealRequestID = UUID()
+            revealTask?.cancel()
+            revealTask = nil
+            revealingBundleID = nil
         }
         .sheet(item: $sheet) { destination in
             switch destination {
@@ -270,18 +279,42 @@ struct ActionsTab: View {
     }
 
     private func revealInFinder(bundleID id: String) {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            SettingsToastCenter.shared.show(
-                NSLocalizedString(
-                    "This app is no longer installed on this Mac.",
-                    comment: "Toast when revealing an uninstalled app in Finder"
-                ),
-                systemImage: "info.circle",
-                tone: .neutral,
-                duration: 3.5
-            )
+        if revealTask != nil && revealingBundleID == id { return }
+        let requestID = UUID()
+        revealRequestID = requestID
+        revealingBundleID = id
+        revealTask?.cancel()
+        revealTask = Task { @MainActor in
+            defer {
+                if revealRequestID == requestID {
+                    revealTask = nil
+                    revealingBundleID = nil
+                }
+            }
+            let worker = Task.detached(priority: .userInitiated) { () -> URL? in
+                guard !Task.isCancelled else { return nil }
+                return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+            }
+            let url = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, revealRequestID == requestID else { return }
+
+            if let url {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                SettingsToastCenter.shared.show(
+                    NSLocalizedString(
+                        "This app is no longer installed on this Mac.",
+                        comment: "Toast when revealing an uninstalled app in Finder"
+                    ),
+                    systemImage: "info.circle",
+                    tone: .neutral,
+                    duration: 3.5
+                )
+            }
         }
     }
 

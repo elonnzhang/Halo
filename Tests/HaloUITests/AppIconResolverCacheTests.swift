@@ -169,6 +169,69 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
     }
 
+    func test_applicationURL_sharesNegativeCacheWithIconAndRespectsInvalidation() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(600.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.resolvedURL
+                }
+            }
+        )
+
+        // Blank / whitespace bundle IDs return nil without hitting the resolver or negative cache.
+        for blank in ["", " ", "  \t\n "] {
+            XCTAssertNil(AppIconResolver.applicationURL(for: blank))
+        }
+        XCTAssertEqual(state.withLock { $0.calls }, 0)
+
+        // Miss via applicationURL populates the shared negative cache and suppresses
+        // redundant lookups from both applicationURL and icon(for:).
+        let probe = "com.halo.tests.appURL.shared.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.applicationURL(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+
+        state.withLock { $0.now = 615.0 }
+        XCTAssertNil(AppIconResolver.applicationURL(for: "  \(probe)\n"))
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertNil(AppIconResolver.cgIcon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+
+        // Reverse direction: miss via icon(for:) also suppresses applicationURL(for:).
+        let probeFromIcon = "com.halo.tests.appURL.fromIcon.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: probeFromIcon))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+        XCTAssertNil(AppIconResolver.applicationURL(for: probeFromIcon))
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+
+        // invalidateMissing clears the shared negative entry immediately so
+        // applicationURL(for:) retries and returns the newly available URL.
+        state.withLock {
+            $0.resolvedURL = finderURL
+            $0.now = 620.0
+        }
+        AppIconResolver.invalidateMissing(for: "  \(probe)\t")
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+
+        let resolvedURL = AppIconResolver.applicationURL(for: probe)
+        XCTAssertEqual(resolvedURL, finderURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 3)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+    }
+
     func test_negativeCache_invalidateMissingClearsEntryImmediately() throws {
         guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
         else {

@@ -284,6 +284,14 @@ public enum AppIconResolver {
         return url
     }
 
+    /// Resolve an application bundle URL through the shared bounded monotonic
+    /// negative cache so name and icon lookups never redundantly storm
+    /// LaunchServices XPC for uninstalled apps.
+    public static func applicationURL(for bundleID: String) -> URL? {
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        return resolveApplicationURL(forKey: key)
+    }
+
     /// Clear any cached negative lookup for `bundleID` (for example when an
     /// application launches or is newly installed).
     public static func invalidateMissing(for bundleID: String) {

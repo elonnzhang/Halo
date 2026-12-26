@@ -19,15 +19,25 @@ struct ProfileCardSheet: View {
         let slotBundleIDs: [Int: String]
     }
 
+    private struct ExportSnapshot {
+        let model: ProfileCardModel
+        let bundleIDsBySlot: [Int: String]
+        let cachedIcons: [Int: NSImage]
+        let theme: ProfileCardTheme
+    }
+
     @State private var theme: ProfileCardTheme
     @State private var cardModel: ProfileCardModel?
     @State private var slotBundleIDs: [Int: String] = [:]
     @State private var slotIcons: [Int: NSImage] = [:]
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
+    @State private var isCopying = false
+    @State private var copyTaskID = UUID()
     @State private var savedFeedback = false
     @State private var savedResetTask: Task<Void, Never>?
     @State private var isSaving = false
+    @State private var saveTaskID = UUID()
     @State private var isSheetVisible = true
 
     private let previewWidth: CGFloat = 672
@@ -115,6 +125,7 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassButtonStyle()
+                    .disabled(isCopying)
                     .keyboardShortcut("c", modifiers: .command)
                     .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
@@ -149,7 +160,9 @@ struct ProfileCardSheet: View {
         .onDisappear {
             isSheetVisible = false
             copiedResetTask?.cancel()
+            copiedResetTask = nil
             savedResetTask?.cancel()
+            savedResetTask = nil
         }
     }
 
@@ -247,6 +260,21 @@ struct ProfileCardSheet: View {
         cardModel = built
     }
 
+    private static func prefetchIconsOffMain(_ bundleIDs: [String]) async {
+        guard !bundleIDs.isEmpty else { return }
+        let worker = Task.detached(priority: .userInitiated) {
+            for bundleID in bundleIDs {
+                if Task.isCancelled { return }
+                AppIconResolver.prefetchIcon(bundleID: bundleID)
+            }
+        }
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
     private func warmupMissingSlotIcons(for bundleIDsBySlot: [Int: String]) async {
         var seen = Set<String>()
         var coldBundleIDs: [String] = []
@@ -258,17 +286,7 @@ struct ProfileCardSheet: View {
         }
         guard !coldBundleIDs.isEmpty else { return }
 
-        let worker = Task.detached(priority: .userInitiated) {
-            for bundleID in coldBundleIDs {
-                if Task.isCancelled { return }
-                AppIconResolver.prefetchIcon(bundleID: bundleID)
-            }
-        }
-        await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        await Self.prefetchIconsOffMain(coldBundleIDs)
         guard !Task.isCancelled else { return }
 
         var updatedIcons = slotIcons
@@ -294,24 +312,57 @@ struct ProfileCardSheet: View {
         )
     }
 
-    private func renderRetinaCard() -> (image: NSImage, pngData: Data)? {
+    private func makeExportSnapshot() -> ExportSnapshot {
         if cardModel == nil {
             rebuildCardSnapshot()
         }
         let model = cardModel ?? makeFallbackModel()
         var resolvedIcons = slotIcons
         for (position, bundleID) in slotBundleIDs where resolvedIcons[position] == nil {
-            if let icon = AppIconResolver.icon(for: bundleID) {
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
                 resolvedIcons[position] = icon
             }
         }
         if resolvedIcons.count > slotIcons.count {
             slotIcons = resolvedIcons
         }
-        let canvas = ProfileCardCanvas(
+        return ExportSnapshot(
             model: model,
-            slotIcons: resolvedIcons,
+            bundleIDsBySlot: slotBundleIDs,
+            cachedIcons: resolvedIcons,
             theme: theme
+        )
+    }
+
+    private func coldBundleIDs(for snapshot: ExportSnapshot) -> [String] {
+        var seen = Set<String>()
+        var cold: [String] = []
+        for (position, bundleID) in snapshot.bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            if snapshot.cachedIcons[position] == nil,
+               AppIconResolver.cachedIcon(for: bundleID) == nil,
+               seen.insert(bundleID).inserted {
+                cold.append(bundleID)
+            }
+        }
+        return cold
+    }
+
+    private func renderRetinaCard(using snapshot: ExportSnapshot) -> (image: NSImage, pngData: Data)? {
+        var resolvedIcons = snapshot.cachedIcons
+        for (position, bundleID) in snapshot.bundleIDsBySlot where resolvedIcons[position] == nil {
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                resolvedIcons[position] = icon
+            }
+        }
+        if isSheetVisible,
+           slotBundleIDs == snapshot.bundleIDsBySlot,
+           resolvedIcons.count > slotIcons.count {
+            slotIcons = resolvedIcons
+        }
+        let canvas = ProfileCardCanvas(
+            model: snapshot.model,
+            slotIcons: resolvedIcons,
+            theme: snapshot.theme
         )
         let renderer = ImageRenderer(content: canvas)
         renderer.proposedSize = ProposedViewSize(ProfileCardCanvas.cardSize)
@@ -328,15 +379,7 @@ struct ProfileCardSheet: View {
         return (image, pngData)
     }
 
-    private func copyCardToClipboard() {
-        guard let rendered = renderRetinaCard() else {
-            presentErrorAlert(
-                title: NSLocalizedString("Could not export profile card", comment: ""),
-                message: NSLocalizedString("Could not render the profile card image.", comment: "")
-            )
-            return
-        }
-
+    private func writeRenderedCardToPasteboard(_ rendered: (image: NSImage, pngData: Data)) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let item = NSPasteboardItem()
@@ -345,9 +388,66 @@ struct ProfileCardSheet: View {
             item.setData(tiffData, forType: .tiff)
         }
         pasteboard.writeObjects([item])
-
         HaloLog.settings.info("Copied profile card image to clipboard (\(rendered.pngData.count) bytes)")
-        showCopiedConfirmation()
+    }
+
+    private func copyCardToClipboard() {
+        guard !isCopying else { return }
+        let snapshot = makeExportSnapshot()
+        let cold = coldBundleIDs(for: snapshot)
+
+        // Fast path: all slot icons are already cached — render and copy
+        // synchronously so rapid ⌘C → Esc never drops the clipboard write.
+        if cold.isEmpty {
+            guard let rendered = renderRetinaCard(using: snapshot) else {
+                HaloLog.settings.error("Failed to render profile card image for clipboard")
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
+                return
+            }
+            writeRenderedCardToPasteboard(rendered)
+            showCopiedConfirmation()
+            return
+        }
+
+        // Slow path: warm cold icons off-main, then complete the user-initiated
+        // copy onto NSPasteboard even if the sheet is dismissed mid-warmup.
+        let taskID = UUID()
+        copyTaskID = taskID
+        isCopying = true
+        Task { @MainActor in
+            defer {
+                if isSheetVisible, copyTaskID == taskID {
+                    isCopying = false
+                }
+            }
+            await Self.prefetchIconsOffMain(cold)
+
+            guard let rendered = renderRetinaCard(using: snapshot) else {
+                HaloLog.settings.error("Failed to render profile card image for clipboard")
+                if isSheetVisible {
+                    presentErrorAlert(
+                        title: NSLocalizedString("Could not export profile card", comment: ""),
+                        message: NSLocalizedString("Could not render the profile card image.", comment: "")
+                    )
+                } else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString("Could not export profile card", comment: ""),
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 3.5
+                    )
+                }
+                return
+            }
+
+            writeRenderedCardToPasteboard(rendered)
+            if isSheetVisible {
+                showCopiedConfirmation()
+            }
+        }
     }
 
     private func showCopiedConfirmation() {
@@ -387,39 +487,89 @@ struct ProfileCardSheet: View {
             return
         }
 
-        guard let rendered = renderRetinaCard() else {
-            isSaving = false
-            presentErrorAlert(
-                title: NSLocalizedString("Could not export profile card", comment: ""),
-                message: NSLocalizedString("Could not render the profile card image.", comment: "")
-            )
-            return
-        }
+        // Capture an immutable snapshot up front so mid-warmup profile/theme
+        // changes never produce mismatched theme or monogram placeholders.
+        let snapshot = makeExportSnapshot()
+        let cold = coldBundleIDs(for: snapshot)
 
-        let pngData = rendered.pngData
+        // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
+        // write finish cleanly even if the sheet closes; gate only in-sheet UI
+        // updates with `isSheetVisible`.
+        let taskID = UUID()
+        saveTaskID = taskID
         Task { @MainActor in
-            let writeError: Error? = await Task.detached(priority: .userInitiated) {
+            defer {
+                if isSheetVisible, saveTaskID == taskID {
+                    isSaving = false
+                }
+            }
+            await Self.prefetchIconsOffMain(cold)
+
+            guard let rendered = renderRetinaCard(using: snapshot) else {
+                HaloLog.settings.error("Failed to render profile card PNG")
+                if isSheetVisible {
+                    presentErrorAlert(
+                        title: NSLocalizedString("Could not export profile card", comment: ""),
+                        message: NSLocalizedString("Could not render the profile card image.", comment: "")
+                    )
+                } else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString("Could not export profile card", comment: ""),
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 3.5
+                    )
+                }
+                return
+            }
+
+            let pngData = rendered.pngData
+            let writeOutcome: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
                 do {
                     try pngData.write(to: url, options: .atomic)
-                    return nil
+                    return .success(())
                 } catch {
-                    return error
+                    return .failure(error)
                 }
             }.value
-            isSaving = false
-            if let writeError {
+
+            switch writeOutcome {
+            case .failure(let writeError):
                 let nsError = writeError as NSError
                 HaloLog.settings.error(
                     "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: writeError.localizedDescription
-                )
-            } else {
+                if isSheetVisible {
+                    presentErrorAlert(
+                        title: NSLocalizedString("Could not export profile card", comment: ""),
+                        message: writeError.localizedDescription
+                    )
+                } else {
+                    SettingsToastCenter.shared.show(
+                        NSLocalizedString("Could not export profile card", comment: ""),
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 3.5
+                    )
+                }
+            case .success:
                 HaloLog.settings.info("Saved profile card PNG")
                 if isSheetVisible {
                     showSavedConfirmation()
+                } else {
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Exported “%@”.",
+                            comment: "Toast shown after exporting a .haloprofile file"
+                        ),
+                        url.lastPathComponent
+                    )
+                    SettingsToastCenter.shared.show(
+                        message,
+                        systemImage: "checkmark.circle.fill",
+                        tone: .success,
+                        duration: 3.5
+                    )
                 }
             }
         }

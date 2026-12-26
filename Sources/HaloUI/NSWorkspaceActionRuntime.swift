@@ -20,20 +20,31 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         NSWorkspace.shared.open(url)
     }
 
-    /// Activate the target app, then schedule a key-down + key-up at the
-    /// HID tap so the keystroke lands in the app's frontmost window. The
-    /// 80 ms gap between activation and post is enough for cooperative
-    /// activation to settle on macOS 14+; tighter than that and the
-    /// keystroke occasionally hits the previously frontmost app.
+    internal static let keystrokeInitialDelay: TimeInterval = 0.08
+    internal static let keystrokeRetryDelay: TimeInterval = 0.08
+
+    /// Activate the target app, then schedule a guarded key-down + key-up at
+    /// the HID tap only when Accessibility is trusted and `bundleID` is
+    /// verified frontmost. The 80 ms initial delay (with one +80 ms retry for
+    /// slow Space/activation transitions) prevents misfiring into the
+    /// previously frontmost app.
     public func postKeystroke(_ shortcut: KeyboardShortcut, toBundleID bundleID: String) -> Bool {
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundleID.isEmpty else { return false }
+        guard AXPermissionGate.isTrusted else {
+            HaloLog.switcher.info(
+                "action shortcut aborted before activation: Accessibility untrusted bundleID=\(trimmedBundleID)"
+            )
+            return false
+        }
         // Activation step: NSWorkspace.openApplication is the post-macOS-14
         // path that cooperatively activates the target; `NSRunningApplication
         // .activate(options:)` silently drops the call when the caller is
         // an LSUIElement that isn't frontmost. Prefer the running instance's
         // bundle URL so we don't relaunch a relocated binary (matching
         // `NSWorkspaceRuntime.bundleURL(for:)`).
-        guard let url = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.bundleURL
-            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = NSRunningApplication.haloLiveInstance(forBundleID: trimmedBundleID)?.bundleURL
+            ?? AppIconResolver.applicationURL(for: trimmedBundleID)
         else {
             return false
         }
@@ -43,19 +54,89 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             if let error {
                 let nsError = error as NSError
                 HaloLog.switcher.info(
-                    "action shortcut activation failed bundleID=\(bundleID) domain=\(nsError.domain) code=\(nsError.code)"
+                    "action shortcut activation failed bundleID=\(trimmedBundleID) domain=\(nsError.domain) code=\(nsError.code)"
                 )
                 return
             }
-            guard app != nil else {
-                HaloLog.switcher.info("action shortcut activation returned nil app bundleID=\(bundleID)")
+            guard let app else {
+                HaloLog.switcher.info("action shortcut activation returned nil app bundleID=\(trimmedBundleID)")
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                Self.postKeystrokeNow(shortcut)
-            }
+            let expectedBundleID = app.bundleIdentifier ?? trimmedBundleID
+            Self.scheduleKeystrokeIfFrontmost(shortcut, targetBundleID: expectedBundleID)
         }
         return true   // optimistic — the activate completion is async
+    }
+
+    /// Schedules a guarded keystroke post for `targetBundleID`.
+    ///
+    /// - Aborts immediately if `targetBundleID` is blank or Accessibility is not trusted.
+    /// - After `initialDelay`, checks `isAXTrusted()` and case-insensitive frontmost
+    ///   bundle ID match; posts immediately on match.
+    /// - If not yet frontmost, waits one `retryDelay` for slow Space/activation
+    ///   transitions and re-checks both conditions; aborts without posting if
+    ///   still mismatched or untrusted.
+    internal static func scheduleKeystrokeIfFrontmost(
+        _ shortcut: KeyboardShortcut,
+        targetBundleID: String,
+        initialDelay: TimeInterval = keystrokeInitialDelay,
+        retryDelay: TimeInterval = keystrokeRetryDelay,
+        scheduleAfter: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        isAXTrusted: @escaping @Sendable () -> Bool = { AXPermissionGate.isTrusted },
+        frontmostBundleID: @escaping @Sendable () -> String? = {
+            guard let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated else {
+                return nil
+            }
+            return front.bundleIdentifier
+        },
+        post: @escaping @Sendable (KeyboardShortcut) -> Void = {
+            postKeystrokeNow($0)
+        }
+    ) {
+        let normalizedTarget = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedTarget.isEmpty else { return }
+        guard isAXTrusted() else {
+            HaloLog.switcher.info(
+                "action shortcut aborted: Accessibility untrusted bundleID=\(normalizedTarget)"
+            )
+            return
+        }
+        let matchesTarget: @Sendable (String?) -> Bool = { actual in
+            guard let actual = actual?.trimmingCharacters(in: .whitespacesAndNewlines), !actual.isEmpty else {
+                return false
+            }
+            return actual.caseInsensitiveCompare(normalizedTarget) == .orderedSame
+        }
+        scheduleAfter(initialDelay) {
+            guard isAXTrusted() else {
+                HaloLog.switcher.info(
+                    "action shortcut aborted on initial check: Accessibility untrusted bundleID=\(normalizedTarget)"
+                )
+                return
+            }
+            if matchesTarget(frontmostBundleID()) {
+                post(shortcut)
+                return
+            }
+            scheduleAfter(retryDelay) {
+                guard isAXTrusted() else {
+                    HaloLog.switcher.info(
+                        "action shortcut aborted on retry: Accessibility untrusted bundleID=\(normalizedTarget)"
+                    )
+                    return
+                }
+                let actual = frontmostBundleID()
+                guard matchesTarget(actual) else {
+                    HaloLog.switcher.info(
+                        "action shortcut aborted: frontmost app mismatch expected=\(normalizedTarget) actual=\(actual ?? "nil")"
+                    )
+                    return
+                }
+                post(shortcut)
+            }
+        }
     }
 
     private static func postKeystrokeNow(_ shortcut: KeyboardShortcut) {

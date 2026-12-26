@@ -129,40 +129,6 @@ enum ProfileTransferUI {
         return data
     }
 
-    nonisolated static func collectReferencedBundleIDs(
-        in document: ProfileTransferDocument
-    ) -> [String] {
-        var seen: Set<String> = []
-        var bundleIDs: [String] = []
-        func append(_ raw: String) {
-            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
-            bundleIDs.append(normalized)
-        }
-        for profile in document.profiles {
-            for bundleID in profile.pinnedBundleIDs {
-                if let bundleID { append(bundleID) }
-            }
-            for bundleID in profile.overflowPins {
-                append(bundleID)
-            }
-            if let triggers = profile.triggerBundleIDs {
-                for bundleID in triggers {
-                    append(bundleID)
-                }
-            }
-            for bundleID in profile.identityOverrides.keys {
-                append(bundleID)
-            }
-            if let actions = profile.customActions {
-                for bundleID in actions.keys {
-                    append(bundleID)
-                }
-            }
-        }
-        return bundleIDs
-    }
-
     /// Open a native `NSSavePanel` on `@MainActor` first (avoiding encoding
     /// work on cancel), then encode and atomically write one or more profiles
     /// as a `.haloprofile` JSON file off the main thread. Each profile carries
@@ -268,7 +234,7 @@ enum ProfileTransferUI {
                 let document = try ProfileTransfer.decode(data)
                 if Task.isCancelled { return nil }
 
-                let referencedBundleIDs = collectReferencedBundleIDs(in: document)
+                let referencedBundleIDs = ProfileTransfer.referencedBundleIDs(in: document)
                 var installedLookup: [String: Bool] = [:]
                 installedLookup.reserveCapacity(referencedBundleIDs.count)
                 for bundleID in referencedBundleIDs {

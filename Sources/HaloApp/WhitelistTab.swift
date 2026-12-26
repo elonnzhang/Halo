@@ -15,6 +15,12 @@ struct WhitelistTab: View {
         let url: URL?
     }
 
+    private enum RevealResolution: Sendable {
+        case live(url: URL, displayName: String)
+        case cached(url: URL)
+        case missing
+    }
+
     private struct MetadataKey: Equatable {
         let whitelistedBundleIDs: [String]
         let recentSuppressedBundleID: String?
@@ -27,6 +33,9 @@ struct WhitelistTab: View {
     @State private var recommendedScanTask: Task<Void, Never>?
     @State private var recommendedScanID = UUID()
     @State private var isScanningRecommended = false
+    @State private var revealTask: Task<Void, Never>?
+    @State private var revealRequestID = UUID()
+    @State private var revealingBundleID: String?
     // Off-main cache for Launch Services app metadata and icon warmup trigger.
     @State private var appInfoCache: [String: CachedAppInfo] = [:]
     @State private var iconCacheVersion: UInt64 = 0
@@ -181,6 +190,10 @@ struct WhitelistTab: View {
             recommendedScanTask?.cancel()
             recommendedScanTask = nil
             isScanningRecommended = false
+            revealRequestID = UUID()
+            revealTask?.cancel()
+            revealTask = nil
+            revealingBundleID = nil
         }
     }
 
@@ -289,26 +302,7 @@ struct WhitelistTab: View {
             .contextMenu {
                 if let cachedURL = info.url {
                     Button {
-                        if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                            if liveURL != cachedURL {
-                                let name = (liveURL.lastPathComponent as NSString).deletingPathExtension
-                                appInfoCache[id] = CachedAppInfo(displayName: name, url: liveURL)
-                            }
-                            NSWorkspace.shared.activateFileViewerSelecting([liveURL])
-                        } else if FileManager.default.fileExists(atPath: cachedURL.path) {
-                            NSWorkspace.shared.activateFileViewerSelecting([cachedURL])
-                        } else {
-                            appInfoCache[id] = CachedAppInfo(displayName: id, url: nil)
-                            SettingsToastCenter.shared.show(
-                                NSLocalizedString(
-                                    "This app is no longer installed on this Mac.",
-                                    comment: "Toast when revealing an uninstalled excluded app in Finder"
-                                ),
-                                systemImage: "info.circle",
-                                tone: .neutral,
-                                duration: 3.5
-                            )
-                        }
+                        revealInFinder(bundleID: id, cachedURL: cachedURL)
                     } label: {
                         Label("Reveal in Finder", systemImage: "folder")
                     }
@@ -413,7 +407,74 @@ struct WhitelistTab: View {
         .settingsCardSurface()
     }
 
+    private func revealInFinder(bundleID id: String, cachedURL: URL) {
+        if revealTask != nil && revealingBundleID == id { return }
+        let requestID = UUID()
+        revealRequestID = requestID
+        revealingBundleID = id
+        revealTask?.cancel()
+        revealTask = Task { @MainActor in
+            defer {
+                if revealRequestID == requestID {
+                    revealTask = nil
+                    revealingBundleID = nil
+                }
+            }
+            let worker = Task.detached(priority: .userInitiated) { () -> RevealResolution? in
+                guard !Task.isCancelled else { return nil }
+                if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                    let localized = FileManager.default.displayName(atPath: liveURL.path)
+                    let trimmed = localized.hasSuffix(".app") ? String(localized.dropLast(4)) : localized
+                    let stripped = (liveURL.lastPathComponent as NSString).deletingPathExtension
+                    let name = trimmed.isEmpty ? stripped : trimmed
+                    return .live(url: liveURL, displayName: name)
+                }
+                if FileManager.default.fileExists(atPath: cachedURL.path) {
+                    return .cached(url: cachedURL)
+                }
+                return .missing
+            }
+            let outcome = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled,
+                  revealRequestID == requestID,
+                  prefs.whitelistedBundleIDs.contains(id),
+                  let outcome
+            else { return }
+
+            switch outcome {
+            case .live(let liveURL, let displayName):
+                if liveURL != cachedURL {
+                    appInfoCache[id] = CachedAppInfo(displayName: displayName, url: liveURL)
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([liveURL])
+            case .cached(let url):
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            case .missing:
+                appInfoCache[id] = CachedAppInfo(displayName: id, url: nil)
+                SettingsToastCenter.shared.show(
+                    NSLocalizedString(
+                        "This app is no longer installed on this Mac.",
+                        comment: "Toast when revealing an uninstalled excluded app in Finder"
+                    ),
+                    systemImage: "info.circle",
+                    tone: .neutral,
+                    duration: 3.5
+                )
+            }
+        }
+    }
+
     private func removeBundleID(_ id: String) {
+        if revealingBundleID == id {
+            revealRequestID = UUID()
+            revealTask?.cancel()
+            revealTask = nil
+            revealingBundleID = nil
+        }
         prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
         suppression.clear(bundleID: id)
         if selectedBundleID == id { selectedBundleID = nil }

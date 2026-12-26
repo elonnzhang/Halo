@@ -743,6 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var bundleID = lastFrontmostBundleID
         if bundleID == nil,
            let app = NSWorkspace.shared.frontmostApplication,
+           !app.isTerminated,
            app.activationPolicy == .regular,
            let bid = app.bundleIdentifier,
            bid != Bundle.main.bundleIdentifier {
@@ -904,6 +905,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self, bid != Bundle.main.bundleIdentifier else { return }
                 guard isRegular
+                    || self.lastFrontmostBundleID == bid
                     || self.state.slots.contains(where: { $0.app?.bundleID == bid })
                     || (self.state.isGridMode && self.state.gridState.runningBundleIDs.contains(bid))
                 else { return }
@@ -992,6 +994,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         summonGeneration &+= 1
         summonRunningIDs = nil
+        if let bid = terminatedBundleID, bid == lastFrontmostBundleID {
+            let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+                .contains { !$0.isTerminated && $0.activationPolicy == .regular }
+            if !stillRunning {
+                if let frontmost = NSWorkspace.shared.frontmostApplication,
+                   !frontmost.isTerminated,
+                   frontmost.activationPolicy == .regular,
+                   let frontBid = frontmost.bundleIdentifier,
+                   frontBid != bid,
+                   frontBid != Bundle.main.bundleIdentifier {
+                    lastFrontmostBundleID = frontBid
+                    if nameCache[frontBid] == nil, let name = frontmost.localizedName {
+                        nameCache[frontBid] = name
+                    }
+                } else {
+                    lastFrontmostBundleID = nil
+                }
+                updateMenuBarFocusState()
+            }
+        }
         if state.isGridMode {
             if let bid = launchedBundleID {
                 if isLaunchedRegularAlive
@@ -1343,16 +1365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return AppRef(bundleID: id, name: name)
     }
 
-    private func pinnedAppRefs(from bundleIDs: [String?]) -> [AppRef] {
-        bundleIDs.compactMap { id -> AppRef? in
-            guard let id = id else { return nil }
-            let name = nameCache[id] ?? lookupAppName(bundleID: id) ?? id
-            return AppRef(bundleID: id, name: name)
-        }
-    }
-
     private func lookupAppName(bundleID: String) -> String? {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = AppIconResolver.applicationURL(for: bundleID)
         else { return nil }
         let name = (url.lastPathComponent as NSString).deletingPathExtension
         nameCache[bundleID] = name
@@ -1804,6 +1818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return origin
         }
         guard let app = NSWorkspace.shared.frontmostApplication,
+              !app.isTerminated,
               app.activationPolicy == .regular,
               let bid = app.bundleIdentifier,
               bid != Bundle.main.bundleIdentifier

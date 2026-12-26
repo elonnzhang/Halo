@@ -24,6 +24,14 @@ public struct AXWindowRuntime: WindowRuntime {
     /// Hard deadline for each un-minimize/raise step.
     public static let raiseTimeout: TimeInterval = 0.300
 
+    /// Dedicated concurrent queue for blocking AX IPC so hung target apps
+    /// never starve GCD's shared global queues or timeout deadline scheduling.
+    private static let axQueue = DispatchQueue(
+        label: "com.halo.launcher.ax.windows",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
     private let appRuntime = NSWorkspaceRuntime()
 
     public init() {}
@@ -31,8 +39,13 @@ public struct AXWindowRuntime: WindowRuntime {
     public func listWindows(bundleID: String, limit: Int) async -> [AppWindowSummary] {
         guard limit > 0, AXPermissionGate.isTrusted else { return [] }
         let timeout = Self.listTimeout
-        return await Self.withHardTimeout(timeout, fallback: []) {
-            Self.readWindows(bundleID: bundleID, limit: limit, timeout: timeout)
+        return await Self.withHardTimeout(timeout, fallback: []) { isCancelled in
+            Self.readWindows(
+                bundleID: bundleID,
+                limit: limit,
+                timeout: timeout,
+                isCancelled: isCancelled
+            )
         }
     }
 
@@ -109,32 +122,60 @@ public struct AXWindowRuntime: WindowRuntime {
         return handle
     }
 
+    /// Pure window-collection loop that stops immediately once `limit`
+    /// summaries are gathered or `isCancelled()` flips true. Extracted for
+    /// deterministic unit testing without live AX IPC.
+    internal static func collectWindowSummaries(
+        count: Int,
+        limit: Int,
+        isCancelled: () -> Bool,
+        readWindow: (Int) -> AppWindowSummary?
+    ) -> [AppWindowSummary] {
+        guard count > 0, limit > 0, !isCancelled() else { return [] }
+        var summaries: [AppWindowSummary] = []
+        summaries.reserveCapacity(min(count, limit))
+        for index in 0..<count {
+            if summaries.count >= limit || isCancelled() { break }
+            if let summary = readWindow(index) {
+                summaries.append(summary)
+            }
+        }
+        return summaries
+    }
+
     // MARK: - AX reads and writes (synchronous, off the main thread)
 
     private static func readWindows(
         bundleID: String,
         limit: Int,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        isCancelled: () -> Bool
     ) -> [AppWindowSummary] {
-        guard let app = applicationElement(bundleID: bundleID, timeout: timeout),
+        guard !isCancelled(),
+              let app = applicationElement(bundleID: bundleID, timeout: timeout),
+              !isCancelled(),
               let windows = windowElements(of: app)
         else { return [] }
-        var summaries: [AppWindowSummary] = []
-        for (index, window) in windows.enumerated() {
-            if summaries.count >= limit { break }
+        return collectWindowSummaries(
+            count: windows.count,
+            limit: limit,
+            isCancelled: isCancelled
+        ) { index in
+            let window = windows[index]
             AXUIElementSetMessagingTimeout(window, Float(timeout))
             let title = stringAttribute(window, kAXTitleAttribute)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !title.isEmpty else { continue }
+            guard !title.isEmpty, !isCancelled() else { return nil }
             let subrole = stringAttribute(window, kAXSubroleAttribute) ?? ""
-            guard subrole.isEmpty || subrole == kAXStandardWindowSubrole as String else { continue }
-            summaries.append(AppWindowSummary(
+            guard (subrole.isEmpty || subrole == kAXStandardWindowSubrole as String),
+                  !isCancelled()
+            else { return nil }
+            return AppWindowSummary(
                 id: index,
                 title: title,
                 isMinimized: boolAttribute(window, kAXMinimizedAttribute) ?? false
-            ))
+            )
         }
-        return summaries
     }
 
     private static func resolveWindow(
@@ -196,34 +237,45 @@ public struct AXWindowRuntime: WindowRuntime {
 
     // MARK: - Hard timeout
 
-    /// Runs synchronous AX IPC on a GCD global queue (keeping Swift's
-    /// cooperative thread pool unblocked) and returns `fallback` if it has
-    /// not finished within `seconds`, if `seconds` is non-positive or
-    /// non-finite, or if the enclosing task is cancelled.
+    /// Runs synchronous AX IPC on `axQueue` (keeping both Swift's cooperative
+    /// thread pool and GCD's global timeout scheduling unblocked) and returns
+    /// `fallback` if it has not finished within `seconds`, if `seconds` is
+    /// non-positive or non-finite, or if the enclosing task is cancelled.
+    /// Passes an `isCancelled` predicate to `work` that flips to `true` as
+    /// soon as the deadline expires or the enclosing task cancels.
     static func withHardTimeout<Value: Sendable>(
         _ seconds: TimeInterval,
         fallback: Value,
-        work: @escaping @Sendable () -> Value
+        work: @escaping @Sendable (_ isCancelled: @escaping @Sendable () -> Bool) -> Value
     ) async -> Value {
         guard !Task.isCancelled, seconds > 0, seconds.isFinite else { return fallback }
         let gate = ContinuationTimeoutGate<Value>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
                 guard gate.install(continuation) else { return }
-                let queue = DispatchQueue.global(qos: .userInitiated)
+                let timeoutQueue = DispatchQueue.global(qos: .userInitiated)
                 let timeoutItem = DispatchWorkItem {
                     gate.resume(returning: fallback)
                 }
                 guard gate.setTimeoutItem(timeoutItem) else { return }
-                queue.asyncAfter(deadline: .now() + seconds, execute: timeoutItem)
-                queue.async {
+                timeoutQueue.asyncAfter(deadline: .now() + seconds, execute: timeoutItem)
+                Self.axQueue.async {
                     guard !gate.isResolved else { return }
-                    gate.resume(returning: work())
+                    let result = work { gate.isResolved }
+                    gate.resume(returning: result)
                 }
             }
         } onCancel: {
             gate.resume(returning: fallback)
         }
+    }
+
+    static func withHardTimeout<Value: Sendable>(
+        _ seconds: TimeInterval,
+        fallback: Value,
+        work: @escaping @Sendable () -> Value
+    ) async -> Value {
+        await withHardTimeout(seconds, fallback: fallback) { _ in work() }
     }
 }
 

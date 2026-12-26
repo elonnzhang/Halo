@@ -1461,4 +1461,89 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertTrue(prefs.actions(forBundleID: "com.apple.Notes").isEmpty)
         XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Downloads"])
     }
+
+    // MARK: - Referenced bundle IDs extraction
+
+    func test_referencedBundleIDs_collectsAllFiveFields_deduplicatesFirstSeen_andSortsDictionaryKeys() {
+        let color = IdentityColor(lightness: 0.70, chroma: 0.16, hue: 210)
+        let action = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Primary",
+                slotCount: 4,
+                pinnedBundleIDs: ["  com.apple.Safari  ", nil, "   ", "com.apple.Notes"],
+                overflowPins: ["\ncom.apple.Terminal\t", "com.apple.Safari", "   "],
+                identityOverrides: [
+                    "com.zeta.Override": color,
+                    "com.apple.Notes": color,
+                    "com.alpha.Override": color,
+                    "  com.mid.Override  ": color,
+                    "   ": color,
+                ],
+                triggerBundleIDs: ["com.apple.dt.Xcode", "com.apple.Terminal", "  \n "],
+                customActions: [
+                    "com.zeta.Action": [action],
+                    "com.alpha.Action": [action],
+                    "com.apple.dt.Xcode": [action],
+                    "  com.mid.Action\t": [action],
+                    "   ": [action],
+                ]
+            ),
+            ExportedProfile(
+                name: "Secondary",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Safari", "com.second.Pin", nil, nil],
+                overflowPins: ["com.second.Overflow", "com.alpha.Override"],
+                identityOverrides: [
+                    "com.second.ZOverride": color,
+                    "com.second.AOverride": color,
+                ],
+                triggerBundleIDs: nil,
+                customActions: nil
+            ),
+        ])
+
+        let expected = [
+            // Profile 1: pinned -> overflow -> triggers -> sorted identityOverrides -> sorted customActions
+            "com.apple.Safari",
+            "com.apple.Notes",
+            "com.apple.Terminal",
+            "com.apple.dt.Xcode",
+            "com.alpha.Override",
+            "com.mid.Override",
+            "com.zeta.Override",
+            "com.alpha.Action",
+            "com.mid.Action",
+            "com.zeta.Action",
+            // Profile 2: only unseen bundle IDs in first-seen order
+            "com.second.Pin",
+            "com.second.Overflow",
+            "com.second.AOverride",
+            "com.second.ZOverride",
+        ]
+
+        // Repeat across iterations to confirm dictionary key sorting keeps output 100% deterministic.
+        for _ in 0..<20 {
+            XCTAssertEqual(ProfileTransfer.referencedBundleIDs(in: doc), expected)
+        }
+    }
+
+    func test_referencedBundleIDs_emptyDocumentAndBlankProfile_returnsEmptyArray() {
+        let emptyDoc = ProfileTransferDocument(profiles: [])
+        XCTAssertEqual(ProfileTransfer.referencedBundleIDs(in: emptyDoc), [])
+
+        let blankProfileDoc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Empty",
+                slotCount: 4,
+                pinnedBundleIDs: [nil, "   ", "\t\n", nil],
+                overflowPins: ["", "   "],
+                identityOverrides: ["   ": IdentityColor(lightness: 0.6, chroma: 0.1, hue: 180)],
+                triggerBundleIDs: ["", " \n "],
+                customActions: ["   ": [HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")]]
+            ),
+        ])
+        XCTAssertEqual(ProfileTransfer.referencedBundleIDs(in: blankProfileDoc), [])
+    }
 }
