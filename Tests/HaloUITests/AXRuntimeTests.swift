@@ -162,6 +162,96 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertFalse(runtime.openFolder(webURL))
     }
 
+    func testConfigDoctorWithNSWorkspacePlainDirectoryFlagsFilesPackagesDanglingAndMissing() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent(
+            "halo-doctor-plaindir-test-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let plainDir = tempRoot.appendingPathComponent("Projects", isDirectory: true)
+        try fm.createDirectory(at: plainDir, withIntermediateDirectories: true)
+
+        // Direct `isPlainDirectory(atPath:)` guardrails: require absolute path without control chars.
+        XCTAssertTrue(NSWorkspaceActionRuntime.isPlainDirectory(atPath: plainDir.path))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: ""))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: "   "))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: "."))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: "~/"))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: "\(plainDir.path)\0ignored"))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: "\(plainDir.path)\n"))
+        let relativeExistingDir: String = {
+            let entries = (try? fm.contentsOfDirectory(atPath: fm.currentDirectoryPath)) ?? []
+            if let dirName = entries.first(where: { entry in
+                var isDir: ObjCBool = false
+                let fullPath = (fm.currentDirectoryPath as NSString).appendingPathComponent(entry)
+                return fm.fileExists(atPath: fullPath, isDirectory: &isDir) && isDir.boolValue
+            }) {
+                return dirName
+            }
+            return "../\(URL(fileURLWithPath: fm.currentDirectoryPath).lastPathComponent)"
+        }()
+        XCTAssertFalse(NSWorkspaceActionRuntime.isPlainDirectory(atPath: relativeExistingDir))
+
+        let dirSymlink = tempRoot.appendingPathComponent("ProjectsLink")
+        try fm.createSymbolicLink(at: dirSymlink, withDestinationURL: plainDir)
+
+        let regularFile = tempRoot.appendingPathComponent("readme.txt")
+        try Data("hi".utf8).write(to: regularFile)
+
+        let appBundle = tempRoot.appendingPathComponent("Sample.app", isDirectory: true)
+        try fm.createDirectory(at: appBundle, withIntermediateDirectories: true)
+
+        let appSymlink = tempRoot.appendingPathComponent("SampleAppLink")
+        try fm.createSymbolicLink(at: appSymlink, withDestinationURL: appBundle)
+
+        let missingPath = tempRoot.appendingPathComponent("MissingFolder", isDirectory: true)
+        let danglingSymlink = tempRoot.appendingPathComponent("DanglingLink")
+        try fm.createSymbolicLink(at: danglingSymlink, withDestinationURL: missingPath)
+
+        let bundleID = "com.example.finder"
+        let healthyActions = [
+            HaloAction(label: "Plain Dir", kind: .openFolder, payload: plainDir.path, sfSymbol: "folder.fill"),
+            HaloAction(label: "Dir Symlink", kind: .openFolder, payload: dirSymlink.path, sfSymbol: "folder.fill"),
+        ]
+
+        let healthyReport = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: [bundleID: healthyActions],
+            whitelist: [],
+            isAppInstalled: { $0 == bundleID },
+            doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
+        )
+        XCTAssertTrue(healthyReport.findings.isEmpty, "Plain directory and symlink to plain directory should be healthy")
+
+        let fileAction = HaloAction(label: "Regular File", kind: .openFolder, payload: regularFile.path, sfSymbol: "folder.fill")
+        let appAction = HaloAction(label: "App Bundle", kind: .openFolder, payload: appBundle.path, sfSymbol: "folder.fill")
+        let appLinkAction = HaloAction(label: "App Symlink", kind: .openFolder, payload: appSymlink.path, sfSymbol: "folder.fill")
+        let danglingAction = HaloAction(label: "Dangling Symlink", kind: .openFolder, payload: danglingSymlink.path, sfSymbol: "folder.fill")
+        let missingAction = HaloAction(label: "Missing Path", kind: .openFolder, payload: missingPath.path, sfSymbol: "folder.fill")
+        let brokenActions = [fileAction, appAction, appLinkAction, danglingAction, missingAction]
+
+        let brokenReport = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: [bundleID: healthyActions + brokenActions],
+            whitelist: [],
+            isAppInstalled: { $0 == bundleID },
+            doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
+        )
+
+        let expectedFindings = brokenActions.map { action in
+            ConfigDoctorFinding.brokenActionPayload(
+                bundleID: bundleID,
+                actionID: action.id,
+                actionLabel: action.label,
+                kind: .openFolder
+            )
+        }
+        XCTAssertEqual(brokenReport.findings, expectedFindings)
+    }
+
     // MARK: - NSWorkspaceActionRuntime.executeAppleScriptAsync
 
     func testExecuteAppleScriptAsyncRejectsEmptyAndWhitespaceSource() async {

@@ -597,7 +597,9 @@ public enum ProfileTransfer {
     /// - `.openFolder` paths under `homeDirectoryPath` fold to `~`; paths
     ///   still naming a user folder (`/Users/<name>`) and empty payloads are dropped;
     /// - `.openURL` links that embed the home path or any `/Users/` segment
-    ///   (e.g. `vscode://file/Users/<name>/…`) are dropped.
+    ///   (e.g. `vscode://file/Users/<name>/…`) are dropped;
+    /// - every remaining action must pass `ActionExecutor.validate(kind:payload:)`
+    ///   (matching `importSafeActions` on import).
     /// Returns `nil` when nothing is left, keeping the JSON free of empty keys.
     public static func sanitizedActionsForExport(
         _ actions: [String: [HaloAction]],
@@ -671,6 +673,9 @@ public enum ProfileTransfer {
             copy.payload = payload
         case .keyboardShortcut, .runShortcut:
             copy.payload = payload
+        }
+        guard ActionExecutor.validate(kind: copy.kind, payload: copy.payload).isValid else {
+            return nil
         }
         return copy
     }

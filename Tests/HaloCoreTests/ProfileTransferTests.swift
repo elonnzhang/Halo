@@ -672,6 +672,84 @@ final class ProfileTransferTests: XCTestCase {
         }
     }
 
+    func test_exportAndImport_consistentlyRejectInvalidActions_andPreserveValidOnes() throws {
+        let bundle = "com.apple.Finder"
+        let profile = codingProfile()
+
+        let rejectedActions: [HaloAction] = [
+            HaloAction(label: "File URL", kind: .openURL, payload: "file:///Applications/Calculator.app"),
+            HaloAction(label: "JS URL", kind: .openURL, payload: "javascript:alert(1)"),
+            HaloAction(label: "Data URL", kind: .openURL, payload: "data:text/html,<script>alert(1)</script>"),
+            HaloAction(label: "About URL", kind: .openURL, payload: "about:blank"),
+            HaloAction(label: "Blob URL", kind: .openURL, payload: "blob:https://example.com/id"),
+            HaloAction(label: "VBScript URL", kind: .openURL, payload: "vbscript:msgbox(1)"),
+            HaloAction(label: "Relative folder", kind: .openFolder, payload: "Documents/Work"),
+            HaloAction(label: "Dot relative folder", kind: .openFolder, payload: "../tmp"),
+            HaloAction(label: "Tilde root", kind: .openFolder, payload: "~root"),
+            HaloAction(label: "Control char folder", kind: .openFolder, payload: "/tmp/a\0b"),
+            HaloAction(label: "Control char URL", kind: .openURL, payload: "https://example.com/a\nb"),
+            HaloAction(label: "Bad shortcut", kind: .keyboardShortcut, payload: "cmd+notakey"),
+        ]
+
+        // Evaluate each invalid vector individually so none are masked by the per-app cap.
+        for action in rejectedActions {
+            XCTAssertNil(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: fakeHome
+                ),
+                "sanitizedActionsForExport must reject '\(action.label)' (\(action.payload.debugDescription))"
+            )
+            let exported = ExportedProfile(
+                from: profile,
+                actions: [bundle: [action]],
+                homeDirectoryPath: fakeHome
+            )
+            XCTAssertNil(
+                exported.customActions,
+                "ExportedProfile(from:actions:) must reject '\(action.label)' (\(action.payload.debugDescription))"
+            )
+            XCTAssertNil(
+                ProfileTransfer.importSafeActions([bundle: [action]]),
+                "importSafeActions must reject '\(action.label)' (\(action.payload.debugDescription))"
+            )
+        }
+
+        let validActions: [HaloAction] = [
+            HaloAction(label: "Docs folder", kind: .openFolder, payload: "~/Documents"),
+            HaloAction(label: "Web link", kind: .openURL, payload: "https://example.com/docs"),
+            HaloAction(label: "Obsidian link", kind: .openURL, payload: "obsidian://open?vault=Notes"),
+            HaloAction(label: "Run shortcut", kind: .runShortcut, payload: "Daily Plan"),
+            HaloAction(label: "Key combo", kind: .keyboardShortcut, payload: "cmd+shift+n"),
+        ]
+
+        for action in validActions {
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: fakeHome
+                ),
+                "sanitizedActionsForExport must preserve '\(action.label)'"
+            )
+            XCTAssertEqual(sanitized[bundle], [action])
+
+            let exported = ExportedProfile(
+                from: profile,
+                actions: [bundle: [action]],
+                homeDirectoryPath: fakeHome
+            )
+            XCTAssertEqual(exported.customActions?[bundle], [action])
+
+            let imported = try XCTUnwrap(
+                ProfileTransfer.importSafeActions([bundle: [action]]),
+                "importSafeActions must preserve '\(action.label)'"
+            )
+            XCTAssertEqual(imported[bundle], [action])
+        }
+    }
+
     func test_trimmedKeyCollisions_areDeterministicAcrossRuns() {
         let colorTrimmed = IdentityColor(lightness: 0.7, chroma: 0.16, hue: 120)
         let colorPadded = IdentityColor(lightness: 0.6, chroma: 0.14, hue: 280)

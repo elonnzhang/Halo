@@ -691,8 +691,10 @@
 "Open URL" = "Open URL";
 "Folder path" = "Folder path";
 "URL" = "URL";
-"Opens the folder or file in Finder. No Accessibility permission needed." = "Opens the folder or file in Finder. No Accessibility permission needed.";
+"Opens the folder in Finder. No Accessibility permission needed." = "Opens the folder in Finder. No Accessibility permission needed.";
+"Enter a folder path starting with ~/ or /." = "Enter a folder path starting with ~/ or /.";
 "Include a scheme, e.g. https:// or obsidian://." = "Include a scheme, e.g. https:// or obsidian://.";
+"This URL scheme isn't allowed for security reasons." = "This URL scheme isn't allowed for security reasons.";
 "Opens the link or app deep link. No Accessibility permission needed." = "Opens the link or app deep link. No Accessibility permission needed.";
 
 /* Display trigger & Scene Portal */

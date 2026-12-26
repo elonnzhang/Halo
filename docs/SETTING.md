@@ -164,7 +164,7 @@ Halo 召唤后，除了"移动鼠标到目标方向"这条主路径外，还提�
 | 重播欢迎引导 | Button | — | 重新展示多步 onboarding（`WelcomeWindow` + `OnboardingView`，瞄准步每次命中目标后附带 `0.42s` 稳定守卫，期间屏蔽点击、键盘与 VoiceOver 激活以防覆盖提交动效或误触下一目标） |
 | 重置 onboarding 蒙层 | Button | — | 让首次召唤的浮层提示再次出现；尚未显示过时按钮保持实时禁用态，点击重置后弹出 Toast 确认「下次召唤 Halo 时将再次显示首次引导提示」 |
 | 练习模式 | Button | — | 打开 Practice Arena 交互轮盘练习窗口（窗口高度自动按屏幕 `visibleFrame` 适配，在 1280×800 等紧凑屏幕上自动切换为紧凑可滚动布局并在纵向滚动时停用滚轮切槽；完整支持全键盘访问（Full Keyboard Access）、目标与结果 VoiceOver 播报以及色彩记忆模式的 VoiceOver 选项操作；命中/失误反馈采用适配浅色、深色与高对比度外观的 WCAG-AA 配色，并异步预热槽位图标），内置窗口内场景切换菜单与 `⌘[` / `⌘]` 快捷切换（可按任意场景及其专属 Studio 主题练习，不改动全局 `activeProfileID`），支持 `⌘1`–`⌘3` 切换练习模式（引导 / 速度训练 / 色彩记忆）、`⌘R` 重新开始、`⌘C` 复制结算成绩摘要，并记录各模式个人最佳纪录、最近 12 局反应时间趋势折线图与连击统计（最快中位/单次反应时间、最佳准确率、最长连击，并可按模式或全部清除本机纪录） |
-| 配置体检（Config Doctor 2.2） | Button | — | 异步离主线程扫描（`ConfigDoctorSheet.rescan()`）失效固定槽位、白名单、已卸载应用动作、失效自动切换触发应用、跨场景冲突（被遮蔽）的前台应用与显示器自动切换规则，以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空或目录不存在、`openURL` 链接无效）；勾选对应分类后精准清理坏项并保留同应用下其它健康配置，支持按 `Esc` 关闭 |
+| 配置体检（Config Doctor 2.2） | Button | — | 异步离主线程扫描（`ConfigDoctorSheet.rescan()`）失效固定槽位、白名单、已卸载应用动作、失效自动切换触发应用、跨场景冲突（被遮蔽）的前台应用与显示器自动切换规则，以及 **Action Arc 2.0 失效动作路径/链接**（`openFolder` 路径为空、含控制字符、使用相对路径/`~otheruser` 或目标非普通目录——含普通文件、脚本与 `.app` 等包目录；`openURL` 链接无效、含控制字符或使用 `file:`/`javascript:`/`data:`/`vbscript:`/`blob:`/`about:` 等高危协议）；勾选对应分类后精准清理坏项并保留同应用下其它健康配置，支持按 `Esc` 关闭 |
 | 导出诊断日志 | Button | — | 导出本地诊断日志（含 Halo/macOS 版本与硬件信息），以 `0600` 权限原子写入 `~/Downloads/Halo-diagnostic-<ts>.log`（同名冲突自动递增 `-2.log` 后缀且不覆盖已有文件）并在 Finder 中选中 |
 
 > 匿名调试快照导出（**Export Debug Snapshot…**）位于 **关于 → 诊断与排序洞察（Diagnostics & Insights）** 查看器顶部，详见 §5。
@@ -232,8 +232,8 @@ footer 必须明确："Restart Halo for the language change to take effect."
 - **上限、容量、复制与排序**：每个应用可绑定**最多 3 条自定义动作**（列表中展示 `N/3` 计数），在 Action Arc 上与 3 枚内置芯片组成 4–6 枚芯片并支持 `1–6` 数字键直选；列表中可通过上移 / 下移按钮调整顺序（同步决定操作弧 `4`/`5`/`6` 键映射），也可通过行按钮或右键菜单一键**复制**动作（达上限自动禁用）；超出前 3 条的既有配置不会显示在操作弧上。非 AppleScript 动作会随 `.haloprofile` 隐私安全导出并无损导入（不覆盖目标机器已有自定义操作）。
 - **快速模板、自动聚焦、SF Symbol 实时校验、重复快捷键提示与即时试运行**：打开新建/编辑动作弹窗时自动聚焦 **Label（名称）** 输入框；顶部提供自适应换行的常用模板（**Downloads**、**Desktop**、**Documents**、**New Window**）；图标区提供 **SF Symbol 实时校验**（输入无效或当前 macOS 版本不可用的名称时行内提示，并在 Action Arc 上自动回退至该动作类型的默认图标，兼容 macOS 13 回退）以及 **8 枚一键常用 SF Symbol 快捷芯片**（`bolt.fill` / `terminal.fill` / `folder.fill` / `link` / `sparkles` / `command` / `doc.text.fill` / `magnifyingglass`）；选择「键盘快捷键」且与同应用下其它自定义动作规范化等价（如 `cmd+shift+n` 与 `⇧⌘N`）时行内展示非阻塞冲突提示；页脚提供 **Test** 试运行按钮与行内状态反馈（未授权 AX 时原地提示「需要辅助功能权限」，不会打断弹窗）。
 - **动作类型（优先零 AX）**：
-  - **Open Folder**（零 AX）：打开本地目录，支持 `~` 路径展开与原生目录选择器。
-  - **Open URL**（零 AX）：打开网页或应用深链（需显式 scheme，如 `https://`、`obsidian://`）。
+  - **Open Folder**（零 AX）：打开本地目录，支持绝对路径、`~` / `~/` 展开与原生目录选择器；路径语法校验（不含 ASCII 控制字符，拒绝相对路径与 `~otheruser`）在动作编辑器、运行时执行、`ConfigDoctor` 与 `.haloprofile` 导入导出（另折叠 `~` 并剔除 `/Users/` 路径）中保持一致，磁盘普通目录校验由运行时与 `ConfigDoctor` 共同执行（仅允许普通目录，拦截文件、脚本、`.app` 等包目录与悬空符号链接）。
+  - **Open URL**（零 AX）：打开网页或应用深链（需显式 scheme，如 `https://`、`obsidian://`）；在动作编辑器、运行时执行、`ConfigDoctor` 与 `.haloprofile` 导入导出全链路拦截控制字符及高危协议（`file:`、`javascript:`、`data:`、`vbscript:`、`blob:`、`about:`）。
   - **Keyboard Shortcut**（需可选 AX）：向目标应用发送可解析的键盘快捷键。
   - **Run Shortcut**：按快捷指令名称执行系统 Shortcuts。
   - **AppleScript**：多行脚本输入；焦点位于脚本编辑器内时，按 `Return` 正常换行、按 `⌘Return` 提交保存，切离脚本编辑器或切换至其它动作类型后恢复 `Return` 直接保存。

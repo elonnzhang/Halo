@@ -199,6 +199,21 @@ public struct ActionExecutor: Sendable {
         return remainder.isEmpty ? nil : url
     }
 
+    /// Returns `true` when `raw` begins with one of `blockedURLSchemes`
+    /// (`file`, `javascript`, `data`, `vbscript`, `blob`, `about`),
+    /// case-insensitively, even if the remainder after `:` contains unescaped
+    /// spaces, newlines, or other characters. Empty strings and strings with
+    /// non-scheme characters before `:` return `false`.
+    public static func hasBlockedURLScheme(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let colon = trimmed.firstIndex(of: ":")
+        else { return false }
+        let scheme = trimmed[..<colon]
+        guard !scheme.isEmpty else { return false }
+        return Self.blockedURLSchemes.contains(scheme.lowercased())
+    }
+
     private static func containsASCIIControlCharacters(_ value: String) -> Bool {
         value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }

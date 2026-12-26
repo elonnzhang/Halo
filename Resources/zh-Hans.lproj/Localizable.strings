@@ -691,8 +691,10 @@
 "Open URL" = "打开链接";
 "Folder path" = "文件夹路径";
 "URL" = "链接";
-"Opens the folder or file in Finder. No Accessibility permission needed." = "在访达中打开该文件夹或文件，无需辅助功能权限。";
+"Opens the folder in Finder. No Accessibility permission needed." = "在访达中打开该文件夹，无需辅助功能权限。";
+"Enter a folder path starting with ~/ or /." = "请输入以 ~/ 或 / 开头的文件夹路径。";
 "Include a scheme, e.g. https:// or obsidian://." = "请包含协议头，例如 https:// 或 obsidian://。";
+"This URL scheme isn't allowed for security reasons." = "出于安全原因，不允许使用此 URL 协议。";
 "Opens the link or app deep link. No Accessibility permission needed." = "打开网页链接或 App 深链，无需辅助功能权限。";
 
 /* 显示器触发 & 一键启动场景 */

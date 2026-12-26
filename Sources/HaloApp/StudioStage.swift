@@ -4,7 +4,13 @@ import HaloUI
 
 struct StudioStage: View {
     @ObservedObject var model: StudioModel
+    @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(model: StudioModel) {
+        self.model = model
+        self._prefs = ObservedObject(wrappedValue: model.prefs)
+    }
 
     private var mover: ((StudioWidgets.Kind, StudioTheme.Widget, Bool) -> Void)? {
         if model.immersive { return nil }
@@ -19,6 +25,8 @@ struct StudioStage: View {
             let scale = targetDisc / layout.discDiameter
             let fitDiameter = layout.totalDiameter * scale
             let editingID = model.tab == .petal && !model.immersive ? model.selectedID : nil
+            let editedProfile = prefs.profiles.first(where: { $0.id == model.profileID })
+            let suppressCompactLabels = (editedProfile?.isSpatialMemoryActive ?? false) && !prefs.presenterModeEnabled
             let radius = targetDisc / 2
             let safeArea = CGRect(
                 x: proxy.size.width / 2 - radius,
@@ -39,7 +47,13 @@ struct StudioStage: View {
 
                 // Studio's buttons describe selection, while the live wheel announces launches.
                 appButtons(layout: layout, scale: scale, editingID: editingID)
-                RadialView(state: model.wheel, practice: RadialPracticeOverlay(fitDiameter: fitDiameter))
+                RadialView(
+                    state: model.wheel,
+                    practice: RadialPracticeOverlay(
+                        fitDiameter: fitDiameter,
+                        suppressCompactLabels: suppressCompactLabels
+                    )
+                )
                     .contentShape(Circle().inset(by: max(0, (fitDiameter - targetDisc) / 2 - 10)))
                     .accessibilityHidden(true)
                     .overlay {

@@ -1041,7 +1041,7 @@ struct ConfigDoctorSheet: View {
                     installedCache[bundleID] = installed
                     return installed
                 },
-                doesPathExist: { FileManager.default.fileExists(atPath: $0) }
+                doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {

@@ -34,8 +34,19 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         return resolved
     }
 
-    internal static func isPlainDirectory(at url: URL) -> Bool {
+    public static func isPlainDirectory(at url: URL) -> Bool {
         resolvedPlainDirectoryURL(at: url) != nil
+    }
+
+    /// Returns true when `path` is an absolute path without ASCII control
+    /// characters that resolves on disk to a plain directory (excluding
+    /// regular files, macOS package bundles such as `.app`, dangling symlinks,
+    /// and missing paths).
+    public static func isPlainDirectory(atPath path: String) -> Bool {
+        guard path.hasPrefix("/"),
+              !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+        else { return false }
+        return isPlainDirectory(at: URL(fileURLWithPath: path, isDirectory: true))
     }
 
     public func openFolder(_ url: URL) -> Bool {

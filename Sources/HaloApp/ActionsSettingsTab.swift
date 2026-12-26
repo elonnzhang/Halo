@@ -1334,9 +1334,8 @@ struct ActionEditorSheet: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = NSLocalizedString("Choose", comment: "Open Folder picker confirm button")
-        let current = (payload.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        if !current.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        if let folderURL = ActionExecutor.folderURL(from: payload) {
+            panel.directoryURL = folderURL
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         payload = (url.path as NSString).abbreviatingWithTildeInPath
@@ -1350,6 +1349,8 @@ struct ActionEditorSheet: View {
     /// multi-line TextEditor for AppleScript source.
     @ViewBuilder
     private var payloadEditor: some View {
+        let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inlineErrorColor = TestFeedback.failed.tint(colorScheme: colorScheme, contrast: colorSchemeContrast)
         switch kind {
         case .openFolder:
             VStack(alignment: .leading, spacing: 4) {
@@ -1359,18 +1360,33 @@ struct ActionEditorSheet: View {
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
                 }
-                Text("Opens the folder or file in Finder. No Accessibility permission needed.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openFolder, payload: payload) != .valid {
+                    Text("Enter a folder path starting with ~/ or /.")
+                        .font(.caption)
+                        .foregroundStyle(inlineErrorColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Opens the folder in Finder. No Accessibility permission needed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         case .openURL:
             VStack(alignment: .leading, spacing: 4) {
                 TextField("URL", text: $payload, prompt: Text(verbatim: "https://…  vscode://…  obsidian://…"))
                     .labelsHidden()
-                if !payload.isEmpty, ActionExecutor.linkURL(from: payload) == nil {
-                    Text("Include a scheme, e.g. https:// or obsidian://.")
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openURL, payload: payload) != .valid {
+                    if ActionExecutor.hasBlockedURLScheme(payload) {
+                        Text("This URL scheme isn't allowed for security reasons.")
+                            .font(.caption)
+                            .foregroundStyle(inlineErrorColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Include a scheme, e.g. https:// or obsidian://.")
+                            .font(.caption)
+                            .foregroundStyle(inlineErrorColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
                     Text("Opens the link or app deep link. No Accessibility permission needed.")
                         .font(.caption)
@@ -1381,14 +1397,15 @@ struct ActionEditorSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
                     .labelsHidden()
-                if let parsed = KeyboardShortcut.parse(payload), !payload.isEmpty {
+                if !trimmedPayload.isEmpty, let parsed = KeyboardShortcut.parse(payload) {
                     Text("Sends \(parsed.displaySymbols) to the target app. Needs Accessibility permission.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if !payload.isEmpty {
+                } else if !trimmedPayload.isEmpty {
                     Text("Couldn't parse. Use `cmd+n` style; modifiers: cmd / opt / ctrl / shift.")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(inlineErrorColor)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Combo sent to the bound app on commit. Needs Accessibility permission.")
                         .font(.caption)

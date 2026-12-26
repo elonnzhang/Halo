@@ -160,8 +160,8 @@
 - **芯片容量与布局**：3 枚内置芯片（隐藏 / 退出 / 全屏，其中仅全屏需要可选 AX 权限）+ **最多 3 枚自定义芯片**（单应用总计 4–6 枚芯片；`ActionArcGeometry` 保证相邻芯片弦距 `minChipSpacing = 66pt`，并在 4–6 枚芯片的紧凑轮盘 3/9 点方向维持 `minVerticalChipSpacing = 64pt` 的垂直间距，同时在默认 380pt 轮盘上保留经典的 `48°` 四芯片弧度；悬停时的 1.06× 抬升缩放仅作用于芯片圆盘本身，与底部胶囊标签解耦，避免标签与数字徽标重叠；自定义芯片的 SF Symbol 在 macOS 13 等旧系统缺少该符号时自动回退至对应动作类型的默认图标）。
 - **数字键 `1`–`6` 直选**：Action Arc 打开期间，按 `1`–`6` 直接触发对应操作芯片；同时自动隐藏层 1 的槽位数字提示，避免按键含义歧义。
 - **零 AX 自定义动作类型**：除 `keyboardShortcut`（需 AX；`KeyboardShortcut.parse(_:)` 支持全部 11 个 US ANSI 标点字面量、导航与 `F1–F20` 功能键，并与 `displaySymbols` 紧凑符号格式无损往返解析）、`runShortcut`、`appleScript` 外，新增两类无需辅助功能权限的动作：
-  - `openFolder`：展开 `~` 并通过 `NSWorkspace` 打开本地目录（支持在设置页直接用目录选择器选取）。
-  - `openURL`：通过 `NSWorkspace` 打开网页链接或应用深链（如 `https://`、`obsidian://`、`linear://`）。
+  - `openFolder`：路径语法校验（仅允许不含 ASCII 控制字符的绝对路径或 `~` / `~/` 路径，拒绝相对路径与 `~otheruser`）在动作编辑器、运行时执行、`ConfigDoctor` 与 `.haloprofile` 导入导出（另折叠 `~` 并剔除 `/Users/` 路径）中保持一致；磁盘普通目录校验在运行时执行与 `ConfigDoctor` 中采用同一套判定，仅允许真实普通目录（拦截普通文件、脚本、`.app` 等包目录与悬空符号链接；支持在设置页直接用目录选择器选取）。
+  - `openURL`：通过 `NSWorkspace` 打开网页链接或应用深链（如 `https://`、`obsidian://`、`linear://`），在动作编辑器、运行时执行、`ConfigDoctor` 与 `.haloprofile` 导入导出全链路拦截控制字符与高危协议（`file:`、`javascript:`、`data:`、`vbscript:`、`blob:`、`about:`）。
 - **可选 AX 同应用窗口胶囊**：若用户已授权辅助功能且目标应用当前存在 ≥ 2 个带标题窗口，Action Arc 旁浮现最多 5 枚同应用玻璃窗口胶囊（`WindowSwitcher` / `AXWindowRuntime`，后台线程查询、150ms 硬超时；高对比度模式下强化胶囊底板、描边与选中态可读性），支持点击或通过 `↑`/`↓` 聚焦并按 `Return`/`Space`（或松开召唤触发键）直接前置对应窗口。未授权 AX 时完全不调用任何 AX API 且静默隐藏；窗口标题仅驻留内存，绝不写入日志或磁盘。打开操作弧期间，槽位命中测试收敛到可视圆盘内，避免点击窗口胶囊间隙误触底层槽位；在操作弧展开时通过键盘或滚轮切换槽位会自动清空上一槽位的操作芯片悬停态，并在指针移动前屏蔽静止光标的悬停覆盖，防止 `Return` 误触旧应用芯片。
 - **后台槽位实时对齐**：轮盘或操作弧展开期间，若后台应用启动或退出导致槽位顺序变化，`HaloState.reconcileSelectionAndArcAfterSlotUpdate()` 会按目标 `bundleID` 自动更新活动操作弧的槽位索引与悬停态（目标应用已移出可见槽位时干净收起操作弧），并将越界的悬停与滚轮锚点安全归位。
 

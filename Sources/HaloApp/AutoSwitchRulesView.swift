@@ -46,7 +46,7 @@ struct AutoSwitchRulesSection: View {
                     }
                     Spacer(minLength: 10)
                     Button {
-                        pickerTarget = AutoSwitchPickerTarget(profileID: prefs.activeProfileID)
+                        pickerTarget = AutoSwitchPickerTarget(profileID: activeProfileID)
                     } label: {
                         Label("Add app…", systemImage: "plus")
                     }
@@ -95,14 +95,15 @@ struct AutoSwitchRulesSection: View {
                 Picker(
                     "Display trigger",
                     selection: Binding(
-                        get: { prefs.displayTrigger(for: prefs.activeProfileID) },
+                        get: { prefs.displayTrigger(for: activeProfileID) },
                         set: { newValue in
+                            guard prefs.profiles.contains(where: { $0.id == activeProfileID }) else { return }
                             let previousOwners = prefs.otherProfileNamesOwningDisplayTrigger(
                                 newValue,
-                                excluding: prefs.activeProfileID
+                                excluding: activeProfileID
                             )
-                            prefs.setDisplayTrigger(newValue, for: prefs.activeProfileID)
-                            if !previousOwners.isEmpty {
+                            prefs.setDisplayTrigger(newValue, for: activeProfileID)
+                            if !previousOwners.isEmpty && prefs.activeProfileID == activeProfileID {
                                 cancelReassignmentToast()
                                 let triggerLabel = Self.displayTriggerLabel(for: newValue)
                                 let ownersText = ListFormatter.localizedString(byJoining: previousOwners)

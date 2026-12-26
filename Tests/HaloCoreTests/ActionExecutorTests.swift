@@ -162,6 +162,72 @@ final class ActionExecutorTests: XCTestCase {
         }
     }
 
+    func test_hasBlockedURLScheme_detectsAllBlockedSchemesIncludingMixedCaseAndSpaces() {
+        let blockedSamples = [
+            "file:///Applications/Calculator.app",
+            "file:/Applications/Calculator.app",
+            "file:foo",
+            "file:",
+            "FILE:///tmp/a",
+            "File:///Applications/My App.app",
+            "  file:///tmp  \n",
+            "file://",
+            "file:///tmp/a\nb",
+            "file:///tmp/a\rb",
+            "javascript:alert(1)",
+            "JavaScript: alert(1) // with spaces",
+            "javascript:alert(1)\nalert(2)",
+            "javascript:alert(1)\0",
+            "JAVASCRIPT:void(0)",
+            "data:text/html,<script>alert(1)</script>",
+            "DATA:text/plain,hello world",
+            "data:text/plain,\tfoo",
+            "vbscript:msgbox(1)",
+            "VBScript: msgbox 1",
+            "blob:https://example.com/123",
+            "BLOB:https://example.com/my asset",
+            "about:blank",
+            "About:blank",
+            "about:blank\u{007F}",
+        ]
+
+        for sample in blockedSamples {
+            XCTAssertTrue(
+                ActionExecutor.hasBlockedURLScheme(sample),
+                "hasBlockedURLScheme should return true for \(sample.debugDescription)"
+            )
+            XCTAssertNil(ActionExecutor.linkURL(from: sample), sample.debugDescription)
+        }
+    }
+
+    func test_hasBlockedURLScheme_returnsFalseForAllowedSchemelessEmptyAndPreColonControlChars() {
+        let nonBlockedSamples = [
+            "https://example.com",
+            "http://localhost:3000",
+            "mailto:me@example.com",
+            "vscode://file/Users/me/project",
+            "obsidian://open?vault=Notes",
+            "https://example.com/file:test",
+            "example.com",
+            "example.com:8080/path",
+            "/tmp/file:foo",
+            "file :///tmp/space-before-colon",
+            "file\n:///tmp",
+            "\0file:///tmp",
+            "://missing-scheme",
+            "",
+            "   ",
+            "\n\t ",
+        ]
+
+        for sample in nonBlockedSamples {
+            XCTAssertFalse(
+                ActionExecutor.hasBlockedURLScheme(sample),
+                "hasBlockedURLScheme should return false for \(sample.debugDescription)"
+            )
+        }
+    }
+
     func test_openFolder_expandsTildeAndOpensFileURL() {
         let fake = FakeRuntime()
         let exec = ActionExecutor(runtime: fake)
