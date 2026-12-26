@@ -1033,6 +1033,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         refreshLayoutEnvelope(activeDisplayCount: displayN, runningDockBundleIDs: runningDockBundleIDs)
 
+        let showsPinState = prefs.activeProfile.slotSource == .usageAndPins
         // Per-slot lookups: reading bundleIdentifier off every running app
         // costs ~5 ms after a run-loop turn, a dozen lookups well under 1 ms.
         state.slots = snapshot.slots.map { slot in
@@ -1040,7 +1041,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
                     .contains(where: { !$0.isTerminated })
                 let runState: HaloSlot.RunState = isRunning ? .running : .launchable
-                return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
+                return HaloSlot(
+                    id: slot.index,
+                    app: app,
+                    identityColor: slot.identityColor,
+                    runState: runState,
+                    isPinned: showsPinState && slot.isPinned
+                )
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
         }

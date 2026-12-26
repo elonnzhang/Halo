@@ -287,7 +287,7 @@ final class GridModeController {
     /// Dvorak - QWERTY ⌘ / Colemak / QWERTZ follow the user's real Command
     /// layer keys. Falls back to ANSI hardware keyCodes only when the layout
     /// yields empty or non-ASCII characters (e.g. Cyrillic or non-Latin IME).
-    private static func commandShortcutLetter(for event: NSEvent) -> String? {
+    static func commandShortcutLetter(for event: NSEvent) -> String? {
         let primary = event.characters?.lowercased()
         let chars = (primary?.isEmpty == false)
             ? primary

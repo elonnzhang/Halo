@@ -142,8 +142,16 @@ final class InputMonitorCoordinator {
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         let keyCode = Int(event.keyCode)
-        // ESC → cancel (works for both wheel and grid mode)
-        if keyCode == 53 { handlers.cancel(); return nil }
+        // ESC → in ALL with an active search query, clear search first
+        // (keeping ALL open); otherwise cancel (works for wheel and grid mode).
+        if keyCode == 53 {
+            if state.handleGridEscapeIfSearching() {
+                LiveCurationFeedback.selectionTick()
+                return nil
+            }
+            handlers.cancel()
+            return nil
+        }
         // Tab / ⇧Tab → next / previous Profile. Routes through
         // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
         // between the wheel and the grid (ALL profile).
@@ -162,8 +170,10 @@ final class InputMonitorCoordinator {
             return nil
         }
         // ⌘P → pin / unpin the hovered slot's app in the active profile.
-        // The wheel stays up; the prefs observer refreshes the slots.
-        if keyCode == 35, Self.isPlainCommand(event) {
+        // Uses the shared layout-aware shortcut resolver so Dvorak / Colemak /
+        // AZERTY / QWERTZ follow the user's real Command layer keys.
+        if Self.isPlainCommand(event),
+           GridModeController.commandShortcutLetter(for: event) == "p" {
             togglePinUnderCursor()
             return nil
         }

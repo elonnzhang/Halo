@@ -383,6 +383,31 @@ public final class HaloState: ObservableObject {
         }
     }
 
+    /// Two-stage `Esc` decision for the launcher: when ALL Launchpad is open
+    /// with a non-empty search query, clear the search first and keep ALL open;
+    /// otherwise cancel and dismiss.
+    public enum EscapeAction: Equatable, Sendable {
+        case clearGridSearch
+        case cancel
+    }
+
+    public func resolveEscapeAction() -> EscapeAction {
+        if isGridMode, !gridState.searchQuery.isEmpty {
+            return .clearGridSearch
+        }
+        return .cancel
+    }
+
+    /// Consumes `Esc` to clear the ALL search query when searching.
+    /// Returns `true` when `Esc` cleared the search (caller should keep ALL
+    /// open), or `false` when the caller should cancel/dismiss as usual.
+    @discardableResult
+    public func handleGridEscapeIfSearching() -> Bool {
+        guard resolveEscapeAction() == .clearGridSearch else { return false }
+        gridState.clearSearch()
+        return true
+    }
+
     /// - Parameter pointerMoved: pass `false` when the cursor has not moved
     ///   since the last sample (the 60 Hz poll re-reading a parked cursor).
     ///   While the wheel or arrow keys own the highlight such a sample is
@@ -434,6 +459,7 @@ public struct HaloSlot: Identifiable, Equatable {
     public var app: AppRef?
     public var identityColor: IdentityColor
     public var runState: RunState
+    public var isPinned: Bool
 
     public enum RunState: Equatable {
         case empty
@@ -443,15 +469,22 @@ public struct HaloSlot: Identifiable, Equatable {
         case failed
     }
 
-    public init(id: Int, app: AppRef?, identityColor: IdentityColor, runState: RunState) {
+    public init(
+        id: Int,
+        app: AppRef?,
+        identityColor: IdentityColor,
+        runState: RunState,
+        isPinned: Bool = false
+    ) {
         self.id = id
         self.app = app
         self.identityColor = identityColor
         self.runState = runState
+        self.isPinned = isPinned
     }
 
     public static func emptySlot(id: Int, fallback: IdentityColor) -> HaloSlot {
-        HaloSlot(id: id, app: nil, identityColor: fallback, runState: .empty)
+        HaloSlot(id: id, app: nil, identityColor: fallback, runState: .empty, isPinned: false)
     }
 }
 

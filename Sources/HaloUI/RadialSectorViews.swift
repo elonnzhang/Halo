@@ -477,18 +477,35 @@ extension RadialView {
         }
     }
 
+    /// Whether the hovered slot's floating label chip should show the live pin
+    /// indicator. Only meaningful for `.usageAndPins` profiles where `⌘P`
+    /// pins/unpins slots on the wheel.
+    static func showsPinIndicator(for slot: HaloSlot, slotSource: ProfileSlotSource) -> Bool {
+        slot.isPinned && slotSource == .usageAndPins
+    }
+
     private func labelChip(for slot: HaloSlot) -> some View {
         let center = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8)
         let subtitle = statusSubtitle(for: slot.runState)
+        let showsPin = Self.showsPinIndicator(for: slot, slotSource: prefs.slotSource)
         return VStack(spacing: 1) {
-            Text(slot.app?.name ?? "")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(chrome.labelText)
-                .lineLimit(2)
-                .minimumScaleFactor(0.82)
-                .multilineTextAlignment(.center)
-                .truncationMode(.tail)
-                .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
+            HStack(spacing: 4) {
+                if showsPin {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 0.92 : 0.72))
+                        .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
+                        .accessibilityHidden(true)
+                }
+                Text(slot.app?.name ?? "")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(chrome.labelText)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.82)
+                    .multilineTextAlignment(.center)
+                    .truncationMode(.tail)
+                    .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
+            }
             if let subtitle {
                 Text(subtitle)
                     .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -496,6 +513,8 @@ extension RadialView {
                     .lineLimit(1)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
         .padding(.horizontal, 14)
         .padding(.vertical, subtitle == nil ? 7 : 5)
         .modifier(GlassChipBackground(namespace: glassNamespace, slotID: slot.id, isPracticeMode: isPracticeMode))
@@ -662,6 +681,7 @@ private struct SlotContent: View {
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))
+            .accessibilityValue(slot.isPinned ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
             .accessibilityAddTraits(.isButton)
     }
 

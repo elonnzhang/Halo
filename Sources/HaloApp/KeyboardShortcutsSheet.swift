@@ -156,6 +156,11 @@ struct KeyboardShortcutsSheet: View {
                 systemImage: "square.grid.2x2",
                 items: [
                     ShortcutItem(
+                        id: "all.pin",
+                        keyCaps: ["⌘P"],
+                        action: "Pin or unpin app in active profile"
+                    ),
+                    ShortcutItem(
                         id: "all.running",
                         keyCaps: ["⌘L"],
                         action: "Toggle running apps only"
@@ -180,6 +185,11 @@ struct KeyboardShortcutsSheet: View {
                         keyCaps: ["⌘⌫"],
                         action: "Clear search query"
                     ),
+                    ShortcutItem(
+                        id: "all.escape",
+                        keyCaps: ["Esc"],
+                        action: "Clear search, or close ALL"
+                    ),
                 ]
             ),
             ShortcutSection(
@@ -191,6 +201,21 @@ struct KeyboardShortcutsSheet: View {
                         id: "settings.tabs",
                         keyCaps: ["⌘1–⌘7"],
                         action: "Jump between Settings tabs"
+                    ),
+                    ShortcutItem(
+                        id: "settings.shortcuts",
+                        keyCaps: ["⌘/"],
+                        action: "Show keyboard shortcuts"
+                    ),
+                    ShortcutItem(
+                        id: "diagnostics.find",
+                        keyCaps: ["⌘F"],
+                        action: "Focus log filter in Diagnostics"
+                    ),
+                    ShortcutItem(
+                        id: "studio.petals",
+                        keyCaps: ["⌘[", "⌘]"],
+                        action: "Previous or next app petal in Studio"
                     ),
                     ShortcutItem(
                         id: "practice.modes",

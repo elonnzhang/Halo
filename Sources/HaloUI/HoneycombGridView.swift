@@ -383,6 +383,7 @@ public struct HoneycombGridView: View {
            let selected = gridState.apps.first(where: { $0.bundleID == selectedID }) {
             let _ = gridState.iconCacheRevision
             let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
+            let isPinned = prefs.slotSource == .usageAndPins && prefs.isPinnedInActiveProfile(selected.bundleID)
             HStack(spacing: 8) {
                 if let cgIcon = AppIconResolver.cachedCGIcon(for: selected.bundleID) {
                     Image(decorative: cgIcon, scale: 1)
@@ -407,6 +408,13 @@ public struct HoneycombGridView: View {
                     .foregroundStyle(Color.white.opacity(0.95))
                     .lineLimit(1)
 
+                if isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.76))
+                        .accessibilityHidden(true)
+                }
+
                 if isRunning {
                     Circle()
                         .fill(Self.runningDotGreen)
@@ -423,7 +431,10 @@ public struct HoneycombGridView: View {
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color.white.opacity(0.10))
                     )
+                    .accessibilityHidden(true)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(isPinned ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
             .padding(.horizontal, 13)
             .padding(.vertical, 7)
             .background(GlassCapsuleSurface(emphasized: true))
@@ -434,6 +445,7 @@ public struct HoneycombGridView: View {
             .shadow(color: .black.opacity(0.36), radius: 10, y: 3)
             .fixedSize()
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: selectedID)
+            .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isPinned)
         }
     }
 

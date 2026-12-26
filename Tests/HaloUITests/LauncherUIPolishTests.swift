@@ -576,4 +576,104 @@ final class LauncherUIPolishTests: XCTestCase {
             "StudioBackground must isolate AppPreferences observation to a child view when opacityOverride == nil"
         )
     }
+
+    // MARK: - Live pin indicator & HaloSlot.isPinned propagation
+
+    func test_haloSlot_isPinned_defaultsFalseAndPropagatesTrue() {
+        let app = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let color = IdentityColor(lightness: 0.65, chroma: 0.16, hue: 230)
+
+        let defaultSlot = HaloSlot(id: 0, app: app, identityColor: color, runState: .running)
+        XCTAssertFalse(defaultSlot.isPinned)
+
+        let empty = HaloSlot.emptySlot(id: 1, fallback: color)
+        XCTAssertFalse(empty.isPinned)
+
+        let pinnedSlot = HaloSlot(id: 0, app: app, identityColor: color, runState: .running, isPinned: true)
+        XCTAssertTrue(pinnedSlot.isPinned)
+        XCTAssertNotEqual(defaultSlot, pinnedSlot)
+
+        XCTAssertTrue(RadialView.showsPinIndicator(for: pinnedSlot, slotSource: .usageAndPins))
+        XCTAssertFalse(RadialView.showsPinIndicator(for: defaultSlot, slotSource: .usageAndPins))
+        XCTAssertFalse(RadialView.showsPinIndicator(for: pinnedSlot, slotSource: .runningDockApps))
+    }
+
+    func test_radialView_rendersPinnedHoveredLabelChipCleanlyAcrossAppearances() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let color = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 240)
+        let state = HaloState()
+        state.slotCount = 4
+        state.summonProgress = 1
+        state.slots = [
+            HaloSlot(
+                id: 0,
+                app: AppRef(bundleID: "com.apple.Finder", name: "Finder"),
+                identityColor: color,
+                runState: .running,
+                isPinned: true
+            ),
+            HaloSlot(
+                id: 1,
+                app: AppRef(bundleID: "com.apple.Safari", name: "Safari"),
+                identityColor: color,
+                runState: .launchable,
+                isPinned: false
+            ),
+            HaloSlot.emptySlot(id: 2, fallback: color),
+            HaloSlot.emptySlot(id: 3, fallback: color),
+        ]
+        state.phase = .hovering(0)
+
+        let side = HaloUI.Geometry.totalDiameter
+        for scheme: ColorScheme in [.dark, .light] {
+            let view = RadialView(state: state)
+                .environment(\.colorScheme, scheme)
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: side, height: side)
+            hosting.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(hosting.fittingSize.width, 0)
+            XCTAssertGreaterThan(hosting.fittingSize.height, 0)
+        }
+    }
+
+    // MARK: - Two-stage Esc in ALL Launchpad
+
+    func test_haloState_twoStageEscapeInALL_clearsSearchFirstThenCancels() {
+        let state = HaloState()
+        let finder = GridState.GridApp(
+            bundleID: "com.apple.Finder",
+            name: "Finder",
+            url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        )
+        let safari = GridState.GridApp(
+            bundleID: "com.apple.Safari",
+            name: "Safari",
+            url: URL(fileURLWithPath: "/Applications/Safari.app")
+        )
+        state.gridState.apps = [finder, safari]
+        state.gridState.selectedBundleID = finder.bundleID
+
+        // Wheel mode (not grid): Esc always cancels even if searchQuery is stale.
+        state.isGridMode = false
+        state.gridState.searchQuery = "saf"
+        XCTAssertEqual(state.resolveEscapeAction(), .cancel)
+        XCTAssertFalse(state.handleGridEscapeIfSearching())
+        XCTAssertEqual(state.gridState.searchQuery, "saf")
+
+        // Grid mode with active search: stage 1 clears search and keeps ALL open.
+        state.isGridMode = true
+        state.gridState.searchQuery = "saf"
+        XCTAssertEqual(state.resolveEscapeAction(), .clearGridSearch)
+        XCTAssertTrue(state.handleGridEscapeIfSearching())
+        XCTAssertEqual(state.gridState.searchQuery, "")
+        XCTAssertTrue(state.isGridMode)
+        XCTAssertEqual(state.gridState.filteredApps.count, 2)
+
+        // Grid mode with empty search: stage 2 cancels and dismisses ALL.
+        XCTAssertEqual(state.resolveEscapeAction(), .cancel)
+        XCTAssertFalse(state.handleGridEscapeIfSearching())
+    }
 }

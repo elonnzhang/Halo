@@ -954,3 +954,11 @@
 "Sparkles" = "Sparkles";
 "Document" = "Document";
 "Search" = "Search";
+
+/* Slot editor Action Arc entry & expanded Keyboard Shortcuts reference */
+"Configure…" = "Configure…";
+"Pin or unpin app in active profile" = "Pin or unpin app in active profile";
+"Clear search, or close ALL" = "Clear search, or close ALL";
+"Show keyboard shortcuts" = "Show keyboard shortcuts";
+"Focus log filter in Diagnostics" = "Focus log filter in Diagnostics";
+"Previous or next app petal in Studio" = "Previous or next app petal in Studio";

@@ -110,14 +110,43 @@ final class SettingsWindowController {
               window.attachedSheet == nil,
               window.sheets.isEmpty,
               !hasBlockingChildWindow,
-              !(window.firstResponder is KeyCaptureView),
-              event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-              let chars = event.charactersIgnoringModifiers,
-              let section = SettingsSection.section(forShortcutDigit: chars) else {
+              !(window.firstResponder is KeyCaptureView) else {
             return event
         }
-        SettingsFocusCoordinator.shared.requestFocus(section)
-        return nil
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods == .command,
+           let chars = event.charactersIgnoringModifiers,
+           let section = SettingsSection.section(forShortcutDigit: chars) {
+            SettingsFocusCoordinator.shared.requestFocus(section)
+            return nil
+        }
+        if Self.isShortcutsSheetCommand(event, modifiers: mods) {
+            SettingsFocusCoordinator.shared.requestShowShortcuts()
+            return nil
+        }
+        return event
+    }
+
+    internal static func isShortcutsSheetCommand(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if modifiers == .command {
+            let primary = event.characters
+            let chars = (primary?.isEmpty == false) ? primary : event.charactersIgnoringModifiers
+            if chars == "/" || event.charactersIgnoringModifiers == "/" {
+                return true
+            }
+            let isASCII = chars.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false
+            if !isASCII && Int(event.keyCode) == 44 {
+                return true
+            }
+        }
+        // On ISO layouts where `/` requires Shift (e.g. German/Swedish/Spanish `⌘⇧7`,
+        // French `⌘⇧:`), macOS sets `charactersIgnoringModifiers == "/"` while
+        // US `⌘?` (`⌘⇧/`) has `charactersIgnoringModifiers == "?"` — so matching
+        // `charactersIgnoringModifiers == "/"` supports ISO `⌘/` without hijacking US `⌘?`.
+        if modifiers == [.command, .shift], event.charactersIgnoringModifiers == "/" {
+            return true
+        }
+        return false
     }
 
     /// Focus the Actions tab and pre-select `bundleID`. Used by AppDelegate
@@ -179,6 +208,7 @@ struct SettingsRootView: View {
     @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
     @State private var pendingActionsBundleID: String?
+    @State private var showingShortcuts = false
 
     var body: some View {
         Group {
@@ -194,10 +224,15 @@ struct SettingsRootView: View {
             onSectionChange(selection)
         }
         .onDisappear {
+            showingShortcuts = false
+            focus.pendingShowShortcuts = false
             toastCenter.dismiss()
         }
         .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
         .compatOnChange(of: selection, perform: onSectionChange)
+        .sheet(isPresented: $showingShortcuts) {
+            KeyboardShortcutsSheet(prefs: prefs)
+        }
     }
 
     private func applyPendingFocus() {
@@ -208,6 +243,12 @@ struct SettingsRootView: View {
         if let bid = focus.pendingActionsBundleID {
             pendingActionsBundleID = bid
             focus.pendingActionsBundleID = nil
+        }
+        if focus.pendingShowShortcuts {
+            focus.pendingShowShortcuts = false
+            if !showingShortcuts {
+                showingShortcuts = true
+            }
         }
     }
 
@@ -260,19 +301,26 @@ struct SettingsRootView: View {
     }
 }
 
-/// Cross-component pipe so `AppDelegate.openActionEditor` can request the
-/// Settings window switch to a specific tab + pre-select a bundleID.
+/// Cross-component pipe so `AppDelegate.openActionEditor` and window-level
+/// shortcuts can request the Settings window switch tabs, pre-select an app,
+/// or present the Keyboard Shortcuts reference sheet.
 @MainActor
 final class SettingsFocusCoordinator: ObservableObject {
     static let shared = SettingsFocusCoordinator()
     @Published var pendingSection: SettingsSection?
     @Published var pendingActionsBundleID: String?
+    @Published var pendingShowShortcuts: Bool = false
     @Published var tick: Int = 0
     private init() {}
 
     func requestFocus(_ section: SettingsSection, bundleID: String? = nil) {
         pendingSection = section
         pendingActionsBundleID = bundleID
+        tick &+= 1
+    }
+
+    func requestShowShortcuts() {
+        pendingShowShortcuts = true
         tick &+= 1
     }
 }

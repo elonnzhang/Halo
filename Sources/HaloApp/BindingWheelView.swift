@@ -821,6 +821,36 @@ private struct SlotEditorPopover: View {
                 .buttonStyle(.borderless)
             }
 
+            if let id = bundleID {
+                let actionCount = min(prefs.actions(forBundleID: id).count, HaloAction.maxCustomChipsPerApp)
+                Divider()
+
+                // Action Arc row
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("Action Arc")
+                            .font(.callout)
+                        Text(verbatim: "\(actionCount)/\(HaloAction.maxCustomChipsPerApp)")
+                            .font(HaloFont.monoCaption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(SettingsLayout.controlFill)
+                            )
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer()
+                    Button("Configure…") {
+                        onClose()
+                        SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
+                    }
+                    .compatGlassButtonStyle()
+                    .controlSize(.small)
+                }
+            }
+
             if canReorder {
                 Divider()
 

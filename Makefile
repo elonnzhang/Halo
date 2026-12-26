@@ -3,8 +3,10 @@
 # Targets:
 #   make build       Compile in debug
 #   make test        Run unit tests
-#   make check       Run repo invariants (l10n parity, HaloCore import guard,
-#                    git diff --check) via scripts/check-invariants.sh
+#   make check       Run repo invariants (l10n parity/orphans, HaloCore/AX/
+#                    privacy/onChange/macOS-14 symbol guards, deployment &
+#                    version parity, Markdown links, git diff --check)
+#                    via scripts/check-invariants.sh
 #   make icon        Rebuild Halo.icns from CoreGraphics renderer
 #   make app         Produce dist/Halo.app (release, ad-hoc OR Developer ID)
 #   make install     Copy Halo.app into /Applications

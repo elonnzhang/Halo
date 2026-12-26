@@ -954,3 +954,11 @@
 "Sparkles" = "星光";
 "Document" = "文档";
 "Search" = "搜索";
+
+/* 槽位编辑器 Action Arc 入口与扩展快捷键速查 */
+"Configure…" = "配置…";
+"Pin or unpin app in active profile" = "在当前场景中固定或取消固定应用";
+"Clear search, or close ALL" = "清空搜索，或关闭 ALL";
+"Show keyboard shortcuts" = "显示键盘快捷键";
+"Focus log filter in Diagnostics" = "在诊断中聚焦日志筛选";
+"Previous or next app petal in Studio" = "在 Studio 中切换上/下一个应用花瓣";
