@@ -489,6 +489,7 @@ public enum RadialGeometry {
     /// Center point of a sector at a given radius (y-up, center-origin).
     /// Sector 0 is at 12 o'clock; subsequent sectors advance clockwise.
     public static func center(of sectorIndex: Int, sectorCount: Int, radius: CGFloat) -> CGPoint {
+        guard radius.isFinite else { return .zero }
         let slice = 2 * .pi / Double(max(sectorCount, 1))
         let angle = .pi / 2 - Double(sectorIndex) * slice
         return CGPoint(x: cos(angle) * Double(radius), y: sin(angle) * Double(radius))
@@ -563,9 +564,41 @@ public enum RadialGeometry {
         baseGapDegrees: Double = 1.0,
         maxDiscDiameter: CGFloat? = nil
     ) -> RadialRingLayout {
+        // Safe finite ceiling prevents squaring (`r * r`) from overflowing
+        // Double to Inf/NaN while leaving all realistic wheel inputs untouched.
+        let maxSafeDimension: CGFloat = 100_000
+        let baseDiscDiameter: CGFloat = (baseDiscDiameter.isFinite && baseDiscDiameter > 0 && baseDiscDiameter <= maxSafeDimension)
+            ? baseDiscDiameter
+            : 380.0
+        let rawBaseTotalDiameter: CGFloat = (baseTotalDiameter.isFinite && baseTotalDiameter > 0 && baseTotalDiameter <= maxSafeDimension)
+            ? baseTotalDiameter
+            : max(baseDiscDiameter, 580.0)
+        let baseTotalDiameter: CGFloat = max(baseDiscDiameter, rawBaseTotalDiameter)
+        let visibleOuterFactor: CGFloat = (visibleOuterFactor.isFinite && visibleOuterFactor > 0 && visibleOuterFactor <= 1.0)
+            ? visibleOuterFactor
+            : 0.84
+        let softEdgeStart: CGFloat = (softEdgeStart.isFinite && softEdgeStart > 0 && softEdgeStart < 1.0)
+            ? softEdgeStart
+            : 0.80
+        let baseIconSize: CGFloat = (baseIconSize.isFinite && baseIconSize > 0 && baseIconSize <= maxSafeDimension)
+            ? baseIconSize
+            : 48.0
+        let baseIconRadius: CGFloat = (baseIconRadius.isFinite && baseIconRadius > 0 && baseIconRadius <= maxSafeDimension)
+            ? baseIconRadius
+            : baseDiscDiameter * 0.285
+        let baseGapDegrees: Double = (baseGapDegrees.isFinite && baseGapDegrees >= 0)
+            ? min(baseGapDegrees, 45.0)
+            : 1.0
+        let baseVisibleOuter = baseDiscDiameter / 2 * visibleOuterFactor
+        let deadzoneRadius: CGFloat = (deadzoneRadius.isFinite && deadzoneRadius > 0 && deadzoneRadius < baseVisibleOuter)
+            ? deadzoneRadius
+            : min(56.0, baseVisibleOuter * 0.5)
+        let maxDiscDiameter: CGFloat? = maxDiscDiameter.flatMap {
+            ($0.isFinite && $0 > 0 && $0 <= maxSafeDimension) ? $0 : nil
+        }
+
         let counts = ringCounts(for: slotCount)
         let totalSlots = counts.reduce(0, +)
-        let baseVisibleOuter = baseDiscDiameter / 2 * visibleOuterFactor
 
         if counts.count == 1 {
             let count = counts[0]
@@ -702,15 +735,18 @@ public enum RadialGeometry {
             }
 
             func fitsUniformIcon(_ icon: CGFloat, innerBand: CGFloat) -> Bool {
+                guard icon.isFinite, innerBand.isFinite, innerBand > 0 else { return false }
                 let requiredBand = icon + 12.0
                 let requiredChord = icon * 1.12
                 let candidate = equalAreaRadii(innerBand: innerBand)
                 for (count, bounds) in zip(counts, candidate) {
                     let band = bounds.outer - bounds.inner
+                    guard bounds.inner.isFinite, bounds.outer.isFinite, band.isFinite else { return false }
                     if band < requiredBand { return false }
                     if count > 1 {
                         let iconR = (bounds.inner + bounds.outer) / 2
                         let chord = 2 * iconR * CGFloat(sin(.pi / Double(count)))
+                        guard chord.isFinite else { return false }
                         if chord < requiredChord { return false }
                     }
                 }
@@ -720,11 +756,17 @@ public enum RadialGeometry {
             let preferredInnerBand: CGFloat = (isThreeRing ? 68.0 : 78.0) * scale
             func uncappedInnerBand(icon: CGFloat) -> CGFloat {
                 guard !fitsUniformIcon(icon, innerBand: preferredInnerBand) else { return preferredInnerBand }
-                var lo = preferredInnerBand
-                var hi = max(preferredInnerBand * 2.0, icon * 3.0)
-                while !fitsUniformIcon(icon, innerBand: hi) {
-                    hi *= 1.5
+                var lo = preferredInnerBand.isFinite ? max(0, preferredInnerBand) : 0
+                var hi = max(1.0, lo * 2.0, icon * 3.0)
+                guard lo.isFinite, hi.isFinite else { return max(1.0, lo.isFinite ? lo : 1.0) }
+                var iterations = 0
+                while !fitsUniformIcon(icon, innerBand: hi), hi.isFinite, iterations < 64 {
+                    let next = hi * 1.5
+                    guard next.isFinite else { break }
+                    hi = next
+                    iterations += 1
                 }
+                guard lo.isFinite, hi.isFinite else { return max(1.0, lo.isFinite ? lo : 1.0) }
                 for _ in 0..<28 {
                     let mid = (lo + hi) * 0.5
                     if fitsUniformIcon(icon, innerBand: mid) {
@@ -757,12 +799,16 @@ public enum RadialGeometry {
             let liveCanvasMargin: CGFloat = 200
             let totalCap = max(maxLiveTotalDiameter, baseTotalDiameter)
             func fitsCap(innerBand: CGFloat) -> Bool {
+                guard innerBand.isFinite, innerBand > 0 else { return false }
                 let outer = equalAreaRadii(innerBand: innerBand).last?.outer ?? baseVisibleOuter
-                return evenDiscDiameter(forVisibleOuter: outer) + liveCanvasMargin <= totalCap
+                guard outer.isFinite else { return false }
+                let diameter = evenDiscDiameter(forVisibleOuter: outer)
+                return diameter.isFinite && diameter + liveCanvasMargin <= totalCap
             }
 
             var icon = baseIconSize
             var innerBand = uncappedInnerBand(icon: icon)
+            var shrinkSteps = 0
             while !fitsCap(innerBand: innerBand) {
                 // Over the screen-safe envelope: narrow the innermost band as
                 // far as the icon allows, then shrink icons one point at a time.
@@ -781,12 +827,48 @@ public enum RadialGeometry {
                     innerBand = lo
                     break
                 }
-                guard icon > minLiveIconSize else {
+                guard icon > minLiveIconSize, shrinkSteps < 520 else {
                     innerBand = tightest
                     break
                 }
-                icon = max(minLiveIconSize, ceil(icon) - 1)
+                let nextIcon = max(minLiveIconSize, ceil(icon) - 1)
+                if nextIcon >= icon || icon - minLiveIconSize > 512 {
+                    // Large finite icon sizes jump directly to the exact largest
+                    // integer icon in `[minLiveIconSize, ceil(icon) - 1]` whose
+                    // tightest band fits `totalCap` in O(log N) instead of
+                    // stepping down one point at a time.
+                    var lo = Int(minLiveIconSize)
+                    var hi = max(lo, Int(min(ceil(icon) - 1, maxSafeDimension)))
+                    let loBand = tightestInnerBand(
+                        icon: CGFloat(lo),
+                        upperBound: uncappedInnerBand(icon: CGFloat(lo))
+                    )
+                    if !fitsCap(innerBand: loBand) {
+                        icon = minLiveIconSize
+                        innerBand = loBand
+                        break
+                    }
+                    while lo < hi {
+                        let mid = lo + (hi - lo + 1) / 2
+                        let midIcon = CGFloat(mid)
+                        let midBand = tightestInnerBand(
+                            icon: midIcon,
+                            upperBound: uncappedInnerBand(icon: midIcon)
+                        )
+                        if fitsCap(innerBand: midBand) {
+                            lo = mid
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    icon = CGFloat(lo)
+                    innerBand = uncappedInnerBand(icon: icon)
+                    shrinkSteps += 1
+                    continue
+                }
+                icon = nextIcon
                 innerBand = uncappedInnerBand(icon: icon)
+                shrinkSteps += 1
             }
             let computed = equalAreaRadii(innerBand: innerBand)
             ringRadii = computed

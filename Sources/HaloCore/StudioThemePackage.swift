@@ -83,10 +83,8 @@ public enum StudioThemePackage {
 
         var images: [String: String] = [:]
         if includeImages {
-            if exported.backdrop == .image, pictureBase64 == nil {
-                throw StudioError.missingAsset
-            }
-            if let pictureBase64 {
+            if exported.backdrop == .image {
+                guard let pictureBase64 else { throw StudioError.missingAsset }
                 guard !pictureBase64.isEmpty else { throw StudioError.invalidImage }
                 images["picture"] = pictureBase64
             }

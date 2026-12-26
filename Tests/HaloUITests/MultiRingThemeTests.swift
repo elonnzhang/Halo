@@ -431,6 +431,75 @@ final class MultiRingThemeTests: XCTestCase {
         )
     }
 
+    // MARK: - 7b. Soft-edge sector mask parity across single- and multi-ring themes
+
+    @MainActor
+    func testUsesSoftEdgeSectorMaskMatchesThemeShapes() {
+        XCTAssertTrue(RadialView.usesSoftEdgeSectorMask(for: .classic))
+        XCTAssertTrue(RadialView.usesSoftEdgeSectorMask(for: .glass))
+        XCTAssertFalse(RadialView.usesSoftEdgeSectorMask(for: .leaf))
+        XCTAssertFalse(RadialView.usesSoftEdgeSectorMask(for: .petal))
+        XCTAssertFalse(RadialView.usesSoftEdgeSectorMask(for: .bubble))
+    }
+
+    @MainActor
+    func testSingleRingBotanicalAndBubbleRadialViewHostsCleanly() throws {
+        let app = NSApplication.shared
+        if app.activationPolicy() == .regular {
+            app.setActivationPolicy(.accessory)
+        }
+
+        let prefs = AppPreferences.shared
+        let prevDiameter = prefs.haloDiameter
+        let prevIconSize = prefs.iconSize
+        let prevIconRadius = prefs.iconRadius
+        let prevScale = prefs.panelScale
+        let prevSlotCount = prefs.slotCount
+        let prevHighContrast = prefs.highContrastWheel
+        let prevNumberHints = prefs.numberKeyCommit
+        let prevAlwaysLabels = prefs.alwaysShowSlotLabels
+        defer {
+            prefs.haloDiameter = prevDiameter
+            prefs.iconSize = prevIconSize
+            prefs.iconRadius = prevIconRadius
+            prefs.panelScale = prevScale
+            prefs.slotCount = prevSlotCount
+            prefs.highContrastWheel = prevHighContrast
+            prefs.numberKeyCommit = prevNumberHints
+            prefs.alwaysShowSlotLabels = prevAlwaysLabels
+        }
+
+        prefs.haloDiameter = AppPreferences.defaultHaloDiameter
+        prefs.iconSize = AppPreferences.defaultIconSize
+        prefs.iconRadius = prefs.defaultIconRadius
+        prefs.panelScale = 1.0
+        prefs.highContrastWheel = false
+        prefs.numberKeyCommit = true
+        prefs.alwaysShowSlotLabels = false
+
+        let cases: [(StudioTheme.Shape, String)] = [
+            (.leaf, "#50964D"),
+            (.petal, "#F392B4"),
+            (.bubble, "#78A7E4"),
+        ]
+        for (shape, hex) in cases {
+            var theme = StudioTheme()
+            theme.shape = shape
+            theme.color = hex
+            let spec = ThemeTileSpec(
+                title: "Single-ring \(shape)",
+                subtitle: "8 apps · 1 ring",
+                slotCount: 8,
+                theme: theme,
+                hoverSlot: 0
+            )
+            let img = try renderThemeTile(spec, renderScale: 1.0)
+            XCTAssertGreaterThan(img.width, 100, "\(shape) single-ring render width")
+            XCTAssertGreaterThan(img.height, 100, "\(shape) single-ring render height")
+            XCTAssertGreaterThan(pixelVariance(of: img), 8.0, "\(shape) single-ring render appears blank")
+        }
+    }
+
     // MARK: - 8. Live multi-ring theme visual verification sheet
 
     private static let sheetEnvKey = "HALO_MULTI_RING_THEME_SHEET"

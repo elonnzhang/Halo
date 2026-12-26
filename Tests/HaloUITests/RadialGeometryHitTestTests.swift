@@ -1339,4 +1339,196 @@ extension ActionArcGeometryTests {
             XCTAssertEqual(legacy, withBounds, "slot=\(slot)")
         }
     }
+
+    // MARK: - RadialGeometry.center & ringLayout non-finite / degenerate hardening
+
+    func test_center_nonFiniteRadius_returnsZero() {
+        for badRadius in [CGFloat.nan, .infinity, -.infinity] {
+            for sectorCount in [0, 1, 8, 12] {
+                let pt = RadialGeometry.center(of: 0, sectorCount: sectorCount, radius: badRadius)
+                XCTAssertEqual(pt, .zero, "radius=\(badRadius) sectorCount=\(sectorCount)")
+                XCTAssertTrue(pt.x.isFinite && pt.y.isFinite)
+            }
+        }
+    }
+
+    func test_ringLayout_degenerateAndNonFiniteInputs_returnPositiveFiniteLayoutsWithoutHanging() {
+        let badValues: [CGFloat] = [0, -1, -250, .nan, .infinity, -.infinity]
+        let slotCounts = [1, 2, 4, 12, 13, 18, 24, 36]
+
+        for slotCount in slotCounts {
+            for bad in badValues {
+                for maxDisc in [nil, Optional(bad)] {
+                    let layout = RadialGeometry.ringLayout(
+                        slotCount: slotCount,
+                        baseDiscDiameter: bad,
+                        baseTotalDiameter: bad,
+                        deadzoneRadius: bad,
+                        baseIconSize: bad,
+                        baseIconRadius: bad,
+                        visibleOuterFactor: bad,
+                        softEdgeStart: bad,
+                        baseGapDegrees: Double(bad),
+                        maxDiscDiameter: maxDisc
+                    )
+                    let context = "slotCount=\(slotCount) bad=\(bad) maxDisc=\(String(describing: maxDisc))"
+                    XCTAssertEqual(layout.slotCount, slotCount, context)
+                    XCTAssertFalse(layout.rings.isEmpty, context)
+                    XCTAssertTrue(layout.discDiameter.isFinite && layout.discDiameter > 0, context)
+                    XCTAssertTrue(layout.totalDiameter.isFinite && layout.totalDiameter > 0, context)
+                    XCTAssertTrue(layout.deadzoneRadius.isFinite && layout.deadzoneRadius > 0, context)
+                    XCTAssertTrue(layout.visibleOuterRadius.isFinite && layout.visibleOuterRadius > 0, context)
+                    XCTAssertTrue(layout.ringGap.isFinite && layout.ringGap >= 0, context)
+                    XCTAssertGreaterThanOrEqual(layout.totalDiameter, layout.discDiameter, context)
+                    for ring in layout.rings {
+                        XCTAssertTrue(ring.innerRadius.isFinite && ring.innerRadius > 0, context)
+                        XCTAssertTrue(ring.outerRadius.isFinite && ring.outerRadius > ring.innerRadius, context)
+                        XCTAssertTrue(ring.bandWidth.isFinite && ring.bandWidth > 0, context)
+                        XCTAssertTrue(ring.iconRadius.isFinite && ring.iconRadius > 0, context)
+                        XCTAssertTrue(ring.iconSize.isFinite && ring.iconSize > 0, context)
+                        XCTAssertTrue(ring.gapDegrees.isFinite && ring.gapDegrees >= 0, context)
+                    }
+                }
+            }
+        }
+    }
+
+    func test_ringLayout_singleParameterCorruptionAndExtremeFiniteInputs_produceValidFiniteLayouts() {
+        func assertValid(_ layout: RadialRingLayout, expectedSlots: Int, context: String) {
+            XCTAssertEqual(layout.slotCount, expectedSlots, context)
+            XCTAssertFalse(layout.rings.isEmpty, context)
+            XCTAssertTrue(layout.discDiameter.isFinite && layout.discDiameter > 0, context)
+            XCTAssertTrue(layout.totalDiameter.isFinite && layout.totalDiameter > 0, context)
+            XCTAssertGreaterThanOrEqual(layout.totalDiameter, layout.discDiameter, context)
+            XCTAssertTrue(layout.deadzoneRadius.isFinite && layout.deadzoneRadius > 0, context)
+            XCTAssertTrue(layout.visibleOuterRadius.isFinite && layout.visibleOuterRadius > 0, context)
+            XCTAssertTrue(layout.ringGap.isFinite && layout.ringGap >= 0, context)
+            for ring in layout.rings {
+                XCTAssertTrue(ring.innerRadius.isFinite && ring.innerRadius > 0, context)
+                XCTAssertTrue(ring.outerRadius.isFinite && ring.outerRadius > ring.innerRadius, context)
+                XCTAssertTrue(ring.bandWidth.isFinite && ring.bandWidth > 0, context)
+                XCTAssertTrue(ring.iconRadius.isFinite && ring.iconRadius > 0, context)
+                XCTAssertTrue(ring.iconSize.isFinite && ring.iconSize > 0, context)
+                XCTAssertTrue(ring.gapDegrees.isFinite && ring.gapDegrees >= 0, context)
+            }
+        }
+
+        let probeCounts = [8, 18, 28]
+
+        // 1. Huge finite `baseIconSize` (both inside and above `maxSafeDimension`) must terminate immediately.
+        for slotCount in probeCounts {
+            for iconSize in [CGFloat(50_000), 1e7, 1e16, .greatestFiniteMagnitude] {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: slotCount,
+                    baseDiscDiameter: 380,
+                    baseTotalDiameter: 660,
+                    deadzoneRadius: 56,
+                    baseIconSize: iconSize,
+                    baseIconRadius: 114
+                )
+                assertValid(layout, expectedSlots: slotCount, context: "iconSize=\(iconSize) n=\(slotCount)")
+            }
+        }
+
+        // 2. Out-of-range `softEdgeStart` must still yield `discDiameter >= 2 * visibleOuterRadius > 0`.
+        for slotCount in probeCounts {
+            for edge in [CGFloat(0), -0.5, 1.0, 1.5, 1e308, .nan, .infinity] {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: slotCount,
+                    baseDiscDiameter: 380,
+                    baseTotalDiameter: 660,
+                    deadzoneRadius: 56,
+                    baseIconSize: 48,
+                    baseIconRadius: 114,
+                    softEdgeStart: edge
+                )
+                assertValid(layout, expectedSlots: slotCount, context: "softEdgeStart=\(edge) n=\(slotCount)")
+                XCTAssertGreaterThanOrEqual(layout.discDiameter, 2 * layout.visibleOuterRadius, "softEdgeStart=\(edge) n=\(slotCount)")
+            }
+        }
+
+        // 3. Out-of-range `visibleOuterFactor` must yield `visibleOuterRadius <= discDiameter / 2`.
+        for slotCount in probeCounts {
+            for factor in [CGFloat(0), -0.2, 2.0, 1e308, .nan, .infinity] {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: slotCount,
+                    baseDiscDiameter: 380,
+                    baseTotalDiameter: 660,
+                    deadzoneRadius: 56,
+                    baseIconSize: 48,
+                    baseIconRadius: 114,
+                    visibleOuterFactor: factor
+                )
+                assertValid(layout, expectedSlots: slotCount, context: "visibleOuterFactor=\(factor) n=\(slotCount)")
+                XCTAssertLessThanOrEqual(layout.visibleOuterRadius, layout.discDiameter / 2 + 0.001, "visibleOuterFactor=\(factor) n=\(slotCount)")
+            }
+        }
+
+        // 4. `deadzoneRadius` >= baseVisibleOuter or extreme finite must never invert `outerRadius <= innerRadius`.
+        for slotCount in probeCounts {
+            for dz in [CGFloat(0), -20, 200, 1e200, .nan, .infinity] {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: slotCount,
+                    baseDiscDiameter: 380,
+                    baseTotalDiameter: 660,
+                    deadzoneRadius: dz,
+                    baseIconSize: 48,
+                    baseIconRadius: 114
+                )
+                assertValid(layout, expectedSlots: slotCount, context: "deadzoneRadius=\(dz) n=\(slotCount)")
+            }
+        }
+
+        // 5. Degenerate / extreme `maxDiscDiameter`.
+        for slotCount in probeCounts {
+            for maxDisc in [CGFloat(0), -10, 1e200, .nan, .infinity] {
+                let layout = RadialGeometry.ringLayout(
+                    slotCount: slotCount,
+                    baseDiscDiameter: 380,
+                    baseTotalDiameter: 660,
+                    deadzoneRadius: 56,
+                    baseIconSize: 48,
+                    baseIconRadius: 114,
+                    maxDiscDiameter: maxDisc
+                )
+                assertValid(layout, expectedSlots: slotCount, context: "maxDiscDiameter=\(maxDisc) n=\(slotCount)")
+            }
+        }
+
+        // 6. Extreme `baseDiscDiameter` and undersized `baseTotalDiameter` must keep `totalDiameter >= discDiameter`.
+        for slotCount in probeCounts {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: slotCount,
+                baseDiscDiameter: 1e308,
+                baseTotalDiameter: 10,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            assertValid(layout, expectedSlots: slotCount, context: "baseDisc=1e308 baseTotal=10 n=\(slotCount)")
+
+            let tinyTotal = RadialGeometry.ringLayout(
+                slotCount: slotCount,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 10,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            assertValid(tinyTotal, expectedSlots: slotCount, context: "baseDisc=380 baseTotal=10 n=\(slotCount)")
+        }
+
+        // 7. Non-positive `slotCount` clamps cleanly to 1 slot without hanging.
+        for badSlots in [0, -1, -5] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: badSlots,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 660,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            assertValid(layout, expectedSlots: 1, context: "slotCount=\(badSlots)")
+        }
+    }
 }

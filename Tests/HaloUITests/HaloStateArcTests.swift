@@ -951,4 +951,75 @@ final class ActionArcGeometryTests: XCTestCase {
         }
         XCTAssertGreaterThan(verifiedReverseOrderTies, 0, "expected at least one exact (1, 2) midpoint tie")
     }
+
+    func test_singleChipArc_centersExactlyOnSlotAngle_andFourChipPreservesClassic48DegSpan() {
+        let radii: [CGFloat] = [197.6, 239.6, 300]
+        let slotAngles: [Double] = [0, .pi / 2, -.pi / 2, .pi / 4, -.pi * 0.75]
+
+        for radius in radii {
+            // `forEachChipAngleOffset` emits a single (0, 0) offset for chipCount == 1.
+            var visited: [(Int, Double)] = []
+            ActionArcGeometry.forEachChipAngleOffset(forChipCount: 1, radius: radius) { idx, offset in
+                visited.append((idx, offset))
+            }
+            XCTAssertEqual(visited.count, 1, "r=\(radius)")
+            XCTAssertEqual(visited.first?.0, 0, "r=\(radius)")
+            XCTAssertEqual(visited.first?.1 ?? .nan, 0, accuracy: 1e-12, "r=\(radius)")
+
+            // `chipCount <= 0` emits zero offsets cleanly.
+            for nonPositive in [0, -1, -4] {
+                var emptyVisits = 0
+                ActionArcGeometry.forEachChipAngleOffset(forChipCount: nonPositive, radius: radius) { _, _ in
+                    emptyVisits += 1
+                }
+                XCTAssertEqual(emptyVisits, 0, "count=\(nonPositive) r=\(radius)")
+            }
+
+            // `chipAngle` returns exact `slotAngle` for chipCount == 1 (including out-of-range fallback) and <= 0.
+            for slotAngle in slotAngles {
+                XCTAssertEqual(
+                    ActionArcGeometry.chipAngle(chipIndex: 0, chipCount: 1, slotAngle: slotAngle, radius: radius),
+                    slotAngle,
+                    accuracy: 1e-12,
+                    "r=\(radius) slotAngle=\(slotAngle)"
+                )
+                XCTAssertEqual(
+                    ActionArcGeometry.chipAngle(chipIndex: 2, chipCount: 1, slotAngle: slotAngle, radius: radius),
+                    slotAngle,
+                    accuracy: 1e-12,
+                    "fallback chipIndex r=\(radius)"
+                )
+                XCTAssertEqual(
+                    ActionArcGeometry.chipAngle(chipIndex: 0, chipCount: 0, slotAngle: slotAngle, radius: radius),
+                    slotAngle,
+                    accuracy: 1e-12,
+                    "chipCount=0 r=\(radius)"
+                )
+            }
+        }
+
+        // Single-chip center and hit-test round-trip directly on the slot radial ray.
+        let r = ActionArcGeometry.arcRadius
+        let topCenter = ActionArcGeometry.chipCenter(chipIndex: 0, slotIndex: 0, sectorCount: 8, chipCount: 1)
+        XCTAssertEqual(topCenter.x, 0, accuracy: 0.001)
+        XCTAssertEqual(topCenter.y, r, accuracy: 0.001)
+        XCTAssertEqual(
+            ActionArcGeometry.chipIndex(forCenteredPoint: topCenter, slotIndex: 0, sectorCount: 8, chipCount: 1),
+            0
+        )
+
+        // 4-chip arc at default 380pt wheel preserves exact 48° uniform spacing (+24°, +8°, -8°, -24°).
+        AppPreferences.shared.haloDiameter = AppPreferences.defaultHaloDiameter
+        let standardRadius = ActionArcGeometry.arcRadius
+        let expectedDeg: [Double] = [24, 8, -8, -24]
+        for (idx, deg) in expectedDeg.enumerated() {
+            let angle = ActionArcGeometry.chipAngle(
+                chipIndex: idx,
+                chipCount: 4,
+                slotAngle: 0,
+                radius: standardRadius
+            )
+            XCTAssertEqual(angle * 180 / .pi, deg, accuracy: 1e-9, "4-chip idx=\(idx)")
+        }
+    }
 }

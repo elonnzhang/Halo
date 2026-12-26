@@ -663,17 +663,17 @@ final class StudioThemePackageTests: XCTestCase {
         var pondTheme = StudioTheme()
         pondTheme.backdrop = .pond
 
-        assertThrowsStudioError(
-            .invalidImage,
-            try StudioThemePackage.encodeExportPackage(
-                theme: pondTheme,
-                apps: [],
-                pictureBase64: "",
-                textureBase64: nil,
-                includeImages: true
-            ),
-            "empty pictureBase64 on non-image backdrop"
+        // On non-.image backdrops, pictureBase64 is ignored (even if empty) so
+        // unused background photo payloads can neither leak nor fail export.
+        let pondExport = try StudioThemePackage.encodeExportPackage(
+            theme: pondTheme,
+            apps: [],
+            pictureBase64: "",
+            textureBase64: nil,
+            includeImages: true
         )
+        let pondRoot = try jsonObject(pondExport)
+        XCTAssertNil(pondRoot["images"])
 
         assertThrowsStudioError(
             .invalidImage,
@@ -763,5 +763,85 @@ final class StudioThemePackageTests: XCTestCase {
         )
         XCTAssertTrue(blankSlotParsed.theme.petals.isEmpty)
         XCTAssertNoThrow(try StudioThemePackage.finalizeImportedTheme(blankSlotParsed.theme, pictureID: nil, textureID: nil))
+    }
+
+    // MARK: - Wave-34: Non-image backdrop never leaks or requires hidden picture
+
+    func testExportNonImageBackdropWithLingeringPictureOmitsPictureAndPreservesTexture() throws {
+        let unusedPictureID = UUID()
+        let textureID = UUID()
+        var theme = StudioTheme()
+        theme.backdrop = .pond
+        theme.picture = unusedPictureID
+        theme.texture = textureID
+
+        let secretPicBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03])
+        let texBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x04, 0x05, 0x06])
+
+        // Even if a caller passes pictureBase64 alongside a non-.image backdrop,
+        // the hidden photo is never embedded while custom texture is preserved.
+        let exportedWithPassedPic = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: secretPicBytes.base64EncodedString(),
+            textureBase64: texBytes.base64EncodedString(),
+            includeImages: true
+        )
+        let rawWithPassedPic = try XCTUnwrap(String(data: exportedWithPassedPic, encoding: .utf8))
+        XCTAssertFalse(rawWithPassedPic.contains(unusedPictureID.uuidString))
+        XCTAssertFalse(rawWithPassedPic.contains(secretPicBytes.base64EncodedString()))
+        let parsedWithPassedPic = try StudioThemePackage.parseImportPackage(exportedWithPassedPic, apps: [])
+        XCTAssertEqual(parsedWithPassedPic.theme.backdrop, .pond)
+        XCTAssertNil(parsedWithPassedPic.theme.picture)
+        XCTAssertEqual(parsedWithPassedPic.rawImages, ["texture": texBytes])
+
+        // When pictureBase64 is nil (e.g. lingering picture asset missing on disk),
+        // export succeeds cleanly without throwing .missingAsset and still embeds texture.
+        let exportedWithoutPic = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: texBytes.base64EncodedString(),
+            includeImages: true
+        )
+        let parsedWithoutPic = try StudioThemePackage.parseImportPackage(exportedWithoutPic, apps: [])
+        XCTAssertEqual(parsedWithoutPic.theme.backdrop, .pond)
+        XCTAssertNil(parsedWithoutPic.theme.picture)
+        XCTAssertEqual(parsedWithoutPic.rawImages, ["texture": texBytes])
+
+        // Without texture either, the images dictionary is omitted entirely.
+        theme.texture = nil
+        let exportedNoAssets = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: nil,
+            includeImages: true
+        )
+        let noAssetsRoot = try jsonObject(exportedNoAssets)
+        XCTAssertNil(noAssetsRoot["images"])
+    }
+
+    func testExportImageBackdropWithIncludeImagesStillEmbedsPictureNormally() throws {
+        let picID = UUID()
+        let texID = UUID()
+        var theme = StudioTheme()
+        theme.backdrop = .image
+        theme.picture = picID
+        theme.texture = texID
+
+        let picBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x10, 0x20, 0x30])
+        let texBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x40, 0x50, 0x60])
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: picBytes.base64EncodedString(),
+            textureBase64: texBytes.base64EncodedString(),
+            includeImages: true
+        )
+        let parsed = try StudioThemePackage.parseImportPackage(exported, apps: [])
+        XCTAssertEqual(parsed.theme.backdrop, .image)
+        XCTAssertEqual(parsed.rawImages, ["picture": picBytes, "texture": texBytes])
     }
 }

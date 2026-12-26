@@ -87,8 +87,9 @@ public enum ActionArcGeometry {
                 return slotAngle + offset
             }
         }
+        guard chipCount > 1 else { return slotAngle }
         let spanRad = arcSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
-        let step = spanRad / Double(max(chipCount - 1, 1))
+        let step = spanRad / Double(chipCount - 1)
         let start = slotAngle + spanRad / 2
         return start - step * Double(chipIndex)
     }
@@ -120,7 +121,7 @@ public enum ActionArcGeometry {
     /// Resolves the offset distribution for `chipCount` chips at `radius`
     /// without heap allocations:
     ///
-    /// - 1–3 chips keep uniform spacing over the chord-safe span.
+    /// - 1 chip centers at 0; 2–3 chips keep uniform spacing over the chord-safe span.
     /// - 4–6+ chips keep uniform spacing whenever every adjacent pair at
     ///   3 / 9 o'clock already clears `minVerticalChipSpacing` (true on
     ///   default `380pt` and larger wheels, preserving the classic `48°`
@@ -131,11 +132,11 @@ public enum ActionArcGeometry {
     ///   clearance without pushing chips outside the canvas.
     private static func offsetLayout(forChipCount chipCount: Int, radius: CGFloat) -> ChipOffsetLayout {
         guard chipCount > 0 else { return .empty }
+        guard chipCount > 1 else {
+            return .single(0)
+        }
         let baseSpanRad = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius) * .pi / 180
         let halfSpan = baseSpanRad / 2
-        guard chipCount > 1 else {
-            return .single(halfSpan)
-        }
 
         let uniformStep = baseSpanRad / Double(chipCount - 1)
         guard chipCount >= 4, radius > 0 else {

@@ -739,10 +739,17 @@ extension AppPreferences {
             if profile.pinnedBundleIDs.count != n {
                 profile = profile.resizing(slotCount: n)
             }
-            profile.pinnedBundleIDs[slot] = normalized
             if let normalized {
-                profile.overflowPinnedBundleIDs.removeAll { $0 == normalized }
+                for index in profile.pinnedBundleIDs.indices where index != slot {
+                    if profile.pinnedBundleIDs[index]?.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
+                        profile.pinnedBundleIDs[index] = nil
+                    }
+                }
+                profile.overflowPinnedBundleIDs.removeAll {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
+                }
             }
+            profile.pinnedBundleIDs[slot] = normalized
         }
     }
 

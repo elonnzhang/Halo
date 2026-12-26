@@ -78,8 +78,17 @@ public final class HaloGridWindow {
         panel.isMovable = false
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
+        // Lock the ALL Launchpad overlay to dark appearance so the `.hudWindow`
+        // backdrop, macOS 26 Liquid Glass capsules, and `ProfileTabBar` stay
+        // coherent even when macOS or Halo Settings uses Light Mode.
+        let darkAppearance = NSAppearance(named: .darkAqua)
+        panel.appearance = darkAppearance
 
-        let host = NSHostingView(rootView: HoneycombGridView(state: state))
+        let rootView = HoneycombGridView(state: state)
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
+        let host = NSHostingView(rootView: rootView)
+        host.appearance = darkAppearance
         host.frame = initialFrame
         host.autoresizingMask = [.width, .height]
         panel.contentView = host

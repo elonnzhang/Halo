@@ -1462,4 +1462,30 @@ final class HoneycombLensGeometryTests: XCTestCase {
             "Safari, \(running), \(pinned)"
         )
     }
+
+    func testHaloGridWindowLocksDarkAquaAppearance() {
+        let app = NSApplication.shared
+        if app.activationPolicy() == .regular {
+            app.setActivationPolicy(.accessory)
+        }
+        let previousAppAppearance = app.appearance
+        app.appearance = NSAppearance(named: .aqua)
+        defer { app.appearance = previousAppAppearance }
+
+        let window = HaloGridWindow(state: HaloState())
+        defer { window.dismiss(animated: false) }
+
+        XCTAssertEqual(
+            window.panel.appearance?.bestMatch(from: [.darkAqua, .aqua]),
+            .darkAqua
+        )
+        XCTAssertEqual(
+            window.panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]),
+            .darkAqua
+        )
+        XCTAssertEqual(
+            window.panel.contentView?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]),
+            .darkAqua
+        )
+    }
 }

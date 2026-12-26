@@ -206,8 +206,10 @@ final class StudioModel: ObservableObject {
     private static var assetPruneTask: Task<Void, Never>?
     private static var assetPrunePending = false
 
+    private var activeExportAssets: [UUID: Set<UUID>] = [:]
+
     private var isMutatingStorage: Bool {
-        saving || importing || generating
+        saving || importing || generating || !activeExportAssets.isEmpty
     }
 
     private static var hasActiveStorageMutation: Bool {
@@ -750,6 +752,9 @@ final class StudioModel: ObservableObject {
         for (id, sessionDraft) in drafts where liveIDs.contains(id) {
             ids.formUnion(sessionDraft.referencedAssetIDs)
         }
+        for assetIDs in activeExportAssets.values {
+            ids.formUnion(assetIDs)
+        }
         return ids
     }
 
@@ -834,16 +839,42 @@ final class StudioModel: ObservableObject {
 
     func exportTheme(includeImages: Bool) {
         guard !loading, !saving else { return }
-        let panel = NSSavePanel()
-        let activeProfileName = prefs.profiles.first(where: { $0.id == profileID })?.name ?? ""
-        panel.nameFieldStringValue = ProfileTransfer.sanitizedExportBasename(activeProfileName, fallback: "Halo") + ".halotheme"
-        panel.allowedContentTypes = [UTType(filenameExtension: "halotheme") ?? .json]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
         let targetProfile = profileID
+        guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
         let exportSource = theme
         let ids = profileApps.map { $0?.bundleID }
-        Task { [weak self, storage] in
+        var exportAssetIDs: Set<UUID> = []
+        if includeImages {
+            if exportSource.backdrop == .image, let picture = exportSource.picture {
+                exportAssetIDs.insert(picture)
+            }
+            if let texture = exportSource.texture {
+                exportAssetIDs.insert(texture)
+            }
+        }
+        let exportID = UUID()
+        activeExportAssets[exportID] = exportAssetIDs
+        var handedOffToTask = false
+        defer {
+            if !handedOffToTask {
+                activeExportAssets.removeValue(forKey: exportID)
+                Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+            }
+        }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = ProfileTransfer.sanitizedExportBasename(profile.name, fallback: "Halo") + ".halotheme"
+        panel.allowedContentTypes = [UTType(filenameExtension: "halotheme") ?? .json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        handedOffToTask = true
+        Task { [weak self, storage, prefs] in
+            defer {
+                self?.activeExportAssets.removeValue(forKey: exportID)
+                Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+            }
             do {
+                await Self.waitForActiveAssetPrune()
                 try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages, to: url)
                 guard let self, self.profileID == targetProfile else { return }
                 self.message = NSLocalizedString("Theme exported.", comment: "")

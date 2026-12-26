@@ -3,6 +3,20 @@ import SwiftUI
 import HaloCore
 
 extension RadialView {
+    /// Whether the sector overlay (hover tint, inner glow, High Contrast
+    /// border, and Practice hit/miss wash) should be feathered by the disc's
+    /// radial `softEdgeStart` mask.
+    ///
+    /// `.classic` and `.glass` sectors extend to the disc rim and fade out in
+    /// lockstep with `wheelBackground`. Self-bounded silhouettes (`.leaf`,
+    /// `.petal`, `.bubble`) reach past `softEdgeStart` (e.g. `0.88R` on
+    /// single-ring botanicals), so leaving them unmasked prevents clipping
+    /// active hover tint, inner glow, High Contrast borders, and Practice
+    /// feedback overlays.
+    internal static func usesSoftEdgeSectorMask(for shape: StudioTheme.Shape) -> Bool {
+        shape == .classic || shape == .glass
+    }
+
     // MARK: - Sector
 
     func sectorView(slot: HaloSlot, layout: RadialRingLayout) -> some View {
@@ -109,7 +123,7 @@ extension RadialView {
                         height: layout.discDiameter
                     )
                     .mask {
-                        if theme.shape == .classic || theme.shape == .glass {
+                        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
                             Circle()
                                 .fill(
                                     RadialGradient(
@@ -177,26 +191,32 @@ extension RadialView {
                         width: HaloUI.Geometry.haloDiameter,
                         height: HaloUI.Geometry.haloDiameter
                     )
-                    // Same soft-edge mask the disc uses, so sector fill / stroke /
-                    // inner glow fade out in lockstep with the visible disc rim
-                    // instead of punching a hard wedge into the panel's halo area.
-                    // Stays in lockstep with `wheelBackground`'s mask via the
-                    // shared `softEdgeStart` constant.
-                    .mask(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    stops: [
-                                        .init(color: .black, location: 0.0),
-                                        .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
-                                        .init(color: .clear, location: 1.0),
-                                    ],
-                                    center: .center,
-                                    startRadius: 0,
-                                    endRadius: HaloUI.Geometry.haloDiameter / 2
+                    // Soft-edge mask matching `wheelBackground` for `.classic`
+                    // and `.glass` so sector fill / stroke / inner glow fade
+                    // out in lockstep with the visible disc rim instead of
+                    // punching a hard wedge into the panel's halo area.
+                    // Self-bounded silhouettes (`.leaf`, `.petal`, `.bubble`)
+                    // stay unclipped so outer hover tint, inner glow, High
+                    // Contrast borders, and Practice overlays reach their tips.
+                    .mask {
+                        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
+                            Circle()
+                                .fill(
+                                    RadialGradient(
+                                        stops: [
+                                            .init(color: .black, location: 0.0),
+                                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                            .init(color: .clear, location: 1.0),
+                                        ],
+                                        center: .center,
+                                        startRadius: 0,
+                                        endRadius: HaloUI.Geometry.haloDiameter / 2
+                                    )
                                 )
-                            )
-                    )
+                        } else {
+                            Rectangle()
+                        }
+                    }
             }
 
             sectorContent(slot: slot, isActive: isActive, accent: accent, style: style, layout: layout)

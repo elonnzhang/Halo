@@ -19,16 +19,49 @@ import HaloUI
 final class WelcomeWindowController {
     static let defaultsKey = "halo.welcome.shown"
 
-    private var window: NSPanel?
-    private var model: OnboardingModel?
+    nonisolated(unsafe) private var window: NSPanel?
+    nonisolated(unsafe) private var model: OnboardingModel?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     private var dismissGeneration: UInt = 0
     private var pendingDismissGeneration: UInt?
     nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
 
     private var isDismissing: Bool { pendingDismissGeneration != nil }
 
+    private struct TeardownHandles: @unchecked Sendable {
+        let window: NSPanel?
+        let model: OnboardingModel?
+        let screenObserver: NSObjectProtocol?
+    }
+
     deinit {
         dismissDeadlineTask?.cancel()
+        let handles = TeardownHandles(
+            window: window,
+            model: model,
+            screenObserver: screenObserver
+        )
+        guard handles.window != nil || handles.model != nil || handles.screenObserver != nil else { return }
+        let cleanup: @MainActor () -> Void = {
+            if let observer = handles.screenObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            handles.model?.stop()
+            if let window = handles.window {
+                window.orderOut(nil)
+                if let app = NSApp,
+                   !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window, in: app.windows) {
+                    app.setActivationPolicy(.accessory)
+                }
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
+        }
     }
 
     static var hasBeenShown: Bool {
@@ -59,18 +92,24 @@ final class WelcomeWindowController {
         let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         let targetFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
+        if wasDismissing {
+            // Replayed mid-fade: tear down the fading panel and its finished
+            // model synchronously, then fall through to construct a fresh
+            // Step 1 session instead of resurrecting the old model state.
+            removeScreenObserver()
+            model?.stop()
+            if let fading = window {
+                fading.orderOut(nil)
+                fading.alphaValue = 1
+                fading.ignoresMouseEvents = false
+            }
+            window = nil
+            model = nil
+        }
+
         if let existing = window {
             existing.ignoresMouseEvents = false
-            if wasDismissing {
-                // Replayed mid-fade: the model was stopped in `dismiss()`,
-                // so re-arm its monitors (start/stop are idempotent).
-                model?.start()
-                let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.08
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = duration
-                    existing.animator().alphaValue = 1
-                }
-            }
+            installScreenObserver()
             NSApp.setActivationPolicy(.regular)
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
@@ -135,6 +174,7 @@ final class WelcomeWindowController {
         activateApp()
         self.window = panel
         self.model = model
+        installScreenObserver()
         model.start()
     }
 
@@ -171,6 +211,7 @@ final class WelcomeWindowController {
     private func finishDismiss(generation: UInt) {
         guard pendingDismissGeneration == generation, dismissGeneration == generation else { return }
         cancelDismissDeadline()
+        removeScreenObserver()
         let closing = window
         closing?.orderOut(nil)
         closing?.alphaValue = 1
@@ -180,6 +221,43 @@ final class WelcomeWindowController {
         pendingDismissGeneration = nil
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
             NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    private func installScreenObserver() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refitWindowToCurrentScreen()
+            }
+        }
+    }
+
+    private func removeScreenObserver() {
+        if let observer = screenObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenObserver = nil
+        }
+    }
+
+    private func refitWindowToCurrentScreen() {
+        guard let panel = window, !isDismissing else { return }
+        let fallbackScreen = NSScreen.main ?? NSScreen.screens.first
+        let currentScreen: NSScreen?
+        if let owning = panel.screen, NSScreen.screens.contains(where: { $0 === owning }) {
+            currentScreen = owning
+        } else {
+            let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+            currentScreen = SecondaryWindowPlacement.screen(containing: center, fallback: fallbackScreen)
+                ?? fallbackScreen
+        }
+        guard let targetFrame = currentScreen?.frame else { return }
+        if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: true)
         }
     }
 

@@ -133,7 +133,7 @@ actor StudioStorage {
 
     func exportTheme(_ theme: StudioTheme, apps: [String?], includeImages: Bool) throws -> Data {
         let valid = try theme.validated()
-        let pictureBase64 = includeImages
+        let pictureBase64 = (includeImages && valid.backdrop == .image)
             ? try valid.picture.map { try readAssetData($0).base64EncodedString() }
             : nil
         let textureBase64 = includeImages

@@ -966,4 +966,47 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertNil(prefs.pinnedBundleIDs[2])
         XCTAssertFalse(prefs.isPinnedInActiveProfile("a.five"))
     }
+
+    // MARK: - Wave-34: setPinnedBundleID moves existing pin cleanly without duplicates
+
+    func test_setPinnedBundleID_movesAlreadyPinnedAppWithoutCreatingDuplicates() {
+        let prefs = pinnablePrefs()
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 2)
+
+        // Pinning an already-pinned app to another slot moves it cleanly (clearing old slot 0).
+        prefs.setPinnedBundleID("  com.apple.Safari \n", at: 3)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, "com.apple.Notes", "com.apple.Safari"])
+        XCTAssertEqual(prefs.activeProfile.pinnedBundleIDs, [nil, nil, "com.apple.Notes", "com.apple.Safari"])
+
+        // Moving onto an occupied slot replaces the target slot and clears the old slot.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 2)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, "com.apple.Safari", nil])
+
+        // Re-pinning to the same slot keeps it intact and leaves no duplicates.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 2)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, nil, "com.apple.Safari", nil])
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+    }
+
+    func test_setPinnedBundleID_clearsLegacyUntrimmedDuplicatesAndOverflowOnMove() {
+        let prefs = pinnablePrefs()
+        // Seed a corrupt profile with an untrimmed duplicate visible pin and an untrimmed overflow duplicate.
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = ["  com.apple.Safari ", "com.apple.Notes", "com.apple.Safari", nil]
+            profiles[0].overflowPinnedBundleIDs = ["  com.apple.Safari\n", "com.apple.Mail"]
+            return true
+        }
+
+        prefs.setPinnedBundleID("com.apple.Safari", at: 3)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, "com.apple.Notes", nil, "com.apple.Safari"])
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Mail"])
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+    }
 }
