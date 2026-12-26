@@ -13,6 +13,7 @@ final class OnboardingModel: ObservableObject {
     /// ALL demo, and the aurora tint.
     struct IconItem: Identifiable {
         let id: Int
+        let bundleID: String
         let name: String
         let icon: NSImage?
         let color: IdentityColor
@@ -69,6 +70,8 @@ final class OnboardingModel: ObservableObject {
     private var aimResetGeneration = 0
     nonisolated(unsafe) private var aimMissHintTask: Task<Void, Never>?
     private var aimMissHintGeneration = 0
+    nonisolated(unsafe) private var iconWarmupTask: Task<Void, Never>?
+    private var iconWarmupGeneration: UInt64 = 0
     private var isRunning = false
 
     init(prefs: AppPreferences) {
@@ -92,6 +95,7 @@ final class OnboardingModel: ObservableObject {
     deinit {
         aimResetTask?.cancel()
         aimMissHintTask?.cancel()
+        iconWarmupTask?.cancel()
         let handles = TeardownHandles(axPoll: axPoll, keyMonitor: keyMonitor, tapMonitor: tapMonitor)
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -154,10 +158,14 @@ final class OnboardingModel: ObservableObject {
             guard let self, self.shouldHandleKeyEvent(event) else { return event }
             return self.handleKey(event) ? nil : event
         }
+        warmMissingIconsIfNeeded()
         enter(flow.step)
     }
 
     func stop() {
+        iconWarmupTask?.cancel()
+        iconWarmupTask = nil
+        iconWarmupGeneration &+= 1
         guard isRunning else { return }
         isRunning = false
         tapMonitor?.stop()
@@ -599,6 +607,10 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func loadWheel() {
+        iconWarmupTask?.cancel()
+        iconWarmupTask = nil
+        iconWarmupGeneration &+= 1
+
         let snapshot: WheelSlotSnapshot
         if let delegate = NSApp.delegate as? AppDelegate {
             snapshot = delegate.wheelSnapshot()
@@ -618,7 +630,7 @@ final class OnboardingModel: ObservableObject {
                 spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
             )
         }
-        let built = PracticeArenaModel.buildVisuals(from: snapshot)
+        let built = PracticeArenaModel.buildVisuals(from: snapshot, synchronousIcons: false)
         targets = built.targets
         // `slotCount` traps outside 1...36; never hand it an empty count.
         wheelState.slotCount = OnboardingGeometry.safeSlotCount(snapshot.displaySlotCount)
@@ -628,11 +640,84 @@ final class OnboardingModel: ObservableObject {
         wheelState.phase = .idle
         wheelState.summonProgress = 0.55
 
+        let slotByIndex = Dictionary(
+            snapshot.slots.map { ($0.index, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         icons = built.visuals.compactMap { visual in
             guard visual.target.isApp else { return nil }
-            let color = snapshot.slots.first { $0.index == visual.target.slotIndex }?.identityColor
-                ?? IdentityColor(lightness: 0.7, chroma: 0, hue: 0)
-            return IconItem(id: visual.target.slotIndex, name: visual.target.appName, icon: visual.icon, color: color)
+            let slot = slotByIndex[visual.target.slotIndex]
+            let color = slot?.identityColor ?? IdentityColor(lightness: 0.7, chroma: 0, hue: 0)
+            let bundleID = slot?.app?.bundleID ?? visual.target.bundleID ?? ""
+            return IconItem(
+                id: visual.target.slotIndex,
+                bundleID: bundleID,
+                name: visual.target.appName,
+                icon: visual.icon,
+                color: color
+            )
+        }
+        warmMissingIconsIfNeeded()
+    }
+
+    private func warmMissingIconsIfNeeded() {
+        guard iconWarmupTask == nil else { return }
+        // First pick up any icons that arrived in the shared cache since
+        // `buildVisuals` ran (e.g., via `AppDelegate` background warmup).
+        var immediatelyHydrated = false
+        let hydrated = icons.map { item -> IconItem in
+            guard item.icon == nil,
+                  !item.bundleID.isEmpty,
+                  let cached = AppIconResolver.cachedIcon(for: item.bundleID)
+            else { return item }
+            immediatelyHydrated = true
+            return IconItem(id: item.id, bundleID: item.bundleID, name: item.name, icon: cached, color: item.color)
+        }
+        if immediatelyHydrated {
+            icons = hydrated
+        }
+
+        var seenCold = Set<String>()
+        let coldBundleIDs = icons.compactMap { item -> String? in
+            guard item.icon == nil,
+                  !item.bundleID.isEmpty,
+                  seenCold.insert(item.bundleID).inserted
+            else { return nil }
+            return item.bundleID
+        }
+        guard !coldBundleIDs.isEmpty else { return }
+
+        iconWarmupGeneration &+= 1
+        let generation = iconWarmupGeneration
+        iconWarmupTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                for bundleID in coldBundleIDs {
+                    guard !Task.isCancelled else { return }
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                }
+            }
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.iconWarmupGeneration == generation
+            else { return }
+            self.iconWarmupTask = nil
+            var updatedAny = false
+            let refreshed = self.icons.map { item -> IconItem in
+                guard item.icon == nil,
+                      !item.bundleID.isEmpty,
+                      let icon = AppIconResolver.cachedIcon(for: item.bundleID)
+                else { return item }
+                updatedAny = true
+                return IconItem(id: item.id, bundleID: item.bundleID, name: item.name, icon: icon, color: item.color)
+            }
+            if updatedAny {
+                self.icons = refreshed
+            }
         }
     }
 }

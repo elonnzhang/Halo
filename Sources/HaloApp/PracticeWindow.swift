@@ -1246,6 +1246,7 @@ private struct PracticeUnavailableBanner: View {
                 Image(systemName: "info.circle.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(HaloFont.sectionTitle)
@@ -1486,20 +1487,22 @@ private enum PracticePalette {
         highContrastLight: NSColor(srgbRed: 0.60, green: 0.07, blue: 0.07, alpha: 1.0),
         highContrastDark: NSColor(srgbRed: 1.0, green: 0.62, blue: 0.58, alpha: 1.0)
     )
-    /// Restrained champagne gold for personal-best accents; adapts so the
-    /// label keeps contrast on Light and Dark appearances alike.
-    static let record = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.88, green: 0.72, blue: 0.38, alpha: 1)
-            : NSColor(calibratedRed: 0.55, green: 0.38, blue: 0.08, alpha: 1)
-    })
-    /// Adaptive green for speed-improvement pills; keeps contrast on both
-    /// Light and Dark appearances.
-    static let speedGain = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.26, green: 0.84, blue: 0.50, alpha: 1)
-            : NSColor(calibratedRed: 0.09, green: 0.52, blue: 0.27, alpha: 1)
-    })
+    /// WCAG-AA adaptive amber/gold for personal-best accents across Light,
+    /// Dark, and Increased Contrast appearances.
+    static let record = adaptive(
+        light: NSColor(srgbRed: 0.56, green: 0.34, blue: 0.00, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.98, green: 0.78, blue: 0.26, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.45, green: 0.25, blue: 0.00, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 1.00, green: 0.86, blue: 0.38, alpha: 1.0)
+    )
+    /// WCAG-AA adaptive green for speed-improvement pills across Light, Dark,
+    /// and Increased Contrast appearances.
+    static let speedGain = adaptive(
+        light: NSColor(srgbRed: 0.05, green: 0.45, blue: 0.20, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.22, green: 0.82, blue: 0.46, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.03, green: 0.36, blue: 0.15, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 0.34, green: 0.90, blue: 0.55, alpha: 1.0)
+    )
 
     private static func adaptive(
         light: NSColor,
@@ -2006,6 +2009,7 @@ private struct PracticeSpeedDeltaBadge: View {
         HStack(spacing: 3) {
             Image(systemName: "arrow.down.right")
                 .font(.system(size: 9, weight: .bold))
+                .accessibilityHidden(true)
             Text(verbatim: String(
                 format: NSLocalizedString(
                     "%d ms faster",
@@ -2062,6 +2066,7 @@ private struct PracticeWeakestDirectionStrip: View {
             Image(systemName: "scope")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(insight.missCount > 0 ? PracticePalette.miss : .secondary)
+                .accessibilityHidden(true)
             Text(verbatim: coachingText)
                 .font(HaloFont.captionMedium)
                 .foregroundStyle(.secondary)
@@ -2106,6 +2111,7 @@ private struct PracticeSummaryView: View {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 42))
                 .foregroundStyle(PracticePalette.hit)
+                .accessibilityHidden(true)
             Text("Practice complete")
                 .font(HaloFont.pageTitle)
             Text(summary.mode.title)

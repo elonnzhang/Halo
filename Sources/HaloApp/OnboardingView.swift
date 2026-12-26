@@ -258,6 +258,7 @@ private struct PrimaryPill: View {
     let muted: Bool
     let reduceMotion: Bool
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var label: some View {
@@ -299,6 +300,12 @@ private struct PrimaryPill: View {
     @available(macOS 26.0, *)
     private var highContrastGlassBody: some View {
         let shape = Capsule(style: .circular)
+        let activeFillColor: Color = isDark ? Color.white : Color.accentColor
+        let activeForeground: Color = onboardingPrefersLightForeground(
+            for: activeFillColor,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
         let backingFill: Color = muted
             ? (isDark ? Color.black.opacity(0.78) : Color.white.opacity(0.92))
             : (isDark ? Color.white.opacity(0.95) : Color.accentColor)
@@ -307,7 +314,7 @@ private struct PrimaryPill: View {
             : (isDark ? Color.white : Color.black.opacity(0.50))
         return Button(action: action) {
             label
-                .foregroundStyle(muted ? Color.primary : (isDark ? Color.black : Color.white))
+                .foregroundStyle(muted ? Color.primary : activeForeground)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
                 .background {
@@ -333,6 +340,14 @@ private struct PrimaryPill: View {
 
     private func legacyBody(isIncreasedContrast: Bool) -> some View {
         let shape = Capsule(style: .circular)
+        let activeFillColor: Color = isDark
+            ? Color.white
+            : (isIncreasedContrast ? Color.accentColor : tint)
+        let activeForeground: Color = onboardingPrefersLightForeground(
+            for: activeFillColor,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
         let fillStyle: AnyShapeStyle = {
             if isIncreasedContrast {
                 if muted {
@@ -355,7 +370,7 @@ private struct PrimaryPill: View {
             label
                 .foregroundStyle(muted
                     ? (isIncreasedContrast ? Color.primary : Color.primary.opacity(0.75))
-                    : (isDark ? .black : .white))
+                    : activeForeground)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
                 .background(shape.fill(fillStyle).allowsHitTesting(false))

@@ -41,6 +41,7 @@ struct ProfileBar<Page: View>: View {
     @State private var dropTargetID: UUID?
     @State private var pendingImport: PendingProfileImport?
     @State private var isImportingProfile = false
+    @State private var isExportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
     @State private var sharingCardProfile: BindingProfile?
@@ -399,12 +400,14 @@ struct ProfileBar<Page: View>: View {
             sharingCardProfile = profile
         }
         Button("Export Profile…") {
-            ProfileTransferUI.exportProfiles([profile], suggestedFileName: profile.name)
+            startExportProfiles([profile], suggestedFileName: profile.name)
         }
+        .disabled(isExportingProfile)
         if includeExportAll && prefs.profiles.count > 1 {
             Button("Export All Profiles…") {
-                ProfileTransferUI.exportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
+                startExportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
             }
+            .disabled(isExportingProfile)
         }
         Button("Import Profile…") {
             startImportProfile()
@@ -557,6 +560,18 @@ struct ProfileBar<Page: View>: View {
         )
     }
 
+    private func startExportProfiles(_ profiles: [BindingProfile], suggestedFileName: String) {
+        guard !isExportingProfile else { return }
+        isExportingProfile = true
+        Task { @MainActor in
+            defer { isExportingProfile = false }
+            await ProfileTransferUI.exportProfiles(
+                profiles,
+                suggestedFileName: suggestedFileName
+            )
+        }
+    }
+
     private func startImportProfile() {
         guard !isImportingProfile else { return }
         importTask?.cancel()
@@ -579,15 +594,10 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {
-        let imported: [BindingProfile]
-        if skipMissing {
-            imported = prefs.importProfiles(
-                from: pending.preview.document,
-                skipMissingApps: { ProfileTransferUI.isAppInstalled($0) }
-            )
-        } else {
-            imported = prefs.importProfiles(from: pending.preview.document)
-        }
+        let imported = prefs.importProfiles(
+            from: pending.preview.document,
+            skipMissingApps: skipMissing ? { pending.isAppInstalled($0) } : nil
+        )
         pendingImport = nil
         if imported.count == 1 {
             let message = String(

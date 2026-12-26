@@ -122,9 +122,11 @@ public final class UsageStore: @unchecked Sendable {
     /// a long idle period without waiting for the next activation.
     public func compact() {
         queue.sync {
+            let current = loadBlob()
             let now = currentDate()
-            let blob = pruned(loadBlob(), now: now)
-            saveBlob(blob)
+            let cleaned = pruned(current, now: now)
+            guard cleaned != current else { return }
+            saveBlob(cleaned)
         }
     }
 
@@ -163,7 +165,7 @@ public final class UsageStore: @unchecked Sendable {
 
     // MARK: - Storage
 
-    private struct Blob: Codable {
+    private struct Blob: Codable, Equatable {
         var timestamps: [AppRef: [Date]] = [:]
         var names: [String: String] = [:]
 

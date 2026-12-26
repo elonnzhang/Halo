@@ -234,7 +234,7 @@ struct DiagnosticViewerSheet: View {
                         dismiss()
                     }
                     .compatGlassButtonStyle()
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(confirmingClearUsage ? nil : .cancelAction)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }

@@ -1194,4 +1194,53 @@ final class LauncherUIPolishTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Wave-32: macOS 13 HaloGridWindow hiddenForSummon deduplicated merge
+
+    func test_haloGridWindow_mergeHiddenWindows_preservesExistingDeduplicatesAndAppendsInOrder() {
+        let w1 = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 150),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let w2 = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 150),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let w3 = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 150),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+
+        // Preserves existing hidden windows when a re-summon sees no newly visible windows.
+        let preserved = HaloGridWindow.mergeHiddenWindows(existing: [w1, w2], newlyVisible: [])
+        XCTAssertEqual(preserved.count, 2)
+        XCTAssertTrue(preserved[0] === w1)
+        XCTAssertTrue(preserved[1] === w2)
+
+        // Deduplicates by object identity (`===`) against both existing and newlyVisible,
+        // appending newly seen windows in order.
+        let merged = HaloGridWindow.mergeHiddenWindows(
+            existing: [w1],
+            newlyVisible: [w1, w2, w2, w3, w1]
+        )
+        XCTAssertEqual(merged.count, 3)
+        XCTAssertTrue(merged[0] === w1)
+        XCTAssertTrue(merged[1] === w2)
+        XCTAssertTrue(merged[2] === w3)
+
+        // Empty existing list deduplicates newlyVisible while preserving order.
+        let fromEmpty = HaloGridWindow.mergeHiddenWindows(
+            existing: [],
+            newlyVisible: [w2, w3, w2]
+        )
+        XCTAssertEqual(fromEmpty.count, 2)
+        XCTAssertTrue(fromEmpty[0] === w2)
+        XCTAssertTrue(fromEmpty[1] === w3)
+    }
 }

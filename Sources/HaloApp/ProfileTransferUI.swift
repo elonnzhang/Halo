@@ -10,11 +10,20 @@ struct PendingProfileImport: Identifiable, Sendable {
     let id = UUID()
     let sourceFilename: String
     let preview: ProfileImportPreview
+    /// Pre-probed LaunchServices installation map built off-main during import
+    /// preview so confirming import never blocks `@MainActor` with XPC probes.
+    let installedLookup: [String: Bool]
+
+    func isAppInstalled(_ bundleID: String) -> Bool {
+        let normalized = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return installedLookup[normalized] ?? false
+    }
 }
 
 /// Native macOS file panels and helpers for `.haloprofile` export/import and Config Doctor.
 @MainActor
 enum ProfileTransferUI {
+    private static var isExporting = false
     static var haloProfileType: UTType {
         UTType(filenameExtension: ProfileTransfer.fileExtension, conformingTo: .json) ?? .json
     }
@@ -120,27 +129,60 @@ enum ProfileTransferUI {
         return data
     }
 
-    /// Open a native `NSSavePanel` and write one or more profiles as a `.haloprofile` JSON file.
-    /// Each profile carries its pinned apps' privacy-safe custom actions
-    /// (`actions` defaults to the live bindings in `AppPreferences.shared`).
+    nonisolated static func collectReferencedBundleIDs(
+        in document: ProfileTransferDocument
+    ) -> [String] {
+        var seen: Set<String> = []
+        var bundleIDs: [String] = []
+        func append(_ raw: String) {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
+            bundleIDs.append(normalized)
+        }
+        for profile in document.profiles {
+            for bundleID in profile.pinnedBundleIDs {
+                if let bundleID { append(bundleID) }
+            }
+            for bundleID in profile.overflowPins {
+                append(bundleID)
+            }
+            if let triggers = profile.triggerBundleIDs {
+                for bundleID in triggers {
+                    append(bundleID)
+                }
+            }
+            for bundleID in profile.identityOverrides.keys {
+                append(bundleID)
+            }
+            if let actions = profile.customActions {
+                for bundleID in actions.keys {
+                    append(bundleID)
+                }
+            }
+        }
+        return bundleIDs
+    }
+
+    /// Open a native `NSSavePanel` on `@MainActor` first (avoiding encoding
+    /// work on cancel), then encode and atomically write one or more profiles
+    /// as a `.haloprofile` JSON file off the main thread. Each profile carries
+    /// its pinned apps' privacy-safe custom actions (`actions` defaults to the
+    /// live bindings in `AppPreferences.shared`).
     static func exportProfiles(
         _ profiles: [BindingProfile],
         suggestedFileName: String,
         actions: [String: [HaloAction]]? = nil
-    ) {
-        let data: Data
-        do {
-            data = try ProfileTransfer.exportAllProfiles(
-                profiles,
-                actions: actions ?? AppPreferences.shared.allActionBindings
-            )
-        } catch {
+    ) async {
+        guard !isExporting else { return }
+        guard !profiles.isEmpty else {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
-                message: localizedMessage(for: error)
+                message: localizedMessage(for: ProfileTransferError.emptyProfiles)
             )
             return
         }
+        isExporting = true
+        defer { isExporting = false }
 
         let panel = NSSavePanel()
         panel.title = profiles.count > 1
@@ -153,9 +195,28 @@ enum ProfileTransferUI {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            try data.write(to: url, options: .atomic)
-            HaloLog.settings.info("Exported \(profiles.count) profile(s)")
+        // Snapshot Sendable value types on @MainActor after the save panel
+        // confirms, then encode and perform atomic disk I/O off-main.
+        let profilesSnapshot = profiles
+        let actionsSnapshot = actions ?? AppPreferences.shared.allActionBindings
+
+        let worker = Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
+            do {
+                let data = try ProfileTransfer.encode(
+                    profiles: profilesSnapshot,
+                    actions: actionsSnapshot
+                )
+                try data.write(to: url, options: .atomic)
+                return .success(profilesSnapshot.count)
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        let outcome = await worker.value
+        switch outcome {
+        case .success(let exportedCount):
+            HaloLog.settings.info("Exported \(exportedCount) profile(s)")
             let message = String(
                 format: NSLocalizedString(
                     "Exported “%@”.",
@@ -169,10 +230,10 @@ enum ProfileTransferUI {
                 tone: .success,
                 duration: 3.5
             )
-        } catch {
+        case .failure(let error):
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
-                message: error.localizedDescription
+                message: localizedMessage(for: error)
             )
         }
     }
@@ -199,25 +260,35 @@ enum ProfileTransferUI {
         let displayTriggers = Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
         let sourceFilename = url.lastPathComponent
 
-        let worker = Task.detached(priority: .userInitiated) { () -> Result<ProfileImportPreview, Error>? in
+        let worker = Task.detached(priority: .userInitiated) { () -> Result<(preview: ProfileImportPreview, installedLookup: [String: Bool]), Error>? in
             if Task.isCancelled { return nil }
             do {
                 let data = try readBoundedImportFile(at: url)
                 if Task.isCancelled { return nil }
                 let document = try ProfileTransfer.decode(data)
                 if Task.isCancelled { return nil }
+
+                let referencedBundleIDs = collectReferencedBundleIDs(in: document)
+                var installedLookup: [String: Bool] = [:]
+                installedLookup.reserveCapacity(referencedBundleIDs.count)
+                for bundleID in referencedBundleIDs {
+                    if Task.isCancelled { return nil }
+                    installedLookup[bundleID] = isAppInstalled(bundleID)
+                }
+                if Task.isCancelled { return nil }
+
                 let preview = ProfileTransfer.preview(
                     document,
                     existingProfileNames: profileNames,
                     existingActionBundleIDs: actionBundleIDs,
                     existingDisplayTriggers: displayTriggers,
                     isAppInstalled: { bundleID in
-                        if Task.isCancelled { return false }
-                        return isAppInstalled(bundleID)
+                        let normalized = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return installedLookup[normalized] ?? false
                     }
                 )
                 if Task.isCancelled { return nil }
-                return .success(preview)
+                return .success((preview, installedLookup))
             } catch {
                 return .failure(error)
             }
@@ -231,8 +302,12 @@ enum ProfileTransferUI {
 
         guard !Task.isCancelled, let outcome else { return nil }
         switch outcome {
-        case .success(let preview):
-            return PendingProfileImport(sourceFilename: sourceFilename, preview: preview)
+        case .success(let payload):
+            return PendingProfileImport(
+                sourceFilename: sourceFilename,
+                preview: payload.preview,
+                installedLookup: payload.installedLookup
+            )
         case .failure(let error):
             presentErrorAlert(
                 title: NSLocalizedString("Could not import profile", comment: ""),

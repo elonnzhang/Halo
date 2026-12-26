@@ -507,4 +507,169 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(UsageStore.saturatingAdd(Int.max, 1), Int.max)
         XCTAssertEqual(UsageStore.saturatingAdd(Int.max - 5, 100), Int.max)
     }
+
+    // MARK: - Wave-32: No-op UsageStore.compact() skips unnecessary UserDefaults writes
+
+    private final class AtomicWriteCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+    }
+
+    func test_compact_onEmptyDefaults_writesNothing() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        store.compact()
+        store.flush()
+
+        XCTAssertNil(defaults.data(forKey: UsageStore.storageKey))
+        XCTAssertEqual(writes.value, 0)
+    }
+
+    func test_compact_whenAllRecordsFreshAndNoOrphanedNames_skipsDefaultsWrite() throws {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var current = t0
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: safari)
+        current = t0.addingTimeInterval(3_600)
+        store.recordActivation(of: slack)
+        store.flush()
+
+        let baselineData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Still within the 7-day window — neither in-memory nor reloaded compact should write.
+        current = t0.addingTimeInterval(86_400 * 2)
+        store.compact()
+        store.flush()
+
+        let reloaded = UsageStore(defaults: defaults, clock: { current })
+        reloaded.compact()
+        reloaded.flush()
+
+        XCTAssertEqual(writes.value, 0)
+        XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), baselineData)
+    }
+
+    func test_compact_withExpiredTimestamps_prunesAndPersists() throws {
+        struct DecodedEntry: Decodable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct DecodedBlob: Decodable {
+            let entries: [DecodedEntry]
+            let names: [String: String]
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var current = t0
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: safari)               // day 0 (will expire)
+        current = t0.addingTimeInterval(86_400 * 3)
+        store.recordActivation(of: slack)                // day 3 (stays fresh)
+        store.flush()
+
+        let beforeData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Advance to day 8 so safari is > 7 days old while slack is 5 days old.
+        current = t0.addingTimeInterval(86_400 * 8)
+        store.compact()
+        store.flush()
+
+        XCTAssertGreaterThanOrEqual(writes.value, 1)
+        let afterData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        XCTAssertNotEqual(afterData, beforeData)
+
+        let decoded = try JSONDecoder().decode(DecodedBlob.self, from: afterData)
+        XCTAssertEqual(decoded.entries.map(\.app), [slack])
+        XCTAssertEqual(decoded.names, [slack.bundleID: slack.name])
+    }
+
+    func test_compact_withOrphanedNames_prunesAndPersists() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let defaults = makeIsolatedDefaults()
+        let seeded = RawBlob(
+            entries: [RawEntry(app: safari, stamps: [now])],
+            names: [
+                safari.bundleID: safari.name,
+                "com.example.orphaned": "Orphaned App",
+            ]
+        )
+        let seededData = try JSONEncoder().encode(seeded)
+        defaults.set(seededData, forKey: UsageStore.storageKey)
+
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        store.compact()
+        store.flush()
+
+        XCTAssertGreaterThanOrEqual(writes.value, 1)
+        let persistedData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: persistedData)
+        XCTAssertEqual(decoded.entries.map(\.app), [safari])
+        XCTAssertEqual(decoded.names, [safari.bundleID: safari.name])
+    }
 }

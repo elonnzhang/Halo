@@ -149,10 +149,14 @@ public final class HaloGridWindow {
             // Only regular windows (Settings, the pin picker) need hiding.
             // Restoring panels on dismiss would bring the faded wheel back
             // after a launch, or a dismissed onboarding chip back for good.
-            hiddenForSummon = NSApp.windows.filter {
+            let toHide = NSApp.windows.filter {
                 !($0 is NSPanel) && $0.isVisible
             }
-            for win in hiddenForSummon { win.orderOut(nil) }
+            hiddenForSummon = Self.mergeHiddenWindows(
+                existing: hiddenForSummon,
+                newlyVisible: toHide
+            )
+            for win in toHide { win.orderOut(nil) }
             NSApp.activate(ignoringOtherApps: true)
         }
         panel.makeKey()
@@ -299,5 +303,19 @@ public final class HaloGridWindow {
     private func cancelDismissDeadline() {
         dismissDeadlineTask?.cancel()
         dismissDeadlineTask = nil
+    }
+
+    /// Merge newly visible windows into an existing `hiddenForSummon` list
+    /// without wiping previously hidden windows or duplicating entries by
+    /// object identity (`===`).
+    internal static func mergeHiddenWindows(
+        existing: [NSWindow],
+        newlyVisible: [NSWindow]
+    ) -> [NSWindow] {
+        var merged = existing
+        for win in newlyVisible where !merged.contains(where: { $0 === win }) {
+            merged.append(win)
+        }
+        return merged
     }
 }
