@@ -237,4 +237,133 @@ final class Round2OverlayPolishTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Live screen-parameter refit on HaloWindow & HaloGridWindow
+
+    func test_haloWindow_screenParametersChange_refitsWhenVisibleAndIsNoOpWhenHidden() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let priorVirtualPointer = ProcessInfo.processInfo.environment["HALO_VIRTUAL_POINTER"]
+        setenv("HALO_VIRTUAL_POINTER", "1", 1)
+        addTeardownBlock {
+            if let priorVirtualPointer {
+                setenv("HALO_VIRTUAL_POINTER", priorVirtualPointer, 1)
+            } else {
+                unsetenv("HALO_VIRTUAL_POINTER")
+            }
+        }
+
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        // Hidden before summon: screen parameter notification must be a no-op.
+        let hiddenSentinel = NSRect(x: 42, y: 84, width: window.panel.frame.width, height: window.panel.frame.height)
+        window.panel.setFrame(hiddenSentinel, display: false)
+        let frameBeforeHiddenNotification = window.panel.frame
+        let updatesWhileHidden = window.panelFrameUpdateCount
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesWhileHidden)
+        XCTAssertEqual(window.panel.frame, frameBeforeHiddenNotification)
+
+        // Visible: posting screen parameter notification refits the panel back to the live screen.
+        let anchor = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        window.summon(at: anchor)
+        XCTAssertTrue(window.panel.isVisible)
+        let expectedFrame = window.panel.frame
+
+        let driftedFrame = NSRect(
+            x: screen.visibleFrame.minX - 500,
+            y: screen.visibleFrame.minY - 500,
+            width: expectedFrame.width,
+            height: expectedFrame.height
+        )
+        window.panel.setFrame(driftedFrame, display: false)
+        let updatesBeforeRefit = window.panelFrameUpdateCount
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertGreaterThan(window.panelFrameUpdateCount, updatesBeforeRefit)
+        XCTAssertEqual(window.panel.frame.origin.x, expectedFrame.origin.x, accuracy: 1.0)
+        XCTAssertEqual(window.panel.frame.origin.y, expectedFrame.origin.y, accuracy: 1.0)
+        XCTAssertEqual(window.panel.frame.size.width, expectedFrame.size.width, accuracy: 1.0)
+        XCTAssertEqual(window.panel.frame.size.height, expectedFrame.size.height, accuracy: 1.0)
+
+        // Hidden again after dismiss: notification is a no-op again.
+        window.dismiss(animated: false)
+        let updatesAfterDismiss = window.panelFrameUpdateCount
+        window.panel.setFrame(hiddenSentinel, display: false)
+        let frameBeforePostDismissNotification = window.panel.frame
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesAfterDismiss)
+        XCTAssertEqual(window.panel.frame, frameBeforePostDismissNotification)
+    }
+
+    func test_haloGridWindow_screenParametersChange_refitsFrameAndMenuBarInsetWhenVisibleAndIsNoOpWhenHidden() async throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let gridWindow = HaloGridWindow(state: state)
+        gridWindow.reduceMotionOverride = true
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+
+        // Hidden before summon: screen parameter notification must be a no-op.
+        let hiddenSentinel = NSRect(x: 24, y: 48, width: 240, height: 180)
+        gridWindow.panel.setFrame(hiddenSentinel, display: false)
+        state.gridState.menuBarInset = 123
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(gridWindow.panel.frame, hiddenSentinel)
+        XCTAssertEqual(state.gridState.menuBarInset, 123)
+
+        // Visible: posting screen parameter notification refits frame and menuBarInset.
+        state.isGridMode = true
+        gridWindow.summon()
+        XCTAssertTrue(gridWindow.panel.isVisible)
+        let activeScreen = gridWindow.panel.screen ?? screen
+        let expectedFrame = activeScreen.frame
+        let expectedMenuBarInset = max(0, activeScreen.frame.maxY - activeScreen.visibleFrame.maxY)
+
+        gridWindow.panel.setFrame(hiddenSentinel, display: false)
+        state.gridState.menuBarInset = 123
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(gridWindow.panel.frame, expectedFrame)
+        XCTAssertEqual(state.gridState.menuBarInset, expectedMenuBarInset, accuracy: 0.5)
+
+        // Hidden again after dismiss: notification is a no-op again.
+        state.isGridMode = false
+        gridWindow.dismiss(animated: false)
+        gridWindow.panel.setFrame(hiddenSentinel, display: false)
+        state.gridState.menuBarInset = 77
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(gridWindow.panel.frame, hiddenSentinel)
+        XCTAssertEqual(state.gridState.menuBarInset, 77)
+    }
 }

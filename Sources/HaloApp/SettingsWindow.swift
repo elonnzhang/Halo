@@ -361,6 +361,16 @@ struct AppsTab: View {
         let spatialMemoryMode: Bool
         let identityOverrides: [String: IdentityColor]
         let runningAppsRevision: Int
+        let cachedRunningDockBundleIDs: [String]
+        let colorCacheRevision: UInt64
+    }
+
+    private struct AsyncWarmupKey: Equatable {
+        let activeProfileID: UUID
+        let slotSource: ProfileSlotSource
+        let runningAppsRevision: Int
+        let slotBundleIDs: [String]
+        let identityOverrideKeys: Set<String>
     }
 
     @MainActor
@@ -410,6 +420,10 @@ struct AppsTab: View {
 
     @State private var confirmingClear = false
     @State private var runningAppsRevision = 0
+    @State private var cachedRunningDockBundleIDs: [String] = []
+    @State private var colorCacheRevision: UInt64 = 0
+    @State private var fallbackExtractedColors: [String: IdentityColor?] = [:]
+    @State private var lastScannedRunningAppsRevision: Int?
     @StateObject private var snapshotCache = SnapshotCache()
     @State private var overflowDisplayNames: [String: String] = [:]
     @State private var missingOverflowIconBundleIDs: Set<String> = []
@@ -426,7 +440,9 @@ struct AppsTab: View {
             overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs,
             spatialMemoryMode: prefs.spatialMemoryMode,
             identityOverrides: prefs.activeProfile.identityOverrides,
-            runningAppsRevision: runningAppsRevision
+            runningAppsRevision: runningAppsRevision,
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
+            colorCacheRevision: colorCacheRevision
         )
     }
 
@@ -435,6 +451,13 @@ struct AppsTab: View {
         let snapshot = snapshotCache.current(for: fingerprint) {
             computeWheelSnapshot()
         }
+        let warmupKey = AsyncWarmupKey(
+            activeProfileID: prefs.activeProfileID,
+            slotSource: prefs.slotSource,
+            runningAppsRevision: runningAppsRevision,
+            slotBundleIDs: snapshot.slots.compactMap { $0.app?.bundleID },
+            identityOverrideKeys: Set(prefs.activeProfile.identityOverrides.keys)
+        )
         ProfileBar(prefs: prefs) {
             wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
@@ -460,6 +483,10 @@ struct AppsTab: View {
         }
         .onDisappear {
             snapshotCache.invalidate()
+            lastScannedRunningAppsRevision = nil
+        }
+        .task(id: warmupKey) {
+            await warmupAppsTabAsync(for: warmupKey)
         }
         .task(id: prefs.overflowPinnedBundleIDs) {
             await loadOverflowPinMetadata(for: prefs.overflowPinnedBundleIDs)
@@ -798,11 +825,100 @@ struct AppsTab: View {
         ("Magenta tint", IdentityColor(lightness: 0.65, chroma: 0.18, hue: 325)),
     ]
 
-    private let fallbackColorExtractor = DominantColorExtractor()
-
     private func refreshAppsTabCaches() {
+        runningAppsRevision &+= 1
         snapshotCache.refresh(for: cacheFingerprint) {
             computeWheelSnapshot()
+        }
+    }
+
+    private func warmupAppsTabAsync(for key: AsyncWarmupKey) async {
+        let shouldScanRunningDock = key.slotSource == .runningDockApps
+            && lastScannedRunningAppsRevision != key.runningAppsRevision
+
+        var candidateBundleIDs = key.slotBundleIDs
+        var scannedDockIDs: [String]?
+        if shouldScanRunningDock {
+            let scanWorker = Task.detached(priority: .userInitiated) {
+                AppDelegate.orderedRunningDockBundleIDs()
+            }
+            let scanned = await withTaskCancellationHandler {
+                await scanWorker.value
+            } onCancel: {
+                scanWorker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            scannedDockIDs = scanned
+            candidateBundleIDs.append(contentsOf: scanned)
+        }
+
+        let delegate = NSApp.delegate as? AppDelegate
+        var seen = Set<String>()
+        var missingColorIDs: [String] = []
+        for bundleID in candidateBundleIDs {
+            guard seen.insert(bundleID).inserted,
+                  !key.identityOverrideKeys.contains(bundleID)
+            else { continue }
+            if let delegate {
+                if delegate.hasCachedIdentityColor(for: bundleID) { continue }
+            } else if fallbackExtractedColors[bundleID] != nil {
+                continue
+            }
+            missingColorIDs.append(bundleID)
+        }
+
+        var extracted: [String: IdentityColor?] = [:]
+        if !missingColorIDs.isEmpty {
+            let targetIDs = missingColorIDs
+            let extractWorker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                let extractor = DominantColorExtractor()
+                var result: [String: IdentityColor?] = [:]
+                result.reserveCapacity(targetIDs.count)
+                for bundleID in targetIDs {
+                    if Task.isCancelled { return result }
+                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                        ?? AppIconResolver.cgIcon(for: bundleID)
+                    else { continue }
+                    result.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                }
+                return result
+            }
+            extracted = await withTaskCancellationHandler {
+                await extractWorker.value
+            } onCancel: {
+                extractWorker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+        }
+
+        if let scannedDockIDs {
+            lastScannedRunningAppsRevision = key.runningAppsRevision
+            if scannedDockIDs != cachedRunningDockBundleIDs {
+                cachedRunningDockBundleIDs = scannedDockIDs
+            }
+        }
+
+        if !extracted.isEmpty {
+            if let delegate = NSApp.delegate as? AppDelegate {
+                let hasNewColor = extracted.contains { bundleID, color in
+                    color != nil && !delegate.hasCachedIdentityColor(for: bundleID)
+                }
+                delegate.seedIdentityColorCache(extracted)
+                if hasNewColor {
+                    colorCacheRevision &+= 1
+                }
+            } else {
+                var hasNewColor = false
+                for (bundleID, color) in extracted {
+                    if color != nil && fallbackExtractedColors[bundleID] == nil {
+                        hasNewColor = true
+                    }
+                    fallbackExtractedColors.updateValue(color, forKey: bundleID)
+                }
+                if hasNewColor {
+                    colorCacheRevision &+= 1
+                }
+            }
         }
     }
 
@@ -897,12 +1013,16 @@ struct AppsTab: View {
 
     private func computeWheelSnapshot() -> WheelSlotSnapshot {
         if let delegate = NSApp.delegate as? AppDelegate {
-            return delegate.wheelSnapshot()
+            return delegate.wheelSnapshot(
+                runningDockBundleIDs: prefs.slotSource == .runningDockApps ? cachedRunningDockBundleIDs : nil,
+                cachedColorsOnly: true
+            )
         }
         let records = UsageStore().allRecords()
         let runningBundleIDs = prefs.slotSource == .runningDockApps
-            ? AppDelegate.orderedRunningDockBundleIDs()
+            ? cachedRunningDockBundleIDs
             : []
+        let cachedColors = fallbackExtractedColors
         return WheelSlotResolver.resolve(
             slotCount: prefs.slotCount,
             frequencyProfile: prefs.frequencyProfile,
@@ -914,7 +1034,7 @@ struct AppsTab: View {
                 return AppRef(bundleID: bundleID, name: name)
             },
             extractColor: { bundleID in
-                AppIconResolver.icon(for: bundleID).flatMap { fallbackColorExtractor.extract(from: $0) }
+                cachedColors[bundleID] ?? nil
             },
             slotSource: prefs.slotSource,
             runningBundleIDs: runningBundleIDs,

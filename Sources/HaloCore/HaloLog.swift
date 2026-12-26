@@ -35,7 +35,7 @@ public enum HaloLog {
     public static let logFileURL: URL = {
         let dir = logDirectory(environment: ProcessInfo.processInfo.environment,
                                runningTests: isRunningTests)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? StudioAssetCleaner.ensurePrivateDirectory(dir)
         return dir.appendingPathComponent("halo.log")
     }()
 
@@ -150,12 +150,87 @@ final class LogFile: @unchecked Sendable {
         queue.sync {}
     }
 
+    private static func isValidFilename(_ name: String) -> Bool {
+        !name.isEmpty
+            && name != "."
+            && name != ".."
+            && !name.contains("/")
+            && !name.utf8.contains(0)
+    }
+
+    private static func normalizedNoFollowPath(_ url: URL) -> String {
+        var path = url.path
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
+    private static func openExistingDirectoryNoFollow(_ directory: URL) -> Int32 {
+        let path = normalizedNoFollowPath(directory)
+        let dirfd = path.withCString { cPath in
+            Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard dirfd >= 0 else { return -1 }
+        var st = stat()
+        guard Darwin.fstat(dirfd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR
+        else {
+            _ = Darwin.close(dirfd)
+            return -1
+        }
+        return dirfd
+    }
+
+    private func openForAppend() -> Int32 {
+        let filename = url.lastPathComponent
+        guard Self.isValidFilename(filename) else { return -1 }
+
+        let parentURL = url.deletingLastPathComponent()
+
+        func openLogFile(in dirfd: Int32) -> Int32 {
+            filename.withCString { cName in
+                Darwin.openat(
+                    dirfd,
+                    cName,
+                    O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                    mode_t(0o600)
+                )
+            }
+        }
+
+        var dirfd = Self.openExistingDirectoryNoFollow(parentURL)
+        if dirfd < 0 {
+            guard errno == ENOENT else { return -1 }
+            // Self-heal if ~/Library/Logs/Halo/ was removed mid-session,
+            // recreating it with 0700 permissions without following symlinks.
+            guard (try? StudioAssetCleaner.ensurePrivateDirectory(parentURL)) != nil else {
+                return -1
+            }
+            dirfd = Self.openExistingDirectoryNoFollow(parentURL)
+            guard dirfd >= 0 else { return -1 }
+        }
+        defer { _ = Darwin.close(dirfd) }
+
+        let fd = openLogFile(in: dirfd)
+        if fd >= 0 {
+            return fd
+        }
+        guard errno == ENOENT else { return -1 }
+
+        // Parent directory could have been unlinked between open and openat;
+        // recreate once with 0700 permissions and retry.
+        guard (try? StudioAssetCleaner.ensurePrivateDirectory(parentURL)) != nil else {
+            return -1
+        }
+        let retryDirFD = Self.openExistingDirectoryNoFollow(parentURL)
+        guard retryDirFD >= 0 else { return -1 }
+        defer { _ = Darwin.close(retryDirFD) }
+        return openLogFile(in: retryDirFD)
+    }
+
     private func writeAtomicAppend(_ data: Data) {
-        let fd = Darwin.open(
-            url.path,
-            O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-            mode_t(0o600)
-        )
+        let fd = openForAppend()
         guard fd >= 0 else { return }
         defer { _ = Darwin.close(fd) }
 
@@ -186,24 +261,43 @@ final class LogFile: @unchecked Sendable {
     }
 
     private func rotateIfNeeded() {
+        let filename = url.lastPathComponent
+        let rotatedName = rotatedURL.lastPathComponent
+        guard Self.isValidFilename(filename), Self.isValidFilename(rotatedName) else { return }
+
+        let dirfd = Self.openExistingDirectoryNoFollow(url.deletingLastPathComponent())
+        guard dirfd >= 0 else { return }
+        defer { _ = Darwin.close(dirfd) }
+
         var currentStat = stat()
-        guard Darwin.lstat(url.path, &currentStat) == 0,
+        let currentOK = filename.withCString { cName in
+            Darwin.fstatat(dirfd, cName, &currentStat, AT_SYMLINK_NOFOLLOW) == 0
+        }
+        guard currentOK,
               (currentStat.st_mode & S_IFMT) == S_IFREG,
               currentStat.st_size >= 0,
               UInt64(currentStat.st_size) > maxBytes
         else { return }
 
         var rotatedStat = stat()
-        if Darwin.lstat(rotatedURL.path, &rotatedStat) == 0 {
+        let rotatedResult = rotatedName.withCString { cName in
+            Darwin.fstatat(dirfd, cName, &rotatedStat, AT_SYMLINK_NOFOLLOW)
+        }
+        if rotatedResult == 0 {
             guard (rotatedStat.st_mode & S_IFMT) == S_IFREG else { return }
         } else if errno != ENOENT {
             return
         }
 
-        // POSIX `rename` atomically replaces an existing regular file (zero
-        // log-loss window on failure or concurrent rotation) and refuses to
-        // overwrite a directory (`EISDIR`, zero recursive-delete hazard).
-        _ = Darwin.rename(url.path, rotatedURL.path)
+        // POSIX `renameat` atomically replaces an existing regular file inside
+        // the verified non-symlink directory (zero log-loss window on failure or
+        // concurrent rotation) and refuses to overwrite a directory (`EISDIR`,
+        // zero recursive-delete hazard).
+        _ = filename.withCString { cSrc in
+            rotatedName.withCString { cDst in
+                Darwin.renameat(dirfd, cSrc, dirfd, cDst)
+            }
+        }
     }
 }
 

@@ -40,7 +40,10 @@ public final class HaloWindow {
     private var presentation: UInt = 0
     private var pendingDismissPresentation: UInt?
     nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     internal let backdrop = StudioBackdropPanel()
+
+    private var isDismissing: Bool { pendingDismissPresentation != nil }
     /// Original un-clamped anchor and edge-anchor captured at summon time so
     /// switching between profiles with different wheel scales or slot counts
     /// always re-clamps from the same origin and never flips the profile tab
@@ -200,18 +203,35 @@ public final class HaloWindow {
                     self?.handleHapticArcChip(chip)
                 }
             }
+
+        self.screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refitToCurrentScreen()
+            }
+        }
     }
 
-    private struct TimerHandle: @unchecked Sendable {
-        let timer: Timer
+    private struct TeardownHandles: @unchecked Sendable {
+        let timer: Timer?
+        let screenObserver: NSObjectProtocol?
     }
 
     deinit {
         dismissDeadlineTask?.cancel()
-        guard let timer = cursorTimer else { return }
-        let handle = TimerHandle(timer: timer)
+        let handles = TeardownHandles(
+            timer: cursorTimer,
+            screenObserver: screenObserver
+        )
+        guard handles.timer != nil || handles.screenObserver != nil else { return }
         let cleanup: @MainActor () -> Void = {
-            handle.timer.invalidate()
+            if let observer = handles.screenObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            handles.timer?.invalidate()
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated(cleanup)
@@ -675,7 +695,22 @@ public final class HaloWindow {
     }
 
     private func activeScreen(for anchor: CGPoint) -> NSScreen? {
-        screenContaining(anchor) ?? panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        if let containing = screenContaining(anchor) {
+            return containing
+        }
+        if let owning = panel.screen, NSScreen.screens.contains(where: { $0 === owning }) {
+            return owning
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    internal func refitToCurrentScreen() {
+        guard isWheelActivelyPresented, !isDismissing else { return }
+        guard let screen = activeScreen(for: currentAnchorPoint()) else {
+            hideBackdrop(animated: false)
+            return
+        }
+        syncVisiblePresentation(on: screen)
     }
 
     private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.5) -> Bool {

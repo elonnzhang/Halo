@@ -1464,4 +1464,180 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(nonFiniteHCRGB.g, 1.0, accuracy: 0.002)
         XCTAssertEqual(nonFiniteHCRGB.b, 1.0, accuracy: 0.002)
     }
+
+    // MARK: - Wave-44: Center Hub Monogram Parity
+
+    func test_centerHubPresentation_activeArcMissingIcon_returnsMonogramNeverFallsThrough() {
+        let arcColor = IdentityColor(lightness: 0.58, chroma: 0.20, hue: 245)
+        let originID = "com.apple.Finder"
+        let missingID = "com.example.UninstalledApp"
+        let arcSlot = HaloSlot(
+            id: 2,
+            app: AppRef(bundleID: missingID, name: "Sketchy"),
+            identityColor: arcColor,
+            runState: .launchable
+        )
+        let arc = ActiveArc(
+            slotIndex: 2,
+            bundleID: missingID,
+            appName: "Sketchy",
+            chips: [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide), .emptyCustom],
+            appIsFullscreen: false,
+            axGranted: false
+        )
+
+        let presentation = RadialView.centerHubPresentation(
+            activeArc: arc,
+            slots: [arcSlot],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID }
+        )
+
+        XCTAssertEqual(presentation, .monogram(letter: "S", color: arcColor))
+
+        // Active Arc with a valid icon returns .icon(bundleID:) for the arc target.
+        let withIcon = RadialView.centerHubPresentation(
+            activeArc: arc,
+            slots: [arcSlot],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == missingID || $0 == originID }
+        )
+        XCTAssertEqual(withIcon, .icon(bundleID: missingID))
+
+        // Blank appName falls back cleanly to uppercased bundleID initial.
+        let blankNameArc = ActiveArc(
+            slotIndex: 2,
+            bundleID: missingID,
+            appName: "   ",
+            chips: [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide), .emptyCustom],
+            appIsFullscreen: false,
+            axGranted: false
+        )
+        let fallbackPresentation = RadialView.centerHubPresentation(
+            activeArc: blankNameArc,
+            slots: [arcSlot],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID }
+        )
+        XCTAssertEqual(fallbackPresentation, .monogram(letter: "C", color: arcColor))
+
+        // Unmatched arc slot falls back to IdentityConflictResolver.neutral; blank name + blank bundleID falls back to "?".
+        let orphanBlankArc = ActiveArc(
+            slotIndex: 99,
+            bundleID: "   ",
+            appName: "   ",
+            chips: [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide), .emptyCustom],
+            appIsFullscreen: false,
+            axGranted: false
+        )
+        let orphanPresentation = RadialView.centerHubPresentation(
+            activeArc: orphanBlankArc,
+            slots: [],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID }
+        )
+        XCTAssertEqual(orphanPresentation, .monogram(letter: "?", color: IdentityConflictResolver.neutral))
+    }
+
+    func test_centerHubPresentation_hoveredSlotMissingIcon_returnsMonogramNeverOriginIcon() {
+        let hoveredColor = IdentityColor(lightness: 0.72, chroma: 0.17, hue: 55)
+        let originID = "com.apple.Finder"
+        let missingID = "com.example.GhostTool"
+        let hovered = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: missingID, name: "ghost"),
+            identityColor: hoveredColor,
+            runState: .launchable
+        )
+
+        let presentation = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hovered],
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID }
+        )
+
+        XCTAssertEqual(presentation, .monogram(letter: "G", color: hoveredColor))
+
+        // Hovered slot with a valid icon returns .icon(bundleID:) for the hovered app.
+        let hoveredWithIcon = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hovered],
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == missingID || $0 == originID }
+        )
+        XCTAssertEqual(hoveredWithIcon, .icon(bundleID: missingID))
+    }
+
+    func test_centerHubPresentation_hoveredSlotIdentityHidden_fallsThroughToOriginOrEmpty() {
+        let hoveredColor = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 140)
+        let originID = "com.apple.Safari"
+        let hoveredID = "com.example.SecretApp"
+        let hovered = HaloSlot(
+            id: 1,
+            app: AppRef(bundleID: hoveredID, name: "Secret"),
+            identityColor: hoveredColor,
+            runState: .running
+        )
+
+        // With valid origin icon, Color Memory blind mode skips hovered slot and shows origin icon.
+        let withOrigin = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hovered],
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: true,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID || $0 == hoveredID }
+        )
+        XCTAssertEqual(withOrigin, .icon(bundleID: originID))
+
+        // Without valid origin icon, Color Memory blind mode falls through cleanly to .empty.
+        let withoutOrigin = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [hovered],
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: true,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == hoveredID }
+        )
+        XCTAssertEqual(withoutOrigin, .empty)
+    }
+
+    func test_centerHubPresentation_noHoverWithValidOriginIcon_returnsOriginIcon() {
+        let originID = "com.apple.Finder"
+
+        let presentation = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { $0 == originID }
+        )
+
+        XCTAssertEqual(presentation, .icon(bundleID: originID))
+
+        // Missing origin icon falls back to .empty.
+        let empty = RadialView.centerHubPresentation(
+            activeArc: nil,
+            slots: [],
+            hoveredSlot: nil,
+            isHoveredIdentityHidden: false,
+            summonOriginBundleID: originID,
+            hasIcon: { _ in false }
+        )
+        XCTAssertEqual(empty, .empty)
+    }
 }

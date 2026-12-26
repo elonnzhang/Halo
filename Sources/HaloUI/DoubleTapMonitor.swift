@@ -95,8 +95,50 @@ public final class DoubleTapMonitor {
         }
     }
 
+    /// Pure initial state when starting (or resuming) the monitor. If the
+    /// trigger key/button is already physically held down (e.g. resuming right
+    /// after hotkey capture or Onboarding while `⌘` is still pressed), begin in
+    /// `.awaitingRelease` so releasing the key does not arm `.firstReleased`
+    /// and misfire on the next single tap.
+    internal static func initialStateForStart(triggerDown: Bool) -> State {
+        triggerDown ? .awaitingRelease : .idle
+    }
+
+    internal static func isTriggerDown(
+        _ trigger: DoubleTapTrigger,
+        flags: CGEventFlags,
+        middleMouseDown: Bool
+    ) -> Bool {
+        switch trigger {
+        case .leftOption:
+            return (flags.rawValue & Self.leftOptionMask) != 0
+        case .rightOption:
+            return (flags.rawValue & Self.rightOptionMask) != 0
+        case .command:
+            return flags.contains(.maskCommand)
+        case .control:
+            return flags.contains(.maskControl)
+        case .middleMouse:
+            return middleMouseDown
+        }
+    }
+
+    /// Passive HID state check (zero Accessibility permission) used on `start()`
+    /// to avoid arming a half-tap when the trigger is already held down.
+    private func isTriggerCurrentlyDown() -> Bool {
+        switch trigger {
+        case .leftOption, .rightOption, .command, .control:
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            return Self.isTriggerDown(trigger, flags: flags, middleMouseDown: false)
+        case .middleMouse:
+            let pressed = CGEventSource.buttonState(.combinedSessionState, button: .center)
+            return Self.isTriggerDown(trigger, flags: [], middleMouseDown: pressed)
+        }
+    }
+
     public func start() {
         guard timer == nil else { return }
+        state = Self.initialStateForStart(triggerDown: isTriggerCurrentlyDown())
         // This timer runs for the whole session, so it lets the system
         // coalesce its wake-ups and avoids a `Task` allocation per tick.
         let timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in

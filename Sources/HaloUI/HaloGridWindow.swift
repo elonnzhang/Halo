@@ -30,9 +30,12 @@ public final class HaloGridWindow {
     private var presentation: UInt = 0
     private var pendingDismissPresentation: UInt?
     nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     internal var hasActiveDismissDeadlineTask: Bool {
         dismissDeadlineTask != nil
     }
+
+    private var isDismissing: Bool { pendingDismissPresentation != nil }
     /// Test hook mirroring `HaloWindow.reduceMotionOverride` so unit tests can
     /// exercise both normal and Reduce Motion paths deterministically.
     internal var reduceMotionOverride: Bool?
@@ -94,18 +97,35 @@ public final class HaloGridWindow {
         panel.contentView = host
 
         self.panel = panel
+
+        self.screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refitToCurrentScreen()
+            }
+        }
     }
 
-    private struct TimerHandle: @unchecked Sendable {
-        let timer: Timer
+    private struct TeardownHandles: @unchecked Sendable {
+        let timer: Timer?
+        let screenObserver: NSObjectProtocol?
     }
 
     deinit {
         dismissDeadlineTask?.cancel()
-        guard let timer = hoverTimer else { return }
-        let handle = TimerHandle(timer: timer)
+        let handles = TeardownHandles(
+            timer: hoverTimer,
+            screenObserver: screenObserver
+        )
+        guard handles.timer != nil || handles.screenObserver != nil else { return }
         let cleanup: @MainActor () -> Void = {
-            handle.timer.invalidate()
+            if let observer = handles.screenObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            handles.timer?.invalidate()
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated(cleanup)
@@ -113,6 +133,33 @@ public final class HaloGridWindow {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated(cleanup)
             }
+        }
+    }
+
+    internal func refitToCurrentScreen() {
+        guard panel.isVisible, !isDismissing else { return }
+        let screens = NSScreen.screens
+        let fallbackScreen = NSScreen.main ?? screens.first
+        let currentScreen: NSScreen?
+        if let owning = panel.screen, screens.contains(where: { $0 === owning }) {
+            currentScreen = owning
+        } else {
+            let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+            currentScreen = SecondaryWindowPlacement.screen(
+                containing: center,
+                screens: screens,
+                fallback: fallbackScreen
+            ) ?? fallbackScreen
+        }
+        guard let screen = currentScreen else { return }
+        let frame = screen.frame
+        let visible = screen.visibleFrame
+        let menuBarInset = max(0, frame.maxY - visible.maxY)
+        if state.gridState.menuBarInset != menuBarInset {
+            state.gridState.menuBarInset = menuBarInset
+        }
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
         }
     }
 

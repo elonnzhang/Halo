@@ -160,7 +160,9 @@ struct DiagnosticViewerSheet: View {
         .onAppear {
             isSheetVisible = true
             refreshInsights()
-            refreshLogs()
+            if selectedTab == .log {
+                refreshLogs()
+            }
         }
         .onDisappear {
             isSheetVisible = false
@@ -178,6 +180,11 @@ struct DiagnosticViewerSheet: View {
             if tab == .log {
                 selectedConstellationBundleID = nil
                 refreshLogs()
+            } else {
+                logLoadTask?.cancel()
+                logLoadTask = nil
+                logLoadGeneration &+= 1
+                isLoadingLogs = false
             }
         }
         .compatOnChange(of: constellationExpanded) { expanded in

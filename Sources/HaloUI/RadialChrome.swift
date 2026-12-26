@@ -309,44 +309,158 @@ extension RadialView {
         .allowsHitTesting(false)
     }
 
+    internal enum CenterHubPresentation: Equatable {
+        case icon(bundleID: String)
+        case monogram(letter: String, color: IdentityColor)
+        case empty
+    }
+
+    internal static func centerHubPresentation(
+        activeArc: ActiveArc?,
+        slots: [HaloSlot],
+        hoveredSlot: HaloSlot?,
+        isHoveredIdentityHidden: Bool,
+        summonOriginBundleID: String?,
+        hasIcon: (String) -> Bool
+    ) -> CenterHubPresentation {
+        if let arc = activeArc {
+            if hasIcon(arc.bundleID) {
+                return .icon(bundleID: arc.bundleID)
+            }
+            let arcSlotColor = slots.first(where: { $0.id == arc.slotIndex && $0.app?.bundleID == arc.bundleID })?.identityColor
+                ?? slots.first(where: { $0.app?.bundleID == arc.bundleID })?.identityColor
+                ?? slots.first(where: { $0.id == arc.slotIndex })?.identityColor
+                ?? IdentityConflictResolver.neutral
+            return .monogram(
+                letter: centerHubMonogramLetter(appName: arc.appName, fallback: arc.bundleID),
+                color: arcSlotColor
+            )
+        }
+        if let hovered = hoveredSlot,
+           !isHoveredIdentityHidden,
+           let previewed = hovered.app {
+            if hasIcon(previewed.bundleID) {
+                return .icon(bundleID: previewed.bundleID)
+            }
+            return .monogram(
+                letter: centerHubMonogramLetter(appName: previewed.name, fallback: previewed.bundleID),
+                color: hovered.identityColor
+            )
+        }
+        if let originID = summonOriginBundleID, hasIcon(originID) {
+            return .icon(bundleID: originID)
+        }
+        return .empty
+    }
+
+    private static func centerHubMonogramLetter(appName: String, fallback bundleID: String) -> String {
+        let trimmedName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trimmedName.first {
+            return String(first).uppercased()
+        }
+        let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trimmedID.first {
+            return String(first).uppercased()
+        }
+        return "?"
+    }
+
+    private func centerHubMonogram(letter: String, color: IdentityColor, size: CGFloat) -> some View {
+        let ink: Color = RadialView.monogramUsesLightInk(for: color)
+            ? .white
+            : .black
+        return Circle()
+            .fill(color.swiftUIColor)
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        ink.opacity(chrome.highContrast ? 0.55 : 0.18),
+                        lineWidth: chrome.highContrast ? 1.25 : 0.75
+                    )
+            )
+            .overlay {
+                Text(letter)
+                    .font(.system(size: round(size * 0.50), weight: .semibold, design: .rounded))
+                    .foregroundStyle(ink)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    private func resolveCenterHub(
+        hovered: HaloSlot?,
+        isHoveredHidden: Bool
+    ) -> (presentation: CenterHubPresentation, icon: NSImage?) {
+        var resolvedIcon: NSImage?
+        let presentation = Self.centerHubPresentation(
+            activeArc: state.activeArc,
+            slots: state.slots,
+            hoveredSlot: hovered,
+            isHoveredIdentityHidden: isHoveredHidden,
+            summonOriginBundleID: state.summonOriginBundleID,
+            hasIcon: { bundleID in
+                if let image = AppIconResolver.icon(for: bundleID) {
+                    resolvedIcon = image
+                    return true
+                }
+                return false
+            }
+        )
+        return (presentation, resolvedIcon)
+    }
+
     @ViewBuilder
     private var centerHubIcon: some View {
         let iconSide = HaloUI.Geometry.deadzoneDiameter * 0.62
-        if let arc = state.activeArc {
-            // Arc up: hub keeps the target app's icon visible so the user
-            // stays oriented while picking a chip. No "ACTIONS" subtitle —
-            // the arc itself signals "you're on layer 2".
-            if let icon = AppIconResolver.icon(for: arc.bundleID) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: iconSide, height: iconSide)
-                    .id("arc-hub-\(arc.bundleID)")
+        let hovered = hoveredSlot
+        let isHoveredHidden = hovered.map { isIdentityHidden(for: $0.id) } ?? false
+        let resolved = resolveCenterHub(hovered: hovered, isHoveredHidden: isHoveredHidden)
+        let isHoverPreview = state.activeArc == nil && hovered?.app != nil && !isHoveredHidden
+        switch resolved.presentation {
+        case .icon(let bundleID):
+            if let icon = resolved.icon {
+                if let arc = state.activeArc {
+                    // Arc up: hub keeps the target app's icon visible so the user
+                    // stays oriented while picking a chip. No "ACTIONS" subtitle —
+                    // the arc itself signals "you're on layer 2".
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: iconSide, height: iconSide)
+                        .id("arc-hub-\(arc.bundleID)")
+                } else if isHoverPreview {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: iconSide, height: iconSide)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                        .id(bundleID)
+                } else {
+                    // Pre-summon frontmost app — "where you came from". We can't call
+                    // `NSWorkspace.shared.frontmostApplication` here because Halo has
+                    // already activated itself by the time Halo is rendering.
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: iconSide, height: iconSide)
+                        .id(bundleID)
+                }
             }
-        } else if let hovered = hoveredSlot,
-                  !isIdentityHidden(for: hovered.id),
-                  let previewed = hovered.app,
-                  let icon = AppIconResolver.icon(for: previewed.bundleID) {
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: iconSide, height: iconSide)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                .id(previewed.bundleID)
-        } else if let originID = state.summonOriginBundleID,
-                  let icon = AppIconResolver.icon(for: originID) {
-            // Pre-summon frontmost app — "where you came from". We can't call
-            // `NSWorkspace.shared.frontmostApplication` here because Halo has
-            // already activated itself by the time Halo is rendering.
-            Image(nsImage: icon)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: iconSide, height: iconSide)
-                .id(originID)
-        } else {
+        case .monogram(let letter, let color):
+            if let arc = state.activeArc {
+                centerHubMonogram(letter: letter, color: color, size: iconSide)
+                    .id("arc-hub-monogram-\(arc.bundleID)")
+            } else if let previewed = hovered?.app, !isHoveredHidden {
+                centerHubMonogram(letter: letter, color: color, size: iconSide)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                    .id("hover-monogram-\(previewed.bundleID)")
+            } else {
+                centerHubMonogram(letter: letter, color: color, size: iconSide)
+            }
+        case .empty:
             Image(systemName: "circle.dotted")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(chrome.hubFallback)

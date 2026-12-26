@@ -29,9 +29,15 @@ final class GridModeController {
     /// a stale wheel fade-out completion from rapid `Tab → Tab → Tab` cycling
     /// never calls `wheelPanel.orderOut(nil)` on a newer cycle.
     private var wheelFadeGeneration: UInt = 0
+    private var pendingWheelFadeGeneration: UInt?
+    nonisolated(unsafe) private var wheelFadeDeadlineTask: Task<Void, Never>?
     /// Runs after a context-menu action dismisses ALL for an external
     /// destination (Reveal in Finder), so the owner can refresh live slots.
     var onDidDismissForExternalAction: (() -> Void)? = nil
+
+    deinit {
+        wheelFadeDeadlineTask?.cancel()
+    }
 
     init(
         state: HaloState,
@@ -62,8 +68,9 @@ final class GridModeController {
     /// alpha at the midpoint.
     func enter(usageRecords: [UsageRecord], runningBundleIDs: Set<String>) {
         guard !state.isGridMode else { return }
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         let generation = wheelFadeGeneration
+        pendingWheelFadeGeneration = generation
         // Each visit starts centred on the top app with no search. Reset
         // here rather than on the way out, so the panel fades out showing
         // what was on screen.
@@ -77,25 +84,59 @@ final class GridModeController {
         // Bring up the grid panel first so its alpha animation can run
         // alongside the wheel's fade-out.
         PerfSignpost.measure("grid.panel") { gridWindow.summon() }
-        // Fade the wheel panel out in parallel. After the fade we
-        // orderOut so it doesn't intercept clicks under the grid.
+        // Fade the wheel panel out in parallel. Pass clicks straight through
+        // immediately, and pair the NSAnimationContext completion handler with
+        // a generation-guarded deadline fallback so a dropped animation
+        // completion can never leave the faded wheel panel ordered-in.
         let wheelPanel = wheel.panel
+        wheelPanel.ignoresMouseEvents = true
+        let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.05 : 0.16
+            ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             wheelPanel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
-                // A newer enter/leave/cancel/commit cycle supersedes this
-                // fade-out; ordering the panel out now would clobber it.
-                guard let self, self.wheelFadeGeneration == generation else { return }
-                if !self.state.isGridMode, self.state.phase != .hidden { return }
-                wheelPanel.orderOut(nil)
-                // Restore alpha so a future re-entry (leave → wheel)
-                // doesn't have to reset it before fading in.
-                wheelPanel.alphaValue = 1
+                self?.finishWheelFade(generation: generation)
             }
         })
+        cancelWheelFadeDeadline()
+        wheelFadeDeadlineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((duration + 0.06) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.finishWheelFade(generation: generation)
+        }
+    }
+
+    private func finishWheelFade(generation: UInt) {
+        // A newer enter/leave/cancel/commit cycle supersedes this fade-out,
+        // and whichever of the animation completion or deadline task arrives
+        // second is a no-op.
+        guard pendingWheelFadeGeneration == generation, wheelFadeGeneration == generation else { return }
+        pendingWheelFadeGeneration = nil
+        cancelWheelFadeDeadline()
+        if !state.isGridMode, state.phase != .hidden { return }
+        let wheelPanel = wheel.panel
+        wheelPanel.orderOut(nil)
+        // Cancel any lingering alpha animation and restore alpha/hit-testing so
+        // a future re-entry (leave → wheel) starts from a clean state.
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            wheelPanel.animator().alphaValue = 1
+        }
+        wheelPanel.alphaValue = 1
+        wheelPanel.ignoresMouseEvents = false
+    }
+
+    private func invalidateWheelFade() {
+        wheelFadeGeneration &+= 1
+        pendingWheelFadeGeneration = nil
+        cancelWheelFadeDeadline()
+    }
+
+    private func cancelWheelFadeDeadline() {
+        wheelFadeDeadlineTask?.cancel()
+        wheelFadeDeadlineTask = nil
     }
 
     /// Restore the wheel panel and dismiss the grid.
@@ -109,13 +150,14 @@ final class GridModeController {
     /// the app they originally summoned from.
     func leave() {
         guard state.isGridMode else { return }
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         // Cross-fade: bring the wheel panel back at alpha 0, animate
         // up while the grid animates down. orderOut preserved the
         // wheel's frame, so it returns to exactly where it was.
         let wheelPanel = wheel.panel
+        wheelPanel.ignoresMouseEvents = false
         wheelPanel.alphaValue = 0
         wheelPanel.orderFrontRegardless()
         wheelPanel.makeKey()
@@ -135,7 +177,7 @@ final class GridModeController {
     /// runs immediately afterward and owns those transitions cleanly.
     func dismissForWheelResummon() {
         guard state.isGridMode else { return }
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.gridState.endVisit()
@@ -160,7 +202,7 @@ final class GridModeController {
             onNoSelection()
             return
         }
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         SoundEffectPlayer.shared.play(.commit)
         LiveCurationFeedback.commit()
         state.gridState.committingBundleID = bundleID
@@ -184,7 +226,7 @@ final class GridModeController {
     /// still holds the app Halo was summoned from, so dismissing it hands
     /// focus back there, as ESC on the wheel does.
     func cancel() {
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         state.phase = .hidden
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
@@ -263,7 +305,7 @@ final class GridModeController {
     /// Dismiss ALL and the hidden wheel without restoring the pre-summon app
     /// so an external destination like Finder stays on top.
     private func dismissForExternalAction() {
-        wheelFadeGeneration &+= 1
+        invalidateWheelFade()
         wheel.dismiss(animated: false, restorePreviousFront: false)
         gridWindow.dismiss(animated: true)
         state.isGridMode = false

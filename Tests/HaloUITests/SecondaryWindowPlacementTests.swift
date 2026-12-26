@@ -459,6 +459,106 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func test_hasVisibleSecondaryWindow_excludesUtilityPanelsColorPanelAndFontPanel() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let closingTitled = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 180),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let otherTitled = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 180),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let secondaryTagged = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 180),
+            styleMask: [.borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        secondaryTagged.hidesOnDeactivate = false
+        secondaryTagged.identifier = SecondaryWindowPlacement.secondaryWindowIdentifier
+
+        let utilityPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 160),
+            styleMask: [.titled, .closable, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        utilityPanel.hidesOnDeactivate = false
+
+        let colorPanel = NSColorPanel.shared
+        let fontPanel = NSFontPanel.shared
+
+        defer {
+            closingTitled.orderOut(nil)
+            otherTitled.orderOut(nil)
+            secondaryTagged.orderOut(nil)
+            utilityPanel.orderOut(nil)
+            colorPanel.orderOut(nil)
+            fontPanel.orderOut(nil)
+        }
+
+        closingTitled.orderFrontRegardless()
+        utilityPanel.orderFrontRegardless()
+        colorPanel.orderFrontRegardless()
+        fontPanel.orderFrontRegardless()
+
+        XCTAssertTrue(utilityPanel.isVisible)
+        XCTAssertTrue(colorPanel.isVisible)
+        XCTAssertTrue(fontPanel.isVisible)
+
+        // System/utility panels must NOT strand Halo in `.regular` Dock policy.
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, utilityPanel]
+            )
+        )
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, colorPanel]
+            )
+        )
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, fontPanel]
+            )
+        )
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, utilityPanel, colorPanel, fontPanel]
+            )
+        )
+
+        // Halo's own titled NSWindow and secondaryWindowIdentifier panel still count.
+        otherTitled.orderFrontRegardless()
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, utilityPanel, colorPanel, fontPanel, otherTitled]
+            )
+        )
+        otherTitled.orderOut(nil)
+
+        secondaryTagged.orderFrontRegardless()
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, utilityPanel, colorPanel, fontPanel, secondaryTagged]
+            )
+        )
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

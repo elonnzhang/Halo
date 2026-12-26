@@ -147,6 +147,71 @@ final class LogFileTests: XCTestCase {
         XCTAssertEqual(st.st_mode & 0o777, 0o600)
     }
 
+    func test_append_recreatesDeletedParentDirectoryWith0700PermissionsAnd0600File() throws {
+        let logDir = dir.appendingPathComponent("HaloLogs", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: logDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let logURL = logDir.appendingPathComponent("halo.log")
+        let file = LogFile(url: logURL, maxBytes: 1_000_000)
+
+        file.append(level: "INFO", category: "test", message: "before delete")
+        file.flush()
+        XCTAssertEqual(try lines(logURL).count, 1)
+
+        // Simulate ~/Library/Logs/Halo/ being removed mid-session.
+        try FileManager.default.removeItem(at: logDir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logDir.path))
+
+        file.append(level: "INFO", category: "test", message: "after self-heal")
+        file.flush()
+
+        var dirStat = stat()
+        XCTAssertEqual(Darwin.lstat(logDir.path, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & S_IFMT, S_IFDIR)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700)
+
+        var fileStat = stat()
+        XCTAssertEqual(Darwin.lstat(logURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600)
+
+        let healedLines = try lines(logURL)
+        XCTAssertEqual(healedLines.count, 1)
+        XCTAssertTrue(healedLines[0].hasSuffix("[INFO ] [test] after self-heal"), healedLines[0])
+    }
+
+    func test_append_rejectsSymlinkedLogDirectoryWithoutTouchingTarget() throws {
+        // 1. Live symlinked parent directory must never be traversed or written through.
+        let victimDir = dir.appendingPathComponent("victim-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let symlinkDir = dir.appendingPathComponent("symlink-logs", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: victimDir)
+
+        let symlinkedLogURL = symlinkDir.appendingPathComponent("halo.log")
+        let symlinkedFile = LogFile(url: symlinkedLogURL, maxBytes: 1_000_000)
+        symlinkedFile.append(level: "INFO", category: "test", message: "must not write via symlinked dir")
+        symlinkedFile.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: victimDir.appendingPathComponent("halo.log").path))
+
+        // 2. Dangling symlinked parent directory must also fail closed without creating the target.
+        let missingTargetDir = dir.appendingPathComponent("never-created-dir", isDirectory: true)
+        let danglingDir = dir.appendingPathComponent("dangling-logs", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: danglingDir, withDestinationURL: missingTargetDir)
+
+        let danglingDirFile = LogFile(url: danglingDir.appendingPathComponent("halo.log"), maxBytes: 1_000_000)
+        danglingDirFile.append(level: "INFO", category: "test", message: "must not recreate dangling symlink target")
+        danglingDirFile.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTargetDir.path))
+        var linkStat = stat()
+        XCTAssertEqual(Darwin.lstat(danglingDir.path, &linkStat), 0)
+        XCTAssertEqual(linkStat.st_mode & S_IFMT, S_IFLNK)
+    }
+
     func test_rotateIfNeeded_refusesToRotateSymlinkAndPreservesNonRegularRotatedTarget() throws {
         // 1. A symlink at halo.log pointing to an oversized file must never be rotated over halo.log.1.
         let targetURL = dir.appendingPathComponent("oversized-target.log")

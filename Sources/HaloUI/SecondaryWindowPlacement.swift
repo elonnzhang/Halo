@@ -172,7 +172,10 @@ public enum SecondaryWindowPlacement {
     /// attached to `closing` as a sheet or child window) is still open
     /// (visible or miniaturized in the Dock), including borderless
     /// `.modalPanel` or `secondaryWindowIdentifier` overlays like
-    /// `WelcomeOverlayPanel`. Used on window close to decide whether
+    /// `WelcomeOverlayPanel`. Excludes system/utility panels (`NSColorPanel`,
+    /// `NSFontPanel`, and `.utilityWindow` `NSPanel`s) so an open color or
+    /// font picker never strands Halo in `.regular` Dock activation policy
+    /// after Settings or Studio closes. Used on window close to decide whether
     /// `NSApp.activationPolicy` can drop back to `.accessory`.
     @MainActor
     public static func hasVisibleSecondaryWindow(
@@ -184,6 +187,12 @@ public enum SecondaryWindowPlacement {
                   window.sheetParent !== closing,
                   window.parent !== closing else { return false }
             guard window.isVisible || window.isMiniaturized else { return false }
+            if window is NSColorPanel || window is NSFontPanel {
+                return false
+            }
+            if let panel = window as? NSPanel, panel.styleMask.contains(.utilityWindow) {
+                return false
+            }
             return window.identifier == secondaryWindowIdentifier
                 || window.styleMask.contains(.titled)
                 || window.level == .modalPanel
