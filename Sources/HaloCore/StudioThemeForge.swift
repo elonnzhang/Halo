@@ -76,17 +76,32 @@ public enum StudioThemeForge {
         shape: StudioTheme.Shape = .glass,
         mood: StudioForgeMood = .vibrant
     ) -> StudioTheme {
+        var base = StudioTheme()
+        base.shape = shape
+        return forge(hueDegrees: hueDegrees, mood: mood, preserving: base)
+    }
+
+    /// Forges a harmonious OKLCH palette onto `existing`, updating wheel and
+    /// background colours, dimming, opacity, and non-image backdrop while
+    /// preserving the user's shape, contour, scale, petals, widgets, ripple,
+    /// texture, and custom background image settings.
+    public static func forge(
+        hueDegrees: Double,
+        mood: StudioForgeMood = .vibrant,
+        preserving existing: StudioTheme
+    ) -> StudioTheme {
         let hue = normalizedHue(hueDegrees)
         let tone = Tone(mood: mood)
-        var theme = StudioTheme()
-        theme.shape = shape
+        var theme = existing
         theme.color = hex(lightness: tone.colorLightness, chroma: tone.colorChroma, hue: hue)
         theme.backgroundColor = hex(
             lightness: tone.backgroundLightness,
             chroma: tone.backgroundChroma,
             hue: hue + tone.backgroundHueShift
         )
-        theme.backdrop = tone.backdrop
+        if existing.backdrop != .image || existing.picture == nil {
+            theme.backdrop = tone.backdrop
+        }
         theme.dim = tone.dim
         theme.opacity = tone.opacity
         return theme

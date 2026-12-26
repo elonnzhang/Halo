@@ -253,6 +253,38 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 0)), .ignore)
     }
 
+    func testAimStepReturnCommitsHighlightedSlot() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 36), hasHighlightedAimSlot: true),
+            .commitHighlighted
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 76), hasHighlightedAimSlot: true),
+            .commitHighlighted
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 36), hasHighlightedAimSlot: false),
+            .next
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 36)),
+            .next
+        )
+
+        // Outside .aim, Return still advances to the next step even if flag is true.
+        for step in OnboardingStep.allCases where step != .aim {
+            XCTAssertTrue(flow.go(to: step))
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: 36), hasHighlightedAimSlot: true),
+                .next,
+                "Return on \(step) should always advance"
+            )
+        }
+    }
+
     func testAimStepDigitRoutingAndBounds() {
         var flow = OnboardingFlow(accessibilityTrusted: false)
         XCTAssertTrue(flow.go(to: .aim))

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HaloCore
 import HaloUI
@@ -42,6 +43,17 @@ struct StudioInspector: View {
         .settingsCardSurface(cornerRadius: SettingsRadius.outerCard)
         .toggleStyle(.switch)
         .controlSize(.small)
+        .compatOnChange(of: model.tab) { _ in model.endGesture() }
+        .compatOnChange(of: model.selectedID) { _ in model.endGesture() }
+        .compatOnChange(of: model.profileID) { _ in
+            model.endGesture()
+            forgeHue = 0
+            lastForgedColor = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if note.object is NSColorPanel { model.endGesture() }
+        }
+        .onDisappear { model.endGesture() }
     }
 
     private func heading(_ title: LocalizedStringKey, layer: StudioTheme.Layer) -> some View {
@@ -175,11 +187,13 @@ struct StudioInspector: View {
     /// Steps the forge hue by the golden angle so consecutive clicks spread
     /// around the colour wheel while keeping the selected mood and current
     /// wheel shape (upgrading `.classic` to `.glass` because `.classic`
-    /// ignores `theme.color`). Routed through `model.set` so ⌘Z undoes it.
+    /// ignores `theme.color`) and preserving contour, petals, and widgets.
+    /// Routed through `model.set` so ⌘Z undoes it.
     private func forgeNextHue() {
         forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
-        let targetShape: StudioTheme.Shape = theme.shape == .classic ? .glass : theme.shape
-        let forged = StudioThemeForge.forge(hueDegrees: forgeHue, shape: targetShape, mood: forgeMood)
+        var base = theme
+        if base.shape == .classic { base.shape = .glass }
+        let forged = StudioThemeForge.forge(hueDegrees: forgeHue, mood: forgeMood, preserving: base)
         lastForgedColor = forged.color
         model.set(forged)
     }
@@ -195,8 +209,9 @@ struct StudioInspector: View {
             hue = StudioThemeForge.hueDegrees(fromHex: theme.color) ?? forgeHue
             forgeHue = hue
         }
-        let targetShape: StudioTheme.Shape = theme.shape == .classic ? .glass : theme.shape
-        let forged = StudioThemeForge.forge(hueDegrees: hue, shape: targetShape, mood: mood)
+        var base = theme
+        if base.shape == .classic { base.shape = .glass }
+        let forged = StudioThemeForge.forge(hueDegrees: hue, mood: mood, preserving: base)
         lastForgedColor = forged.color
         model.set(forged)
     }
@@ -217,7 +232,7 @@ struct StudioInspector: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if theme.shape != .classic || theme.texture != nil {
-            colorPicker("Wheel color", hex: model.binding(\.color))
+            colorPicker("Wheel color", hex: model.binding(\.color, gesture: "color-wheel"))
             slider("Opacity", \.opacity, 0.15...1)
         }
         if hasContour {
@@ -278,7 +293,9 @@ struct StudioInspector: View {
                 }
             }
         }
-        if theme.backdrop == .gradient { colorPicker("Gradient start", hex: model.binding(\.backgroundColor)) }
+        if theme.backdrop == .gradient {
+            colorPicker("Gradient start", hex: model.binding(\.backgroundColor, gesture: "color-background"))
+        }
         if theme.backdrop != .transparent {
             BackdropOpacitySlider()
             slider("Dimming", \.dim, 0...0.85)
@@ -383,7 +400,7 @@ struct StudioInspector: View {
                     set: { selected in
                         let current = model.theme.petals[id]?.color ?? model.theme.color
                         guard selected.caseInsensitiveCompare(current) != .orderedSame else { return }
-                        model.edit { $0.petals[id, default: .init()].color = selected }
+                        model.edit(gesture: "color-petal-\(id)") { $0.petals[id, default: .init()].color = selected }
                     }
                 )
                 colorPicker("Petal color", hex: hex)

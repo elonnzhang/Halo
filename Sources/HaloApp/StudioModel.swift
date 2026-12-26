@@ -6,10 +6,44 @@ import HaloCore
 import HaloUI
 
 extension StudioStorage {
+    struct LoadedArtwork: Sendable {
+        let artwork: StudioArtwork
+        let missingPicture: Bool
+        let missingTexture: Bool
+
+        var hasVisibleMissingAssets: Bool {
+            missingTexture || (artwork.theme.backdrop == .image && missingPicture)
+        }
+    }
+
+    func loadArtwork(for theme: StudioTheme) -> LoadedArtwork {
+        var picture: CGImage?
+        var missingPicture = false
+        if let id = theme.picture {
+            if let loaded = try? image(id) {
+                picture = loaded
+            } else {
+                missingPicture = true
+            }
+        }
+        var texture: CGImage?
+        var missingTexture = false
+        if let id = theme.texture {
+            if let loaded = try? image(id) {
+                texture = loaded
+            } else {
+                missingTexture = true
+            }
+        }
+        return LoadedArtwork(
+            artwork: StudioArtwork(theme: theme, image: picture, texture: texture),
+            missingPicture: missingPicture,
+            missingTexture: missingTexture
+        )
+    }
+
     func artwork(for theme: StudioTheme) throws -> StudioArtwork {
-        let picture = try theme.picture.map { try image($0) }
-        let texture = try theme.texture.map { try image($0) }
-        return StudioArtwork(theme: theme, image: picture, texture: texture)
+        loadArtwork(for: theme).artwork
     }
 
     func readImport(_ url: URL, isTheme: Bool) throws -> Data {
@@ -133,6 +167,12 @@ final class StudioModel: ObservableObject {
         mutating func markApplied() {
             endGesture()
             applied = theme
+        }
+
+        mutating func replaceThemeAndMarkApplied(_ next: StudioTheme) {
+            endGesture()
+            theme = next
+            applied = next
         }
 
         mutating func clearHistory() {
@@ -352,6 +392,7 @@ final class StudioModel: ObservableObject {
     func selectProfile(_ id: UUID) {
         guard !saving, let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
         if !loading, loadedProfiles.contains(profileID) {
+            draft.endGesture()
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
@@ -376,27 +417,33 @@ final class StudioModel: ObservableObject {
         loading = true
         assetTask?.cancel()
         assetTask = Task { [weak self, storage] in
+            let value: StudioTheme
             do {
-                let value = try await storage.load(id)
-                let loadedArtwork = try await storage.artwork(for: value)
-                guard let self, !Task.isCancelled, self.profileID == id else { return }
-                let loadedDraft = Draft(theme: value)
-                self.draft = loadedDraft
-                self.drafts[id] = loadedDraft
-                self.loadedProfiles.insert(id)
-                self.artwork = loadedArtwork
-                self.wheel.artwork = loadedArtwork
-                self.loading = false
-                self.syncActivityForCurrentDraft()
+                value = try await storage.load(id)
             } catch {
                 guard let self, !Task.isCancelled, self.profileID == id else { return }
                 self.fallbackForCorruptProfile(id)
+                return
+            }
+            let loaded = await storage.loadArtwork(for: value)
+            guard let self, !Task.isCancelled, self.profileID == id else { return }
+            let loadedDraft = Draft(theme: value)
+            self.draft = loadedDraft
+            self.drafts[id] = loadedDraft
+            self.loadedProfiles.insert(id)
+            self.artwork = loaded.artwork
+            self.wheel.artwork = loaded.artwork
+            self.loading = false
+            self.syncActivityForCurrentDraft()
+            if loaded.hasVisibleMissingAssets {
+                self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
             }
         }
     }
 
     func prepareForClose() {
         if !loading, loadedProfiles.contains(profileID) {
+            draft.endGesture()
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
@@ -500,10 +547,10 @@ final class StudioModel: ObservableObject {
         if !loading, loadedProfiles.contains(profileID) { drafts[profileID] = draft }
     }
 
-    func edit(_ body: (inout StudioTheme) -> Void) {
+    func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) {
         var value = theme
         body(&value)
-        set(value)
+        set(value, gesture: gesture)
     }
 
     func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {
@@ -560,12 +607,13 @@ final class StudioModel: ObservableObject {
         assetTask = Task { [weak self, storage] in
             var pic = reusePicture
             var tex = reuseTexture
-            var missing = false
+            var missingPicture = false
+            var missingTexture = false
             if needsPicture, let id = targetTheme.picture {
-                if let img = try? await storage.image(id) { pic = img } else { missing = true }
+                if let img = try? await storage.image(id) { pic = img } else { missingPicture = true }
             }
             if needsTexture, let id = targetTheme.texture {
-                if let img = try? await storage.image(id) { tex = img } else { missing = true }
+                if let img = try? await storage.image(id) { tex = img } else { missingTexture = true }
             }
             guard let self, !Task.isCancelled, self.profileID == targetProfile,
                   self.theme.picture == targetTheme.picture,
@@ -574,7 +622,7 @@ final class StudioModel: ObservableObject {
             let hydrated = StudioArtwork(theme: self.theme, image: pic, texture: tex)
             self.artwork = hydrated
             self.wheel.artwork = hydrated
-            if missing {
+            if missingTexture || (self.theme.backdrop == .image && missingPicture) {
                 self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
             }
         }
@@ -627,11 +675,24 @@ final class StudioModel: ObservableObject {
                 guard !Task.isCancelled,
                       self?.prefs.profiles.contains(where: { $0.id == targetProfile }) == true
                 else { return }
-                let freshArtwork = try await storage.artwork(for: targetTheme)
+                let loaded = await storage.loadArtwork(for: targetTheme)
+                var themeToSave = targetTheme
+                // Clear a dangling unused picture reference when a non-image
+                // backdrop is active so switching away from a missing PNG saves cleanly.
+                if themeToSave.backdrop != .image, loaded.missingPicture {
+                    themeToSave.picture = nil
+                }
+                let freshArtwork = StudioArtwork(
+                    theme: themeToSave,
+                    image: themeToSave.picture != nil ? loaded.artwork.image : nil,
+                    texture: loaded.artwork.texture
+                )
+                let stillMissingAssets = (themeToSave.backdrop == .image && loaded.missingPicture)
+                    || loaded.missingTexture
                 guard !Task.isCancelled,
                       self?.prefs.profiles.contains(where: { $0.id == targetProfile }) == true
                 else { return }
-                try await storage.save(targetTheme, for: targetProfile)
+                try await storage.save(themeToSave, for: targetProfile)
                 shouldRequestPrune = true
                 guard let self else { return }
                 let liveProfileIDs = Set(self.prefs.profiles.map(\.id))
@@ -642,18 +703,24 @@ final class StudioModel: ObservableObject {
                 let reviewTool = self.pendingReview[targetProfile].flatMap {
                     $0.theme == targetTheme ? $0.tool : nil
                 }
-                self.draft.markApplied()
+                if themeToSave != self.draft.theme {
+                    self.draft.replaceThemeAndMarkApplied(themeToSave)
+                } else {
+                    self.draft.markApplied()
+                }
                 self.drafts[targetProfile] = self.draft
                 self.pendingReview.removeValue(forKey: targetProfile)
                 if let reviewTool {
-                    self.appliedByTool[targetProfile] = (tool: reviewTool, theme: targetTheme)
+                    self.appliedByTool[targetProfile] = (tool: reviewTool, theme: themeToSave)
                     self.activity.report(.done, tool: reviewTool, for: targetProfile)
                 } else {
                     self.appliedByTool.removeValue(forKey: targetProfile)
                     self.activity.report(nil, tool: "", for: targetProfile)
                 }
                 self.applied(targetProfile, freshArtwork)
-                self.message = NSLocalizedString("Theme applied to this profile.", comment: "")
+                self.message = stillMissingAssets
+                    ? NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
+                    : NSLocalizedString("Theme applied to this profile.", comment: "")
             } catch {
                 guard let self, self.prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
                 self.message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")

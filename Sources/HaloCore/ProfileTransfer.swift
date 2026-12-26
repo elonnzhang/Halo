@@ -908,6 +908,73 @@ public enum ProfileTransfer {
         )
     }
 
+    /// Maximum UTF-8 byte length for sanitized export basenames, leaving ample
+    /// headroom under macOS `NAME_MAX` (255 bytes) for `.haloprofile` or
+    /// `-halo-card.png` suffixes.
+    public static let maxExportBasenameUTF8Bytes = 200
+
+    /// Sanitize a profile name into a safe export filename basename (without extension).
+    /// Replaces illegal filename and control characters with `-`, collapses repeated
+    /// whitespace and dashes, truncates to `maxExportBasenameUTF8Bytes` on scalar
+    /// boundaries, strips leading/trailing dots, dashes, and whitespace (so names
+    /// like `".dev"` or `"..."` never produce Finder-hidden dotfiles), and falls
+    /// back cleanly to sanitized `fallback` or `"Halo-Profile"` when empty.
+    public static func sanitizedExportBasename(
+        _ raw: String,
+        fallback: String = "Halo-Profile"
+    ) -> String {
+        let cleaned = cleanExportBasename(raw, maxUTF8Bytes: maxExportBasenameUTF8Bytes)
+        if !cleaned.isEmpty { return cleaned }
+        let cleanedFallback = cleanExportBasename(fallback, maxUTF8Bytes: maxExportBasenameUTF8Bytes)
+        return cleanedFallback.isEmpty ? "Halo-Profile" : cleanedFallback
+    }
+
+    private static func cleanExportBasename(_ input: String, maxUTF8Bytes: Int) -> String {
+        let illegal = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+            .union(.controlCharacters)
+        let edgeTrim = CharacterSet.whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: ".-"))
+
+        var out = ""
+        out.reserveCapacity(min(input.count, maxUTF8Bytes))
+        var lastWasDash = false
+        var lastWasSpace = false
+
+        for scalar in input.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !lastWasSpace {
+                    out.append(" ")
+                    lastWasSpace = true
+                    lastWasDash = false
+                }
+            } else if illegal.contains(scalar) || scalar == "-" {
+                if !lastWasDash {
+                    out.append("-")
+                    lastWasDash = true
+                    lastWasSpace = false
+                }
+            } else {
+                out.unicodeScalars.append(scalar)
+                lastWasDash = false
+                lastWasSpace = false
+            }
+        }
+
+        var trimmed = out.trimmingCharacters(in: edgeTrim)
+        if trimmed.utf8.count > maxUTF8Bytes {
+            var truncated = ""
+            var usedBytes = 0
+            for scalar in trimmed.unicodeScalars {
+                let scalarBytes = scalar.utf8.count
+                if usedBytes + scalarBytes > maxUTF8Bytes { break }
+                truncated.unicodeScalars.append(scalar)
+                usedBytes += scalarBytes
+            }
+            trimmed = truncated.trimmingCharacters(in: edgeTrim)
+        }
+        return trimmed
+    }
+
     /// Generate a collision-free profile name against `existingNames`
     /// (case-insensitive). Returns `base` (trimmed) if unused, otherwise
     /// appends `" (2)"`, `" (3)"`, etc.

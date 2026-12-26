@@ -226,13 +226,7 @@ enum ProfileTransferUI {
     }
 
     private static func sanitizedFilename(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = trimmed.isEmpty ? "Halo-Profile" : trimmed
-        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
-        return fallback
-            .components(separatedBy: invalid)
-            .filter { !$0.isEmpty }
-            .joined(separator: "-")
+        ProfileTransfer.sanitizedExportBasename(raw)
     }
 
     private static func presentErrorAlert(title: String, message: String) {
@@ -492,17 +486,18 @@ struct ProfileImportPreviewSheet: View {
                         HStack(spacing: 7) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(skipMissingApps ? Color.secondary : Color.orange)
                                 .frame(width: 16, height: 16)
                             Text(bundleID)
                                 .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(skipMissingApps ? .secondary : .primary)
+                                .strikethrough(skipMissingApps)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
-                            Text("Not installed")
+                            Text(LocalizedStringKey(skipMissingApps ? "Will be skipped" : "Not installed"))
                                 .font(.caption2)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(skipMissingApps ? Color.secondary : Color.orange)
                         }
                     }
                 }
@@ -686,11 +681,14 @@ struct ConfigDoctorSheet: View {
 
             HaloSheetFooter {
                 Button("Rescan") {
+                    guard pendingCleanup == nil else { return }
                     lastCleanupCount = nil
                     rescan()
                 }
                 .compatGlassButtonStyle()
-                .disabled(isScanning)
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(isScanning || pendingCleanup != nil)
+                .help(Text(verbatim: "\(NSLocalizedString("Rescan", comment: "")) (⌘R)"))
             } trailing: {
                 Button("Done") { dismiss() }
                     .compatGlassProminentButtonStyle()
@@ -828,6 +826,10 @@ struct ConfigDoctorSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
+                .accessibilityLabel(Text(verbatim: String(
+                    format: NSLocalizedString("Fix %@", comment: "Config Doctor category Fix button accessibility label"),
+                    categoryTitle(category)
+                )))
             }
 
             VStack(alignment: .leading, spacing: 5) {

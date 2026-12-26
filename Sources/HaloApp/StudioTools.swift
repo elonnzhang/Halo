@@ -192,14 +192,36 @@ struct StudioToolSettings: View {
                 }
                 Section {
                     LabeledContent("sd-cli") {
-                        if !tools.imageTool.isEmpty { fileLabel(tools.imageTool) }
-                        Button("Choose…") { choose { tools.imageTool = $0 } }
-                            .compatGlassButtonStyle()
+                        HStack(spacing: 6) {
+                            if !tools.imageTool.isEmpty {
+                                fileLabel(tools.imageTool)
+                                Button("Clear") { tools.imageTool = "" }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                    .accessibilityLabel(Text("Clear sd-cli"))
+                            }
+                            Button("Choose…") { choose { tools.imageTool = $0 } }
+                                .compatGlassButtonStyle()
+                                .fixedSize()
+                        }
                     }
                     LabeledContent("Model file") {
-                        if !tools.modelFile.isEmpty { fileLabel(tools.modelFile) }
-                        Button("Choose…") { choose { tools.modelFile = $0 } }
-                            .compatGlassButtonStyle()
+                        HStack(spacing: 6) {
+                            if !tools.modelFile.isEmpty {
+                                fileLabel(tools.modelFile)
+                                Button("Clear") { tools.modelFile = "" }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                    .accessibilityLabel(Text("Clear model file"))
+                            }
+                            Button("Choose…") { choose { tools.modelFile = $0 } }
+                                .compatGlassButtonStyle()
+                                .fixedSize()
+                        }
                     }
                 } header: {
                     Text("Local image generation")
@@ -220,22 +242,25 @@ struct StudioToolSettings: View {
         .frame(width: 540, height: 590)
         .interactiveDismissDisabled(model.generating)
         .background {
-            Button(action: {
-                if !model.generating { dismiss() }
-            }) {
+            Button(action: handleEscape) {
                 Color.clear.frame(width: 1, height: 1)
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(model.generating ? nil : .cancelAction)
-            .disabled(model.generating)
+            .keyboardShortcut(.cancelAction)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
         .onAppear {
             for tool in StudioProvider.allCases where tools.detected[tool] == nil { tools.detect(tool) }
         }
-        .onExitCommand {
-            if !model.generating { dismiss() }
+        .onExitCommand(perform: handleEscape)
+    }
+
+    private func handleEscape() {
+        if model.generating {
+            model.cancel()
+        } else {
+            dismiss()
         }
     }
 

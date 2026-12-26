@@ -19,6 +19,8 @@ struct ProfileCardSheet: View {
     @State private var slotIcons: [Int: NSImage] = [:]
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
+    @State private var savedFeedback = false
+    @State private var savedResetTask: Task<Void, Never>?
 
     private let previewWidth: CGFloat = 672
     private var previewScale: CGFloat {
@@ -101,8 +103,16 @@ struct ProfileCardSheet: View {
                     .keyboardShortcut("c", modifiers: .command)
                     .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
-                    Button("Save PNG…") {
+                    Button {
                         saveCardAsPNG()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if savedFeedback {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            Text(LocalizedStringKey(savedFeedback ? "Saved" : "Save PNG…"))
+                        }
                     }
                     .compatGlassProminentButtonStyle()
                     .keyboardShortcut(.defaultAction)
@@ -113,7 +123,10 @@ struct ProfileCardSheet: View {
         .frame(width: previewWidth + 36)
         .onAppear { rebuildCardSnapshot() }
         .compatOnChange(of: currentProfile) { _ in rebuildCardSnapshot() }
-        .onDisappear { copiedResetTask?.cancel() }
+        .onDisappear {
+            copiedResetTask?.cancel()
+            savedResetTask?.cancel()
+        }
     }
 
     // MARK: - Preview Stage
@@ -302,6 +315,7 @@ struct ProfileCardSheet: View {
         do {
             try rendered.pngData.write(to: url, options: .atomic)
             HaloLog.settings.info("Saved profile card PNG")
+            showSavedConfirmation()
         } catch {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile card", comment: ""),
@@ -310,15 +324,30 @@ struct ProfileCardSheet: View {
         }
     }
 
+    private func showSavedConfirmation() {
+        savedResetTask?.cancel()
+        if reduceMotion {
+            savedFeedback = true
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                savedFeedback = true
+            }
+        }
+        savedResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                savedFeedback = false
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    savedFeedback = false
+                }
+            }
+        }
+    }
+
     private func sanitizedFilename(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = trimmed.isEmpty ? "Halo-Profile" : trimmed
-        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
-        let cleaned = fallback
-            .components(separatedBy: invalid)
-            .filter { !$0.isEmpty }
-            .joined(separator: "-")
-        return cleaned.isEmpty ? "Halo-Profile" : cleaned
+        ProfileTransfer.sanitizedExportBasename(raw)
     }
 
     private func presentErrorAlert(title: String, message: String) {

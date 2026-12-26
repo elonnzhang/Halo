@@ -280,6 +280,117 @@ final class StudioThemeForgeTests: XCTestCase {
         }
     }
 
+    // MARK: - Preserving forge
+
+    func testForgePreservingKeepsCustomStructureAndAppliesPalette() throws {
+        var existing = StudioTheme()
+        existing.shape = .petal
+        existing.scale = 1.12
+        existing.curve = 0.78
+        existing.shoulder = 0.32
+        existing.texture = UUID()
+        var safariPetal = StudioTheme.Petal()
+        safariPetal.color = "#AA33CC"
+        safariPetal.length = 0.92
+        safariPetal.iconScale = 1.04
+        safariPetal.mount = .drop
+        var finderPetal = StudioTheme.Petal()
+        finderPetal.mount = .tile
+        existing.petals = [
+            "com.apple.Safari": safariPetal,
+            "com.apple.Finder": finderPetal,
+        ]
+        existing.backdrop = .pond
+        existing.picture = UUID()
+        existing.cropX = 0.25
+        existing.cropY = 0.75
+        existing.clock = StudioTheme.Widget(x: 0.12, y: 0.88)
+        existing.clock.visible = true
+        existing.clock.scale = 1.25
+        existing.agents = StudioTheme.Widget(x: 0.82, y: 0.18)
+        existing.agents.visible = true
+        existing.agents.scale = 0.85
+        existing.waitingOnly = true
+        existing.ripple = false
+
+        for mood in StudioForgeMood.allCases {
+            let expectedPalette = StudioThemeForge.forge(hueDegrees: 210, shape: .petal, mood: mood)
+            let forged = try StudioThemeForge.forge(hueDegrees: 210, mood: mood, preserving: existing).validated()
+
+            XCTAssertEqual(forged.shape, existing.shape)
+            XCTAssertEqual(forged.scale, existing.scale)
+            XCTAssertEqual(forged.curve, existing.curve)
+            XCTAssertEqual(forged.shoulder, existing.shoulder)
+            XCTAssertEqual(forged.texture, existing.texture)
+            XCTAssertEqual(forged.petals, existing.petals)
+            XCTAssertEqual(forged.picture, existing.picture)
+            XCTAssertEqual(forged.cropX, existing.cropX)
+            XCTAssertEqual(forged.cropY, existing.cropY)
+            XCTAssertEqual(forged.clock, existing.clock)
+            XCTAssertEqual(forged.agents, existing.agents)
+            XCTAssertEqual(forged.waitingOnly, existing.waitingOnly)
+            XCTAssertEqual(forged.ripple, existing.ripple)
+
+            XCTAssertEqual(forged.color, expectedPalette.color)
+            XCTAssertEqual(forged.backgroundColor, expectedPalette.backgroundColor)
+            XCTAssertEqual(forged.backdrop, expectedPalette.backdrop)
+            XCTAssertEqual(forged.dim, expectedPalette.dim)
+            XCTAssertEqual(forged.opacity, expectedPalette.opacity)
+            assertStrictHex(forged.color)
+            assertStrictHex(forged.backgroundColor)
+        }
+    }
+
+    func testForgePreservingKeepsImageBackdropWhenPicturePresent() throws {
+        var withImage = StudioTheme()
+        withImage.shape = .leaf
+        withImage.backdrop = .image
+        withImage.picture = UUID()
+        withImage.cropX = 0.3
+        withImage.cropY = 0.7
+
+        for mood in StudioForgeMood.allCases {
+            let expected = StudioThemeForge.forge(hueDegrees: 140, shape: .leaf, mood: mood)
+            let forged = try StudioThemeForge.forge(hueDegrees: 140, mood: mood, preserving: withImage).validated()
+            XCTAssertEqual(forged.backdrop, .image)
+            XCTAssertEqual(forged.picture, withImage.picture)
+            XCTAssertEqual(forged.cropX, withImage.cropX)
+            XCTAssertEqual(forged.cropY, withImage.cropY)
+            XCTAssertEqual(forged.color, expected.color)
+            XCTAssertEqual(forged.backgroundColor, expected.backgroundColor)
+            XCTAssertEqual(forged.dim, expected.dim)
+            XCTAssertEqual(forged.opacity, expected.opacity)
+        }
+
+        // An `.image` backdrop with no picture reference falls back to the mood
+        // backdrop so the forged theme always validates.
+        var brokenImage = StudioTheme()
+        brokenImage.shape = .glass
+        brokenImage.backdrop = .image
+        brokenImage.picture = nil
+
+        for mood in StudioForgeMood.allCases {
+            let expected = StudioThemeForge.forge(hueDegrees: 45, shape: .glass, mood: mood)
+            let forged = try StudioThemeForge.forge(hueDegrees: 45, mood: mood, preserving: brokenImage).validated()
+            XCTAssertEqual(forged.backdrop, expected.backdrop)
+        }
+    }
+
+    func testForgePreservingRespectsEveryShape() throws {
+        for shape in StudioTheme.Shape.allCases {
+            var existing = StudioTheme()
+            existing.shape = shape
+            existing.curve = 0.22
+            existing.shoulder = 0.88
+            for mood in StudioForgeMood.allCases {
+                let forged = try StudioThemeForge.forge(hueDegrees: 300, mood: mood, preserving: existing).validated()
+                XCTAssertEqual(forged.shape, shape)
+                XCTAssertEqual(forged.curve, 0.22)
+                XCTAssertEqual(forged.shoulder, 0.88)
+            }
+        }
+    }
+
     private static func rgb(from hex: String) -> (r: Double, g: Double, b: Double) {
         let value = UInt32(hex.dropFirst(), radix: 16) ?? 0
         return (

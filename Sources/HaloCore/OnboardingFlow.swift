@@ -69,6 +69,7 @@ public enum OnboardingKeyAction: Equatable, Sendable {
     case chordPressed
     case advanceSelection(Int)
     case chooseHoveredSlot
+    case commitHighlighted
     case chooseDigitSlot(Int)
     case next
     case back
@@ -155,7 +156,10 @@ public struct OnboardingFlow: Equatable, Sendable {
     }
 
     /// Route a key event for the current onboarding step without touching UI state.
-    public func routeKey(_ input: OnboardingKeyInput) -> OnboardingKeyAction {
+    public func routeKey(
+        _ input: OnboardingKeyInput,
+        hasHighlightedAimSlot: Bool = false
+    ) -> OnboardingKeyAction {
         // The chord only means something on the summon step; check it first
         // so chords with ⌃/⌥/⇧/⌘ (e.g. ⌃Space, ⌥Space, ⇧⌘…) still complete
         // the Summon step, while letting them through elsewhere.
@@ -178,7 +182,7 @@ public struct OnboardingFlow: Equatable, Sendable {
             case 49: // Space (consumed even when no slot is hovered)
                 return .chooseHoveredSlot
             case 36, 76: // Return, Enter
-                return .next
+                return hasHighlightedAimSlot ? .commitHighlighted : .next
             default:
                 if input.numberKeyCommitEnabled,
                    let slot = input.digitSlot,

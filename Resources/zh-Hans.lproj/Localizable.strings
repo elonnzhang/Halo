@@ -983,3 +983,13 @@
 "Temporarily overridden by Presenter mode." = "当前由演示模式临时覆盖。";
 "Top search match. Press Return to select." = "最佳搜索匹配。按 Return 键即可选择。";
 "%@ is already excluded." = "「%@」已在排除列表中。";
+
+/* 新手引导瞄准与旁白打磨、场景导入导出/分享卡/配置体检打磨 */
+"Click, drag from the centre, or hold your trigger and release on it." = "点击、从中心拖过去，或按住触发键在它上面松开。";
+"Try %@" = "试试「%@」";
+"Target: %@" = "目标：%@";
+"Fix %@" = "修复%@";
+"Will be skipped" = "将跳过";
+"Saved" = "已存储";
+"Clear sd-cli" = "清除 sd-cli";
+"Clear model file" = "清除模型文件";

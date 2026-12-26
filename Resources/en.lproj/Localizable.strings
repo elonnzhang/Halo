@@ -983,3 +983,13 @@
 "Temporarily overridden by Presenter mode." = "Temporarily overridden by Presenter mode.";
 "Top search match. Press Return to select." = "Top search match. Press Return to select.";
 "%@ is already excluded." = "%@ is already excluded.";
+
+/* Onboarding aim & VoiceOver polish, ProfileTransfer / ProfileCard / ConfigDoctor polish */
+"Click, drag from the centre, or hold your trigger and release on it." = "Click, drag from the centre, or hold your trigger and release on it.";
+"Try %@" = "Try %@";
+"Target: %@" = "Target: %@";
+"Fix %@" = "Fix %@";
+"Will be skipped" = "Will be skipped";
+"Saved" = "Saved";
+"Clear sd-cli" = "Clear sd-cli";
+"Clear model file" = "Clear model file";

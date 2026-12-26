@@ -660,16 +660,22 @@ private extension View {
 private struct AimStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var wheel: HaloState
+    @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: OnboardingModel) {
         self.model = model
         self.wheel = model.wheelState
+        self.prefs = model.prefs
     }
 
     /// Room between the target chip and the stars row in the 500pt-tall step area.
     private static let wheelArea = CGSize(width: 430, height: 276)
     private static let wheelDiameter = OnboardingGeometry.fittedWheelDiameter(containerSize: wheelArea)
+
+    private var showsNumberKeyInstruction: Bool {
+        prefs.numberKeyCommit && (model.aimTarget == nil || model.aimTargetKeyLabel != nil)
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -703,10 +709,24 @@ private struct AimStep: View {
                     format: NSLocalizedString("%d of %d hits", comment: "Onboarding aim hit progress"),
                     model.flow.aimHits, OnboardingFlow.aimHitsRequired
                 )))
-                Text("Click, drag from the centre, press its number, or hold your trigger and release on it.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                if let missHint = model.aimMissHint {
+                    Label {
+                        Text(verbatim: missHint)
+                    } icon: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                            .accessibilityHidden(true)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(SettingsLayout.warningInk)
                     .lineLimit(2)
+                } else {
+                    Text(showsNumberKeyInstruction
+                         ? LocalizedStringKey("Click, drag from the centre, press its number, or hold your trigger and release on it.")
+                         : LocalizedStringKey("Click, drag from the centre, or hold your trigger and release on it."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             .padding(.horizontal, 40)
             Spacer(minLength: 0)

@@ -39,6 +39,7 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var summonPhase: SummonPhase = .waiting
     @Published private(set) var burst: Burst?
     @Published private(set) var aimTarget: PracticeTarget?
+    @Published private(set) var aimMissHint: String?
     @Published private(set) var missCount = 0
     @Published private(set) var accessibilityGranted: Bool
     /// Identity colour the backdrop leans toward (last hit / summon).
@@ -65,6 +66,8 @@ final class OnboardingModel: ObservableObject {
     private var burstCounter = 0
     nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
+    nonisolated(unsafe) private var aimMissHintTask: Task<Void, Never>?
+    private var aimMissHintGeneration = 0
     private var isRunning = false
 
     init(prefs: AppPreferences) {
@@ -87,6 +90,7 @@ final class OnboardingModel: ObservableObject {
 
     deinit {
         aimResetTask?.cancel()
+        aimMissHintTask?.cancel()
         let handles = TeardownHandles(axPoll: axPoll, keyMonitor: keyMonitor, tapMonitor: tapMonitor)
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -219,6 +223,7 @@ final class OnboardingModel: ObservableObject {
             // non-nil task makes `choose(slot:)` ignore every click.
             aimResetTask?.cancel()
             aimResetTask = nil
+            clearAimMissHint()
             wheelState.phase = .idle
         case .permission:
             stopAXPolling()
@@ -279,6 +284,7 @@ final class OnboardingModel: ObservableObject {
         flow.markCompleted(.summon)
         bloomWheel()
         if first { SoundEffectPlayer.shared.play(.summon) }
+        announce(NSLocalizedString("Gesture detected", comment: "Onboarding summon status"))
         let color = icons.first?.color
         withAnimation(motion(.easeOut(duration: 0.6))) { focusColor = color }
         fireBurst(color: color)
@@ -300,10 +306,19 @@ final class OnboardingModel: ObservableObject {
     func choose(slot: Int) {
         guard flow.step == .aim, let target = aimTarget, aimResetTask == nil else { return }
         if slot == target.slotIndex {
+            clearAimMissHint()
             SoundEffectPlayer.shared.play(.commit)
             wheelState.phase = .committing(slot)
             withAnimation(motion(.spring(response: 0.36, dampingFraction: 0.78))) {
                 flow.recordAimHit()
+            }
+            if flow.isCompleted(.aim) {
+                announce(NSLocalizedString("Muscle memory unlocked", comment: "Onboarding aim completed announcement"))
+            } else {
+                announce(String(
+                    format: NSLocalizedString("%d of %d hits", comment: "Onboarding aim hit progress"),
+                    flow.aimHits, OnboardingFlow.aimHitsRequired
+                ))
             }
             let color = wheelState.slots.first { $0.id == slot }?.identityColor
             withAnimation(motion(.easeOut(duration: 0.6))) { focusColor = color }
@@ -311,12 +326,44 @@ final class OnboardingModel: ObservableObject {
             scheduleAimReset(after: 0.42, pickNext: !flow.isCompleted(.aim))
         } else {
             wheelState.phase = .idle
+            let missMessage = String(
+                format: NSLocalizedString("Try %@", comment: "Onboarding aim wrong-slot feedback under Reduce Motion"),
+                target.appName
+            )
+            announce(missMessage)
             if reduceMotion {
                 missCount += 1
+                showAimMissHint(message: missMessage)
             } else {
                 withAnimation(.linear(duration: 0.42)) { missCount += 1 }
             }
         }
+    }
+
+    private func showAimMissHint(message: String) {
+        aimMissHintTask?.cancel()
+        aimMissHintGeneration &+= 1
+        let generation = aimMissHintGeneration
+        aimMissHint = message
+        aimMissHintTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.aimMissHintGeneration == generation {
+                    self.aimMissHintTask = nil
+                }
+            }
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.aimMissHintGeneration == generation {
+                self.aimMissHint = nil
+            }
+        }
+    }
+
+    private func clearAimMissHint() {
+        aimMissHintTask?.cancel()
+        aimMissHintTask = nil
+        aimMissHintGeneration &+= 1
+        aimMissHint = nil
     }
 
     private func scheduleAimReset(after seconds: Double, pickNext: Bool) {
@@ -349,6 +396,12 @@ final class OnboardingModel: ObservableObject {
         )
         let candidates = pool.filter { candidateSlots.contains($0.slotIndex) }
         aimTarget = candidates.randomElement()
+        if let target = aimTarget {
+            announce(String(
+                format: NSLocalizedString("Target: %@", comment: "Onboarding aim target VoiceOver announcement"),
+                target.appName
+            ))
+        }
     }
 
     /// Practice overlay for the embedded real `RadialView`.
@@ -361,9 +414,10 @@ final class OnboardingModel: ObservableObject {
         )
     }
 
-    /// 1-based digit (or `0`/`-`/`=`) that commits the current target.
+    /// 1-based digit (or `0`/`-`/`=`) that commits the current target, or `nil`
+    /// when number-key commit is disabled or the slot has no single-key label.
     var aimTargetKeyLabel: String? {
-        guard let slot = aimTarget?.slotIndex else { return nil }
+        guard prefs.numberKeyCommit, let slot = aimTarget?.slotIndex else { return nil }
         return OnboardingFlow.aimTargetKeyLabel(forSlot: slot)
     }
 
@@ -414,21 +468,38 @@ final class OnboardingModel: ObservableObject {
         return !hasInteractiveChild
     }
 
+    private func isFocusedInteractiveControl(_ responder: NSResponder?) -> Bool {
+        responder is NSControl || responder is NSTextView
+    }
+
     /// Returns true when the key was consumed.
     private func handleKey(_ event: NSEvent) -> Bool {
         let code = Int(event.keyCode)
+        let hasCommand = event.modifierFlags.contains(.command)
+        let hasOtherModifiers = !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty
+        // Under Full Keyboard Access, let AppKit activate a focused button or
+        // control when plain Return/Enter (or Space on `.aim`) is pressed
+        // instead of advancing pages or stealing button activation.
+        let activatesFocusedControl = (code == 36 || code == 76) || (flow.step == .aim && code == 49)
+        if activatesFocusedControl, !hasCommand, !hasOtherModifiers,
+           isFocusedInteractiveControl(hostWindow?.firstResponder) {
+            return false
+        }
         let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
         let input = OnboardingKeyInput(
             keyCode: code,
-            hasCommand: event.modifierFlags.contains(.command),
-            hasOtherModifiers: !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty,
+            hasCommand: hasCommand,
+            hasOtherModifiers: hasOtherModifiers,
             matchesSummonChord: UInt32(code) == prefs.hotkeyKeyCode && mods == prefs.hotkeyModifiers,
             numberKeyCommitEnabled: prefs.numberKeyCommit,
             slotCount: wheelState.slotCount,
             currentHoverSlot: wheelState.currentHoverSlot,
             digitSlot: PracticeArenaModel.digitSlot(forKeyCode: code)
         )
-        switch flow.routeKey(input) {
+        let hasHighlightedAimSlot = !flow.isCompleted(.aim)
+            && wheelState.currentHoverSlot != nil
+            && aimTarget != nil
+        switch flow.routeKey(input, hasHighlightedAimSlot: hasHighlightedAimSlot) {
         case .ignore:
             return false
         case .skipAll:
@@ -441,7 +512,7 @@ final class OnboardingModel: ObservableObject {
             wheelState.advanceSelection(by: delta)
             SoundEffectPlayer.shared.play(.slide)
             return true
-        case .chooseHoveredSlot:
+        case .chooseHoveredSlot, .commitHighlighted:
             if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
             return true
         case .chooseDigitSlot(let slot):
@@ -458,6 +529,18 @@ final class OnboardingModel: ObservableObject {
     }
 
     // MARK: Helpers
+
+    private func announce(_ message: String) {
+        guard let app = NSApp else { return }
+        NSAccessibility.post(
+            element: app,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ]
+        )
+    }
 
     private func motion(_ standard: Animation) -> Animation {
         reduceMotion ? .easeOut(duration: 0.05) : standard

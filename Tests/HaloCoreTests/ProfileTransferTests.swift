@@ -1295,4 +1295,46 @@ final class ProfileTransferTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Export filename sanitization
+
+    func test_sanitizedExportBasename_handlesNormalIllegalDotfilesAndWhitespace() {
+        // Normal names preserved and whitespace/dashes collapsed cleanly.
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("Coding"), "Coding")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("My   Coding\tSetup"), "My Coding Setup")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("Work / Play"), "Work - Play")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("Work///Play"), "Work-Play")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("a---b"), "a-b")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("工作 场景"), "工作 场景")
+
+        // Illegal-character-only inputs fall back cleanly instead of producing empty/dash names.
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("///"), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename(":::"), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("???"), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("\\*?\"<>|"), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("\u{0000}\u{0007}\n"), "Halo-Profile")
+
+        // Leading/trailing dots are stripped so exports never become Finder-hidden dotfiles.
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename(".dev"), "dev")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("..."), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("..hidden..name.."), "hidden..name")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("  . - .dev - .  "), "dev")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename(". . ."), "Halo-Profile")
+
+        // Whitespace-only names and custom fallback (including pathological fallbacks).
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename(""), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("   \t\n  "), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("...", fallback: "Custom-Export"), "Custom-Export")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("...", fallback: ""), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("...", fallback: ".."), "Halo-Profile")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("...", fallback: ".hidden"), "hidden")
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("...", fallback: "a/b"), "a-b")
+
+        // Very long multi-byte Unicode names stay within maxExportBasenameUTF8Bytes (safe under NAME_MAX 255).
+        let longCJK = String(repeating: "工作", count: 80) // 480 UTF-8 bytes
+        let bounded = ProfileTransfer.sanitizedExportBasename(longCJK)
+        XCTAssertFalse(bounded.isEmpty)
+        XCTAssertLessThanOrEqual(bounded.utf8.count, ProfileTransfer.maxExportBasenameUTF8Bytes)
+        XCTAssertTrue(longCJK.hasPrefix(bounded))
+    }
 }

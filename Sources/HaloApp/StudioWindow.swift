@@ -58,6 +58,7 @@ private struct StudioEditor: View {
     let togglePreview: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerExpanded = false
+    @FocusState private var composerFocused: Bool
 
     var body: some View {
         VStack(spacing: 14) {
@@ -80,7 +81,7 @@ private struct StudioEditor: View {
                         }
                     if !model.immersive {
                         if composerExpanded || model.generating {
-                            StudioComposer(model: model, tools: model.tools)
+                            StudioComposer(model: model, tools: model.tools, isPromptFocused: $composerFocused)
                         }
                         if !model.message.isEmpty {
                             Text(model.message)
@@ -107,6 +108,15 @@ private struct StudioEditor: View {
         }
         .compatOnChange(of: prefs.profiles) { profiles in
             model.syncProfiles(profiles)
+        }
+        .compatOnChange(of: composerExpanded) { expanded in
+            if !expanded { composerFocused = false }
+        }
+        .compatOnChange(of: model.immersive) { immersive in
+            if immersive { composerFocused = false }
+        }
+        .compatOnChange(of: model.generating) { generating in
+            if generating { composerFocused = false }
         }
     }
 
@@ -199,10 +209,16 @@ private struct StudioEditor: View {
                     .fixedSize().help("Theme files")
                 Button { model.history(redo: false) } label: {
                     Label("Undo", systemImage: "arrow.uturn.backward").labelStyle(.iconOnly)
-                }.disabled(!model.draft.canUndo).help("Undo").keyboardShortcut("z")
+                }
+                .disabled(!model.draft.canUndo)
+                .help("Undo")
+                .keyboardShortcut(composerFocused ? nil : KeyboardShortcut("z", modifiers: .command))
                 Button { model.history(redo: true) } label: {
                     Label("Redo", systemImage: "arrow.uturn.forward").labelStyle(.iconOnly)
-                }.disabled(!model.draft.canRedo).help("Redo").keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+                .disabled(!model.draft.canRedo)
+                .help("Redo")
+                .keyboardShortcut(composerFocused ? nil : KeyboardShortcut("z", modifiers: [.command, .shift]))
                 Button("Revert") { model.set(model.draft.applied) }.disabled(!model.draft.modified)
                 Button("Apply to profile") { model.apply() }
                     .compatGlassProminentButtonStyle().keyboardShortcut("s")
@@ -218,6 +234,7 @@ private struct StudioEditor: View {
 private struct StudioComposer: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var tools: StudioTools
+    var isPromptFocused: FocusState<Bool>.Binding
 
     private var canRunSelectedTarget: Bool {
         model.target == .theme ? tools.canGenerate : tools.hasImageTool
@@ -238,6 +255,7 @@ private struct StudioComposer: View {
             TextField("Describe the changes you want…", text: $model.prompt, axis: .vertical)
                 .lineLimit(2...3)
                 .textFieldStyle(.plain)
+                .focused(isPromptFocused)
                 .disabled(model.generating)
             if !canRunSelectedTarget, let reason = tools.unavailableReason(for: model.target) {
                 Text(reason)
