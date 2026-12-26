@@ -105,6 +105,56 @@ extension AppPreferences {
         saveActionMap(map)
     }
 
+    /// Applies multiple per-bundle custom action updates in a single atomic write
+    /// and a single `objectWillChange` notification. Blank bundle IDs are ignored;
+    /// empty action arrays remove the bundle entry; exact canonical keys take
+    /// precedence over padded duplicates. When no effective change results
+    /// (including an empty dictionary or identical bindings), this is a no-op.
+    public func setActionsBatch(_ bindings: [String: [HaloAction]]) {
+        guard !bindings.isEmpty else { return }
+        var canonicalByKey: [String: (actions: [HaloAction], isExactKey: Bool)] = [:]
+        canonicalByKey.reserveCapacity(bindings.count)
+        for rawBundleID in bindings.keys.sorted() {
+            guard let key = normalizedBundleID(rawBundleID),
+                  let list = bindings[rawBundleID]
+            else { continue }
+            let isExact = (rawBundleID == key)
+            if let existing = canonicalByKey[key], existing.isExactKey && !isExact {
+                continue
+            }
+            canonicalByKey[key] = (actions: list, isExactKey: isExact)
+        }
+        guard !canonicalByKey.isEmpty else { return }
+
+        let previous = loadActionMap()
+        var next = previous
+        for key in canonicalByKey.keys.sorted() {
+            guard let list = canonicalByKey[key]?.actions else { continue }
+            if list.isEmpty {
+                next.removeValue(forKey: key)
+            } else {
+                next[key] = deduplicatedActionIDs(in: list).actions
+            }
+        }
+        guard next != previous else { return }
+
+        objectWillChange.send()
+        saveActionMap(next)
+    }
+
+    /// Convenience: replace the action matching `action.id`. Returns `true`
+    /// when found and updated, or `false` without mutating when the action
+    /// no longer exists.
+    @discardableResult
+    public func updateAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
+        guard let key = normalizedBundleID(bundleID) else { return false }
+        var current = actions(forBundleID: key)
+        guard let index = current.firstIndex(where: { $0.id == action.id }) else { return false }
+        current[index] = action
+        setActions(current, forBundleID: key)
+        return true
+    }
+
     /// Convenience: replace the action at `index`. No-op when out of bounds.
     public func updateAction(_ action: HaloAction, at index: Int, forBundleID bundleID: String) {
         guard let key = normalizedBundleID(bundleID) else { return }

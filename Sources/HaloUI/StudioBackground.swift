@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HaloCore
 
@@ -452,12 +453,20 @@ public struct StudioWidgets: View {
         )
     }
 
+    /// Selects `.behindWindow` for the live backdrop panel (which floats over
+    /// desktop content) and `.withinWindow` for the in-window Studio stage
+    /// preview so vibrancy composites cleanly against the preview canvas.
+    internal static func agentPillFallbackBlendingMode(live: Bool) -> NSVisualEffectView.BlendingMode {
+        live ? .behindWindow : .withinWindow
+    }
+
     let theme: StudioTheme
     @ObservedObject var activity: StudioActivity
     let profileID: UUID?
     let blocked: CGRect
     let unit: CGFloat
     let focusReset: Int
+    let live: Bool
     let onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)?
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
@@ -467,7 +476,7 @@ public struct StudioWidgets: View {
     @FocusState private var focus: Kind?
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
-                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0,
+                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0, live: Bool = false,
                 onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)? = nil) {
         self.theme = theme
         self.activity = activity
@@ -475,6 +484,7 @@ public struct StudioWidgets: View {
         self.blocked = avoiding
         self.unit = unit
         self.focusReset = focusReset
+        self.live = live
         self.onMove = onMove
     }
 
@@ -597,7 +607,8 @@ public struct StudioWidgets: View {
         StudioAgentPill(
             toolName: currentEntry?.tool.isEmpty == false ? (currentEntry?.tool ?? "Halo") : "Halo",
             statusColor: statusColor,
-            statusText: statusText
+            statusText: statusText,
+            live: live
         )
     }
 
@@ -735,6 +746,7 @@ private struct StudioAgentPill: View {
     let toolName: String
     let statusColor: Color
     let statusText: Text
+    let live: Bool
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -771,9 +783,18 @@ private struct StudioAgentPill: View {
                     }
                 }
             } else {
-                shape
-                    .fill(.black.opacity(style.fallbackBackingOpacity))
+                ZStack {
+                    VisualEffectBackground(
+                        material: .hudWindow,
+                        blendingMode: StudioWidgets.agentPillFallbackBlendingMode(live: live),
+                        state: .active
+                    )
+                    .clipShape(shape)
                     .allowsHitTesting(false)
+                    shape
+                        .fill(.black.opacity(style.fallbackBackingOpacity))
+                        .allowsHitTesting(false)
+                }
             }
         }
         .overlay(

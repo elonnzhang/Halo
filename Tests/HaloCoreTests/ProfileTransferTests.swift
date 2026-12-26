@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import HaloCore
 
@@ -1723,5 +1724,154 @@ final class ProfileTransferTests: XCTestCase {
             ProfileTransfer.nextDefaultProfileName(existingNames: ["Default", "Profile"], format: { _ in "" }),
             "Profile (2)"
         )
+    }
+
+    // MARK: - Multi-round percent-decode privacy guard & batched action import
+
+    func test_sanitizedActionsForExport_stripsMultiEncodedUserPathsAndPreservesCleanDeepLinks() throws {
+        let bundle = "com.apple.Finder"
+        let leakyVectors: [(label: String, payload: String, home: String)] = [
+            (
+                "Double-encoded /Users path",
+                "obsidian://open?path=%252FUsers%252Falice%252FNotes",
+                "/Users/alice"
+            ),
+            (
+                "Triple-encoded /Users path",
+                "obsidian://open?path=%25252FUsers%25252Falice%25252FNotes",
+                "/Users/alice"
+            ),
+            (
+                "Double-encoded file URL in query",
+                "vscode://open?target=file%253A%252F%252F%252FUsers%252Falice%252Frepo",
+                "/Users/alice"
+            ),
+            (
+                "Double-encoded /private/Users path",
+                "obsidian://open?path=%252Fprivate%252FUsers%252Fbob%252FVault",
+                "/Users/alice"
+            ),
+            (
+                "Double-encoded custom home directory",
+                "obsidian://open?path=%252FVolumes%252FData%252Falice%252FNotes",
+                "/Volumes/Data/alice"
+            ),
+            (
+                "Double-encoded path with literal %25 elsewhere",
+                "obsidian://open?path=%252FUsers%252Falice%252FNotes&note=50%25",
+                "/Users/alice"
+            ),
+            (
+                "Single-encoded path with invalid %ZZ elsewhere",
+                "obsidian://open?path=%2FUsers%2Falice%2FNotes&q=%ZZ",
+                "/Users/alice"
+            ),
+            (
+                "Double-encoded path with trailing bare %",
+                "obsidian://open?path=%252FUsers%252Falice&trail=100%",
+                "/Users/alice"
+            ),
+            (
+                "Multi-byte UTF-8 encoded user path",
+                "obsidian://open?path=%252FUsers%252F%E5%BC%A0%E4%B8%89%252FNotes&note=50%25",
+                "/Users/张三"
+            ),
+        ]
+
+        for vector in leakyVectors {
+            let action = HaloAction(label: vector.label, kind: .openURL, payload: vector.payload)
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: vector.home
+            )
+            XCTAssertNil(
+                sanitized,
+                "multi-encoded privacy vector '\(vector.label)' (\(vector.payload)) must be stripped on export"
+            )
+        }
+
+        let cleanActions: [HaloAction] = [
+            HaloAction(label: "Obsidian vault", kind: .openURL, payload: "obsidian://open?vault=Work"),
+            HaloAction(label: "Users guide", kind: .openURL, payload: "https://example.com/users-guide"),
+            HaloAction(label: "Query with about scheme", kind: .openURL, payload: "https://example.com/?next=about:blank"),
+        ]
+        for action in cleanActions {
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: "/Users/alice"
+                ),
+                "clean deep link '\(action.label)' must be preserved on export"
+            )
+            XCTAssertEqual(sanitized[bundle], [action])
+        }
+
+        // Direct helper checks: lenient UTF-8 decoding, bare %/%ZZ tolerance, and early convergence.
+        XCTAssertEqual(
+            ProfileTransfer.lenientPercentDecode("obsidian://open?path=%2FUsers%2F%E5%BC%A0%E4%B8%89&q=%ZZ&end=100%"),
+            "obsidian://open?path=/Users/张三&q=%ZZ&end=100%"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.percentDecodingCandidates(for: "obsidian://open?vault=Work"),
+            ["obsidian://open?vault=Work"]
+        )
+        XCTAssertEqual(
+            ProfileTransfer.percentDecodingCandidates(for: "%252FUsers%252Falice&note=50%25"),
+            [
+                "%252FUsers%252Falice&note=50%25",
+                "%2FUsers%2Falice&note=50%",
+                "/Users/alice&note=50%",
+            ]
+        )
+    }
+
+    @MainActor
+    func test_importProfiles_batchesMultiAppCustomActionsIntoSingleNotification() {
+        let defaults = makeIsolatedDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        // Warm caches before measuring notifications so only import writes are counted.
+        _ = prefs.profiles
+        _ = prefs.allActionBindings
+
+        let finderAction = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let safariAction = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        let xcodeAction = HaloAction(label: "Build", kind: .keyboardShortcut, payload: "cmd+b")
+        let notesAction = HaloAction(label: "Daily", kind: .runShortcut, payload: "Daily Note")
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Batched",
+                slotCount: 4,
+                pinnedBundleIDs: [
+                    "com.apple.Finder",
+                    "com.apple.Safari",
+                    "com.apple.dt.Xcode",
+                    "com.apple.Notes",
+                ],
+                customActions: [
+                    "com.apple.Finder": [finderAction],
+                    "com.apple.Safari": [safariAction],
+                    "com.apple.dt.Xcode": [xcodeAction],
+                    "com.apple.Notes": [notesAction],
+                ]
+            ),
+        ])
+
+        var changeCount = 0
+        let token = prefs.objectWillChange.sink { changeCount += 1 }
+        defer { token.cancel() }
+
+        let imported = prefs.importProfiles(from: doc)
+        XCTAssertEqual(imported.count, 1)
+        // 1 notification for appendProfiles + 1 batched notification for all 4 apps' custom actions (not 1 + 4 = 5).
+        XCTAssertEqual(changeCount, 2)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [finderAction])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), [safariAction])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.dt.Xcode"), [xcodeAction])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Notes"), [notesAction])
     }
 }

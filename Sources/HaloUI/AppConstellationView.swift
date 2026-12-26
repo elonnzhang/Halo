@@ -29,7 +29,8 @@ public struct AppConstellationView: View {
         let legendInnerRingOpacity: Double
         let legendOuterRingOpacity: Double
         let legendRingWidth: CGFloat
-        let runnerUpColorOpacity: Double
+        let sourceBadgeBorderOpacity: Double
+        let sourceBadgeBorderWidth: CGFloat
     }
 
     public let nodes: [ConstellationNodeInput]
@@ -80,7 +81,8 @@ public struct AppConstellationView: View {
                 legendInnerRingOpacity: 0.45,
                 legendOuterRingOpacity: 0.40,
                 legendRingWidth: 1.0,
-                runnerUpColorOpacity: 0.50
+                sourceBadgeBorderOpacity: 0.0,
+                sourceBadgeBorderWidth: 0.0
             )
         }
         return ChromeStyle(
@@ -101,7 +103,8 @@ public struct AppConstellationView: View {
             legendInnerRingOpacity: 0.85,
             legendOuterRingOpacity: 0.80,
             legendRingWidth: 1.25,
-            runnerUpColorOpacity: 0.78
+            sourceBadgeBorderOpacity: 0.72,
+            sourceBadgeBorderWidth: 1.0
         )
     }
 
@@ -427,12 +430,22 @@ public struct AppConstellationView: View {
                 )
                 .lineLimit(1)
             Spacer(minLength: 8)
+            let badgeColor = sourceColor(for: node)
             Text(verbatim: sourceText(node))
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(sourceColor(for: node))
+                .foregroundStyle(badgeColor)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
-                .background(Capsule().fill(sourceColor(for: node).opacity(0.16)))
+                .background(Capsule().fill(badgeColor.opacity(0.16)))
+                .overlay {
+                    if style.sourceBadgeBorderWidth > 0 {
+                        Capsule()
+                            .strokeBorder(
+                                badgeColor.opacity(style.sourceBadgeBorderOpacity),
+                                lineWidth: style.sourceBadgeBorderWidth
+                            )
+                    }
+                }
                 .lineLimit(1)
             if canTogglePin, selectedID == node.id, let onTogglePin {
                 let pinned = isPinned(node)
@@ -482,13 +495,13 @@ public struct AppConstellationView: View {
                 Text("Outer ring · Runner-ups")
             }
             Spacer(minLength: 8)
-            legendDot(Self.pinnedColor, "Pinned")
-            legendDot(Self.mfuColor, "MFU")
-            legendDot(Self.mruColor, "MRU")
+            legendDot(sourceColor(for: .pinned, isSlotted: true), "Pinned")
+            legendDot(sourceColor(for: .mfu, isSlotted: true), "MFU")
+            legendDot(sourceColor(for: .mru, isSlotted: true), "MRU")
             if nodes.contains(where: { $0.isSlotted && $0.source == .openApp }) {
-                legendDot(Self.openAppColor, "Open")
+                legendDot(sourceColor(for: .openApp, isSlotted: true), "Open")
             }
-            legendDot(runnerUpColor, "Runner-up")
+            legendDot(sourceColor(for: .empty, isSlotted: false), "Runner-up")
         }
         .font(.system(size: 10.5))
         .foregroundStyle(
@@ -555,25 +568,44 @@ public struct AppConstellationView: View {
 
     // MARK: - Text & colour helpers
 
-    // Same palette as the Diagnostics slot list's source badges.
-    private static let pinnedColor = Color.accentColor
-    private static let mfuColor = Color.purple
-    private static let mruColor = Color.teal
-    private static let openAppColor = Color.green
+    /// WCAG-AA / WCAG-AAA calibrated sRGB colours for slot-source indicators,
+    /// legend dots, and the bottom status capsule on the always-dark smoked
+    /// constellation stage (`#21252D` top gradient, `#1E2128`–`#1B1E25` footer).
+    /// Using explicit dark-stage sRGB tints prevents macOS Light + Increase
+    /// Contrast from resolving dynamic system colours to dark inks on the dark footer.
+    public static func sourceColorComponents(
+        for source: SlotSource,
+        isSlotted: Bool,
+        highContrast: Bool
+    ) -> (r: Double, g: Double, b: Double) {
+        guard isSlotted else {
+            return highContrast ? (0.88, 0.90, 0.94) : (0.72, 0.75, 0.80)
+        }
+        switch source {
+        case .pinned:
+            return highContrast ? (0.58, 0.82, 1.00) : (0.42, 0.72, 1.00)
+        case .mfu:
+            return highContrast ? (0.86, 0.72, 1.00) : (0.78, 0.58, 1.00)
+        case .mru:
+            return highContrast ? (0.48, 0.92, 0.95) : (0.32, 0.84, 0.88)
+        case .openApp:
+            return highContrast ? (0.52, 0.94, 0.68) : (0.36, 0.86, 0.56)
+        case .empty:
+            return highContrast ? (0.88, 0.90, 0.94) : (0.72, 0.75, 0.80)
+        }
+    }
 
-    private var runnerUpColor: Color {
-        Color.white.opacity(currentChromeStyle.runnerUpColorOpacity)
+    private func sourceColor(for source: SlotSource, isSlotted: Bool) -> Color {
+        let components = Self.sourceColorComponents(
+            for: source,
+            isSlotted: isSlotted,
+            highContrast: isHighContrast
+        )
+        return Color(.sRGB, red: components.r, green: components.g, blue: components.b, opacity: 1.0)
     }
 
     private func sourceColor(for node: ConstellationNodeInput) -> Color {
-        guard node.isSlotted else { return runnerUpColor }
-        switch node.source {
-        case .pinned:  return Self.pinnedColor
-        case .mfu:     return Self.mfuColor
-        case .mru:     return Self.mruColor
-        case .openApp: return Self.openAppColor
-        case .empty:   return runnerUpColor
-        }
+        sourceColor(for: node.source, isSlotted: node.isSlotted)
     }
 
     /// `Slot 2 · Pinned`, or `Runner-up` for apps without a wheel slot.

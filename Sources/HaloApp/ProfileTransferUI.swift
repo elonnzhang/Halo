@@ -542,7 +542,7 @@ struct ProfileImportPreviewSheet: View {
                         format: NSLocalizedString("%d installed", comment: ""),
                         entry.installedBundleIDs.count
                     ),
-                    color: .green
+                    color: SettingsLayout.successInk
                 )
                 if !entry.missingBundleIDs.isEmpty {
                     statusPill(
@@ -551,7 +551,7 @@ struct ProfileImportPreviewSheet: View {
                             format: NSLocalizedString("%d missing", comment: ""),
                             entry.missingBundleIDs.count
                         ),
-                        color: .orange
+                        color: SettingsLayout.warningInk
                     )
                 }
                 if actionBreakdown.totalCount > 0 && actionBreakdown.skippedExistingCount == 0 {
@@ -618,7 +618,7 @@ struct ProfileImportPreviewSheet: View {
                         HStack(spacing: 7) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(skipMissingApps ? Color.secondary : Color.orange)
+                                .foregroundStyle(skipMissingApps ? Color.secondary : SettingsLayout.warningInk)
                                 .frame(width: 16, height: 16)
                                 .accessibilityHidden(true)
                             Text(bundleID)
@@ -630,7 +630,7 @@ struct ProfileImportPreviewSheet: View {
                             Spacer(minLength: 4)
                             Text(LocalizedStringKey(skipMissingApps ? "Will be skipped" : "Not installed"))
                                 .font(.caption2)
-                                .foregroundStyle(skipMissingApps ? Color.secondary : Color.orange)
+                                .foregroundStyle(skipMissingApps ? Color.secondary : SettingsLayout.warningInk)
                         }
                     }
                 }
@@ -778,7 +778,7 @@ struct ConfigDoctorSheet: View {
                 let healthy = !showScanningState && report.isHealthy
                 Image(systemName: healthy ? "checkmark.seal.fill" : "stethoscope")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(healthy ? Color.green : Color.accentColor)
+                    .foregroundStyle(healthy ? SettingsLayout.successInk : Color.accentColor)
                     .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
             }
@@ -791,7 +791,7 @@ struct ConfigDoctorSheet: View {
                     let isIncreasedContrast = colorSchemeContrast == .increased
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(SettingsLayout.successInk)
                             .accessibilityHidden(true)
                         Text(cleanupConfirmationText(fixed))
                             .font(HaloFont.captionMedium)
@@ -801,12 +801,12 @@ struct ConfigDoctorSheet: View {
                     .padding(.vertical, 8)
                     .background(
                         bannerShape
-                            .fill(Color.green.opacity(isIncreasedContrast ? 0.16 : 0.10))
+                            .fill(SettingsLayout.successInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
                     )
                     .overlay(
                         bannerShape
                             .strokeBorder(
-                                Color.green.opacity(isIncreasedContrast ? 0.60 : 0.28),
+                                SettingsLayout.successInk.opacity(isIncreasedContrast ? 0.60 : 0.28),
                                 lineWidth: isIncreasedContrast ? 1.25 : 0.75
                             )
                             .allowsHitTesting(false)

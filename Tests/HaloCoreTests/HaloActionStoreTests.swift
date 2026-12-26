@@ -501,4 +501,128 @@ final class HaloActionStoreTests: XCTestCase {
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.whitelistedBundleIDs, ["com.apple.dt.Xcode", "com.microsoft.VSCode"])
     }
+
+    // MARK: - UUID-based updateAction & setActionsBatch
+
+    func test_updateActionByID_succeedsAfterEarlierDeletionAndReordering() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let first = HaloAction(label: "First", kind: .openFolder, payload: "~/Downloads")
+        let second = HaloAction(label: "Second", kind: .openURL, payload: "https://example.com")
+        let third = HaloAction(label: "Third", kind: .keyboardShortcut, payload: "cmd+n")
+        prefs.setActions([first, second, third], forBundleID: "com.apple.Finder")
+
+        // Delete the earlier action so `third` shifts from index 2 -> 1.
+        prefs.removeAction(at: 0, forBundleID: "com.apple.Finder")
+        var editedThird = third
+        editedThird.label = "Third Updated"
+        editedThird.payload = "cmd+shift+n"
+
+        XCTAssertTrue(prefs.updateAction(editedThird, forBundleID: "  com.apple.Finder "))
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Second", "Third Updated"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder")[1], editedThird)
+
+        // Reorder so `editedThird` moves from index 1 -> 0, then update again by ID.
+        prefs.moveAction(from: 1, to: 0, forBundleID: "com.apple.Finder")
+        editedThird.label = "Third Reordered"
+        XCTAssertTrue(prefs.updateAction(editedThird, forBundleID: "com.apple.Finder"))
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder").map(\.label), ["Third Reordered", "Second"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [editedThird, second])
+    }
+
+    func test_updateActionByID_missingIDOrBlankBundle_returnsFalseWithoutMutating() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let existing = HaloAction(label: "Keep", kind: .openFolder, payload: "~/Desktop")
+        prefs.setActions([existing], forBundleID: "com.apple.Finder")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let deleted = HaloAction(label: "Ghost", kind: .openURL, payload: "https://ghost.example")
+        XCTAssertFalse(prefs.updateAction(deleted, forBundleID: "com.apple.Finder"))
+        XCTAssertFalse(prefs.updateAction(existing, forBundleID: "com.example.missing"))
+        XCTAssertFalse(prefs.updateAction(existing, forBundleID: "   "))
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [existing])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [existing])
+    }
+
+    func test_setActionsBatch_emitsSingleNotification_normalizesKeys_deduplicatesIDs_andNoOpsWhenEmpty() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let existing = HaloAction(label: "Old", kind: .openFolder, payload: "~/Downloads")
+        prefs.setActions([existing], forBundleID: "com.example.remove")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Empty map and whitespace-only keys are complete no-ops.
+        prefs.setActionsBatch([:])
+        prefs.setActionsBatch(["   \n\t ": [existing]])
+        XCTAssertEqual(changes, 0)
+
+        let dupID = UUID()
+        let a1 = HaloAction(id: dupID, label: "One", kind: .openURL, payload: "https://one.example")
+        let a2 = HaloAction(id: dupID, label: "Two", kind: .openURL, payload: "https://two.example")
+        let b1 = HaloAction(label: "Three", kind: .keyboardShortcut, payload: "cmd+t")
+
+        prefs.setActionsBatch([
+            "  com.apple.Safari  ": [a1, a2],
+            "com.apple.Finder": [b1],
+            "com.example.remove": [],
+            "   ": [b1],
+        ])
+
+        XCTAssertEqual(changes, 1)
+
+        let safariActions = prefs.actions(forBundleID: "com.apple.Safari")
+        XCTAssertEqual(safariActions.map(\.label), ["One", "Two"])
+        XCTAssertEqual(Set(safariActions.map(\.id)).count, 2)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [b1])
+        XCTAssertTrue(prefs.actions(forBundleID: "com.example.remove").isEmpty)
+        XCTAssertEqual(Set(prefs.actionBoundBundleIDs), ["com.apple.Safari", "com.apple.Finder"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), safariActions)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [b1])
+        XCTAssertTrue(reloaded.actions(forBundleID: "com.example.remove").isEmpty)
+    }
+
+    func test_setActionsBatch_noOpWhenUnchanged_andPrefersCanonicalKeyOverPaddedDuplicate() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let kept = HaloAction(label: "Kept", kind: .openFolder, payload: "~/Downloads")
+        prefs.setActions([kept], forBundleID: "com.apple.Finder")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Identical bindings and removing non-existent bundles emit zero notifications.
+        prefs.setActionsBatch([
+            "com.apple.Finder": [kept],
+            "com.example.absent": [],
+        ])
+        XCTAssertEqual(changes, 0)
+
+        // Canonical exact key takes precedence over leading or trailing whitespace duplicates.
+        let exact = HaloAction(label: "Exact", kind: .openURL, payload: "https://exact.example")
+        let paddedLeading = HaloAction(label: "Leading", kind: .openURL, payload: "https://leading.example")
+        let paddedTrailing = HaloAction(label: "Trailing", kind: .openURL, payload: "https://trailing.example")
+        prefs.setActionsBatch([
+            " com.apple.Finder": [paddedLeading],
+            "com.apple.Finder": [exact],
+            "com.apple.Finder ": [paddedTrailing],
+        ])
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [exact])
+    }
 }

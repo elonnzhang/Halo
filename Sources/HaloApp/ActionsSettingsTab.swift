@@ -136,15 +136,18 @@ struct ActionsTab: View {
                 ) { saved in
                     sheet = nil
                     guard let saved else { return }
-                    if let index = target.index {
-                        prefs.updateAction(saved, at: index, forBundleID: target.bundleID)
+                    let didSave: Bool
+                    if target.existing != nil {
+                        didSave = prefs.updateAction(saved, forBundleID: target.bundleID)
                     } else {
-                        prefs.appendAction(saved, forBundleID: target.bundleID)
+                        didSave = prefs.appendAction(saved, forBundleID: target.bundleID)
                     }
                     if draftBundleID == target.bundleID {
                         draftBundleID = nil
                     }
-                    selectedBundleID = target.bundleID
+                    if didSave || sortedBundleIDs.contains(target.bundleID) {
+                        selectedBundleID = target.bundleID
+                    }
                 }
             }
         }
@@ -171,13 +174,13 @@ struct ActionsTab: View {
     }
 
     private func addAction(for id: String) {
-        sheet = .editor(ActionEditorTarget(bundleID: id, index: nil, existing: nil))
+        sheet = .editor(ActionEditorTarget(bundleID: id, existing: nil))
     }
 
     private func editAction(at index: Int, for id: String) {
         let current = prefs.actions(forBundleID: id)
         guard current.indices.contains(index) else { return }
-        sheet = .editor(ActionEditorTarget(bundleID: id, index: index, existing: current[index]))
+        sheet = .editor(ActionEditorTarget(bundleID: id, existing: current[index]))
     }
 
     private func duplicateAction(at index: Int, for id: String) {
@@ -781,12 +784,11 @@ struct ActionsTab: View {
     }
 }
 
-/// Identifies which custom chip the editor is targeting. `index: nil`
-/// (with `existing: nil`) means "append new".
+/// Identifies which custom chip the editor is targeting. `existing: nil`
+/// means "append new".
 struct ActionEditorTarget: Identifiable {
     let id = UUID()
     let bundleID: String
-    let index: Int?
     let existing: HaloAction?
 }
 

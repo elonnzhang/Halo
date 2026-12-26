@@ -447,6 +447,7 @@
 "Generation cancelled." = "已取消生成。";
 "Glass" = "玻璃";
 "Gradient" = "渐变";
+"Gradient end" = "渐变结束色";
 "Gradient start" = "渐变起始色";
 "Halo Studio" = "Halo Studio";
 "Icon mount" = "图标底座";

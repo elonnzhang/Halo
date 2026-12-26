@@ -71,6 +71,13 @@ public struct StudioTheme: Codable, Equatable, Sendable {
         backdrop != .transparent || clock.visible || agents.visible
     }
 
+    /// Whether the active backdrop uses `color` as the gradient end stop, so
+    /// the Background inspector exposes both gradient stops even when the
+    /// `.classic` wheel hides `"Wheel color"`.
+    public var usesGradientEndColor: Bool {
+        backdrop == .gradient
+    }
+
     public var assets: Set<UUID> { referencedAssetIDs }
 
     /// Asset UUIDs directly referenced by this theme (`picture` and `texture`).

@@ -43,7 +43,7 @@ Halo 把 Hue 游戏里"色 = 上下文"的把戏借过来：**每个高频 app �
 
 - Bundle id：`com.halo.launcher`
 - `LSUIElement = true`，无 Dock 图标，只在菜单栏有一个小图标
-- 切换实现：`NSWorkspace.shared.runningApplications` 查表 → 命中走 `NSRunningApplication.activate(options:)`；未运行则走 `NSWorkspace.launchApplication(_:)` 启动
+- 切换实现：优先读取已运行实例的 `bundleURL`，否则通过 `NSWorkspace.shared.urlForApplication(withBundleIdentifier:)` 解析应用路径，对已运行与冷启动目标统一走 `NSWorkspace.shared.openApplication(at:configuration:completionHandler:)`（因 macOS 14+ 协作激活会静默丢弃 `LSUIElement` 代理发起的 `NSRunningApplication.activate(options:)`，且 `NSWorkspace.launchApplication(_:)` 已废弃）
 - **不需要 Accessibility 权限**就能完成全部核心切换能力（轮盘、双击触发、菜单栏、`NSWorkspace` 激活/启动、ALL 启动台、Open Folder / Open URL / Shortcuts / AppleScript 自定义动作）
 - AX 仅限定在三处可选能力：Action Arc 的**全屏切换芯片**、**键盘快捷键自定义芯片**，以及**在用户已授权 AX 且目标应用存在多窗口时展示的同应用窗口胶囊**（窗口标题仅驻留内存，绝不写入日志或磁盘；核心切换从不触发 AX 授权提示）
 - 频率统计监听 `NSWorkspaceDidActivateApplicationNotification`，本地 `UserDefaults` 持久化，**完全无网络**

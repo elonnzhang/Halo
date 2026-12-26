@@ -618,9 +618,13 @@ struct DiagnosticViewerSheet: View {
 
     private func sourceBadge(_ source: SlotSource) -> some View {
         let color = sourceColor(source)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let inkColor: Color = source == .empty
+            ? (isIncreasedContrast ? .primary : .secondary)
+            : color
         return Text(sourceLabel(source))
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(source == .empty ? Color.secondary : color)
+            .foregroundStyle(inkColor)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .frame(minWidth: 54)
@@ -628,6 +632,15 @@ struct DiagnosticViewerSheet: View {
                 Capsule()
                     .fill(color.opacity(source == .empty ? 0.10 : 0.14))
             )
+            .overlay {
+                if isIncreasedContrast {
+                    Capsule()
+                        .strokeBorder(
+                            inkColor.opacity(0.65),
+                            lineWidth: 1.0
+                        )
+                }
+            }
     }
 
     private func activationBar(score: Double, color: Color) -> some View {
@@ -647,12 +660,29 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func sourceColor(_ source: SlotSource) -> Color {
+        let isDark = colorScheme == .dark
+        let isHighContrast = colorSchemeContrast == .increased
         switch source {
-        case .pinned:  return .accentColor
-        case .mfu:     return .purple
-        case .mru:     return .teal
-        case .openApp: return .green
-        case .empty:   return .secondary
+        case .pinned:
+            return .accentColor
+        case .mfu:
+            switch (isDark, isHighContrast) {
+            case (false, false): return Color(.sRGB, red: 0.46, green: 0.18, blue: 0.72, opacity: 1.0)
+            case (false, true):  return Color(.sRGB, red: 0.36, green: 0.10, blue: 0.58, opacity: 1.0)
+            case (true, false):  return Color(.sRGB, red: 0.78, green: 0.58, blue: 1.00, opacity: 1.0)
+            case (true, true):   return Color(.sRGB, red: 0.86, green: 0.72, blue: 1.00, opacity: 1.0)
+            }
+        case .mru:
+            switch (isDark, isHighContrast) {
+            case (false, false): return Color(.sRGB, red: 0.00, green: 0.40, blue: 0.45, opacity: 1.0)
+            case (false, true):  return Color(.sRGB, red: 0.00, green: 0.32, blue: 0.37, opacity: 1.0)
+            case (true, false):  return Color(.sRGB, red: 0.32, green: 0.84, blue: 0.88, opacity: 1.0)
+            case (true, true):   return Color(.sRGB, red: 0.48, green: 0.92, blue: 0.95, opacity: 1.0)
+            }
+        case .openApp:
+            return SettingsLayout.successInk
+        case .empty:
+            return .secondary
         }
     }
 
@@ -1595,7 +1625,7 @@ struct DiagnosticViewerSheet: View {
         switch level {
         case .debug:   return .secondary
         case .info:    return .accentColor
-        case .warning: return .orange
+        case .warning: return SettingsLayout.warningInk
         case .error:   return errorBadgeInk(isActive: false)
         case .unknown: return .secondary
         }

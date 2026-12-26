@@ -326,8 +326,9 @@ struct StudioInspector: View {
                 }
             }
         }
-        if theme.backdrop == .gradient {
+        if theme.usesGradientEndColor {
             colorPicker("Gradient start", hex: model.binding(\.backgroundColor, gesture: "color-background"))
+            colorPicker("Gradient end", hex: model.binding(\.color, gesture: "color-wheel"))
         }
         if theme.backdrop != .transparent {
             BackdropOpacitySlider()

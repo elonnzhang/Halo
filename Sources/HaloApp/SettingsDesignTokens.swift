@@ -117,31 +117,28 @@ enum SettingsLayout {
         dark: NSColor.black.withAlphaComponent(0.24)
     )
 
-    /// WCAG-AA adaptive warning foreground ink for inline advisories
-    /// (summon shortcut conflicts, duplicate action keybindings). Uses deep
-    /// legible amber-brown (>5:1) on light macOS Settings surfaces and warm
-    /// luminous amber (>7.5:1) on dark surfaces.
-    static let warningInk: Color = Color(nsColor: NSColor(name: nil) { appearance in
-        let match = appearance.bestMatch(from: [
-            .darkAqua,
-            .vibrantDark,
-            .accessibilityHighContrastDarkAqua,
-            .accessibilityHighContrastVibrantDark,
-            .aqua,
-            .vibrantLight,
-            .accessibilityHighContrastAqua,
-            .accessibilityHighContrastVibrantLight,
-        ])
-        switch match {
-        case .darkAqua,
-             .vibrantDark,
-             .accessibilityHighContrastDarkAqua,
-             .accessibilityHighContrastVibrantDark:
-            return NSColor(srgbRed: 1.0, green: 0.72, blue: 0.25, alpha: 1.0)
-        default:
-            return NSColor(srgbRed: 0.60, green: 0.30, blue: 0.0, alpha: 1.0)
-        }
-    })
+    /// WCAG-AA / WCAG-AAA adaptive warning foreground ink across Light, Dark,
+    /// and Increased Contrast appearances (inline advisories, conflict pills,
+    /// missing-app badges, and log warnings). Uses deep legible amber-brown
+    /// (>5.5:1 standard, >8.2:1 HC) on light macOS Settings surfaces and warm
+    /// luminous amber (>8.2:1 standard, >9.9:1 HC) on dark surfaces.
+    static let warningInk: Color = adaptive(
+        light: NSColor(srgbRed: 0.60, green: 0.30, blue: 0.00, alpha: 1.0),
+        dark: NSColor(srgbRed: 1.00, green: 0.72, blue: 0.25, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.45, green: 0.22, blue: 0.00, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 1.00, green: 0.82, blue: 0.38, alpha: 1.0)
+    )
+
+    /// WCAG-AA / WCAG-AAA adaptive success foreground ink across Light, Dark,
+    /// and Increased Contrast appearances (toasts, import/doctor health states,
+    /// and open-app badges), matching `PracticePalette.hit` and
+    /// `ActionEditorSheet.TestFeedback.succeeded`.
+    static let successInk: Color = adaptive(
+        light: NSColor(srgbRed: 0.05, green: 0.45, blue: 0.20, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.22, green: 0.82, blue: 0.46, alpha: 1.0),
+        highContrastLight: NSColor(srgbRed: 0.03, green: 0.36, blue: 0.15, alpha: 1.0),
+        highContrastDark: NSColor(srgbRed: 0.34, green: 0.90, blue: 0.55, alpha: 1.0)
+    )
 
     private static func adaptive(
         light: NSColor,
@@ -792,7 +789,7 @@ struct SettingsToastOverlay: View {
     private func iconColor(for tone: SettingsToastItem.Tone) -> Color {
         switch tone {
         case .neutral: .accentColor
-        case .success: .green
+        case .success: SettingsLayout.successInk
         case .warning: SettingsLayout.warningInk
         }
     }

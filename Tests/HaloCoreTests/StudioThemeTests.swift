@@ -355,4 +355,26 @@ final class StudioThemeTests: XCTestCase {
             }
         }
     }
+
+    func testUsesGradientEndColorAcrossAllBackdropsIncludingClassicWithoutTexture() {
+        for backdrop in StudioTheme.Backdrop.allCases {
+            var classicTheme = StudioTheme()
+            classicTheme.shape = .classic
+            classicTheme.texture = nil
+            classicTheme.backdrop = backdrop
+            XCTAssertEqual(
+                classicTheme.usesGradientEndColor,
+                backdrop == .gradient,
+                "classic wheel without texture should expose gradient end color iff backdrop == .gradient (got \(backdrop))"
+            )
+
+            var glassTheme = classicTheme
+            glassTheme.shape = .glass
+            XCTAssertEqual(
+                glassTheme.usesGradientEndColor,
+                backdrop == .gradient,
+                "glass wheel should expose gradient end color iff backdrop == .gradient (got \(backdrop))"
+            )
+        }
+    }
 }

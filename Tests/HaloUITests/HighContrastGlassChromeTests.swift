@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import SwiftUI
+import HaloCore
 @testable import HaloUI
 
 @MainActor
@@ -209,7 +210,8 @@ final class HighContrastGlassChromeTests: XCTestCase {
             XCTAssertEqual(standard.legendInnerRingOpacity, 0.45, accuracy: 0.0001)
             XCTAssertEqual(standard.legendOuterRingOpacity, 0.40, accuracy: 0.0001)
             XCTAssertEqual(standard.legendRingWidth, 1.0, accuracy: 0.0001)
-            XCTAssertEqual(standard.runnerUpColorOpacity, 0.50, accuracy: 0.0001)
+            XCTAssertEqual(standard.sourceBadgeBorderOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(standard.sourceBadgeBorderWidth, 0.0, accuracy: 0.0001)
         }
     }
 
@@ -244,8 +246,10 @@ final class HighContrastGlassChromeTests: XCTestCase {
             XCTAssertGreaterThan(hc.legendInnerRingOpacity, standard.legendInnerRingOpacity)
             XCTAssertGreaterThan(hc.legendOuterRingOpacity, standard.legendOuterRingOpacity)
             XCTAssertGreaterThan(hc.legendRingWidth, standard.legendRingWidth)
-            XCTAssertGreaterThan(hc.runnerUpColorOpacity, standard.runnerUpColorOpacity)
-            XCTAssertEqual(hc.runnerUpColorOpacity, 0.78, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.sourceBadgeBorderOpacity, standard.sourceBadgeBorderOpacity)
+            XCTAssertGreaterThanOrEqual(hc.sourceBadgeBorderOpacity, 0.65)
+            XCTAssertGreaterThan(hc.sourceBadgeBorderWidth, standard.sourceBadgeBorderWidth)
+            XCTAssertGreaterThanOrEqual(hc.sourceBadgeBorderWidth, 1.0)
         }
     }
 
@@ -290,6 +294,92 @@ final class HighContrastGlassChromeTests: XCTestCase {
         XCTAssertEqual(hcLight.legendOuterRingOpacity, 0.80, accuracy: 0.0001)
         XCTAssertEqual(hcDark.legendRingWidth, 1.25, accuracy: 0.0001)
         XCTAssertEqual(hcLight.legendRingWidth, 1.25, accuracy: 0.0001)
+    }
+
+    func test_appConstellationView_sourceColorComponents_meetWCAGContrastOnDarkStageAndBadgeFill() {
+        // Lightest actual rendered footer surface: top of the smoked stage gradient
+        // (0.13, 0.145, 0.175) darkened by footerBackgroundOpacity (0.18 std -> #1E2128,
+        // 0.34 HC Dark -> #181A20). Using the actual rendered surface prevents looser thresholds.
+        let stdFooterAlpha = AppConstellationView.chromeStyle(highContrast: false, isDark: true).footerBackgroundOpacity
+        let hcFooterAlpha = AppConstellationView.chromeStyle(highContrast: true, isDark: true).footerBackgroundOpacity
+        let stdFooterBG = (
+            r: 0.13 * (1.0 - stdFooterAlpha),
+            g: 0.145 * (1.0 - stdFooterAlpha),
+            b: 0.175 * (1.0 - stdFooterAlpha)
+        )
+        let hcFooterBG = (
+            r: 0.13 * (1.0 - hcFooterAlpha),
+            g: 0.145 * (1.0 - hcFooterAlpha),
+            b: 0.175 * (1.0 - hcFooterAlpha)
+        )
+        let stdFooterLum = IdentityColor.relativeLuminance(srgbR: stdFooterBG.r, srgbG: stdFooterBG.g, srgbB: stdFooterBG.b)
+        let hcFooterLum = IdentityColor.relativeLuminance(srgbR: hcFooterBG.r, srgbG: hcFooterBG.g, srgbB: hcFooterBG.b)
+
+        func composite(_ fg: (r: Double, g: Double, b: Double), alpha: Double, over bg: (r: Double, g: Double, b: Double)) -> Double {
+            let r = fg.r * alpha + bg.r * (1.0 - alpha)
+            let g = fg.g * alpha + bg.g * (1.0 - alpha)
+            let b = fg.b * alpha + bg.b * (1.0 - alpha)
+            return IdentityColor.relativeLuminance(srgbR: r, srgbG: g, srgbB: b)
+        }
+
+        let cases: [(source: SlotSource, isSlotted: Bool, label: String)] = [
+            (.pinned, true, "pinned"),
+            (.mfu, true, "mfu"),
+            (.mru, true, "mru"),
+            (.openApp, true, "openApp"),
+            (.empty, true, "empty-slotted"),
+            (.pinned, false, "runner-up (unslotted pinned)"),
+            (.empty, false, "runner-up (unslotted empty)"),
+        ]
+
+        for entry in cases {
+            let std = AppConstellationView.sourceColorComponents(
+                for: entry.source,
+                isSlotted: entry.isSlotted,
+                highContrast: false
+            )
+            let hc = AppConstellationView.sourceColorComponents(
+                for: entry.source,
+                isSlotted: entry.isSlotted,
+                highContrast: true
+            )
+
+            let stdLum = IdentityColor.relativeLuminance(srgbR: std.r, srgbG: std.g, srgbB: std.b)
+            let hcLum = IdentityColor.relativeLuminance(srgbR: hc.r, srgbG: hc.g, srgbB: hc.b)
+
+            // Standard mode: WCAG-AA (>= 4.5:1) against the rendered dark footer and 0.16 badge fill.
+            let stdVsFooter = IdentityColor.wcagContrastRatio(stdLum, stdFooterLum)
+            let stdVsPill = IdentityColor.wcagContrastRatio(stdLum, composite(std, alpha: 0.16, over: stdFooterBG))
+            XCTAssertGreaterThanOrEqual(
+                stdVsFooter,
+                4.5,
+                "\(entry.label) standard contrast vs rendered footer must meet WCAG-AA (got \(stdVsFooter))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                stdVsPill,
+                4.5,
+                "\(entry.label) standard contrast vs 0.16 badge fill must meet WCAG-AA (got \(stdVsPill))"
+            )
+
+            // High Contrast mode: WCAG-AAA (>= 7.0:1) against rendered footer and >= 4.5:1 against badge fill.
+            let hcVsFooter = IdentityColor.wcagContrastRatio(hcLum, hcFooterLum)
+            let hcVsPill = IdentityColor.wcagContrastRatio(hcLum, composite(hc, alpha: 0.16, over: hcFooterBG))
+            XCTAssertGreaterThanOrEqual(
+                hcVsFooter,
+                7.0,
+                "\(entry.label) high-contrast ratio vs rendered footer must meet WCAG-AAA (got \(hcVsFooter))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                hcVsPill,
+                4.5,
+                "\(entry.label) high-contrast ratio vs 0.16 badge fill over #111316 must meet WCAG-AA (got \(hcVsPill))"
+            )
+            XCTAssertGreaterThan(
+                hcLum,
+                stdLum,
+                "\(entry.label) high-contrast tint must be brighter than standard on the dark stage"
+            )
+        }
     }
 
     // MARK: - ArcWindowCapsule.chromeStyle

@@ -902,4 +902,27 @@ final class BackdropTransitionTests: XCTestCase {
             XCTAssertEqual(parsed.hue, expected.hue, accuracy: 0.0001)
         }
     }
+
+    // MARK: - StudioAgentPill macOS 13-25 fallback blending mode & chrome invariants
+
+    @MainActor
+    func test_studioWidgets_agentPillFallbackBlendingModeAndChromeInvariants() {
+        XCTAssertEqual(StudioWidgets.agentPillFallbackBlendingMode(live: true), .behindWindow)
+        XCTAssertEqual(StudioWidgets.agentPillFallbackBlendingMode(live: false), .withinWindow)
+
+        let standard = StudioWidgets.agentPillChromeStyle(highContrast: false)
+        let highContrast = StudioWidgets.agentPillChromeStyle(highContrast: true)
+
+        XCTAssertEqual(standard.glassBackingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.fallbackBackingOpacity, 0.48, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.22, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(standard.statusTextOpacity, 0.88, accuracy: 0.0001)
+
+        XCTAssertGreaterThan(highContrast.glassBackingOpacity, standard.glassBackingOpacity)
+        XCTAssertGreaterThan(highContrast.fallbackBackingOpacity, standard.fallbackBackingOpacity)
+        XCTAssertGreaterThan(highContrast.borderOpacity, standard.borderOpacity)
+        XCTAssertGreaterThan(highContrast.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(highContrast.statusTextOpacity, standard.statusTextOpacity)
+    }
 }

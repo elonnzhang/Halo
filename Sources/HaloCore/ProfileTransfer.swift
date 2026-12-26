@@ -660,15 +660,16 @@ public enum ProfileTransfer {
             if containsUserHomeSegment(path) { return nil }
             copy.payload = path
         case .openURL:
-            // Inspect both raw and percent-decoded forms (catches Obsidian
-            // `obsidian://open?path=%2FUsers%2F<name>%2FVault` and `file:///users/<name>/`).
-            let candidates = [payload, payload.removingPercentEncoding ?? payload]
-            for candidate in candidates {
+            // Inspect raw and iteratively percent-decoded forms (catches single- and
+            // multi-encoded deep links like `obsidian://open?path=%252FUsers%252F<name>%252FNotes`
+            // and `vscode://open?target=file%253A%252F%252F%252FUsers%252F<name>%252Frepo`).
+            for candidate in percentDecodingCandidates(for: payload) {
                 let normalized = normalizePathSlashes(candidate)
                 if !lowerHome.isEmpty, normalized.lowercased().contains(lowerHome) {
                     return nil
                 }
                 if containsUserHomeSegment(normalized) { return nil }
+                if ActionExecutor.hasBlockedURLScheme(normalized) { return nil }
             }
             copy.payload = payload
         case .keyboardShortcut, .runShortcut:
@@ -678,6 +679,57 @@ public enum ProfileTransfer {
             return nil
         }
         return copy
+    }
+
+    /// Iteratively percent-decodes `raw` up to `maxRounds` times using a lenient
+    /// byte-level decoder so bare `%` or malformed `%ZZ` sequences elsewhere in
+    /// the string never abort decoding of valid `%HH` escapes. Always includes
+    /// `raw` first and stops early once decoding produces no change.
+    internal static func percentDecodingCandidates(for raw: String, maxRounds: Int = 4) -> [String] {
+        var candidates: [String] = [raw]
+        guard maxRounds > 0 else { return candidates }
+        var current = raw
+        for _ in 0..<maxRounds {
+            let decoded = lenientPercentDecode(current)
+            guard decoded != current else { break }
+            candidates.append(decoded)
+            current = decoded
+        }
+        return candidates
+    }
+
+    /// Pure-Foundation byte-level percent decoder: decodes every valid `%HH`
+    /// escape into its byte value while preserving bare `%` and malformed `%ZZ`
+    /// sequences verbatim. Multi-byte UTF-8 sequences (e.g. `%E5%BC%A0%E4%B8%89`)
+    /// decode cleanly via `String(decoding:as:UTF8.self)`.
+    internal static func lenientPercentDecode(_ input: String) -> String {
+        guard input.utf8.contains(0x25) else { return input }
+        let bytes = Array(input.utf8)
+        var decoded: [UInt8] = []
+        decoded.reserveCapacity(bytes.count)
+        var i = 0
+        let count = bytes.count
+        while i < count {
+            if bytes[i] == 0x25, i + 2 < count,
+               let hi = hexNibble(bytes[i + 1]),
+               let lo = hexNibble(bytes[i + 2]) {
+                decoded.append((hi << 4) | lo)
+                i += 3
+            } else {
+                decoded.append(bytes[i])
+                i += 1
+            }
+        }
+        return String(decoding: decoded, as: UTF8.self)
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: byte - 0x30        // '0'...'9'
+        case 0x41...0x46: byte - 0x41 + 10   // 'A'...'F'
+        case 0x61...0x66: byte - 0x61 + 10   // 'a'...'f'
+        default: nil
+        }
     }
 
     private static func normalizePathSlashes(_ value: String) -> String {
@@ -1152,8 +1204,8 @@ extension AppPreferences {
             existing: allActionBindings,
             skipMissingApps: isAppInstalled
         )
-        for bundleID in restored.keys.sorted() {
-            setActions(restored[bundleID] ?? [], forBundleID: bundleID)
+        if !restored.isEmpty {
+            setActionsBatch(restored)
         }
 
         HaloLog.settings.info(

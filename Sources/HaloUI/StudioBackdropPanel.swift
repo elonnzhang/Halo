@@ -425,7 +425,8 @@ private struct DwellWidgets: View {
                     theme: state.artwork.theme,
                     activity: state.studioActivity,
                     profileID: state.activeProfileID,
-                    avoiding: reserved
+                    avoiding: reserved,
+                    live: true
                 )
                 .transition(.opacity)
             }
