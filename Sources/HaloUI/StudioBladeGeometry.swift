@@ -47,8 +47,13 @@ struct StudioBladeGeometry {
 
     func margin(underlapping: Bool) -> Path {
         guard safeRadius > 0 else { return Path() }
-        let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008
-        let width = underlapping ? spread : halfAngle - min(gap, halfAngle * 0.25)
+        let width: Double
+        if sector.count == 1 {
+            width = .pi
+        } else {
+            let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008
+            width = underlapping ? spread : halfAngle - min(gap, halfAngle * 0.25)
+        }
         guard width.isFinite else { return Path() }
         var path = Path()
         // Cluster samples near the returning edges where curvature is greatest.
@@ -66,6 +71,23 @@ struct StudioBladeGeometry {
     func outline(underlapping: Bool) -> Path {
         var path = margin(underlapping: underlapping)
         guard !path.isEmpty else { return Path() }
+        if sector.count == 1 {
+            path.closeSubpath()
+            if !underlapping && base > 0 {
+                guard base.isFinite else { return Path() }
+                var hole = Path()
+                hole.addArc(
+                    center: .zero,
+                    radius: base,
+                    startAngle: .degrees(360),
+                    endAngle: .degrees(0),
+                    clockwise: true
+                )
+                hole.closeSubpath()
+                path.addPath(hole)
+            }
+            return path
+        }
         if !underlapping && base > 0 {
             guard base.isFinite else { return Path() }
             let gap = sector.gapDegrees.map { $0 * .pi / 360 } ?? 0.008

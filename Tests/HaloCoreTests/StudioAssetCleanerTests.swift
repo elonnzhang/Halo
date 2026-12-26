@@ -895,4 +895,154 @@ final class StudioAssetCleanerTests: XCTestCase {
         XCTAssertTrue(pathExists(liveAssetURL))
         XCTAssertFalse(pathExists(orphanAssetURL))
     }
+
+    // MARK: - writePrivateAtomic & ensurePrivateDirectory
+
+    private func posixMode(at url: URL) throws -> mode_t {
+        var st = stat()
+        guard Darwin.lstat(url.path, &st) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return st.st_mode & 0o777
+    }
+
+    func testWritePrivateAtomicCreates0700DirAnd0600FileWithExactBytes() throws {
+        let nestedDir = rootDir.appendingPathComponent("Studio/themes", isDirectory: true)
+        let payload = Data("{\"version\":1,\"shape\":\"petal\"}\n".utf8)
+        let filename = "\(UUID().uuidString).json"
+
+        try StudioAssetCleaner.writePrivateAtomic(payload, filename: filename, in: nestedDir)
+
+        let fileURL = nestedDir.appendingPathComponent(filename)
+        XCTAssertEqual(try posixMode(at: nestedDir), 0o700)
+        XCTAssertEqual(try posixMode(at: fileURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: fileURL), payload)
+
+        // Empty payload is also supported cleanly with 0600 permissions.
+        let emptyName = "empty.bin"
+        try StudioAssetCleaner.writePrivateAtomic(Data(), filename: emptyName, in: nestedDir)
+        let emptyURL = nestedDir.appendingPathComponent(emptyName)
+        XCTAssertEqual(try posixMode(at: emptyURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: emptyURL), Data())
+
+        // ensurePrivateDirectory tightens an existing looser directory to 0700.
+        let looseDir = rootDir.appendingPathComponent("loose-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: looseDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: looseDir.path)
+        XCTAssertEqual(try posixMode(at: looseDir), 0o755)
+        try StudioAssetCleaner.ensurePrivateDirectory(looseDir)
+        XCTAssertEqual(try posixMode(at: looseDir), 0o700)
+    }
+
+    func testWritePrivateAtomicOverwritesExistingRegularFileWithoutTmpLeftovers() throws {
+        try ensureDirs(themes: true, assets: false)
+        // Start with loose permissions on existing directory & file; writePrivateAtomic tightens both.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: themesDir.path)
+        let filename = "profile.json"
+        let fileURL = themesDir.appendingPathComponent(filename)
+        try Data("old-contents-longer-payload".utf8).write(to: fileURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+
+        let updated = Data("new-payload".utf8)
+        try StudioAssetCleaner.writePrivateAtomic(updated, filename: filename, in: themesDir)
+
+        XCTAssertEqual(try posixMode(at: themesDir), 0o700)
+        XCTAssertEqual(try posixMode(at: fileURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: fileURL), updated)
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: themesDir.path)
+        XCTAssertEqual(entries, [filename])
+        XCTAssertFalse(entries.contains { $0.hasSuffix(".tmp") })
+    }
+
+    func testWritePrivateAtomicRejectsExistingSymlinkWithoutOverwritingTarget() throws {
+        try ensureDirs(themes: true, assets: false)
+
+        let externalTarget = rootDir.appendingPathComponent("secret.txt")
+        let originalTargetBytes = Data("untouched-secret".utf8)
+        try originalTargetBytes.write(to: externalTarget)
+
+        let linkName = "profile.json"
+        let linkURL = themesDir.appendingPathComponent(linkName)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: externalTarget)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("overwrite".utf8), filename: linkName, in: themesDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+
+        // Target file is completely untouched and no temp files remain.
+        XCTAssertEqual(try Data(contentsOf: externalTarget), originalTargetBytes)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: themesDir.path)
+        XCTAssertEqual(entries, [linkName])
+
+        // Dangling symlink destination is also rejected cleanly.
+        let danglingName = "dangling.json"
+        let danglingURL = themesDir.appendingPathComponent(danglingName)
+        let missingTarget = rootDir.appendingPathComponent("missing.txt")
+        try FileManager.default.createSymbolicLink(at: danglingURL, withDestinationURL: missingTarget)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("overwrite".utf8), filename: danglingName, in: themesDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+        XCTAssertFalse(pathExists(missingTarget))
+    }
+
+    func testWritePrivateAtomicRejectsSymlinkedDirectory() throws {
+        let externalDir = rootDir.appendingPathComponent("external-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: externalDir.path)
+
+        let symlinkDir = rootDir.appendingPathComponent("symlink-themes", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: externalDir)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("payload".utf8), filename: "theme.json", in: symlinkDir)
+        ) { error in
+            let code = (error as? POSIXError)?.code
+            XCTAssertTrue(code == .ELOOP || code == .ENOTDIR, "Expected ELOOP or ENOTDIR, got \(String(describing: code))")
+        }
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.ensurePrivateDirectory(symlinkDir)
+        ) { error in
+            let code = (error as? POSIXError)?.code
+            XCTAssertTrue(code == .ELOOP || code == .ENOTDIR, "Expected ELOOP or ENOTDIR, got \(String(describing: code))")
+        }
+
+        // External directory remained untouched (no files created, permissions unchanged).
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: externalDir.path).isEmpty)
+        XCTAssertEqual(try posixMode(at: externalDir), 0o755)
+
+        // Dangling symlinked directory is also rejected without creating its target.
+        let missingTarget = rootDir.appendingPathComponent("nonexistent-target", isDirectory: true)
+        let danglingDir = rootDir.appendingPathComponent("dangling-themes", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: danglingDir, withDestinationURL: missingTarget)
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("payload".utf8), filename: "theme.json", in: danglingDir)
+        ) { error in
+            let code = (error as? POSIXError)?.code
+            XCTAssertTrue(code == .ELOOP || code == .ENOTDIR, "Expected ELOOP or ENOTDIR, got \(String(describing: code))")
+        }
+        XCTAssertFalse(pathExists(missingTarget))
+    }
+
+    func testWritePrivateAtomicRejectsInvalidFilenames() throws {
+        try ensureDirs(themes: true, assets: false)
+        let invalidNames = ["", ".", "..", "a/b", "/abs.json", "nested/file.json", "bad\0name"]
+
+        for name in invalidNames {
+            XCTAssertThrowsError(
+                try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: name, in: themesDir),
+                "Expected invalid filename \(name.debugDescription) to throw"
+            ) { error in
+                XCTAssertEqual((error as? POSIXError)?.code, .EINVAL)
+            }
+        }
+
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: themesDir.path).isEmpty)
+    }
 }

@@ -19,8 +19,8 @@ struct BindingWheelView: View {
     @ObservedObject var prefs: AppPreferences
     let snapshot: WheelSlotSnapshot
 
-    @State private var editingSlot: Int? = nil
-    @State private var pickerForSlot: Int? = nil
+    @State private var editingTarget: WheelSlotID? = nil
+    @State private var pickerTarget: WheelSlotID? = nil
     @State private var draggedSlot: Int? = nil
     @State private var hoverSlot: Int? = nil
     @State private var cachedAppNames: [String: String] = [:]
@@ -155,12 +155,12 @@ struct BindingWheelView: View {
             draggedSlot = nil
             hoverSlot = nil
         }
-        .sheet(item: pickerSheetBinding) { wrap in
+        .sheet(item: $pickerTarget) { item in
             AppPickerSheet { picked in
                 if let bid = picked {
-                    prefs.setPinnedBundleID(bid, at: wrap.value)
+                    prefs.setPinnedBundleID(bid, at: item.slot, for: item.profileID)
                 }
-                pickerForSlot = nil
+                pickerTarget = nil
             }
         }
     }
@@ -352,9 +352,9 @@ struct BindingWheelView: View {
             draggedSlot = nil
             hoverSlot = nil
             if isPinned || autoApp != nil {
-                editingSlot = slot
+                editingTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
             } else if canPin {
-                pickerForSlot = slot
+                pickerTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
             }
         } label: {
             slotIcon(
@@ -370,8 +370,10 @@ struct BindingWheelView: View {
         .opacity(isDragSource ? 0.40 : 1.0)
         .overlay(dropTargetOverlay(isHighlighted: isDropTarget))
         .popover(isPresented: editingBinding(for: slot), arrowEdge: .top) {
+            let targetProfileID = editingTarget?.profileID ?? prefs.activeProfileID
             SlotEditorPopover(
                 slot: slot,
+                profileID: targetProfileID,
                 autoApp: autoApp,
                 displayName: popoverDisplayName,
                 resolvedColor: resolvedColor,
@@ -379,10 +381,10 @@ struct BindingWheelView: View {
                 iconCacheVersion: iconCacheVersion,
                 prefs: prefs,
                 onChangeApp: {
-                    editingSlot = nil
-                    pickerForSlot = slot
+                    editingTarget = nil
+                    pickerTarget = WheelSlotID(slot: slot, profileID: targetProfileID)
                 },
-                onClose: { editingSlot = nil }
+                onClose: { editingTarget = nil }
             )
         }
         .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, resolved: resolved, canPin: canPin))
@@ -689,23 +691,16 @@ struct BindingWheelView: View {
 
     private func editingBinding(for slot: Int) -> Binding<Bool> {
         Binding(
-            get: { editingSlot == slot },
+            get: { editingTarget?.slot == slot },
             set: { isOn in
-                if !isOn && editingSlot == slot { editingSlot = nil }
+                if !isOn && editingTarget?.slot == slot { editingTarget = nil }
             }
         )
     }
 
-    private var pickerSheetBinding: Binding<WheelSlotID?> {
-        Binding(
-            get: { pickerForSlot.map { WheelSlotID(value: $0) } },
-            set: { pickerForSlot = $0?.value }
-        )
-    }
-
     private func resetInteractionState() {
-        editingSlot = nil
-        pickerForSlot = nil
+        editingTarget = nil
+        pickerTarget = nil
         draggedSlot = nil
         hoverSlot = nil
     }
@@ -933,16 +928,19 @@ private struct WheelContainerDropDelegate: DropDelegate {
     }
 }
 
-/// `Int`s aren't `Identifiable` by themselves; wrap for `.sheet(item:)`.
-private struct WheelSlotID: Identifiable {
-    let value: Int
-    var id: Int { value }
+/// Captures both the slot index and the profile active when the picker opened
+/// so a background profile switch cannot redirect the pin to another profile.
+private struct WheelSlotID: Identifiable, Equatable {
+    let slot: Int
+    let profileID: UUID
+    var id: String { "\(profileID.uuidString)-\(slot)" }
 }
 
 // MARK: - Slot editor popover
 
 private struct SlotEditorPopover: View {
     let slot: Int
+    let profileID: UUID
     let autoApp: AppRef?
     let displayName: String
     let resolvedColor: Color?
@@ -1113,7 +1111,7 @@ private struct SlotEditorPopover: View {
                 HStack {
                     if !isPinned, let autoID = autoApp?.bundleID {
                         Button {
-                            prefs.setPinnedBundleID(autoID, at: slot)
+                            prefs.setPinnedBundleID(autoID, at: slot, for: profileID)
                             onClose()
                         } label: {
                             Label("Pin to this slot", systemImage: "pin.fill")
@@ -1127,7 +1125,7 @@ private struct SlotEditorPopover: View {
                             .compatGlassButtonStyle()
                         Spacer()
                         Button("Clear pin", role: .destructive) {
-                            prefs.setPinnedBundleID(nil, at: slot)
+                            prefs.setPinnedBundleID(nil, at: slot, for: profileID)
                             onClose()
                         }
                         .compatGlassButtonStyle()

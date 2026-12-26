@@ -15,6 +15,7 @@ actor StudioStorage {
         UTType.png.identifier, UTType.jpeg.identifier, UTType.webP.identifier,
     ]
 
+    private let rootDir: URL
     private let themesDir: URL
     private let assetsDir: URL
     private var cache: [UUID: CGImage] = [:]
@@ -28,6 +29,7 @@ actor StudioStorage {
         .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.halo.launcher", isDirectory: true)
         .appendingPathComponent("Studio", isDirectory: true)
         let resolved = base.standardizedFileURL
+        self.rootDir = resolved
         self.themesDir = resolved.appendingPathComponent("themes", isDirectory: true)
         self.assetsDir = resolved.appendingPathComponent("assets", isDirectory: true)
     }
@@ -297,8 +299,8 @@ actor StudioStorage {
     }
 
     private func writeAtomic(_ data: Data, to url: URL, in directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: url, options: [.atomic])
+        try StudioAssetCleaner.ensurePrivateDirectory(rootDir)
+        try StudioAssetCleaner.writePrivateAtomic(data, filename: url.lastPathComponent, in: directory)
     }
 
     private func promoteInCache(_ id: UUID) {

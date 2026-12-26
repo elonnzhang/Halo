@@ -105,6 +105,14 @@ struct AppListPicker: View {
         .onDisappear {
             loader.cancelTasks()
         }
+        .onExitCommand {
+            if !search.isEmpty {
+                search = ""
+                searchFocused = true
+            } else {
+                onPick(nil)
+            }
+        }
         .task(id: loader.isLoading) {
             guard loader.isLoading else {
                 showSkeleton = false
@@ -226,6 +234,8 @@ struct AppListPicker: View {
                     .font(HaloFont.monoCaption)
                     .foregroundStyle(.tertiary)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 82, maximum: 112), spacing: 10)],
                 spacing: 10

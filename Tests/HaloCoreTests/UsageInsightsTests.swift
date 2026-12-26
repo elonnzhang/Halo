@@ -709,4 +709,114 @@ final class UsageInsightsTests: XCTestCase {
             }
         }
     }
+
+    func test_analyze_defaultBlocklistExcludesSystemBundlesAcrossAllModes() {
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.apple.Spotlight", name: "Spotlight"), activations: 500, lastUsed: now.addingTimeInterval(-10)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.dock", name: "Dock"), activations: 300, lastUsed: now.addingTimeInterval(-20)),
+            UsageRecord(app: AppRef(bundleID: "  com.apple.loginwindow  ", name: "loginwindow"), activations: 200, lastUsed: now.addingTimeInterval(-30)),
+            UsageRecord(app: AppRef(bundleID: "   ", name: "Blank"), activations: 999, lastUsed: now.addingTimeInterval(-5)),
+            UsageRecord(app: AppRef(bundleID: "com.example.alpha", name: "Alpha"), activations: 40, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: AppRef(bundleID: "com.example.beta", name: "Beta"), activations: 20, lastUsed: now.addingTimeInterval(-120)),
+            UsageRecord(app: AppRef(bundleID: "com.example.gamma", name: "Gamma"), activations: 10, lastUsed: now.addingTimeInterval(-180)),
+            UsageRecord(app: AppRef(bundleID: "com.example.delta", name: "Delta"), activations: 5, lastUsed: now.addingTimeInterval(-240)),
+            UsageRecord(app: AppRef(bundleID: "com.example.epsilon", name: "Epsilon"), activations: 2, lastUsed: now.addingTimeInterval(-300)),
+        ]
+        let blockedIDs: Set<String> = ["com.apple.Spotlight", "com.apple.dock", "com.apple.loginwindow"]
+
+        // 1. Standard .usageAndPins mode (4 slots -> 4 slotted + 1 runner-up)
+        let standard = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(standard.trackedAppCount, 5)
+        XCTAssertEqual(standard.totalActivations7d, 77)
+        XCTAssertEqual(
+            standard.slots.compactMap(\.bundleID),
+            ["com.example.alpha", "com.example.beta", "com.example.gamma", "com.example.delta"]
+        )
+        XCTAssertEqual(standard.runnerUps.map(\.bundleID), ["com.example.epsilon"])
+        // maxActivations must come from Alpha (40), NOT Spotlight (500).
+        XCTAssertEqual(standard.slots[0].normalizedScore, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.slots[1].normalizedScore, 0.5, accuracy: 0.0001)
+        XCTAssertTrue(Set(standard.slots.compactMap(\.bundleID)).isDisjoint(with: blockedIDs))
+        XCTAssertTrue(Set(standard.runnerUps.map(\.bundleID)).isDisjoint(with: blockedIDs))
+
+        // 2. .runningDockApps mode
+        let running = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.Spotlight", "com.apple.dock", "com.apple.loginwindow", "com.example.alpha"]
+        )
+        XCTAssertEqual(running.trackedAppCount, 5)
+        XCTAssertEqual(running.totalActivations7d, 77)
+        XCTAssertEqual(running.slots.compactMap(\.bundleID), ["com.example.alpha"])
+        XCTAssertEqual(running.slots[0].normalizedScore, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(running.runnerUps.map(\.bundleID), ["com.example.beta", "com.example.gamma", "com.example.delta", "com.example.epsilon"])
+        XCTAssertTrue(Set(running.runnerUps.map(\.bundleID)).isDisjoint(with: blockedIDs))
+
+        // 3. spatialMemoryMode
+        let spatial = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.alpha", nil, nil, nil],
+            records: records,
+            now: now,
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(spatial.trackedAppCount, 5)
+        XCTAssertEqual(spatial.totalActivations7d, 77)
+        XCTAssertEqual(spatial.slots.compactMap(\.bundleID), ["com.example.alpha"])
+        XCTAssertEqual(spatial.slots[0].normalizedScore, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(spatial.runnerUps.map(\.bundleID), ["com.example.beta", "com.example.gamma", "com.example.delta", "com.example.epsilon"])
+        XCTAssertTrue(Set(spatial.runnerUps.map(\.bundleID)).isDisjoint(with: blockedIDs))
+    }
+
+    func test_analyze_explicitEmptyBlocklistAllowsSystemBundlesConsistently() {
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.apple.Spotlight", name: "Spotlight"), activations: 100, lastUsed: now.addingTimeInterval(-10)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.dock", name: "Dock"), activations: 50, lastUsed: now.addingTimeInterval(-20)),
+            UsageRecord(app: AppRef(bundleID: "com.apple.loginwindow", name: "loginwindow"), activations: 25, lastUsed: now.addingTimeInterval(-30)),
+            UsageRecord(app: AppRef(bundleID: "com.example.alpha", name: "Alpha"), activations: 10, lastUsed: now.addingTimeInterval(-60)),
+        ]
+
+        let standard = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            blocklist: []
+        )
+        XCTAssertEqual(standard.trackedAppCount, 4)
+        XCTAssertEqual(standard.totalActivations7d, 185)
+        XCTAssertEqual(
+            standard.slots.compactMap(\.bundleID),
+            ["com.apple.Spotlight", "com.apple.dock", "com.apple.loginwindow", "com.example.alpha"]
+        )
+        XCTAssertEqual(standard.slots[0].normalizedScore, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.slots[3].normalizedScore, 0.1, accuracy: 0.0001)
+
+        let running = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.apple.dock", "com.apple.Spotlight"],
+            blocklist: []
+        )
+        XCTAssertEqual(running.trackedAppCount, 4)
+        XCTAssertEqual(running.totalActivations7d, 185)
+        XCTAssertEqual(running.slots.compactMap(\.bundleID), ["com.apple.dock", "com.apple.Spotlight"])
+        XCTAssertEqual(running.runnerUps.map(\.bundleID), ["com.apple.loginwindow", "com.example.alpha"])
+    }
 }

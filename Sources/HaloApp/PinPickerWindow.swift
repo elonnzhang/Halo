@@ -37,7 +37,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func show(forSlot slot: Int, completion: @escaping (String?) -> Void) {
+    func show(forSlot slot: Int, profileName: String? = nil, completion: @escaping (String?) -> Void) {
         sessionToken &+= 1
         let token = sessionToken
         if let priorWindow = window {
@@ -72,10 +72,16 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        w.title = String.localizedStringWithFormat(
+        let baseTitle = String.localizedStringWithFormat(
             NSLocalizedString("Pin to slot %d", comment: "Pin picker window title"),
             slot + 1
         )
+        if let profileName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !profileName.isEmpty {
+            w.title = "\(baseTitle) · \(profileName)"
+        } else {
+            w.title = baseTitle
+        }
         w.contentViewController = host
         w.setContentSize(Self.preferredContentSize)
         w.isReleasedWhenClosed = false

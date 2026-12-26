@@ -31,7 +31,18 @@ public final class HaloState: ObservableObject {
     /// Currently-summoned Action Arc. When non-nil the RadialView overlays
     /// `ActionArcView` on top of layer 1. See
     /// `docs/superpowers/specs/2026-05-14-action-ring-design.md`.
-    @Published public var activeArc: ActiveArc?
+    @Published public var activeArc: ActiveArc? {
+        didSet {
+            if activeArc == nil {
+                activeArcOriginSlotIndex = nil
+            }
+        }
+    }
+    /// Slot index captured when `showArc(_:)` opened the current arc.
+    /// Preserved across live slot shifts in `reconcileSelectionAndArcAfterSlotUpdate()`
+    /// so in-flight AX fullscreen/window fetches that captured the opening slot index
+    /// still match until the arc closes or re-shows.
+    private var activeArcOriginSlotIndex: Int?
     /// Which chip (0..3) is currently hovered while an arc is up.
     /// `nil` = cursor is not on any chip.
     /// Chip hover and keyboard window focus are mutually exclusive: a
@@ -269,6 +280,7 @@ public final class HaloState: ObservableObject {
         arc.onSelectWindow = { [weak self] windowID, bundleID in
             self?.onSelectArcWindow?(windowID, bundleID)
         }
+        activeArcOriginSlotIndex = arc.slotIndex
         activeArc = arc
         arcHoverChip = nil
         arcSelectedWindowIndex = nil
@@ -284,7 +296,7 @@ public final class HaloState: ObservableObject {
     ) {
         guard let arc = activeArc,
               arc.bundleID == bundleID,
-              arc.slotIndex == slotIndex,
+              arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.appIsFullscreen != isFullscreen
         else { return }
         // `ActiveArc.appIsFullscreen` is a `let`; rebuild the snapshot and
@@ -312,7 +324,7 @@ public final class HaloState: ObservableObject {
     ) {
         guard let arc = activeArc,
               arc.bundleID == bundleID,
-              arc.slotIndex == slotIndex,
+              arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.windows != windows
         else { return }
         let selectedWindowID = selectedArcWindow?.id
@@ -330,9 +342,58 @@ public final class HaloState: ObservableObject {
     /// Drop the arc back to the slot ring. Caller decides whether this is
     /// a cancel (trigger released without commit) or a post-commit cleanup.
     public func hideArc() {
+        activeArcOriginSlotIndex = nil
         activeArc = nil
         arcHoverChip = nil
         arcSelectedWindowIndex = nil
+    }
+
+    /// Reconcile `activeArc`, `phase`, and `scrollAnchor` after `slotCount`
+    /// and/or `slots` change live (for example when an app launches or quits
+    /// while the wheel or Action Arc is open).
+    public func reconcileSelectionAndArcAfterSlotUpdate() {
+        if let arc = activeArc {
+            let visibleCount = min(slotCount, slots.count)
+            let stillInPlace = (0..<visibleCount).contains(arc.slotIndex)
+                && slots[arc.slotIndex].app?.bundleID == arc.bundleID
+            if !stillInPlace {
+                if let newIdx = slots.prefix(visibleCount).firstIndex(where: { $0.app?.bundleID == arc.bundleID }) {
+                    var updated = ActiveArc(
+                        slotIndex: newIdx,
+                        bundleID: arc.bundleID,
+                        appName: arc.appName,
+                        chips: arc.chips,
+                        appIsFullscreen: arc.appIsFullscreen,
+                        axGranted: arc.axGranted
+                    )
+                    updated.windows = arc.windows
+                    updated.onSelectWindow = arc.onSelectWindow
+                    activeArc = updated
+                    switch phase {
+                    case .hovering(let idx) where idx == arc.slotIndex:
+                        phase = .hovering(newIdx)
+                    case .previewing(let idx) where idx == arc.slotIndex:
+                        phase = .previewing(newIdx)
+                    default:
+                        break
+                    }
+                } else {
+                    hideArc()
+                }
+            }
+        }
+
+        switch phase {
+        case .hovering(let idx) where !(0..<slotCount).contains(idx),
+             .previewing(let idx) where !(0..<slotCount).contains(idx):
+            phase = .idle
+        case .hidden, .idle, .hovering, .previewing, .committing:
+            break
+        }
+
+        if let anchor = scrollAnchor, !(0..<slotCount).contains(anchor) {
+            scrollAnchor = nil
+        }
     }
 
     /// The window capsule currently focused by the keyboard, if any.

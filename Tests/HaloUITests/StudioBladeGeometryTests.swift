@@ -248,4 +248,93 @@ final class StudioBladeGeometryTests: XCTestCase {
             XCTAssertEqual(normalBlade.point(0.5, at: badDistance), .zero)
         }
     }
+
+    // MARK: - 1-slot seamless closure & zero degenerate spoke
+
+    func test_singleSlotBlade_closesSeamlesslyWithoutDegenerateSpokeToOrigin() {
+        let radius: CGFloat = 190
+        let configs: [(label: String, innerFraction: Double, outerFraction: Double)] = [
+            ("single-ring base==0", 0.0, 1.0),
+            ("multi-ring outer base>0", 0.56, 1.0),
+        ]
+
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+            for config in configs {
+                let sector = StudioSector(
+                    index: 0,
+                    count: 1,
+                    theme: theme,
+                    innerRadiusFraction: config.innerFraction,
+                    outerRadiusFraction: config.outerFraction,
+                    gapDegrees: 2.0
+                )
+                let blade = StudioBladeGeometry(sector: sector, radius: radius)
+
+                for underlapping in [false, true] {
+                    let tag = "\(shape) \(config.label) underlapping=\(underlapping)"
+
+                    // Margin closes seamlessly at 6 o'clock (x == 0, y > 0) with zero crack.
+                    let margin = blade.margin(underlapping: underlapping)
+                    assertNonEmptyFinitePath(margin, "\(tag) margin")
+                    var marginFirst: CGPoint?
+                    var marginLast: CGPoint?
+                    margin.forEach { element in
+                        switch element {
+                        case .move(let pt):
+                            if marginFirst == nil { marginFirst = pt }
+                            marginLast = pt
+                        case .line(let pt):
+                            marginLast = pt
+                        case .quadCurve(let pt, _):
+                            marginLast = pt
+                        case .curve(let pt, _, _):
+                            marginLast = pt
+                        case .closeSubpath:
+                            break
+                        }
+                    }
+                    let startPt = try? XCTUnwrap(marginFirst, "\(tag) margin first point")
+                    let endPt = try? XCTUnwrap(marginLast, "\(tag) margin last point")
+                    if let startPt, let endPt {
+                        XCTAssertEqual(startPt.x, 0, accuracy: 1e-6, "\(tag) start x")
+                        XCTAssertEqual(endPt.x, 0, accuracy: 1e-6, "\(tag) end x")
+                        XCTAssertGreaterThan(startPt.y, 0, "\(tag) start y at 6 o'clock")
+                        XCTAssertEqual(startPt.y, endPt.y, accuracy: 1e-6, "\(tag) seamless closure at 6 o'clock")
+                    }
+
+                    // Outline is non-empty, closed, and contains zero line/move to .zero.
+                    let outline = blade.outline(underlapping: underlapping)
+                    assertNonEmptyFinitePath(outline, "\(tag) outline")
+
+                    var closeCount = 0
+                    var spokeToOriginCount = 0
+                    outline.forEach { element in
+                        switch element {
+                        case .move(let pt), .line(let pt):
+                            if hypot(pt.x, pt.y) < 1e-6 {
+                                spokeToOriginCount += 1
+                            }
+                        case .quadCurve, .curve:
+                            break
+                        case .closeSubpath:
+                            closeCount += 1
+                        }
+                    }
+
+                    XCTAssertEqual(spokeToOriginCount, 0, "\(tag): must not emit degenerate spoke to .zero")
+                    if !underlapping && blade.base > 0 {
+                        XCTAssertEqual(closeCount, 2, "\(tag): annular 1-slot outline closes outer rim and inner hole")
+                        XCTAssertFalse(outline.contains(.zero, eoFill: false), "\(tag): inner hole excluded (non-zero winding)")
+                        XCTAssertFalse(outline.contains(.zero, eoFill: true), "\(tag): inner hole excluded (even-odd)")
+                        let midBand = CGPoint(x: 0, y: -(blade.base + blade.tip) / 2)
+                        XCTAssertTrue(outline.contains(midBand, eoFill: false), "\(tag): annular band filled")
+                    } else {
+                        XCTAssertEqual(closeCount, 1, "\(tag): closed 360° outline")
+                        XCTAssertTrue(outline.contains(.zero, eoFill: false), "\(tag): full disc contains center")
+                    }
+                }
+            }
+        }
+    }
 }

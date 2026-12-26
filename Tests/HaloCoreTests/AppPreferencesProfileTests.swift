@@ -1009,4 +1009,100 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
         XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
     }
+
+    // MARK: - Batch 104 / Wave-37: Profile-locked setPinnedBundleID(_:at:for:)
+
+    func test_setPinnedBundleIDForProfile_mutatesNonActiveProfileWithoutModifyingActiveProfile() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let defaultID = prefs.activeProfileID
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+
+        let work = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        prefs.setSlotCount(6, for: work.id)
+        // Active profile remains Default.
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+
+        // Pin to slot 5 of non-active Work (which is even beyond Default's 4-slot count).
+        prefs.setPinnedBundleID("  com.apple.Terminal \n", at: 5, for: work.id)
+
+        // Active Default is completely untouched.
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+        let updatedWork = prefs.profiles.first { $0.id == work.id }
+        XCTAssertEqual(updatedWork?.pinnedBundleIDs, [nil, nil, nil, nil, nil, "com.apple.Terminal"])
+
+        // Clearing via nil / whitespace only clears the target profile's slot.
+        prefs.setPinnedBundleID("   ", at: 5, for: work.id)
+        XCTAssertEqual(prefs.profiles.first { $0.id == work.id }?.pinnedBundleIDs[5], nil)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+
+        // Re-pin and verify persistence across reload.
+        prefs.setPinnedBundleID("com.apple.Notes", at: 2, for: work.id)
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.activeProfileID, defaultID)
+        XCTAssertEqual(reloaded.pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+        XCTAssertEqual(
+            reloaded.profiles.first { $0.id == work.id }?.pinnedBundleIDs,
+            [nil, nil, "com.apple.Notes", nil, nil, nil]
+        )
+    }
+
+    func test_setPinnedBundleIDForProfile_deduplicatesVisibleSlotsAndOverflowInTargetProfile() {
+        let prefs = pinnablePrefs()
+        let defaultID = prefs.activeProfileID
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0)
+
+        let work = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        prefs.mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == work.id }) else { return false }
+            profiles[idx].pinnedBundleIDs = ["  com.apple.Safari ", "com.apple.Notes", "com.apple.Safari", nil]
+            profiles[idx].overflowPinnedBundleIDs = ["  com.apple.Safari\n", "com.apple.Mail"]
+            return true
+        }
+
+        // Move Safari to slot 3 inside non-active Work.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 3, for: work.id)
+
+        // Active Default still has its own Safari pin untouched.
+        XCTAssertEqual(prefs.activeProfileID, defaultID)
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+
+        // Target Work profile is cleanly deduplicated across visible slots and overflow.
+        let updatedWork = prefs.profiles.first { $0.id == work.id }
+        XCTAssertEqual(updatedWork?.pinnedBundleIDs, [nil, "com.apple.Notes", nil, "com.apple.Safari"])
+        XCTAssertEqual(updatedWork?.overflowPinnedBundleIDs, ["com.apple.Mail"])
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+    }
+
+    func test_setPinnedBundleIDForProfile_unknownProfileAndOutOfRangeSlotAreCleanNoOps() {
+        let prefs = pinnablePrefs()
+        let activeID = prefs.activeProfileID
+        let work = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: activeID)
+        prefs.deleteProfile(work.id)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let beforeProfiles = prefs.profiles
+
+        // Deleted and random unknown profile IDs are clean no-ops.
+        prefs.setPinnedBundleID("com.apple.Notes", at: 1, for: work.id)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 1, for: UUID())
+
+        // Negative and >= slotCount indices are clean no-ops.
+        prefs.setPinnedBundleID("com.apple.Notes", at: -1, for: activeID)
+        prefs.setPinnedBundleID("com.apple.Notes", at: prefs.slotCount, for: activeID)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 99, for: activeID)
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.profiles, beforeProfiles)
+    }
 }

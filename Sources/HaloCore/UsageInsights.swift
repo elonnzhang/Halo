@@ -140,6 +140,7 @@ public enum UsageInsights {
         slotSource: ProfileSlotSource = .usageAndPins,
         runningBundleIDs: [String] = [],
         spatialMemoryMode: Bool = false,
+        blocklist: Set<String> = UsageInsights.systemBundleBlocklist,
         displayName: (String) -> String? = { _ in nil }
     ) -> UsageInsightsReport {
         let clampedCount = max(4, min(12, slotCount))
@@ -147,11 +148,23 @@ public enum UsageInsights {
         let cutoff = safeNow.addingTimeInterval(-UsageStore.windowSeconds)
 
         // Keep only active records with finite timestamps inside the rolling 7-day
-        // window and collapse duplicate bundleIDs via `HaloEngine.canonicalise`.
-        let windowRecords = records.filter {
-            $0.activations > 0
-                && $0.lastUsed.timeIntervalSinceReferenceDate.isFinite
-                && $0.lastUsed >= cutoff
+        // window, exclude blank/blocklisted bundleIDs, and collapse duplicates via
+        // `HaloEngine.canonicalise`.
+        let windowRecords: [UsageRecord] = records.compactMap { record in
+            guard record.activations > 0,
+                  record.lastUsed.timeIntervalSinceReferenceDate.isFinite,
+                  record.lastUsed >= cutoff
+            else { return nil }
+            let trimmedID = record.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty, !blocklist.contains(trimmedID) else { return nil }
+            if trimmedID == record.app.bundleID {
+                return record
+            }
+            return UsageRecord(
+                app: AppRef(bundleID: trimmedID, name: record.app.name),
+                activations: record.activations,
+                lastUsed: record.lastUsed
+            )
         }
         let canonicalRecords = HaloEngine.canonicalise(windowRecords)
         let recordByID = Dictionary(uniqueKeysWithValues: canonicalRecords.map { ($0.app.bundleID, $0) })
@@ -214,7 +227,7 @@ public enum UsageInsights {
             var filteredRunning: [String] = []
             for rawID in runningBundleIDs {
                 let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !id.isEmpty, !systemBundleBlocklist.contains(id), !pinnedSet.contains(id) else { continue }
+                guard !id.isEmpty, !blocklist.contains(id), !pinnedSet.contains(id) else { continue }
                 if seenRunning.insert(id).inserted {
                     filteredRunning.append(id)
                 }

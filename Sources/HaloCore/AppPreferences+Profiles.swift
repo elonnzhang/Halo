@@ -726,31 +726,41 @@ extension AppPreferences {
     }
 
     public func setPinnedBundleID(_ id: String?, at slot: Int) {
-        let n = slotCount
+        setPinnedBundleID(id, at: slot, for: activeProfile.id)
+    }
+
+    /// Pin (or clear, when `id` is `nil`/blank) `slot` in a specific profile
+    /// without mutating the currently active profile if they differ.
+    /// Safely no-ops when `profileID` does not exist or `slot` is out of range.
+    public func setPinnedBundleID(_ id: String?, at slot: Int, for profileID: UUID) {
+        loadProfilesIfNeeded()
+        guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        let n = max(4, min(12, _profiles[idx].slotCount))
         guard (0..<n).contains(slot) else { return }
         let normalized: String? = id.flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
-        objectWillChange.send()
-        updateActiveProfile { profile in
-            // Realign before the mutation in case the array drifted
-            // from `slotCount`.
-            if profile.pinnedBundleIDs.count != n {
-                profile = profile.resizing(slotCount: n)
-            }
-            if let normalized {
-                for index in profile.pinnedBundleIDs.indices where index != slot {
-                    if profile.pinnedBundleIDs[index]?.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
-                        profile.pinnedBundleIDs[index] = nil
-                    }
-                }
-                profile.overflowPinnedBundleIDs.removeAll {
-                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
-                }
-            }
-            profile.pinnedBundleIDs[slot] = normalized
+        var profile = _profiles[idx]
+        // Realign before the mutation in case the array drifted
+        // from the profile's `slotCount`.
+        if profile.pinnedBundleIDs.count != n {
+            profile = profile.resizing(slotCount: n)
         }
+        if let normalized {
+            for index in profile.pinnedBundleIDs.indices where index != slot {
+                if profile.pinnedBundleIDs[index]?.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
+                    profile.pinnedBundleIDs[index] = nil
+                }
+            }
+            profile.overflowPinnedBundleIDs.removeAll {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
+            }
+        }
+        profile.pinnedBundleIDs[slot] = normalized
+        objectWillChange.send()
+        _profiles[idx] = profile
+        writeProfiles(_profiles, activeID: _activeProfileID)
     }
 
     /// Swap the pinned bundle IDs at two slots within the active profile.

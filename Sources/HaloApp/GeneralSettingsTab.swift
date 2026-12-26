@@ -22,6 +22,7 @@ struct ControlsSettings: View {
     @ObservedObject var prefs: AppPreferences
     @ObservedObject private var hotkeyStatus = HotkeyRegistrationStatus.shared
     @Environment(\.controlActiveState) private var controlState
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var capturing = false
 
     var body: some View {
@@ -76,6 +77,7 @@ struct ControlsSettings: View {
                         Image(systemName: "chevron.right")
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
@@ -185,7 +187,8 @@ struct ControlsSettings: View {
     }
 
     private var hotkeyRegistrationFailedBanner: some View {
-        HStack(spacing: 6) {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        return HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(SettingsLayout.warningInk)
@@ -200,11 +203,14 @@ struct ControlsSettings: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .fill(SettingsLayout.warningInk.opacity(0.10))
+                .fill(SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
         )
         .overlay(
             RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .strokeBorder(SettingsLayout.warningInk.opacity(0.28), lineWidth: 0.75)
+                .strokeBorder(
+                    SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.62 : 0.28),
+                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                )
         )
         .accessibilityElement(children: .combine)
     }

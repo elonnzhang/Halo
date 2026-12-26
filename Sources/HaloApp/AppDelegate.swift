@@ -1348,6 +1348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.slots != nextSlots {
             state.slots = nextSlots
         }
+        state.reconcileSelectionAndArcAfterSlotUpdate()
 
         // Pre-warm any cold wheel slot icons off-main (for example slots with
         // manual `identityOverride` that skipped `icon(for:)` during color
@@ -1737,15 +1738,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openPinPickerForEmptySlot(_ slot: Int) {
+        let targetProfile = prefs.activeProfile
+        let targetProfileID = targetProfile.id
+        let targetProfileName = prefs.profiles.count > 1 ? targetProfile.name : nil
         if pinPickerController == nil {
             pinPickerController = PinPickerWindowController()
         }
-        pinPickerController?.show(forSlot: slot) { [weak self] picked in
-            guard let self = self else { return }
-            if let id = picked {
-                self.prefs.setPinnedBundleID(id, at: slot)
-                self.refreshSlots()
-            }
+        pinPickerController?.show(forSlot: slot, profileName: targetProfileName) { [weak self] picked in
+            guard let self = self, let id = picked else { return }
+            guard self.prefs.profiles.contains(where: { $0.id == targetProfileID }) else { return }
+            self.prefs.setPinnedBundleID(id, at: slot, for: targetProfileID)
+            self.refreshSlots()
         }
     }
 

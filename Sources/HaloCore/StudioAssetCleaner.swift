@@ -19,9 +19,184 @@ public struct StudioAssetPruneReport: Equatable, Sendable {
     }
 }
 
-/// Pure Foundation + Darwin filesystem garbage collector for Halo Studio theme
-/// files (`<UUID>.json`) and sanitized image assets (`<UUID>.png`).
+/// Pure Foundation + Darwin filesystem garbage collector and private atomic
+/// writer for Halo Studio theme files (`<UUID>.json`) and sanitized image
+/// assets (`<UUID>.png`).
 public enum StudioAssetCleaner {
+    /// Ensures `directory` exists as a real (non-symlink) directory and tightens
+    /// its POSIX permissions to `0700` via `fchmod(2)` on an `O_NOFOLLOW`
+    /// directory descriptor.
+    public static func ensurePrivateDirectory(_ directory: URL) throws {
+        let dirfd = try openOrCreatePrivateDirectory(directory)
+        _ = Darwin.close(dirfd)
+    }
+
+    /// Atomically writes `data` to `filename` inside `directory` with private
+    /// `0700` directory permissions and `0600` file permissions without
+    /// following symlinks at either the directory or destination path.
+    ///
+    /// Rejects invalid filenames (`""`, `"."`, `".."`, or containing `/` or
+    /// `\0`), symlinked directories, and non-regular existing destinations
+    /// (symlinks, directories, FIFOs). Cleans up the temporary sibling file on
+    /// any failure after creation.
+    public static func writePrivateAtomic(
+        _ data: Data,
+        filename: String,
+        in directory: URL
+    ) throws {
+        guard !filename.isEmpty,
+              filename != ".",
+              filename != "..",
+              !filename.contains("/"),
+              !filename.utf8.contains(0)
+        else {
+            throw POSIXError(.EINVAL)
+        }
+
+        let dirfd = try openOrCreatePrivateDirectory(directory)
+        defer { _ = Darwin.close(dirfd) }
+
+        var destStat = stat()
+        let statResult = filename.withCString { cName in
+            Darwin.fstatat(dirfd, cName, &destStat, AT_SYMLINK_NOFOLLOW)
+        }
+        if statResult == 0 {
+            let fileType = destStat.st_mode & S_IFMT
+            if fileType == S_IFLNK {
+                throw POSIXError(.ELOOP)
+            }
+            guard fileType == S_IFREG else {
+                throw POSIXError(fileType == S_IFDIR ? .EISDIR : .EPERM)
+            }
+        } else {
+            let err = errno
+            guard err == ENOENT else {
+                throw posixError(err)
+            }
+        }
+
+        let tmpName = ".\(filename).\(UUID().uuidString).tmp"
+        let fd = tmpName.withCString { cTmp in
+            Darwin.openat(
+                dirfd,
+                cTmp,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                mode_t(0o600)
+            )
+        }
+        guard fd >= 0 else {
+            throw posixError(errno)
+        }
+
+        var fdClosed = false
+        var tempRenamed = false
+        defer {
+            if !fdClosed {
+                _ = Darwin.close(fd)
+            }
+            if !tempRenamed {
+                tmpName.withCString { cTmp in
+                    _ = Darwin.unlinkat(dirfd, cTmp, 0)
+                }
+            }
+        }
+
+        guard Darwin.fchmod(fd, mode_t(0o600)) == 0 else {
+            throw posixError(errno)
+        }
+
+        if !data.isEmpty {
+            var writeErr: Int32 = 0
+            data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var offset = 0
+                let total = rawBuffer.count
+                while offset < total {
+                    let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
+                    if written > 0 {
+                        offset += written
+                    } else if written < 0, errno == EINTR {
+                        continue
+                    } else {
+                        writeErr = (written == 0 || errno == 0) ? EIO : errno
+                        return
+                    }
+                }
+            }
+            if writeErr != 0 {
+                throw posixError(writeErr)
+            }
+        }
+
+        fdClosed = true
+        guard Darwin.close(fd) == 0 else {
+            throw posixError(errno)
+        }
+
+        let renameResult = tmpName.withCString { cTmp in
+            filename.withCString { cDst in
+                Darwin.renameat(dirfd, cTmp, dirfd, cDst)
+            }
+        }
+        guard renameResult == 0 else {
+            throw posixError(errno)
+        }
+        tempRenamed = true
+    }
+
+    private static func openOrCreatePrivateDirectory(_ directory: URL) throws -> Int32 {
+        let path = normalizedNoFollowPath(directory)
+        var dirfd = path.withCString { cPath in
+            Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        if dirfd < 0 {
+            let openErr = errno
+            guard openErr == ENOENT else {
+                throw posixError(openErr)
+            }
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            dirfd = path.withCString { cPath in
+                Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            }
+            if dirfd < 0 {
+                throw posixError(errno)
+            }
+        }
+
+        var st = stat()
+        guard Darwin.fstat(dirfd, &st) == 0 else {
+            let err = errno
+            _ = Darwin.close(dirfd)
+            throw posixError(err)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            _ = Darwin.close(dirfd)
+            throw POSIXError(.ENOTDIR)
+        }
+        guard Darwin.fchmod(dirfd, mode_t(0o700)) == 0 else {
+            let err = errno
+            _ = Darwin.close(dirfd)
+            throw posixError(err)
+        }
+        return dirfd
+    }
+
+    private static func normalizedNoFollowPath(_ url: URL) -> String {
+        var path = url.path
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
+    private static func posixError(_ code: Int32) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+
     /// Removes stale `<UUID>.json` theme files for profiles outside
     /// `activeProfileIDs` (when provided), then removes `.png` files in
     /// `assetsDir` that are neither referenced by any live saved profile theme

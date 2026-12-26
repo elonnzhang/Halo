@@ -54,8 +54,10 @@ public final class HaloWindow {
     /// Last hovered slot reported to haptics, so `hovering → previewing`
     /// transitions on the same slot don't double-tick.
     private var lastHapticSlot: Int?
-    /// Last Action Arc anchor slot that produced an `arcToggle()` tick.
-    private var lastHapticArcSlot: Int?
+    /// Last Action Arc target bundle ID that produced an `arcToggle()` tick.
+    /// Tracking bundle ID instead of slot index avoids spurious haptics when a
+    /// live background slot refresh shifts the open arc to an adjacent slot.
+    private var lastHapticArcBundleID: String?
     /// Last hovered Action Arc chip that produced a `selectionTick()`.
     private var lastHapticArcChip: Int?
     internal private(set) var isBackdropPresented = false
@@ -186,7 +188,7 @@ public final class HaloWindow {
                 }
             }
         self.hapticArcObserver = state.$activeArc
-            .map { HapticArcEvent(slotIndex: $0?.slotIndex) }
+            .map { HapticArcEvent(bundleID: $0?.bundleID) }
             .sink { [weak self] event in
                 MainActor.assumeIsolated {
                     self?.handleHapticArc(event)
@@ -228,7 +230,7 @@ public final class HaloWindow {
     }
 
     private struct HapticArcEvent: Sendable {
-        let slotIndex: Int?
+        let bundleID: String?
     }
 
     private func handleHapticPhase(_ event: HapticPhaseEvent) {
@@ -243,12 +245,12 @@ public final class HaloWindow {
     }
 
     private func handleHapticArc(_ event: HapticArcEvent) {
-        guard let slotIndex = event.slotIndex else {
-            lastHapticArcSlot = nil
+        guard let bundleID = event.bundleID else {
+            lastHapticArcBundleID = nil
             return
         }
-        guard slotIndex != lastHapticArcSlot else { return }
-        lastHapticArcSlot = slotIndex
+        guard bundleID != lastHapticArcBundleID else { return }
+        lastHapticArcBundleID = bundleID
         HapticFeedback.arcToggle()
     }
 
