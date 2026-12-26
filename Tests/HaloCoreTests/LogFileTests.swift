@@ -580,4 +580,103 @@ final class LogFileTests: XCTestCase {
         XCTAssertEqual(st.st_mode & S_IFMT, S_IFREG)
         XCTAssertEqual(st.st_mode & 0o777, 0o600)
     }
+
+    func test_export_sameSecondAndCollidingExportsProduceDistinctFilesWith0600Permissions() throws {
+        let currentURL = dir.appendingPathComponent("halo.log")
+        let missingRotated = dir.appendingPathComponent("halo.log.1")
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_780_000_000)
+
+        try "2026-06-15T08:01:00.000Z [INFO ] [test] FIRST_EXPORT_BODY\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+        let first = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {},
+            now: fixedDate
+        )
+
+        try "2026-06-15T08:01:00.200Z [INFO ] [test] SECOND_EXPORT_BODY\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+        let second = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {},
+            now: fixedDate
+        )
+
+        try "2026-06-15T08:01:00.400Z [INFO ] [test] THIRD_EXPORT_BODY\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+        let third = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {},
+            now: fixedDate
+        )
+
+        let baseStem = first.deletingPathExtension().lastPathComponent
+        XCTAssertEqual(first.lastPathComponent, "\(baseStem).log")
+        XCTAssertEqual(second.lastPathComponent, "\(baseStem)-2.log")
+        XCTAssertEqual(third.lastPathComponent, "\(baseStem)-3.log")
+        XCTAssertEqual(Set([first.path, second.path, third.path]).count, 3)
+
+        // None of the earlier exports may be overwritten.
+        XCTAssertTrue(try String(contentsOf: first, encoding: .utf8).contains("FIRST_EXPORT_BODY"))
+        XCTAssertFalse(try String(contentsOf: first, encoding: .utf8).contains("SECOND_EXPORT_BODY"))
+        XCTAssertTrue(try String(contentsOf: second, encoding: .utf8).contains("SECOND_EXPORT_BODY"))
+        XCTAssertTrue(try String(contentsOf: third, encoding: .utf8).contains("THIRD_EXPORT_BODY"))
+
+        // Pre-existing symlink at -4.log must not be followed or overwritten; export skips to -5.log.
+        let victimURL = dir.appendingPathComponent("victim.txt")
+        try "DO_NOT_OVERWRITE\n".write(to: victimURL, atomically: true, encoding: .utf8)
+        let symlinkSlot4 = outDir.appendingPathComponent("\(baseStem)-4.log")
+        try FileManager.default.createSymbolicLink(at: symlinkSlot4, withDestinationURL: victimURL)
+
+        try "2026-06-15T08:01:00.600Z [INFO ] [test] FIFTH_EXPORT_BODY\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+        let fifth = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: outDir,
+            flush: {},
+            now: fixedDate
+        )
+        XCTAssertEqual(fifth.lastPathComponent, "\(baseStem)-5.log")
+        XCTAssertEqual(try String(contentsOf: victimURL, encoding: .utf8), "DO_NOT_OVERWRITE\n")
+        XCTAssertTrue(try String(contentsOf: fifth, encoding: .utf8).contains("FIFTH_EXPORT_BODY"))
+
+        // Every exported file preserves regular-file 0600 permissions.
+        for exported in [first, second, third, fifth] {
+            var st = stat()
+            XCTAssertEqual(Darwin.lstat(exported.path, &st), 0)
+            XCTAssertEqual(st.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(st.st_mode & 0o777, 0o600)
+        }
+
+        // No leftover hidden or `.tmp` temporary files remain in the export directory.
+        let entries = try FileManager.default.contentsOfDirectory(atPath: outDir.path)
+        XCTAssertTrue(
+            entries.allSatisfy { !$0.hasPrefix(".") && !$0.hasSuffix(".tmp") },
+            "Unexpected leftover temporary files: \(entries)"
+        )
+        XCTAssertEqual(
+            Set(entries),
+            Set([
+                first.lastPathComponent,
+                second.lastPathComponent,
+                third.lastPathComponent,
+                symlinkSlot4.lastPathComponent,
+                fifth.lastPathComponent,
+            ])
+        )
+    }
 }

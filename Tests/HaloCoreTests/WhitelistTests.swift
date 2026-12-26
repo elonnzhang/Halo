@@ -145,10 +145,11 @@ final class WhitelistTests: XCTestCase {
         XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.microsoft.VSCode"))
         XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.Safari"))
 
-        // Prove reads are served from the in-memory cache rather than re-decoding UserDefaults.
+        // External UserDefaults mutations invalidate the in-memory cache immediately
+        // via UserDefaults.didChangeNotification (Wave-24 unified cache invalidation).
         defaults.set(try JSONEncoder().encode(["com.apple.Safari"]), forKey: "halo.prefs.whitelist.v1")
-        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
-        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.Safari"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.apple.dt.Xcode"))
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.apple.Safari"))
 
         // Mutating through AppPreferences invalidates/updates both cache and UserDefaults.
         prefs.whitelistedBundleIDs = ["com.figma.Desktop"]

@@ -20,7 +20,9 @@ extension AppPreferences {
                 return trimmed
             }
             if let data = try? JSONEncoder().encode(deduped) {
-                defaults.set(data, forKey: Keys.whitelist)
+                withInternalDefaultsWrite {
+                    defaults.set(data, forKey: Keys.whitelist)
+                }
             }
             _whitelistCache = (ordered: deduped, set: seen)
         }
@@ -233,14 +235,18 @@ extension AppPreferences {
 
     private func saveActionMap(_ map: [String: [HaloAction]]) {
         if map.isEmpty {
-            defaults.removeObject(forKey: Keys.actionBindings)
+            withInternalDefaultsWrite {
+                defaults.removeObject(forKey: Keys.actionBindings)
+            }
             _actionMapCache = [:]
             return
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let data = try? encoder.encode(map) {
-            defaults.set(data, forKey: Keys.actionBindings)
+            withInternalDefaultsWrite {
+                defaults.set(data, forKey: Keys.actionBindings)
+            }
             _actionMapCache = map
         }
     }

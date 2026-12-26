@@ -144,4 +144,60 @@ final class HaloHotkeyTests: XCTestCase {
             kind: UInt32(kEventHotKeyPressed)
         )
     }
+
+    func test_registryHoldsWeakReference_andDeinitCleansUpWithoutExplicitUnregister() {
+        weak var weakHotkey: HaloHotkey?
+        var assignedID: UInt32 = 0
+        var events: [HaloHotkey.Event] = []
+
+        do {
+            let hotkey = HaloHotkey()
+            weakHotkey = hotkey
+            hotkey.listener = { events.append($0) }
+            assignedID = hotkey.installInRegistryForTesting()
+
+            XCTAssertTrue(HaloHotkey.hasRegistryEntry(for: assignedID))
+            HaloHotkey.dispatch(
+                hotKeyID: EventHotKeyID(signature: 0x48414C4F, id: assignedID),
+                kind: UInt32(kEventHotKeyPressed)
+            )
+            HaloHotkey.dispatch(
+                hotKeyID: EventHotKeyID(signature: 0x48414C4F, id: assignedID),
+                kind: UInt32(kEventHotKeyReleased)
+            )
+            XCTAssertEqual(events, [.holdEngaged, .holdReleased])
+        }
+
+        // Dropping the last strong reference must deallocate HaloHotkey immediately
+        // (proving `registry` does not retain it) and clean up its registry entry.
+        XCTAssertNil(weakHotkey)
+        XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: assignedID))
+
+        // Dispatching the stale ID afterwards is a safe no-op.
+        HaloHotkey.dispatch(
+            hotKeyID: EventHotKeyID(signature: 0x48414C4F, id: assignedID),
+            kind: UInt32(kEventHotKeyPressed)
+        )
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased])
+    }
+
+    func test_explicitUnregister_isIdempotentAndLeavesDeinitSafe() {
+        weak var weakHotkey: HaloHotkey?
+        var assignedID: UInt32 = 0
+
+        do {
+            let hotkey = HaloHotkey()
+            weakHotkey = hotkey
+            assignedID = hotkey.installInRegistryForTesting()
+            XCTAssertTrue(HaloHotkey.hasRegistryEntry(for: assignedID))
+
+            hotkey.unregister()
+            XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: assignedID))
+            hotkey.unregister()
+            XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: assignedID))
+        }
+
+        XCTAssertNil(weakHotkey)
+        XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: assignedID))
+    }
 }

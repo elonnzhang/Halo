@@ -993,3 +993,9 @@
 "Saved" = "Saved";
 "Clear sd-cli" = "Clear sd-cli";
 "Clear model file" = "Clear model file";
+
+/* Login item approval & failure feedback, direct Accessibility grant in Action Editor */
+"Couldn't update Launch at Login. Move Halo to Applications and try again." = "Couldn't update Launch at Login. Move Halo to Applications and try again.";
+"Approval needed in System Settings → General → Login Items." = "Approval needed in System Settings → General → Login Items.";
+"Open Login Items…" = "Open Login Items…";
+"Grant…" = "Grant…";

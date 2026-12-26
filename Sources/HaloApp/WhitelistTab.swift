@@ -327,6 +327,7 @@ struct WhitelistTab: View {
                 .font(HaloFont.bodyMedium)
                 .foregroundStyle(.secondary)
                 .frame(width: 22)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(String.localizedStringWithFormat(
                     NSLocalizedString("Halo didn't appear in %@", comment: "Excluded apps banner title; %@ = app name"),

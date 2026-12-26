@@ -387,6 +387,8 @@ private func sliderRow<Value: BinaryFloatingPoint>(
 
 struct SystemSettings: View {
     @ObservedObject var prefs: AppPreferences
+    @Environment(\.controlActiveState) private var controlActiveState
+    @State private var loginItemState: LoginItemState = LoginItemManager.currentState()
     @State private var showingConfigDoctor = false
     @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 
@@ -395,11 +397,51 @@ struct SystemSettings: View {
             Section("Startup") {
                 Toggle("Launch Halo at login", isOn: Binding(
                     get: { prefs.autostart },
-                    set: {
-                        prefs.autostart = $0
-                        LoginItemManager.apply(enabled: $0)
+                    set: { newValue in
+                        let outcome = LoginItemManager.apply(enabled: newValue)
+                        switch outcome {
+                        case .applied(let enabled):
+                            loginItemState = enabled ? .enabled : .disabled
+                            prefs.autostart = enabled
+                        case .requiresApproval:
+                            loginItemState = .requiresApproval
+                            prefs.autostart = true
+                        case .failed:
+                            let current = LoginItemManager.currentState()
+                            loginItemState = current
+                            prefs.autostart = (current != .disabled)
+                            SettingsToastCenter.shared.show(
+                                NSLocalizedString(
+                                    "Couldn't update Launch at Login. Move Halo to Applications and try again.",
+                                    comment: "Toast warning when updating the login item fails"
+                                ),
+                                systemImage: "exclamationmark.triangle.fill",
+                                tone: .warning,
+                                duration: 5.0
+                            )
+                        }
                     }
                 ))
+
+                if loginItemState == .requiresApproval {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(SettingsLayout.warningInk)
+                            .accessibilityHidden(true)
+                        Text("Approval needed in System Settings → General → Login Items.")
+                            .font(.caption)
+                            .foregroundStyle(SettingsLayout.warningInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Open Login Items…") {
+                            LoginItemManager.openSystemLoginItems()
+                        }
+                        .compatGlassButtonStyle()
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                }
             }
 
             Section {
@@ -456,8 +498,25 @@ struct SystemSettings: View {
                 }
             }
         }
+        .onAppear {
+            syncLoginItemState()
+        }
+        .compatOnChange(of: controlActiveState) { state in
+            if state == .key {
+                syncLoginItemState()
+            }
+        }
         .sheet(isPresented: $showingConfigDoctor) {
             ConfigDoctorSheet(prefs: prefs)
+        }
+    }
+
+    private func syncLoginItemState() {
+        let state = LoginItemManager.currentState()
+        loginItemState = state
+        let effectiveEnabled = (state == .enabled || state == .requiresApproval)
+        if prefs.autostart != effectiveEnabled {
+            prefs.autostart = effectiveEnabled
         }
     }
 }
@@ -586,38 +645,108 @@ extension HotkeyModifiers {
 /// "press a chord now". Older systems fall back to a gray fill.
 struct KeyCapChip: ViewModifier {
     let active: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let backingColor: Color = isDark ? .black : .white
+        let borderColor: Color = {
+            if active {
+                return isIncreasedContrast ? Color.accentColor : Color.accentColor.opacity(0.45)
+            }
+            if isIncreasedContrast {
+                return isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.48)
+            }
+            return SettingsLayout.groupStroke
+        }()
+        let borderWidth: CGFloat = isIncreasedContrast ? 1.5 : (active ? 1 : 0.75)
+
         if #available(macOS 26.0, *) {
-            content
-                .foregroundStyle(.primary)
-                .glassEffect(
-                    active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
-                    in: shape
-                )
-                .overlay(
-                    shape.strokeBorder(
-                        active ? Color.accentColor.opacity(0.45) : SettingsLayout.groupStroke,
-                        lineWidth: active ? 1 : 0.75
+            if isIncreasedContrast {
+                content
+                    .foregroundStyle(.primary)
+                    .background {
+                        ZStack {
+                            shape
+                                .fill(.clear)
+                                .glassEffect(
+                                    active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
+                                    in: shape
+                                )
+                                .allowsHitTesting(false)
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
+                                .allowsHitTesting(false)
+                            if active {
+                                shape
+                                    .fill(Color.accentColor.opacity(isDark ? 0.30 : 0.18))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .overlay(
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                            .allowsHitTesting(false)
                     )
-                )
+            } else {
+                content
+                    .foregroundStyle(.primary)
+                    .glassEffect(
+                        active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
+                        in: shape
+                    )
+                    .overlay(
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+            }
         } else {
-            legacyCap(content, shape: shape)
+            legacyCap(
+                content,
+                shape: shape,
+                isIncreasedContrast: isIncreasedContrast,
+                isDark: isDark,
+                backingColor: backingColor,
+                borderColor: borderColor,
+                borderWidth: borderWidth
+            )
         }
     }
 
     @ViewBuilder
-    private func legacyCap(_ content: Content, shape: RoundedRectangle) -> some View {
+    private func legacyCap(
+        _ content: Content,
+        shape: RoundedRectangle,
+        isIncreasedContrast: Bool,
+        isDark: Bool,
+        backingColor: Color,
+        borderColor: Color,
+        borderWidth: CGFloat
+    ) -> some View {
         content
-            .background(
-                shape.fill(active ? Color.accentColor.opacity(0.18) : SettingsLayout.controlFill)
-            )
+            .foregroundStyle(.primary)
+            .background {
+                ZStack {
+                    shape.fill(active ? Color.accentColor.opacity(0.18) : SettingsLayout.controlFill)
+                        .allowsHitTesting(false)
+                    if isIncreasedContrast {
+                        shape
+                            .fill(backingColor.opacity(isDark ? 0.78 : 0.90))
+                            .allowsHitTesting(false)
+                        if active {
+                            shape
+                                .fill(Color.accentColor.opacity(isDark ? 0.30 : 0.18))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+            }
             .overlay(
-                shape.strokeBorder(
-                    active ? Color.accentColor.opacity(0.45) : SettingsLayout.groupStroke,
-                    lineWidth: active ? 1 : 0.75
-                )
+                shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                    .allowsHitTesting(false)
             )
     }
 }

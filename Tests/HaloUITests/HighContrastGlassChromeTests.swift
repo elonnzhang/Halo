@@ -185,4 +185,66 @@ final class HighContrastGlassChromeTests: XCTestCase {
             XCTAssertGreaterThan(hc.actionBorderWidth, standard.actionBorderWidth)
         }
     }
+
+    // MARK: - AppConstellationView.chromeStyle
+
+    func test_appConstellationView_chromeStyle_preservesDefaultsWhenHighContrastOff() {
+        for isDark in [true, false] {
+            let standard = AppConstellationView.chromeStyle(highContrast: false, isDark: isDark)
+            XCTAssertEqual(standard.innerOrbitOpacity, 0.10, accuracy: 0.0001)
+            XCTAssertEqual(standard.outerOrbitOpacity, 0.09, accuracy: 0.0001)
+            XCTAssertEqual(standard.orbitLineWidth, 0.75, accuracy: 0.0001)
+            XCTAssertEqual(standard.stageBorderTopOpacity, 0.22, accuracy: 0.0001)
+            XCTAssertEqual(standard.stageBorderMidOpacity, 0.08, accuracy: 0.0001)
+            XCTAssertEqual(standard.stageBorderBottomOpacity, 0.22, accuracy: 0.0001)
+            XCTAssertFalse(standard.stageBorderBottomUsesLightInk)
+            XCTAssertEqual(standard.stageBorderWidth, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(standard.footerBackgroundOpacity, 0.18, accuracy: 0.0001)
+            XCTAssertEqual(standard.footerDividerOpacity, 0.07, accuracy: 0.0001)
+            XCTAssertEqual(standard.footerDividerHeight, 0.75, accuracy: 0.0001)
+            XCTAssertEqual(standard.selectionHaloOpacity, 0.85, accuracy: 0.0001)
+            XCTAssertEqual(standard.selectionHaloWidth, 1.5, accuracy: 0.0001)
+            XCTAssertEqual(standard.secondaryTextOpacity, 0.62, accuracy: 0.0001)
+            XCTAssertEqual(standard.legendInnerRingOpacity, 0.45, accuracy: 0.0001)
+            XCTAssertEqual(standard.legendOuterRingOpacity, 0.40, accuracy: 0.0001)
+            XCTAssertEqual(standard.legendRingWidth, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(standard.runnerUpColorOpacity, 0.50, accuracy: 0.0001)
+        }
+    }
+
+    func test_appConstellationView_chromeStyle_highContrastSharpensOrbitsBordersDividersAndSelection() {
+        for isDark in [true, false] {
+            let standard = AppConstellationView.chromeStyle(highContrast: false, isDark: isDark)
+            let hc = AppConstellationView.chromeStyle(highContrast: true, isDark: isDark)
+
+            XCTAssertGreaterThan(hc.innerOrbitOpacity, standard.innerOrbitOpacity)
+            XCTAssertGreaterThanOrEqual(hc.innerOrbitOpacity, 0.30)
+            XCTAssertGreaterThan(hc.outerOrbitOpacity, standard.outerOrbitOpacity)
+            XCTAssertGreaterThanOrEqual(hc.outerOrbitOpacity, 0.28)
+            XCTAssertGreaterThan(hc.orbitLineWidth, standard.orbitLineWidth)
+
+            XCTAssertGreaterThan(hc.stageBorderTopOpacity, standard.stageBorderTopOpacity)
+            XCTAssertGreaterThan(hc.stageBorderMidOpacity, standard.stageBorderMidOpacity)
+            XCTAssertGreaterThan(hc.stageBorderBottomOpacity, standard.stageBorderBottomOpacity)
+            XCTAssertEqual(hc.stageBorderBottomUsesLightInk, isDark)
+            XCTAssertGreaterThan(hc.stageBorderWidth, standard.stageBorderWidth)
+
+            XCTAssertGreaterThan(hc.footerBackgroundOpacity, standard.footerBackgroundOpacity)
+            XCTAssertGreaterThan(hc.footerDividerOpacity, standard.footerDividerOpacity)
+            XCTAssertGreaterThanOrEqual(hc.footerDividerOpacity, 0.30)
+            XCTAssertGreaterThan(hc.footerDividerHeight, standard.footerDividerHeight)
+
+            XCTAssertGreaterThan(hc.selectionHaloOpacity, standard.selectionHaloOpacity)
+            XCTAssertEqual(hc.selectionHaloOpacity, 1.0, accuracy: 0.0001)
+            XCTAssertGreaterThan(hc.selectionHaloWidth, standard.selectionHaloWidth)
+
+            XCTAssertGreaterThan(hc.secondaryTextOpacity, standard.secondaryTextOpacity)
+            XCTAssertGreaterThanOrEqual(hc.secondaryTextOpacity, 0.88)
+            XCTAssertGreaterThan(hc.legendInnerRingOpacity, standard.legendInnerRingOpacity)
+            XCTAssertGreaterThan(hc.legendOuterRingOpacity, standard.legendOuterRingOpacity)
+            XCTAssertGreaterThan(hc.legendRingWidth, standard.legendRingWidth)
+            XCTAssertGreaterThan(hc.runnerUpColorOpacity, standard.runnerUpColorOpacity)
+            XCTAssertEqual(hc.runnerUpColorOpacity, 0.78, accuracy: 0.0001)
+        }
+    }
 }

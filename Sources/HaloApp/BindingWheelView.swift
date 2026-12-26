@@ -23,8 +23,22 @@ struct BindingWheelView: View {
     @State private var pickerForSlot: Int? = nil
     @State private var draggedSlot: Int? = nil
     @State private var hoverSlot: Int? = nil
+    @State private var cachedAppNames: [String: String] = [:]
+    @State private var cachedFallbackColors: [String: IdentityColor] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
+
+    private struct MetadataCacheKey: Equatable {
+        let pinnedBundleIDs: [String?]
+        let snapshotBundleIDs: [String?]
+    }
+
+    private var metadataCacheKey: MetadataCacheKey {
+        MetadataCacheKey(
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID }
+        )
+    }
 
     // Geometry tuned for the centered dark preview stage inside Settings → Apps.
     private let diameter: CGFloat = 256
@@ -115,6 +129,12 @@ struct BindingWheelView: View {
                 draggedSlot = nil
                 hoverSlot = nil
             }
+        }
+        .onAppear {
+            refreshMetadataCaches()
+        }
+        .compatOnChange(of: metadataCacheKey) { _ in
+            refreshMetadataCaches()
         }
         .onDisappear {
             draggedSlot = nil
@@ -285,6 +305,14 @@ struct BindingWheelView: View {
             $0.hasChromaticColor ? $0.identityColor.swiftUIColor : nil
         }
 
+        let popoverDisplayName: String = {
+            if let id = pinnedID {
+                return resolvedPinnedAppName(bundleID: id, resolved: resolved)
+            }
+            if let autoApp { return autoApp.name }
+            return NSLocalizedString("Auto", comment: "")
+        }()
+
         Button {
             draggedSlot = nil
             hoverSlot = nil
@@ -310,6 +338,7 @@ struct BindingWheelView: View {
             SlotEditorPopover(
                 slot: slot,
                 autoApp: autoApp,
+                displayName: popoverDisplayName,
                 resolvedColor: resolvedColor,
                 canPin: canPin,
                 prefs: prefs,
@@ -447,11 +476,51 @@ struct BindingWheelView: View {
         if let override = prefs.identityOverride(for: id) {
             return override.swiftUIColor.opacity(0.16)
         }
-        if let icon = AppIconResolver.icon(for: id),
-           let extracted = extractor.extract(from: icon) {
+        if let extracted = cachedFallbackColors[id] {
             return extracted.swiftUIColor.opacity(0.16)
         }
         return Color.white.opacity(0.05)
+    }
+
+    private func refreshMetadataCaches() {
+        var bundleIDs: Set<String> = []
+        for id in prefs.pinnedBundleIDs.compactMap({ $0 }) {
+            bundleIDs.insert(id)
+        }
+        var snapshotNames: [String: String] = [:]
+        for slot in snapshot.slots {
+            if let app = slot.app {
+                bundleIDs.insert(app.bundleID)
+                if !app.name.isEmpty {
+                    snapshotNames[app.bundleID] = app.name
+                }
+            }
+        }
+
+        var nextNames: [String: String] = [:]
+        nextNames.reserveCapacity(bundleIDs.count)
+        var nextColors: [String: IdentityColor] = [:]
+        nextColors.reserveCapacity(bundleIDs.count)
+
+        for id in bundleIDs {
+            if let name = snapshotNames[id] ?? cachedAppNames[id] {
+                nextNames[id] = name
+            } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                nextNames[id] = (url.lastPathComponent as NSString).deletingPathExtension
+            } else {
+                nextNames[id] = id
+            }
+
+            if let cachedColor = cachedFallbackColors[id] {
+                nextColors[id] = cachedColor
+            } else if let icon = AppIconResolver.icon(for: id),
+                      let extracted = extractor.extract(from: icon) {
+                nextColors[id] = extracted
+            }
+        }
+
+        cachedAppNames = nextNames
+        cachedFallbackColors = nextColors
     }
 
     private func slotOffset(slot: Int, layout: RadialRingLayout) -> CGSize {
@@ -486,10 +555,7 @@ struct BindingWheelView: View {
         if let app = resolved?.app, app.bundleID == bundleID, !app.name.isEmpty {
             return app.name
         }
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            return (url.lastPathComponent as NSString).deletingPathExtension
-        }
-        return bundleID
+        return cachedAppNames[bundleID] ?? bundleID
     }
 
     private func helpText(
@@ -719,6 +785,7 @@ private struct WheelSlotID: Identifiable {
 private struct SlotEditorPopover: View {
     let slot: Int
     let autoApp: AppRef?
+    let displayName: String
     let resolvedColor: Color?
     let canPin: Bool
     @ObservedObject var prefs: AppPreferences
@@ -737,15 +804,6 @@ private struct SlotEditorPopover: View {
 
     private var bundleID: String? {
         pinnedBundleID ?? autoApp?.bundleID
-    }
-
-    private var displayName: String {
-        if let id = pinnedBundleID,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-            return (url.lastPathComponent as NSString).deletingPathExtension
-        }
-        if let autoApp { return autoApp.name }
-        return pinnedBundleID ?? NSLocalizedString("Auto", comment: "")
     }
 
     var body: some View {

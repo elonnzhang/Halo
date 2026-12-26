@@ -17,14 +17,22 @@ public final class HaloHotkey {
 
     private nonisolated static let signature: OSType = 0x48414C4F // 'HALO'
 
-    private var hotKeyRef: EventHotKeyRef?
+    private struct WeakHotkey {
+        weak var value: HaloHotkey?
+    }
+
+    private struct HotKeyRefBox: @unchecked Sendable {
+        let ref: EventHotKeyRef
+    }
+
+    nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
     /// Internal access so HaloUITests can drive the state machine without
     /// registering a global OS hotkey.
     internal var listener: ((Event) -> Void)?
     internal private(set) var holdEngaged = false
-    private static var registry: [UInt32: HaloHotkey] = [:]
+    private static var registry: [UInt32: WeakHotkey] = [:]
     private static var nextID: UInt32 = 1
-    private var assignedID: UInt32?
+    nonisolated(unsafe) private var assignedID: UInt32?
     private static var handlerInstalled = false
 
     /// When this returns true, the hotkey's `.holdEngaged` / `.holdReleased`
@@ -35,7 +43,51 @@ public final class HaloHotkey {
 
     public init() {}
 
-    // Note: callers must explicitly unregister(); deinit cannot touch MainActor state.
+    deinit {
+        let refBox = hotKeyRef.map(HotKeyRefBox.init)
+        let id = assignedID
+        guard refBox != nil || id != nil else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                Self.cleanupRegistration(refBox: refBox, id: id)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.cleanupRegistration(refBox: refBox, id: id)
+                }
+            }
+        }
+    }
+
+    private static func allocateID() -> UInt32 {
+        var attempts = 0
+        while attempts < registry.count + 1 {
+            let id = nextID
+            nextID = nextID == .max ? 1 : nextID + 1
+            if registry[id]?.value == nil {
+                return id
+            }
+            attempts += 1
+        }
+        let id = nextID
+        nextID = nextID == .max ? 1 : nextID + 1
+        return id
+    }
+
+    private static func pruneRegistry() {
+        registry = registry.filter { $0.value.value != nil }
+    }
+
+    private static func cleanupRegistration(refBox: HotKeyRefBox?, id: UInt32?) {
+        if let ref = refBox?.ref {
+            UnregisterEventHotKey(ref)
+        }
+        if let id, registry[id]?.value == nil {
+            registry.removeValue(forKey: id)
+        }
+        pruneRegistry()
+    }
 
     /// Register a hotkey chord. Returns `false` if registration fails (typically: the
     /// chord is already claimed by another app).
@@ -49,11 +101,11 @@ public final class HaloHotkey {
         self.listener = listener
         self.holdEngaged = false
         Self.installHandlerIfNeeded()
+        Self.pruneRegistry()
 
-        let id = Self.nextID
-        Self.nextID = Self.nextID == .max ? 1 : Self.nextID + 1
+        let id = Self.allocateID()
         assignedID = id
-        Self.registry[id] = self
+        Self.registry[id] = WeakHotkey(value: self)
 
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
@@ -87,9 +139,12 @@ public final class HaloHotkey {
             hotKeyRef = nil
         }
         if let id = assignedID {
-            Self.registry.removeValue(forKey: id)
+            if Self.registry[id]?.value === self {
+                Self.registry.removeValue(forKey: id)
+            }
             assignedID = nil
         }
+        Self.pruneRegistry()
         holdEngaged = false
         listener = nil
     }
@@ -165,12 +220,30 @@ public final class HaloHotkey {
         )
     }
 
+    /// Internal test seam: registers this instance in `registry` without calling
+    /// Carbon `RegisterEventHotKey`, returning the assigned ID.
+    internal func installInRegistryForTesting() -> UInt32 {
+        if hotKeyRef != nil || assignedID != nil { unregister() }
+        Self.pruneRegistry()
+        let id = Self.allocateID()
+        assignedID = id
+        Self.registry[id] = WeakHotkey(value: self)
+        return id
+    }
+
+    internal static func hasRegistryEntry(for id: UInt32) -> Bool {
+        registry[id] != nil
+    }
+
     /// Internal dispatch seam so `HaloHotkeyTests` can verify signature and
     /// registry filtering without registering a global OS hotkey.
     internal static func dispatch(hotKeyID: EventHotKeyID, kind: UInt32) {
-        guard hotKeyID.signature == HaloHotkey.signature,
-              let hotkey = HaloHotkey.registry[hotKeyID.id]
-        else { return }
+        guard hotKeyID.signature == HaloHotkey.signature else { return }
+        guard let entry = HaloHotkey.registry[hotKeyID.id] else { return }
+        guard let hotkey = entry.value else {
+            HaloHotkey.registry.removeValue(forKey: hotKeyID.id)
+            return
+        }
 
         if kind == UInt32(kEventHotKeyPressed) {
             hotkey.handlePress()

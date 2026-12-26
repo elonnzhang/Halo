@@ -43,6 +43,8 @@ struct ProfileBar<Page: View>: View {
     @State private var sharingCardProfile: BindingProfile?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         ScrollView {
@@ -135,6 +137,17 @@ struct ProfileBar<Page: View>: View {
     /// Clean Golden Gate pill toggle for "Show ALL".
     private var showAllPill: some View {
         let isOn = prefs.showAllProfile
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let borderColor: Color = {
+            if isOn {
+                return isIncreasedContrast ? Color.accentColor : Color.accentColor.opacity(0.35)
+            }
+            if isIncreasedContrast {
+                return isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.46)
+            }
+            return SettingsLayout.groupStroke
+        }()
         return Button {
             prefs.showAllProfile.toggle()
         } label: {
@@ -144,23 +157,18 @@ struct ProfileBar<Page: View>: View {
                 Text("Show ALL")
                     .font(HaloFont.bodyMedium)
             }
-            .foregroundStyle(isOn ? Color.accentColor : Color.primary)
+            .foregroundStyle((isOn && !isIncreasedContrast) ? Color.accentColor : Color.primary)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .compatGlassBackground(
-                isOn ? Color.accentColor.opacity(0.12) : SettingsLayout.controlFill,
-                in: Capsule(style: .circular),
-                tint: isOn ? Color.accentColor.opacity(0.18) : nil,
-                interactive: true
-            )
-            .overlay(
-                Capsule(style: .circular)
-                    .strokeBorder(
-                        isOn ? Color.accentColor.opacity(0.35) : SettingsLayout.groupStroke,
-                        lineWidth: isOn ? 1 : 0.75
-                    )
-            )
-            .contentShape(Capsule(style: .circular))
+            .modifier(ProfileCapsuleSurface(
+                fallbackFill: isOn ? Color.accentColor.opacity(0.12) : SettingsLayout.controlFill,
+                glassTint: isOn ? Color.accentColor.opacity(0.18) : nil,
+                hcAccentTint: isOn ? Color.accentColor.opacity(isDark ? 0.28 : 0.16) : nil,
+                borderColor: borderColor,
+                borderWidth: isIncreasedContrast ? 1.5 : (isOn ? 1 : 0.75),
+                isIncreasedContrast: isIncreasedContrast,
+                isDark: isDark
+            ))
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -170,7 +178,12 @@ struct ProfileBar<Page: View>: View {
     }
 
     private var newHeaderButton: some View {
-        Button(action: startNewProfile) {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let borderColor: Color = isIncreasedContrast
+            ? (isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.46))
+            : SettingsLayout.groupStroke
+        return Button(action: startNewProfile) {
             HStack(spacing: 5) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
@@ -180,16 +193,15 @@ struct ProfileBar<Page: View>: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .compatGlassBackground(
-                SettingsLayout.controlFill,
-                in: Capsule(style: .circular),
-                interactive: true
-            )
-            .overlay(
-                Capsule(style: .circular)
-                    .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
-            )
-            .contentShape(Capsule(style: .circular))
+            .modifier(ProfileCapsuleSurface(
+                fallbackFill: SettingsLayout.controlFill,
+                glassTint: nil,
+                hcAccentTint: nil,
+                borderColor: borderColor,
+                borderWidth: isIncreasedContrast ? 1.5 : 0.75,
+                isIncreasedContrast: isIncreasedContrast,
+                isDark: isDark
+            ))
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -746,6 +758,83 @@ private struct ManageMenuStyle: ViewModifier {
     }
 }
 
+/// Shared capsule surface for ProfileBar header pills and scene chips.
+/// Keeps default macOS 26+ Liquid Glass and macOS 13–25 material visuals
+/// identical while layering a sibling high-contrast backing plate and 1.5pt
+/// border when Increase Contrast is enabled (never putting an opaque underlay
+/// inside `.glassEffect`).
+private struct ProfileCapsuleSurface: ViewModifier {
+    let fallbackFill: Color
+    let glassTint: Color?
+    let hcAccentTint: Color?
+    let borderColor: Color
+    let borderWidth: CGFloat
+    let isIncreasedContrast: Bool
+    let isDark: Bool
+
+    func body(content: Content) -> some View {
+        let shape = Capsule(style: .circular)
+        let backingColor: Color = isDark ? .black : .white
+        if #available(macOS 26.0, *) {
+            if isIncreasedContrast {
+                content
+                    .background {
+                        ZStack {
+                            shape
+                                .fill(.clear)
+                                .glassEffect(.regular.tint(glassTint), in: shape)
+                                .allowsHitTesting(false)
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.74 : 0.88))
+                                .allowsHitTesting(false)
+                            if let hcAccentTint {
+                                shape
+                                    .fill(hcAccentTint)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .overlay(
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+                    .contentShape(shape)
+            } else {
+                content
+                    .glassEffect(.regular.tint(glassTint).interactive(true), in: shape)
+                    .overlay(
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+                    .contentShape(shape)
+            }
+        } else {
+            content
+                .background {
+                    ZStack {
+                        shape.fill(fallbackFill)
+                            .allowsHitTesting(false)
+                        if isIncreasedContrast {
+                            shape
+                                .fill(backingColor.opacity(isDark ? 0.74 : 0.88))
+                                .allowsHitTesting(false)
+                            if let hcAccentTint {
+                                shape
+                                    .fill(hcAccentTint)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                        .allowsHitTesting(false)
+                )
+                .contentShape(shape)
+        }
+    }
+}
+
 /// One scene chip: colour dot + name in a crisp Golden Gate capsule.
 private struct SceneChip: View {
     enum Insertion { case leading, trailing }
@@ -758,28 +847,33 @@ private struct SceneChip: View {
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 8, height: 8)
             Text(name)
                 .font(HaloFont.bodyMedium)
-                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.82))
+                .foregroundStyle(isActive || isIncreasedContrast ? Color.primary : Color.primary.opacity(0.82))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
         .frame(maxWidth: 176)
-        .compatGlassBackground(
-            fill,
-            in: Capsule(style: .circular),
-            tint: isActive ? glassTint : nil,
-            interactive: true
-        )
-        .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: isActive ? 1 : 0.75))
+        .modifier(ProfileCapsuleSurface(
+            fallbackFill: fill,
+            glassTint: isActive ? glassTint : nil,
+            hcAccentTint: isActive ? activeTintColor.opacity(isDark ? 0.30 : 0.18) : nil,
+            borderColor: stroke(isIncreasedContrast: isIncreasedContrast, isDark: isDark),
+            borderWidth: isIncreasedContrast ? 1.5 : (isActive ? 1 : 0.75),
+            isIncreasedContrast: isIncreasedContrast,
+            isDark: isDark
+        ))
         .overlay(alignment: insertion == .leading ? .leading : .trailing) { marker }
-        .contentShape(Capsule(style: .circular))
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isActive)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovering)
@@ -794,8 +888,13 @@ private struct SceneChip: View {
         return hovering ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill
     }
 
-    private var stroke: Color {
-        if isActive { return activeTintColor.opacity(0.42) }
+    private func stroke(isIncreasedContrast: Bool, isDark: Bool) -> Color {
+        if isActive {
+            return isIncreasedContrast ? activeTintColor : activeTintColor.opacity(0.42)
+        }
+        if isIncreasedContrast {
+            return isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.46)
+        }
         return SettingsLayout.groupStroke
     }
 

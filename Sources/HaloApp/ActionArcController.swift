@@ -25,8 +25,8 @@ final class ActionArcController {
     /// Optional same-app window capsules. `AXWindowRuntime` returns `[]`
     /// without AX trust, so this never gates the arc itself.
     private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
-    private var fullscreenFetchTask: Task<Void, Never>?
-    private var windowFetchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var fullscreenFetchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var windowFetchTask: Task<Void, Never>?
     private var activeArcObserver: AnyCancellable?
     /// Commit teardown shared with the slot-commit path (onboarding
     /// dismiss, scroll reset). Runs before a window capsule raises.
@@ -60,6 +60,11 @@ final class ActionArcController {
                     self?.cancelInFlightFetches()
                 }
             }
+    }
+
+    deinit {
+        fullscreenFetchTask?.cancel()
+        windowFetchTask?.cancel()
     }
 
     // MARK: - Toggle

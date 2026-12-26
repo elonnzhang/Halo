@@ -740,6 +740,7 @@ struct ActionEditorSheet: View {
     let onFinish: (HaloAction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var resolvedAppDisplayName: String?
     @State private var label: String
     @State private var kind: HaloActionKind
@@ -877,6 +878,14 @@ struct ActionEditorSheet: View {
                             .controlSize(.small)
                     } else if let testFeedback {
                         testStatusPill(testFeedback)
+                        if testFeedback == .needsAccessibility {
+                            Button("Grant…") {
+                                (NSApp.delegate as? AppDelegate)?.requestAccessibility()
+                            }
+                            .compatGlassButtonStyle()
+                            .controlSize(.small)
+                            .fixedSize()
+                        }
                     }
                 }
             } trailing: {
@@ -892,7 +901,7 @@ struct ActionEditorSheet: View {
                 .disabled(!isValid)
             }
         }
-        .frame(width: 520)
+        .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             if resolvedAppDisplayName == nil {
@@ -930,6 +939,7 @@ struct ActionEditorSheet: View {
         .padding(.vertical, 3)
         .background(Capsule(style: .continuous).fill(feedback.tint.opacity(0.12)))
         .overlay(Capsule(style: .continuous).strokeBorder(feedback.tint.opacity(0.28), lineWidth: 0.75))
+        .help(feedback.title)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
     }
 
@@ -983,8 +993,9 @@ struct ActionEditorSheet: View {
                 testFeedback = feedback
             }
         }
+        let delaySeconds: UInt64 = feedback == .needsAccessibility ? 8 : 3
         testFeedbackResetTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
             guard !Task.isCancelled else { return }
             if reduceMotion {
                 testFeedback = nil
@@ -1209,6 +1220,14 @@ struct ActionEditorSheet: View {
                     .background(
                         RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
                             .fill(Color.secondary.opacity(0.10))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                            .strokeBorder(
+                                SettingsLayout.groupStroke,
+                                lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                            )
+                            .allowsHitTesting(false)
                     )
                 Text("Halo executes the script as-is. Each app it touches will prompt for Apple Events permission on first run.")
                     .font(.caption)

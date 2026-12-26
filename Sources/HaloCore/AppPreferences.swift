@@ -140,7 +140,7 @@ public final class AppPreferences: ObservableObject {
     internal var _iconSizeCache: CGFloat?
     internal var _iconRadiusRawCache: CGFloat?
     internal var _panelScaleCache: CGFloat?
-    internal var _layoutWriteDepth = 0
+    internal var _internalWriteDepth = 0
     nonisolated(unsafe) private var _defaultsObserver: NSObjectProtocol?
 
     public init(defaults: UserDefaults = .standard) {
@@ -158,11 +158,11 @@ public final class AppPreferences: ObservableObject {
         ) { [weak self] _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.invalidateLayoutCachesIfExternal()
+                    self?.invalidateCachesIfExternal()
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.invalidateLayoutCachesIfExternal()
+                    self?.invalidateCachesIfExternal()
                 }
             }
         }
@@ -174,6 +174,12 @@ public final class AppPreferences: ObservableObject {
         }
     }
 
+    internal func withInternalDefaultsWrite(_ body: () -> Void) {
+        _internalWriteDepth += 1
+        defer { _internalWriteDepth -= 1 }
+        body()
+    }
+
     internal func invalidateLayoutCaches() {
         _haloDiameterCache = nil
         _iconSizeCache = nil
@@ -181,9 +187,12 @@ public final class AppPreferences: ObservableObject {
         _panelScaleCache = nil
     }
 
-    private func invalidateLayoutCachesIfExternal() {
-        guard _layoutWriteDepth == 0 else { return }
+    private func invalidateCachesIfExternal() {
+        guard _internalWriteDepth == 0 else { return }
         invalidateLayoutCaches()
+        _whitelistCache = nil
+        _actionMapCache = nil
+        _profilesLoaded = false
     }
 
     private func registerDefaults() {
@@ -228,7 +237,9 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             objectWillChange.send()
-            defaults.set(newValue.rawValue, forKey: Keys.summonPosition)
+            withInternalDefaultsWrite {
+                defaults.set(newValue.rawValue, forKey: Keys.summonPosition)
+            }
         }
     }
 
@@ -236,7 +247,9 @@ public final class AppPreferences: ObservableObject {
         get { UInt32(exactly: defaults.integer(forKey: Keys.hotkeyKeyCode)) ?? 49 }
         set {
             objectWillChange.send()
-            defaults.set(Int(newValue), forKey: Keys.hotkeyKeyCode)
+            withInternalDefaultsWrite {
+                defaults.set(Int(newValue), forKey: Keys.hotkeyKeyCode)
+            }
         }
     }
 
@@ -247,7 +260,9 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             objectWillChange.send()
-            defaults.set(Int(newValue.rawValue), forKey: Keys.hotkeyMods)
+            withInternalDefaultsWrite {
+                defaults.set(Int(newValue.rawValue), forKey: Keys.hotkeyMods)
+            }
         }
     }
 
@@ -267,7 +282,9 @@ public final class AppPreferences: ObservableObject {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 1.5, range: 0.5...3.0)
-            defaults.set(clamped, forKey: Keys.cmdHoldDuration)
+            withInternalDefaultsWrite {
+                defaults.set(clamped, forKey: Keys.cmdHoldDuration)
+            }
         }
     }
 
@@ -285,7 +302,9 @@ public final class AppPreferences: ObservableObject {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 0.30, range: 0.15...0.50)
-            defaults.set(clamped, forKey: Keys.cmdDoubleTapGap)
+            withInternalDefaultsWrite {
+                defaults.set(clamped, forKey: Keys.cmdDoubleTapGap)
+            }
         }
     }
 
@@ -303,12 +322,14 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             objectWillChange.send()
-            if let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                defaults.set(trimmed, forKey: Keys.languageOverride)
-                defaults.set([trimmed], forKey: "AppleLanguages")
-            } else {
-                defaults.removeObject(forKey: Keys.languageOverride)
-                defaults.removeObject(forKey: "AppleLanguages")
+            withInternalDefaultsWrite {
+                if let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    defaults.set(trimmed, forKey: Keys.languageOverride)
+                    defaults.set([trimmed], forKey: "AppleLanguages")
+                } else {
+                    defaults.removeObject(forKey: Keys.languageOverride)
+                    defaults.removeObject(forKey: "AppleLanguages")
+                }
             }
         }
     }
@@ -317,7 +338,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.autostart) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.autostart)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.autostart)
+            }
         }
     }
 
@@ -331,7 +354,9 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             objectWillChange.send()
-            defaults.set(newValue.rawValue, forKey: Keys.doubleTapTrigger)
+            withInternalDefaultsWrite {
+                defaults.set(newValue.rawValue, forKey: Keys.doubleTapTrigger)
+            }
         }
     }
 
@@ -341,7 +366,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.scrollToSwitch) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.scrollToSwitch)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.scrollToSwitch)
+            }
         }
     }
 
@@ -351,7 +378,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.numberKeyCommit) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.numberKeyCommit)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.numberKeyCommit)
+            }
         }
     }
 
@@ -362,7 +391,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.highlightFront) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.highlightFront)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.highlightFront)
+            }
         }
     }
 
@@ -373,7 +404,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.soundEffects) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.soundEffects)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.soundEffects)
+            }
         }
     }
 
@@ -385,7 +418,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.hapticFeedback) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.hapticFeedback)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.hapticFeedback)
+            }
         }
     }
 
@@ -395,7 +430,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.directionalBeam) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.directionalBeam)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.directionalBeam)
+            }
         }
     }
 
@@ -405,7 +442,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.alwaysShowSlotLabels) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.alwaysShowSlotLabels)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.alwaysShowSlotLabels)
+            }
         }
     }
 
@@ -415,7 +454,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.largeSlotNumbers) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.largeSlotNumbers)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.largeSlotNumbers)
+            }
         }
     }
 
@@ -425,7 +466,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.highContrastWheel) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.highContrastWheel)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.highContrastWheel)
+            }
         }
     }
 
@@ -436,7 +479,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.presenterMode) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.presenterMode)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.presenterMode)
+            }
         }
     }
 
@@ -464,7 +509,9 @@ public final class AppPreferences: ObservableObject {
         get { defaults.bool(forKey: Keys.showAllProfile) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.showAllProfile)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.showAllProfile)
+            }
         }
     }
 
@@ -478,7 +525,9 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             objectWillChange.send()
-            defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+            withInternalDefaultsWrite {
+                defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+            }
         }
     }
 
@@ -486,6 +535,8 @@ public final class AppPreferences: ObservableObject {
 
     public func resetOnboarding() {
         objectWillChange.send()
-        defaults.removeObject(forKey: Keys.onboardingShown)
+        withInternalDefaultsWrite {
+            defaults.removeObject(forKey: Keys.onboardingShown)
+        }
     }
 }

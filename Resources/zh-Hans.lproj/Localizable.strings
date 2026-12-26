@@ -993,3 +993,9 @@
 "Saved" = "已存储";
 "Clear sd-cli" = "清除 sd-cli";
 "Clear model file" = "清除模型文件";
+
+/* 登录项审批与失败反馈、操作编辑器内直接授予辅助功能权限 */
+"Couldn't update Launch at Login. Move Halo to Applications and try again." = "无法更新登录时启动设置。请将 Halo 移至「应用程序」后重试。";
+"Approval needed in System Settings → General → Login Items." = "需要在系统设置 → 通用 → 登录项中批准。";
+"Open Login Items…" = "打开登录项…";
+"Grant…" = "授权…";

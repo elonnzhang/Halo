@@ -95,7 +95,14 @@ public enum MenuBarWhitelist {
 
 @MainActor
 public final class MenuBarController {
+    private struct StatusItemHandle: @unchecked Sendable {
+        let item: NSStatusItem
+        let onDidRemove: (@MainActor (NSStatusItem) -> Void)?
+    }
+
     public let statusItem: NSStatusItem
+    nonisolated(unsafe) private var statusItemForCleanup: NSStatusItem?
+    nonisolated(unsafe) internal var onDidRemoveStatusItemForTesting: (@MainActor (NSStatusItem) -> Void)?
     let menu = NSMenu()
     let profileMenu = NSMenu()
     let summonItem: NSMenuItem
@@ -120,6 +127,7 @@ public final class MenuBarController {
                 onQuit: @escaping () -> Void)
     {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItemForCleanup = statusItem
         if let button = statusItem.button {
             // Glyph: ring-with-dot, the Halo mark.
             button.image = NSImage(systemSymbolName: "circle.dashed.inset.filled",
@@ -229,6 +237,39 @@ public final class MenuBarController {
         statusItem.menu = menu
 
         applyFocusState(nil)
+    }
+
+    deinit {
+        guard let item = statusItemForCleanup else { return }
+        statusItemForCleanup = nil
+        let handle = StatusItemHandle(item: item, onDidRemove: onDidRemoveStatusItemForTesting)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                Self.removeStatusItem(handle.item, onDidRemove: handle.onDidRemove)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.removeStatusItem(handle.item, onDidRemove: handle.onDidRemove)
+                }
+            }
+        }
+    }
+
+    /// Removes the status item from the system menu bar. Idempotent; safe to
+    /// call explicitly before release or allow `deinit` to handle cleanup.
+    public func teardown() {
+        guard let item = statusItemForCleanup else { return }
+        statusItemForCleanup = nil
+        Self.removeStatusItem(item, onDidRemove: onDidRemoveStatusItemForTesting)
+    }
+
+    private static func removeStatusItem(
+        _ item: NSStatusItem,
+        onDidRemove: (@MainActor (NSStatusItem) -> Void)?
+    ) {
+        NSStatusBar.system.removeStatusItem(item)
+        onDidRemove?(item)
     }
 
     /// Rebuild the Profile submenu. Caller (AppDelegate) invokes from

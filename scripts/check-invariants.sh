@@ -1450,6 +1450,323 @@ else
     fail "Post-macOS 13.0 SF Symbol guard failed"
 fi
 
+# 12. Missing NSLocalizedString key guard (every static NSLocalizedString("...", ...) key in Sources/ must exist in Localizable.strings)
+if python3 - "$EN_STRINGS" <<'PY'
+import pathlib
+import sys
+
+en_path = pathlib.Path(sys.argv[1])
+text = en_path.read_text(encoding="utf-8")
+
+def read_strings_quoted(source, pos):
+    pos += 1
+    out = []
+    n = len(source)
+    while pos < n:
+        ch = source[pos]
+        if ch == "\\" and pos + 1 < n:
+            nxt = source[pos + 1]
+            if nxt in ("U", "u") and pos + 6 <= n:
+                hex_part = source[pos + 2:pos + 6]
+                if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                    code = int(hex_part, 16)
+                    if (
+                        0xD800 <= code <= 0xDBFF
+                        and pos + 12 <= n
+                        and source[pos + 6] == "\\"
+                        and source[pos + 7] in ("U", "u")
+                    ):
+                        low_hex = source[pos + 8:pos + 12]
+                        if all(c in "0123456789abcdefABCDEF" for c in low_hex):
+                            low = int(low_hex, 16)
+                            if 0xDC00 <= low <= 0xDFFF:
+                                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                                pos += 12
+                                continue
+                    out.append(chr(code))
+                    pos += 6
+                    continue
+            out.append({'"': '"', "\\": "\\", "n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
+            pos += 2
+        elif ch == '"':
+            return "".join(out), pos + 1
+        else:
+            out.append(ch)
+            pos += 1
+    raise ValueError(f"{en_path}: unterminated string literal")
+
+en_keys = set()
+i, n = 0, len(text)
+while i < n:
+    ch = text[i]
+    if ch.isspace():
+        i += 1
+    elif text.startswith("/*", i):
+        end = text.find("*/", i + 2)
+        if end == -1:
+            raise ValueError(f"{en_path}: unterminated block comment")
+        i = end + 2
+    elif text.startswith("//", i):
+        end = text.find("\n", i + 2)
+        i = n if end == -1 else end + 1
+    elif ch == '"':
+        key, i = read_strings_quoted(text, i)
+        while i < n and text[i] != ";":
+            if text[i] == '"':
+                _, i = read_strings_quoted(text, i)
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end == -1:
+                    raise ValueError(f"{en_path}: unterminated block comment")
+                i = end + 2
+            elif text.startswith("//", i):
+                end = text.find("\n", i + 2)
+                i = n if end == -1 else end + 1
+            else:
+                i += 1
+        i += 1
+        en_keys.add(key)
+    else:
+        i += 1
+
+def skip_ws_and_comments(source, pos, line):
+    n = len(source)
+    while pos < n:
+        ch = source[pos]
+        if ch.isspace():
+            if ch == "\n":
+                line += 1
+            pos += 1
+        elif source.startswith("//", pos):
+            end = source.find("\n", pos + 2)
+            if end == -1:
+                return n, line
+            line += 1
+            pos = end + 1
+        elif source.startswith("/*", pos):
+            depth = 1
+            pos += 2
+            while pos < n and depth > 0:
+                if source.startswith("/*", pos):
+                    depth += 1
+                    pos += 2
+                elif source.startswith("*/", pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    if source[pos] == "\n":
+                        line += 1
+                    pos += 1
+        else:
+            break
+    return pos, line
+
+def read_static_swift_string(source, pos, start_line):
+    # Reads a single-line non-interpolated Swift string literal (regular `"..."`
+    # or extended/raw `#"..."#`, `##"..."##`, ...).
+    # Returns (decoded_key, next_pos, next_line) or (None, pos, start_line) if interpolated/invalid.
+    n = len(source)
+    hashes = 0
+    while pos < n and source[pos] == "#":
+        hashes += 1
+        pos += 1
+    if pos >= n or source[pos] != '"' or source.startswith('"""', pos):
+        return None, pos, start_line
+    pos += 1
+    close_delim = '"' + ("#" * hashes)
+    escape_prefix = "\\" + ("#" * hashes)
+    interp_open = escape_prefix + "("
+    out = []
+    line = start_line
+    while pos < n:
+        if source.startswith(interp_open, pos):
+            return None, pos, line
+        if source.startswith(escape_prefix, pos) and pos + len(escape_prefix) < n:
+            esc_pos = pos + len(escape_prefix)
+            nxt = source[esc_pos]
+            if nxt == "u" and esc_pos + 1 < n and source[esc_pos + 1] == "{":
+                end_brace = source.find("}", esc_pos + 2)
+                if end_brace != -1:
+                    hex_str = source[esc_pos + 2:end_brace]
+                    try:
+                        out.append(chr(int(hex_str, 16)))
+                        pos = end_brace + 1
+                        continue
+                    except ValueError:
+                        pass
+            out.append({'"': '"', "\\": "\\", "n": "\n", "t": "\t", "r": "\r", "'": "'", "0": "\0"}.get(nxt, nxt))
+            if nxt == "\n":
+                line += 1
+            pos = esc_pos + 1
+        elif source.startswith(close_delim, pos):
+            return "".join(out), pos + len(close_delim), line
+        elif source[pos] == "\n":
+            return None, pos, line
+        else:
+            out.append(source[pos])
+            pos += 1
+    return None, pos, line
+
+def scan_nslocalized_calls(source):
+    calls = []
+    i, n = 0, len(source)
+    lineno = 1
+    comment_depth = 0
+    in_string = False
+    in_multiline = False
+    raw_hashes = 0
+    interp_stack = []  # (was_multiline, raw_hashes, paren_depth)
+
+    while i < n:
+        ch = source[i]
+        if comment_depth > 0:
+            if source.startswith("/*", i):
+                comment_depth += 1
+                i += 2
+            elif source.startswith("*/", i):
+                comment_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    lineno += 1
+                i += 1
+        elif in_multiline:
+            close_delim = '"""' + ("#" * raw_hashes)
+            escape_prefix = "\\" + ("#" * raw_hashes)
+            interp_open = escape_prefix + "("
+            if source.startswith(close_delim, i):
+                in_multiline = False
+                raw_hashes = 0
+                i += len(close_delim)
+            elif source.startswith(interp_open, i):
+                interp_stack.append((True, raw_hashes, 1))
+                in_multiline = False
+                raw_hashes = 0
+                i += len(interp_open)
+            elif source.startswith(escape_prefix, i) and i + len(escape_prefix) < n:
+                if source[i + len(escape_prefix)] == "\n":
+                    lineno += 1
+                i += len(escape_prefix) + 1
+            else:
+                if ch == "\n":
+                    lineno += 1
+                i += 1
+        elif in_string:
+            close_delim = '"' + ("#" * raw_hashes)
+            escape_prefix = "\\" + ("#" * raw_hashes)
+            interp_open = escape_prefix + "("
+            if source.startswith(interp_open, i):
+                interp_stack.append((False, raw_hashes, 1))
+                in_string = False
+                raw_hashes = 0
+                i += len(interp_open)
+            elif source.startswith(escape_prefix, i) and i + len(escape_prefix) < n:
+                if source[i + len(escape_prefix)] == "\n":
+                    lineno += 1
+                i += len(escape_prefix) + 1
+            elif source.startswith(close_delim, i):
+                in_string = False
+                raw_hashes = 0
+                i += len(close_delim)
+            else:
+                if ch == "\n":
+                    lineno += 1
+                i += 1
+        else:
+            if source.startswith("/*", i):
+                comment_depth = 1
+                i += 2
+            elif source.startswith("//", i):
+                end = source.find("\n", i + 2)
+                if end == -1:
+                    break
+                lineno += 1
+                i = end + 1
+            elif ch == "#":
+                j = i
+                while j < n and source[j] == "#":
+                    j += 1
+                if source.startswith('"""', j):
+                    in_multiline = True
+                    raw_hashes = j - i
+                    i = j + 3
+                elif j < n and source[j] == '"':
+                    in_string = True
+                    raw_hashes = j - i
+                    i = j + 1
+                else:
+                    i += 1
+            elif source.startswith('"""', i):
+                in_multiline = True
+                raw_hashes = 0
+                i += 3
+            elif ch == '"':
+                in_string = True
+                raw_hashes = 0
+                i += 1
+            elif ch == "(" and interp_stack:
+                was_multi, saved_hashes, pdepth = interp_stack[-1]
+                interp_stack[-1] = (was_multi, saved_hashes, pdepth + 1)
+                i += 1
+            elif ch == ")" and interp_stack:
+                was_multi, saved_hashes, pdepth = interp_stack[-1]
+                pdepth -= 1
+                if pdepth == 0:
+                    interp_stack.pop()
+                    raw_hashes = saved_hashes
+                    if was_multi:
+                        in_multiline = True
+                    else:
+                        in_string = True
+                else:
+                    interp_stack[-1] = (was_multi, saved_hashes, pdepth)
+                i += 1
+            elif ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (source[j].isalnum() or source[j] == "_"):
+                    j += 1
+                word = source[i:j]
+                if word == "NSLocalizedString":
+                    k, k_line = skip_ws_and_comments(source, j, lineno)
+                    if k < n and source[k] == "(":
+                        k, k_line = skip_ws_and_comments(source, k + 1, k_line)
+                        if k < n and (source[k] == '"' or source[k] == "#"):
+                            key, after_str, after_line = read_static_swift_string(source, k, k_line)
+                            if key is not None:
+                                m, _ = skip_ws_and_comments(source, after_str, after_line)
+                                if m < n and source[m] == ",":
+                                    calls.append((k_line, key))
+                i = j
+            else:
+                if ch == "\n":
+                    lineno += 1
+                i += 1
+    return calls
+
+missing = []
+checked_calls = 0
+checked_files = 0
+for swift_file in sorted(pathlib.Path("Sources").rglob("*.swift")):
+    checked_files += 1
+    rel = swift_file.as_posix()
+    for line, key in scan_nslocalized_calls(swift_file.read_text(encoding="utf-8")):
+        checked_calls += 1
+        if key not in en_keys:
+            missing.append(f"{rel}:{line}: NSLocalizedString key {key!r} missing from {en_path.as_posix()}")
+
+if missing:
+    for item in missing:
+        print(item, file=sys.stderr)
+    sys.exit(1)
+
+print(f"checked {checked_calls} static NSLocalizedString calls across {checked_files} Swift files (0 missing keys)")
+PY
+then
+    pass "Missing NSLocalizedString key guard"
+else
+    fail "Missing NSLocalizedString key guard failed"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     exit 1
 fi

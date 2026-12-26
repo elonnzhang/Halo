@@ -38,9 +38,7 @@ final class MenuBarWhitelistTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        if let controller {
-            NSStatusBar.system.removeStatusItem(controller.statusItem)
-        }
+        controller?.teardown()
         controller = nil
     }
 
@@ -261,7 +259,7 @@ final class MenuBarWhitelistTests: XCTestCase {
             onToggleSuppressFocusApp: { _ in },
             onQuit: {}
         )
-        defer { NSStatusBar.system.removeStatusItem(bare.statusItem) }
+        defer { bare.teardown() }
         XCTAssertTrue(bare.presenterModeItem.isHidden)
         XCTAssertTrue(bare.studioItem.isHidden)
         XCTAssertTrue(bare.practiceItem.isHidden)
@@ -448,5 +446,76 @@ final class MenuBarWhitelistTests: XCTestCase {
 
         controller.setSummonShortcut(nil)
         XCTAssertEqual(controller.summonItem.title, "Summon Halo")
+    }
+
+    // MARK: - Lifecycle & deinit cleanup
+
+    func testControllerDeallocatesCleanlyWithoutExplicitTeardown() {
+        weak var weakController: MenuBarController?
+        var removedCount = 0
+
+        do {
+            let local = MenuBarController(
+                onSummon: {},
+                onSettings: {},
+                onProfileSelect: { _ in },
+                onToggleSuppressFocusApp: { _ in },
+                onQuit: {}
+            )
+            weakController = local
+            local.onDidRemoveStatusItemForTesting = { _ in
+                removedCount += 1
+            }
+        }
+
+        XCTAssertNil(weakController)
+        XCTAssertEqual(removedCount, 1)
+    }
+
+    func testTeardownIsIdempotentAndSafeBeforeDeinit() {
+        weak var weakController: MenuBarController?
+        var removedCount = 0
+
+        do {
+            let local = MenuBarController(
+                onSummon: {},
+                onSettings: {},
+                onProfileSelect: { _ in },
+                onToggleSuppressFocusApp: { _ in },
+                onQuit: {}
+            )
+            weakController = local
+            local.onDidRemoveStatusItemForTesting = { _ in
+                removedCount += 1
+            }
+
+            local.teardown()
+            XCTAssertEqual(removedCount, 1)
+            // Repeated teardown() must be a safe no-op.
+            local.teardown()
+            XCTAssertEqual(removedCount, 1)
+        }
+
+        // deinit must not remove the status item a second time after teardown().
+        XCTAssertNil(weakController)
+        XCTAssertEqual(removedCount, 1)
+    }
+
+    func testExternalStatusItemRemovalFollowedByDeinitIsSafe() {
+        weak var weakController: MenuBarController?
+
+        do {
+            let local = MenuBarController(
+                onSummon: {},
+                onSettings: {},
+                onProfileSelect: { _ in },
+                onToggleSuppressFocusApp: { _ in },
+                onQuit: {}
+            )
+            weakController = local
+            NSStatusBar.system.removeStatusItem(local.statusItem)
+        }
+
+        XCTAssertNil(weakController)
     }
 }

@@ -329,4 +329,93 @@ final class AppPreferencesTests: XCTestCase {
         defaults.set("  ja \n", forKey: AppPreferences.Keys.languageOverride)
         XCTAssertEqual(prefs.appLanguageOverride, "ja")
     }
+
+    // MARK: - Unified external UserDefaults cache invalidation
+
+    func test_externalUserDefaultsMutation_invalidatesWhitelistActionsAndProfilesCaches() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Warm all four in-memory cache families (layout, whitelist, actions, profiles).
+        prefs.haloDiameter = 360
+        prefs.whitelistedBundleIDs = ["com.initial.app"]
+        let initialAction = HaloAction(
+            id: UUID(),
+            label: "Initial",
+            kind: .openURL,
+            payload: "https://example.com",
+            sfSymbol: "star"
+        )
+        prefs.setActions([initialAction], forBundleID: "com.apple.Safari")
+        let initialProfile = prefs.activeProfile
+        XCTAssertNotNil(prefs._haloDiameterCache)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Internal writes (general setters and resetLayout) must NOT wipe unrelated caches.
+        prefs.soundEffectsEnabled = false
+        prefs.resetLayout()
+        XCTAssertNil(prefs._haloDiameterCache)
+        XCTAssertEqual(prefs._whitelistCache?.ordered, ["com.initial.app"])
+        XCTAssertEqual(prefs._actionMapCache?["com.apple.Safari"]?.map(\.label), ["Initial"])
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // 1. External whitelist mutation immediately invalidates and reflects new list.
+        let externalWhitelist = try JSONEncoder().encode(["com.external.one", "com.external.two"])
+        defaults.set(externalWhitelist, forKey: AppPreferences.Keys.whitelist)
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.external.one", "com.external.two"])
+        XCTAssertTrue(prefs.isHaloSuppressed(forFrontmost: "com.external.two"))
+        XCTAssertFalse(prefs.isHaloSuppressed(forFrontmost: "com.initial.app"))
+
+        // 2. External custom action bindings mutation immediately invalidates and reflects new map.
+        let externalAction = HaloAction(
+            id: UUID(),
+            label: "External Action",
+            kind: .openURL,
+            payload: "raycast://extensions",
+            sfSymbol: "bolt"
+        )
+        let externalActionsData = try JSONEncoder().encode(["com.apple.Notes": [externalAction]])
+        defaults.set(externalActionsData, forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs.actions(forBundleID: "com.apple.Safari").isEmpty)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes").map(\.label), ["External Action"])
+        XCTAssertEqual(prefs.actionBoundBundleIDs, ["com.apple.Notes"])
+
+        // 3. External profiles mutation immediately invalidates _profilesLoaded and reloads cleanly.
+        let externalProfileA = BindingProfile(
+            name: "External A",
+            pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil, nil, nil],
+            slotCount: 6,
+            frequencyProfile: .mruOnly,
+            slotSource: .usageAndPins
+        )
+        let externalProfileB = BindingProfile(
+            name: "External B",
+            pinnedBundleIDs: ["com.apple.Finder", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        let externalProfilesData = try JSONEncoder().encode([externalProfileA, externalProfileB])
+        defaults.set(externalProfilesData, forKey: AppPreferences.Keys.profilesV1)
+        defaults.set(externalProfileB.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertFalse(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.profiles.map(\.name), ["External A", "External B"])
+        XCTAssertEqual(prefs.activeProfileID, externalProfileB.id)
+        XCTAssertNotEqual(prefs.activeProfileID, initialProfile.id)
+        XCTAssertEqual(prefs.slotCount, 4)
+        XCTAssertEqual(prefs.frequencyProfile, .mfuOnly)
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.apple.Finder")
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // 4. External removal of profiles key self-heals cleanly on next read without crashing.
+        defaults.removeObject(forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertFalse(prefs._profilesLoaded)
+        XCTAssertEqual(prefs.profiles.count, 1)
+        XCTAssertEqual(prefs.activeProfile.id, prefs.profiles[0].id)
+        XCTAssertTrue(prefs._profilesLoaded)
+    }
 }

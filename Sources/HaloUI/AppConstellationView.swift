@@ -11,33 +11,112 @@ import HaloCore
 /// only redraws when its inputs, hovered star, or selected star change.
 /// Layout and hit-testing live in `ConstellationGeometry`.
 public struct AppConstellationView: View {
+    internal struct ChromeStyle: Equatable, Sendable {
+        let innerOrbitOpacity: Double
+        let outerOrbitOpacity: Double
+        let orbitLineWidth: CGFloat
+        let stageBorderTopOpacity: Double
+        let stageBorderMidOpacity: Double
+        let stageBorderBottomOpacity: Double
+        let stageBorderBottomUsesLightInk: Bool
+        let stageBorderWidth: CGFloat
+        let footerBackgroundOpacity: Double
+        let footerDividerOpacity: Double
+        let footerDividerHeight: CGFloat
+        let selectionHaloOpacity: Double
+        let selectionHaloWidth: CGFloat
+        let secondaryTextOpacity: Double
+        let legendInnerRingOpacity: Double
+        let legendOuterRingOpacity: Double
+        let legendRingWidth: CGFloat
+        let runnerUpColorOpacity: Double
+    }
+
     public let nodes: [ConstellationNodeInput]
     public var canTogglePin: Bool = false
     public var pinnedBundleIDs: Set<String>? = nil
     public var onTogglePin: ((String) -> Void)? = nil
     public var onSelectionChange: ((String?) -> Void)? = nil
+    public var highContrastOverride: Bool? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.colorScheme) private var hostColorScheme
     @State private var hoveredID: String?
     @State private var selectedID: String?
 
     private var activeID: String? { hoveredID ?? selectedID }
 
+    private var isHighContrast: Bool {
+        highContrastOverride ?? (colorSchemeContrast == .increased)
+    }
+
+    private var currentChromeStyle: ChromeStyle {
+        Self.chromeStyle(highContrast: isHighContrast, isDark: hostColorScheme == .dark)
+    }
+
     private static let cornerRadius: CGFloat = 12
     private static let infoBarHeight: CGFloat = 38
+
+    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+        guard highContrast else {
+            return ChromeStyle(
+                innerOrbitOpacity: 0.10,
+                outerOrbitOpacity: 0.09,
+                orbitLineWidth: 0.75,
+                stageBorderTopOpacity: 0.22,
+                stageBorderMidOpacity: 0.08,
+                stageBorderBottomOpacity: 0.22,
+                stageBorderBottomUsesLightInk: false,
+                stageBorderWidth: 1.0,
+                footerBackgroundOpacity: 0.18,
+                footerDividerOpacity: 0.07,
+                footerDividerHeight: 0.75,
+                selectionHaloOpacity: 0.85,
+                selectionHaloWidth: 1.5,
+                secondaryTextOpacity: 0.62,
+                legendInnerRingOpacity: 0.45,
+                legendOuterRingOpacity: 0.40,
+                legendRingWidth: 1.0,
+                runnerUpColorOpacity: 0.50
+            )
+        }
+        return ChromeStyle(
+            innerOrbitOpacity: isDark ? 0.34 : 0.38,
+            outerOrbitOpacity: isDark ? 0.30 : 0.34,
+            orbitLineWidth: 1.25,
+            stageBorderTopOpacity: isDark ? 0.62 : 0.54,
+            stageBorderMidOpacity: isDark ? 0.44 : 0.38,
+            stageBorderBottomOpacity: isDark ? 0.40 : 0.48,
+            stageBorderBottomUsesLightInk: isDark,
+            stageBorderWidth: 1.5,
+            footerBackgroundOpacity: isDark ? 0.34 : 0.38,
+            footerDividerOpacity: isDark ? 0.34 : 0.38,
+            footerDividerHeight: 1.0,
+            selectionHaloOpacity: 1.0,
+            selectionHaloWidth: 2.25,
+            secondaryTextOpacity: isDark ? 0.88 : 0.90,
+            legendInnerRingOpacity: 0.85,
+            legendOuterRingOpacity: 0.80,
+            legendRingWidth: 1.25,
+            runnerUpColorOpacity: 0.78
+        )
+    }
 
     public init(
         nodes: [ConstellationNodeInput],
         canTogglePin: Bool = false,
         pinnedBundleIDs: Set<String>? = nil,
         onTogglePin: ((String) -> Void)? = nil,
-        onSelectionChange: ((String?) -> Void)? = nil
+        onSelectionChange: ((String?) -> Void)? = nil,
+        highContrastOverride: Bool? = nil
     ) {
         self.nodes = nodes
         self.canTogglePin = canTogglePin
         self.pinnedBundleIDs = pinnedBundleIDs
         self.onTogglePin = onTogglePin
         self.onSelectionChange = onSelectionChange
+        self.highContrastOverride = highContrastOverride
     }
 
     public var body: some View {
@@ -80,17 +159,22 @@ public struct AppConstellationView: View {
         let axes = ConstellationGeometry.orbitAxes(in: size)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
 
+        let style = currentChromeStyle
+
         return ZStack(alignment: .topLeading) {
             nebula(axes: axes.outer)
                 .position(center)
 
             Ellipse()
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                .strokeBorder(Color.white.opacity(style.innerOrbitOpacity), lineWidth: style.orbitLineWidth)
                 .frame(width: axes.inner.width * 2, height: axes.inner.height * 2)
                 .position(center)
 
             Ellipse()
-                .strokeBorder(Color.white.opacity(0.09), style: StrokeStyle(lineWidth: 0.75, dash: [2, 4]))
+                .strokeBorder(
+                    Color.white.opacity(style.outerOrbitOpacity),
+                    style: StrokeStyle(lineWidth: style.orbitLineWidth, dash: [2, 4])
+                )
                 .frame(width: axes.outer.width * 2, height: axes.outer.height * 2)
                 .position(center)
 
@@ -166,6 +250,7 @@ public struct AppConstellationView: View {
     }
 
     private func star(_ node: ConstellationNodeLayout, isHovered: Bool, isSelected: Bool) -> some View {
+        let style = currentChromeStyle
         let r = node.radius
         let color = node.input.color.swiftUIColor
         let lifted = isHovered && !reduceMotion
@@ -183,7 +268,10 @@ public struct AppConstellationView: View {
 
             if isSelected {
                 Circle()
-                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                    .strokeBorder(
+                        Color.white.opacity(style.selectionHaloOpacity),
+                        lineWidth: style.selectionHaloWidth
+                    )
                     .frame(width: r * 2 + 6, height: r * 2 + 6)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92)))
             }
@@ -235,6 +323,7 @@ public struct AppConstellationView: View {
 
     @ViewBuilder
     private var infoBar: some View {
+        let style = currentChromeStyle
         ZStack {
             if let active = nodes.first(where: { $0.id == activeID }) {
                 hoverDetails(active)
@@ -246,14 +335,17 @@ public struct AppConstellationView: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.18))
+        .background(Color.black.opacity(style.footerBackgroundOpacity))
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.75)
+            Rectangle()
+                .fill(Color.white.opacity(style.footerDividerOpacity))
+                .frame(height: style.footerDividerHeight)
         }
     }
 
     private func hoverDetails(_ node: ConstellationNodeInput) -> some View {
-        HStack(spacing: 8) {
+        let style = currentChromeStyle
+        return HStack(spacing: 8) {
             Circle()
                 .fill(node.color.swiftUIColor)
                 .frame(width: 8, height: 8)
@@ -262,7 +354,11 @@ public struct AppConstellationView: View {
                 .lineLimit(1)
             Text(verbatim: activationsText(node))
                 .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(
+                    isHighContrast
+                        ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
+                        : AnyShapeStyle(.secondary)
+                )
                 .lineLimit(1)
             Spacer(minLength: 8)
             Text(verbatim: sourceText(node))
@@ -299,16 +395,23 @@ public struct AppConstellationView: View {
     }
 
     private var legend: some View {
-        HStack(spacing: 12) {
+        let style = currentChromeStyle
+        return HStack(spacing: 12) {
             HStack(spacing: 5) {
                 Circle()
-                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                    .strokeBorder(
+                        Color.white.opacity(style.legendInnerRingOpacity),
+                        lineWidth: style.legendRingWidth
+                    )
                     .frame(width: 9, height: 9)
                 Text("Inner ring · Wheel")
             }
             HStack(spacing: 5) {
                 Circle()
-                    .strokeBorder(Color.white.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [1.5, 1.5]))
+                    .strokeBorder(
+                        Color.white.opacity(style.legendOuterRingOpacity),
+                        style: StrokeStyle(lineWidth: style.legendRingWidth, dash: [1.5, 1.5])
+                    )
                     .frame(width: 9, height: 9)
                 Text("Outer ring · Runner-ups")
             }
@@ -319,10 +422,14 @@ public struct AppConstellationView: View {
             if nodes.contains(where: { $0.isSlotted && $0.source == .openApp }) {
                 legendDot(Self.openAppColor, "Open")
             }
-            legendDot(Self.runnerUpColor, "Runner-up")
+            legendDot(runnerUpColor, "Runner-up")
         }
         .font(.system(size: 10.5))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(
+            isHighContrast
+                ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
+                : AnyShapeStyle(.secondary)
+        )
         .lineLimit(1)
     }
 
@@ -361,17 +468,21 @@ public struct AppConstellationView: View {
     }
 
     private func stageRim(_ shape: RoundedRectangle) -> some View {
-        shape.strokeBorder(
+        let style = currentChromeStyle
+        let bottomColor = style.stageBorderBottomUsesLightInk
+            ? Color.white.opacity(style.stageBorderBottomOpacity)
+            : Color.black.opacity(style.stageBorderBottomOpacity)
+        return shape.strokeBorder(
             LinearGradient(
                 colors: [
-                    Color.white.opacity(0.22),
-                    Color.white.opacity(0.08),
-                    Color.black.opacity(0.22),
+                    Color.white.opacity(style.stageBorderTopOpacity),
+                    Color.white.opacity(style.stageBorderMidOpacity),
+                    bottomColor,
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             ),
-            lineWidth: 1
+            lineWidth: style.stageBorderWidth
         )
         .allowsHitTesting(false)
     }
@@ -383,16 +494,19 @@ public struct AppConstellationView: View {
     private static let mfuColor = Color.purple
     private static let mruColor = Color.teal
     private static let openAppColor = Color.green
-    private static let runnerUpColor = Color.white.opacity(0.5)
+
+    private var runnerUpColor: Color {
+        Color.white.opacity(currentChromeStyle.runnerUpColorOpacity)
+    }
 
     private func sourceColor(for node: ConstellationNodeInput) -> Color {
-        guard node.isSlotted else { return Self.runnerUpColor }
+        guard node.isSlotted else { return runnerUpColor }
         switch node.source {
         case .pinned:  return Self.pinnedColor
         case .mfu:     return Self.mfuColor
         case .mru:     return Self.mruColor
         case .openApp: return Self.openAppColor
-        case .empty:   return Self.runnerUpColor
+        case .empty:   return runnerUpColor
         }
     }
 

@@ -71,7 +71,9 @@ extension AppPreferences {
         writeProfiles([migrated], activeID: migrated.id)
         // Legacy v1.0 upgrades with explicit pins migrate into a single
         // Default profile without inserting an extra profile behind their back.
-        defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+        withInternalDefaultsWrite {
+            defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+        }
         HaloLog.settings.info("Migrated legacy prefs into Default profile (slots: \(slot), pins: \(pins.compactMap { $0 }.count), overrides: \(overrides.count))")
     }
 
@@ -94,7 +96,9 @@ extension AppPreferences {
             writeProfiles(_profiles, activeID: _activeProfileID)
             HaloLog.settings.info("Migrated \(changed) profiles to per-profile frequency: \(legacy.rawValue)")
         }
-        defaults.set(true, forKey: Keys.profilesFrequencyMigrated)
+        withInternalDefaultsWrite {
+            defaults.set(true, forKey: Keys.profilesFrequencyMigrated)
+        }
     }
 
     /// One-shot migration introducing the live open-Dock-apps preset for
@@ -110,7 +114,9 @@ extension AppPreferences {
         loadProfilesIfNeeded()
 
         if _profiles.contains(where: { $0.slotSource == .runningDockApps }) {
-            defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+            withInternalDefaultsWrite {
+                defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+            }
             return
         }
 
@@ -144,7 +150,9 @@ extension AppPreferences {
             HaloLog.settings.info("Seeded open-Dock-apps preset profile '\(presetName)' at index 0")
         }
 
-        defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+        withInternalDefaultsWrite {
+            defaults.set(true, forKey: Keys.dockDefaultPresetSeeded)
+        }
     }
 
     // MARK: - Profile accessors & persistence
@@ -275,8 +283,10 @@ extension AppPreferences {
     }
 
     private func mirrorLegacyActiveProfileKeys(_ profile: BindingProfile) {
-        defaults.set(max(4, min(12, profile.slotCount)), forKey: Keys.slotCount)
-        defaults.set(profile.frequencyProfile.rawValue, forKey: Keys.profile)
+        withInternalDefaultsWrite {
+            defaults.set(max(4, min(12, profile.slotCount)), forKey: Keys.slotCount)
+            defaults.set(profile.frequencyProfile.rawValue, forKey: Keys.profile)
+        }
     }
 
     private func writeProfiles(_ profiles: [BindingProfile], activeID: UUID) {
@@ -285,14 +295,18 @@ extension AppPreferences {
         _profilesLoaded = true
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(profiles) {
-            defaults.set(data, forKey: Keys.profilesV1)
+        withInternalDefaultsWrite {
+            if let data = try? encoder.encode(profiles) {
+                defaults.set(data, forKey: Keys.profilesV1)
+            }
+            defaults.set(activeID.uuidString, forKey: Keys.activeProfile)
         }
-        defaults.set(activeID.uuidString, forKey: Keys.activeProfile)
     }
 
     private func persistActiveID() {
-        defaults.set(_activeProfileID.uuidString, forKey: Keys.activeProfile)
+        withInternalDefaultsWrite {
+            defaults.set(_activeProfileID.uuidString, forKey: Keys.activeProfile)
+        }
     }
 
     /// Mutate the active profile in place and persist. Caller is
@@ -480,7 +494,9 @@ extension AppPreferences {
             let clamped = max(4, min(12, newValue))
             guard clamped != slotCount else { return }
             objectWillChange.send()
-            defaults.set(clamped, forKey: Keys.slotCount)
+            withInternalDefaultsWrite {
+                defaults.set(clamped, forKey: Keys.slotCount)
+            }
             updateActiveProfile { profile in
                 profile = profile.resizing(slotCount: clamped)
             }
@@ -498,7 +514,9 @@ extension AppPreferences {
         objectWillChange.send()
         _profiles[idx] = _profiles[idx].resizing(slotCount: clamped)
         if profileID == _activeProfileID {
-            defaults.set(clamped, forKey: Keys.slotCount)
+            withInternalDefaultsWrite {
+                defaults.set(clamped, forKey: Keys.slotCount)
+            }
         }
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
@@ -530,7 +548,9 @@ extension AppPreferences {
         set {
             guard newValue != frequencyProfile else { return }
             objectWillChange.send()
-            defaults.set(newValue.rawValue, forKey: Keys.profile)
+            withInternalDefaultsWrite {
+                defaults.set(newValue.rawValue, forKey: Keys.profile)
+            }
             updateActiveProfile { profile in
                 profile.frequencyProfile = newValue
             }
@@ -547,7 +567,9 @@ extension AppPreferences {
         objectWillChange.send()
         _profiles[idx].frequencyProfile = profile
         if profileID == _activeProfileID {
-            defaults.set(profile.rawValue, forKey: Keys.profile)
+            withInternalDefaultsWrite {
+                defaults.set(profile.rawValue, forKey: Keys.profile)
+            }
         }
         writeProfiles(_profiles, activeID: _activeProfileID)
     }
@@ -584,7 +606,9 @@ extension AppPreferences {
         set {
             guard newValue != autoSwitchProfileEnabled else { return }
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.autoSwitchProfile)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.autoSwitchProfile)
+            }
         }
     }
 

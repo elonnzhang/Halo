@@ -74,31 +74,41 @@ enum SettingsLayout {
     /// elevated card on Light mode; subtle elevated slate on Dark mode.
     static let groupFill = adaptive(
         light: NSColor.white.withAlphaComponent(0.76),
-        dark: NSColor.white.withAlphaComponent(0.055)
+        dark: NSColor.white.withAlphaComponent(0.055),
+        highContrastLight: NSColor.white.withAlphaComponent(0.94),
+        highContrastDark: NSColor.white.withAlphaComponent(0.11)
     )
 
     /// Subtle elevated fill for neutral pills, chips, and inner sub-cards.
     static let controlFill = adaptive(
         light: NSColor.white.withAlphaComponent(0.68),
-        dark: NSColor.white.withAlphaComponent(0.08)
+        dark: NSColor.white.withAlphaComponent(0.08),
+        highContrastLight: NSColor.white.withAlphaComponent(0.90),
+        highContrastDark: NSColor.white.withAlphaComponent(0.14)
     )
 
     /// Hover fill for neutral pills and interactive rows.
     static let controlHoverFill = adaptive(
         light: NSColor.white.withAlphaComponent(0.90),
-        dark: NSColor.white.withAlphaComponent(0.13)
+        dark: NSColor.white.withAlphaComponent(0.13),
+        highContrastLight: NSColor.white.withAlphaComponent(0.98),
+        highContrastDark: NSColor.white.withAlphaComponent(0.20)
     )
 
     /// Crisp 1px structural hairline around grouped cards and pills.
     static let groupStroke = adaptive(
         light: NSColor.black.withAlphaComponent(0.085),
-        dark: NSColor.white.withAlphaComponent(0.12)
+        dark: NSColor.white.withAlphaComponent(0.12),
+        highContrastLight: NSColor.black.withAlphaComponent(0.42),
+        highContrastDark: NSColor.white.withAlphaComponent(0.48)
     )
 
     /// Hairline divider between rows inside a grouped card.
     static let rowDivider = adaptive(
         light: NSColor.black.withAlphaComponent(0.065),
-        dark: NSColor.white.withAlphaComponent(0.08)
+        dark: NSColor.white.withAlphaComponent(0.08),
+        highContrastLight: NSColor.black.withAlphaComponent(0.28),
+        highContrastDark: NSColor.white.withAlphaComponent(0.32)
     )
 
     /// Subtle grounding shadow for light cards and elevated stages.
@@ -133,9 +143,35 @@ enum SettingsLayout {
         }
     })
 
-    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+    private static func adaptive(
+        light: NSColor,
+        dark: NSColor,
+        highContrastLight: NSColor? = nil,
+        highContrastDark: NSColor? = nil
+    ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastVibrantDark,
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastVibrantLight,
+                .accessibilityHighContrastAqua,
+                .darkAqua,
+                .vibrantDark,
+                .aqua,
+                .vibrantLight,
+            ])
+            switch match {
+            case .accessibilityHighContrastVibrantDark,
+                 .accessibilityHighContrastDarkAqua:
+                return highContrastDark ?? dark
+            case .accessibilityHighContrastVibrantLight,
+                 .accessibilityHighContrastAqua:
+                return highContrastLight ?? light
+            case .darkAqua, .vibrantDark:
+                return dark
+            default:
+                return light
+            }
         })
     }
 }
@@ -146,9 +182,11 @@ enum SettingsLayout {
 private struct SettingsCardSurface: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
         if let tint {
             content
                 .background(
@@ -166,13 +204,23 @@ private struct SettingsCardSurface: ViewModifier {
                         .background(shape.fill(SettingsLayout.groupFill))
                 )
                 .overlay(
-                    shape.strokeBorder(tint.opacity(0.22), lineWidth: 1)
+                    shape.strokeBorder(
+                        tint.opacity(isIncreasedContrast ? 0.55 : 0.22),
+                        lineWidth: isIncreasedContrast ? 1.25 : 1
+                    )
+                    .allowsHitTesting(false)
                 )
                 .shadow(color: SettingsLayout.cardShadow, radius: 5, y: 1)
         } else {
             content
                 .background(shape.fill(SettingsLayout.groupFill))
-                .overlay(shape.strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75))
+                .overlay(
+                    shape.strokeBorder(
+                        SettingsLayout.groupStroke,
+                        lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                    )
+                    .allowsHitTesting(false)
+                )
                 .shadow(color: SettingsLayout.cardShadow, radius: 4, y: 1)
         }
     }

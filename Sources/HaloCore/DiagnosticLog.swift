@@ -136,11 +136,16 @@ public enum DiagnosticLog {
         )
     }
 
+    /// Maximum number of collision-avoidance suffixes tried when exporting into
+    /// a directory that already contains `Halo-diagnostic-<timestamp>.log`.
+    internal static let maxCollisionAttempts = 1000
+
     internal static func export(
         currentLogURL: URL,
         rotatedLogURL: URL,
         destinationDirectory: URL,
-        flush: () -> Void
+        flush: () -> Void,
+        now: Date = Date()
     ) throws -> URL {
         flush()
 
@@ -153,8 +158,8 @@ public enum DiagnosticLog {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: Date())
-        let dest = destinationDirectory.appendingPathComponent("Halo-diagnostic-\(stamp).log")
+        let stamp = formatter.string(from: now)
+        let baseName = "Halo-diagnostic-\(stamp)"
 
         var body = Data()
         if let header = makeHeader(logPath: currentLogURL.path).data(using: .utf8) {
@@ -172,18 +177,31 @@ public enum DiagnosticLog {
             body.append(currentChunk)
         }
 
-        try writePrivateFileAtomically(body, to: dest)
+        let dest = try writePrivateFileWithoutOverwriting(
+            body,
+            baseName: baseName,
+            extension: "log",
+            in: destinationDirectory
+        )
 
         HaloLog.settings.info("Exported diagnostic log to \(dest.lastPathComponent)")
         return dest
     }
 
     /// Creates a `0600` temporary sibling file with `O_CREAT | O_EXCL | O_NOFOLLOW`,
-    /// writes all bytes, and atomically renames it into place so the exported
-    /// log is never momentarily world-readable and never follows a destination symlink.
-    private static func writePrivateFileAtomically(_ data: Data, to dest: URL) throws {
-        let dir = dest.deletingLastPathComponent()
-        let tempURL = dir.appendingPathComponent(".\(dest.lastPathComponent).\(UUID().uuidString).tmp")
+    /// writes all bytes, and publishes it to the first unused candidate name
+    /// (`<baseName>.<ext>`, `<baseName>-2.<ext>`, …) without overwriting any
+    /// existing file or following symlinks. Uses atomic `link(2)` + `unlink(2)`
+    /// on filesystems supporting hard links (APFS/HFS+), falling back gracefully
+    /// to `lstat(2)` + `rename(2)` if the filesystem rejects hard links (`EXDEV`,
+    /// `EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `EMLINK`).
+    private static func writePrivateFileWithoutOverwriting(
+        _ data: Data,
+        baseName: String,
+        extension ext: String,
+        in directory: URL
+    ) throws -> URL {
+        let tempURL = directory.appendingPathComponent(".\(baseName).\(UUID().uuidString).tmp")
         let fd = Darwin.open(
             tempURL.path,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
@@ -192,9 +210,9 @@ public enum DiagnosticLog {
         guard fd >= 0 else {
             throw ExportError.writeFailed(String(cString: strerror(errno)))
         }
-        var renamed = false
+        var tempMoved = false
         defer {
-            if !renamed {
+            if !tempMoved {
                 _ = Darwin.unlink(tempURL.path)
             }
         }
@@ -212,7 +230,7 @@ public enum DiagnosticLog {
                 } else if written < 0, errno == EINTR {
                     continue
                 } else {
-                    writeErr = errno
+                    writeErr = (written == 0 || errno == 0) ? EIO : errno
                     return
                 }
             }
@@ -224,10 +242,42 @@ public enum DiagnosticLog {
         if closeResult != 0 {
             throw ExportError.writeFailed(String(cString: strerror(errno)))
         }
-        guard Darwin.rename(tempURL.path, dest.path) == 0 else {
+
+        var hardLinksUnsupported = false
+        for attempt in 1...maxCollisionAttempts {
+            let filename = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
+            let candidate = directory.appendingPathComponent(filename)
+
+            if !hardLinksUnsupported {
+                if Darwin.link(tempURL.path, candidate.path) == 0 {
+                    return candidate
+                }
+                let linkErr = errno
+                if linkErr == EEXIST {
+                    continue
+                }
+                if linkErr == EXDEV || linkErr == EPERM || linkErr == ENOTSUP || linkErr == EOPNOTSUPP || linkErr == EMLINK {
+                    hardLinksUnsupported = true
+                } else {
+                    throw ExportError.writeFailed(String(cString: strerror(linkErr)))
+                }
+            }
+
+            var st = stat()
+            if Darwin.lstat(candidate.path, &st) == 0 {
+                continue
+            }
+            if errno != ENOENT {
+                throw ExportError.writeFailed(String(cString: strerror(errno)))
+            }
+            if Darwin.rename(tempURL.path, candidate.path) == 0 {
+                tempMoved = true
+                return candidate
+            }
             throw ExportError.writeFailed(String(cString: strerror(errno)))
         }
-        renamed = true
+
+        throw ExportError.writeFailed("Too many existing diagnostic exports for \(baseName).\(ext)")
     }
 
     static func makeHeader(

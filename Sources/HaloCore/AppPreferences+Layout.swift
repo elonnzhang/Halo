@@ -17,9 +17,9 @@ extension AppPreferences {
     // MARK: - Layout (user-tunable wheel sizing)
 
     private func writeLayoutDefault(_ value: Double, forKey key: String) {
-        _layoutWriteDepth += 1
-        defer { _layoutWriteDepth -= 1 }
-        defaults.set(value, forKey: key)
+        withInternalDefaultsWrite {
+            defaults.set(value, forKey: key)
+        }
     }
 
     /// Outer diameter of the radial Halo, in points. Clamped to a usable
@@ -144,10 +144,12 @@ extension AppPreferences {
     public func resetLayout() {
         objectWillChange.send()
         invalidateLayoutCaches()
-        defaults.removeObject(forKey: Keys.haloDiameter)
-        defaults.removeObject(forKey: Keys.iconSize)
-        defaults.removeObject(forKey: Keys.iconRadius)
-        defaults.removeObject(forKey: Keys.panelScale)
+        withInternalDefaultsWrite {
+            defaults.removeObject(forKey: Keys.haloDiameter)
+            defaults.removeObject(forKey: Keys.iconSize)
+            defaults.removeObject(forKey: Keys.iconRadius)
+            defaults.removeObject(forKey: Keys.panelScale)
+        }
         invalidateLayoutCaches()
         HaloLog.settings.info("Reset wheel layout to defaults")
     }
@@ -171,7 +173,9 @@ extension AppPreferences {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
-            defaults.set(clamped, forKey: Keys.backdropOpacity)
+            withInternalDefaultsWrite {
+                defaults.set(clamped, forKey: Keys.backdropOpacity)
+            }
         }
     }
 
@@ -201,7 +205,9 @@ extension AppPreferences {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensRimFadeDefault, range: Self.lensRimFadeRange)
-            defaults.set(Double(clamped), forKey: Keys.lensRimFade)
+            withInternalDefaultsWrite {
+                defaults.set(Double(clamped), forKey: Keys.lensRimFade)
+            }
         }
     }
 
@@ -220,7 +226,9 @@ extension AppPreferences {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensTiltDefault, range: Self.lensTiltRange)
-            defaults.set(Double(clamped), forKey: Keys.lensTilt)
+            withInternalDefaultsWrite {
+                defaults.set(Double(clamped), forKey: Keys.lensTilt)
+            }
         }
     }
 
@@ -229,7 +237,9 @@ extension AppPreferences {
         get { defaults.bool(forKey: Keys.lensEllipseAuto) }
         set {
             objectWillChange.send()
-            defaults.set(newValue, forKey: Keys.lensEllipseAuto)
+            withInternalDefaultsWrite {
+                defaults.set(newValue, forKey: Keys.lensEllipseAuto)
+            }
         }
     }
 
@@ -248,17 +258,21 @@ extension AppPreferences {
         set {
             objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensEllipseDefault, range: Self.lensEllipseRange)
-            defaults.set(Double(clamped), forKey: Keys.lensEllipse)
+            withInternalDefaultsWrite {
+                defaults.set(Double(clamped), forKey: Keys.lensEllipse)
+            }
         }
     }
 
     /// Restore the ALL lens to its default tilt, ellipse and rim fade.
     public func resetLens() {
         objectWillChange.send()
-        defaults.removeObject(forKey: Keys.lensTilt)
-        defaults.removeObject(forKey: Keys.lensEllipseAuto)
-        defaults.removeObject(forKey: Keys.lensEllipse)
-        defaults.removeObject(forKey: Keys.lensRimFade)
+        withInternalDefaultsWrite {
+            defaults.removeObject(forKey: Keys.lensTilt)
+            defaults.removeObject(forKey: Keys.lensEllipseAuto)
+            defaults.removeObject(forKey: Keys.lensEllipse)
+            defaults.removeObject(forKey: Keys.lensRimFade)
+        }
     }
 
     internal static func sanitized<T: FloatingPoint>(

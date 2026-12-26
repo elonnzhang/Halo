@@ -351,11 +351,40 @@ final class SettingsFocusCoordinator: ObservableObject {
 struct AppsTab: View {
     @ObservedObject var prefs: AppPreferences
 
+    private struct CacheFingerprint: Equatable {
+        let activeProfileID: UUID
+        let slotCount: Int
+        let slotSource: ProfileSlotSource
+        let frequencyProfile: FrequencyProfile
+        let pinnedBundleIDs: [String?]
+        let overflowPinnedBundleIDs: [String]
+        let spatialMemoryMode: Bool
+        let identityOverrides: [String: IdentityColor]
+        let runningAppsRevision: Int
+    }
+
     @State private var confirmingClear = false
     @State private var runningAppsRevision = 0
+    @State private var cachedWheelSnapshot: WheelSlotSnapshot? = nil
+    @State private var overflowDisplayNames: [String: String] = [:]
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var cacheFingerprint: CacheFingerprint {
+        CacheFingerprint(
+            activeProfileID: prefs.activeProfileID,
+            slotCount: prefs.slotCount,
+            slotSource: prefs.slotSource,
+            frequencyProfile: prefs.frequencyProfile,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs,
+            spatialMemoryMode: prefs.spatialMemoryMode,
+            identityOverrides: prefs.activeProfile.identityOverrides,
+            runningAppsRevision: runningAppsRevision
+        )
+    }
 
     var body: some View {
-        let snapshot = liveWheelSnapshot
+        let snapshot = cachedWheelSnapshot ?? computeWheelSnapshot()
         ProfileBar(prefs: prefs) {
             wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
@@ -373,6 +402,17 @@ struct AppsTab: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, SettingsLayout.pageInset + 4)
+        }
+        .onAppear {
+            refreshAppsTabCaches()
+        }
+        .compatOnChange(of: cacheFingerprint) { _ in
+            refreshAppsTabCaches()
+        }
+        .compatOnChange(of: controlActiveState) { state in
+            if state == .key {
+                refreshAppsTabCaches()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             runningAppsRevision &+= 1
@@ -562,7 +602,7 @@ struct AppsTab: View {
                         if let icon = AppIconResolver.icon(for: id) {
                             Image(nsImage: icon).resizable().frame(width: 18, height: 18)
                         }
-                        Text(displayName(for: id))
+                        Text(overflowDisplayNames[id] ?? (cachedWheelSnapshot == nil ? resolveDisplayName(for: id) : id))
                             .font(HaloFont.body)
                         Spacer()
                         Text(id)
@@ -689,8 +729,18 @@ struct AppsTab: View {
 
     private let fallbackColorExtractor = DominantColorExtractor()
 
-    private var liveWheelSnapshot: WheelSlotSnapshot {
-        _ = runningAppsRevision
+    private func refreshAppsTabCaches() {
+        cachedWheelSnapshot = computeWheelSnapshot()
+        let overflowIDs = prefs.overflowPinnedBundleIDs
+        var updatedNames: [String: String] = [:]
+        updatedNames.reserveCapacity(overflowIDs.count)
+        for id in overflowIDs {
+            updatedNames[id] = overflowDisplayNames[id] ?? resolveDisplayName(for: id)
+        }
+        overflowDisplayNames = updatedNames
+    }
+
+    private func computeWheelSnapshot() -> WheelSlotSnapshot {
         if let delegate = NSApp.delegate as? AppDelegate {
             return delegate.wheelSnapshot()
         }
@@ -705,8 +755,7 @@ struct AppsTab: View {
             usageRecords: records,
             identityOverride: { prefs.identityOverride(for: $0) },
             appRef: { bundleID in
-                let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-                    .map { ($0.lastPathComponent as NSString).deletingPathExtension } ?? bundleID
+                let name = resolveDisplayName(for: bundleID)
                 return AppRef(bundleID: bundleID, name: name)
             },
             extractColor: { bundleID in
@@ -807,7 +856,7 @@ struct AppsTab: View {
         )
     }
 
-    private func displayName(for bundleID: String) -> String {
+    private func resolveDisplayName(for bundleID: String) -> String {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
         else { return bundleID }
         return (url.lastPathComponent as NSString).deletingPathExtension
