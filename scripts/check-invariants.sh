@@ -1767,6 +1767,63 @@ else
     fail "Missing NSLocalizedString key guard failed"
 fi
 
+# 13. Scripts syntax & benchmark self-test guard
+check_scripts_syntax_and_self_test() {
+    local sh_count=0
+    local sh_failed=0
+    local sh_file
+    while IFS= read -r sh_file; do
+        if ! bash -n "$sh_file"; then
+            sh_failed=1
+        fi
+        sh_count=$((sh_count + 1))
+    done < <(find scripts -type f -name '*.sh' | LC_ALL=C sort)
+
+    if [ "$sh_count" -eq 0 ]; then
+        echo "no shell scripts found under scripts/" >&2
+        return 1
+    fi
+    if [ "$sh_failed" -ne 0 ]; then
+        return 1
+    fi
+
+    local py_count
+    py_count="$(python3 -B - <<'PY'
+import pathlib
+import sys
+
+py_files = [p for p in sorted(pathlib.Path("scripts").rglob("*.py")) if p.is_file()]
+if not py_files:
+    print("no python scripts found under scripts/", file=sys.stderr)
+    sys.exit(1)
+
+errors = []
+for py_file in py_files:
+    try:
+        src = py_file.read_text(encoding="utf-8")
+        compile(src, py_file.as_posix(), "exec")
+    except SyntaxError as exc:
+        errors.append(f"{py_file.as_posix()}:{exc.lineno}: {exc.msg}")
+
+if errors:
+    for err in errors:
+        print(err, file=sys.stderr)
+    sys.exit(1)
+
+print(len(py_files))
+PY
+)" || return 1
+
+    python3 -B scripts/bench/parse_perf_log.py --self-test >/dev/null || return 1
+    echo "checked ${sh_count} shell scripts (bash -n), ${py_count} python scripts (compile), and parse_perf_log.py --self-test"
+}
+
+if check_scripts_syntax_and_self_test; then
+    pass "Scripts syntax & benchmark self-test guard"
+else
+    fail "Scripts syntax & benchmark self-test guard failed"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     exit 1
 fi

@@ -161,6 +161,83 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertEqual(lru.totalCost, 0)
     }
 
+    func test_boundedCache_getOrInsertPreservesIdentityAndPromotesMRU() {
+        final class Box: @unchecked Sendable {
+            let tag: String
+            init(_ tag: String) { self.tag = tag }
+        }
+
+        let cache = AppIconResolver.BoundedCache<Box>(countLimit: 2, totalCostLimit: 100)
+        let first = Box("first")
+        let duplicate = Box("duplicate")
+        let second = Box("second")
+        let third = Box("third")
+
+        // Cold insert stores and returns candidate.
+        let inserted = cache.getOrInsert(first, forKey: "k1", cost: 40)
+        XCTAssertTrue(inserted === first)
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertEqual(cache.totalCost, 40)
+
+        // Second key makes k1 older than k2.
+        XCTAssertTrue(cache.getOrInsert(second, forKey: "k2", cost: 40) === second)
+
+        // Existing key returns the original instance AND promotes k1 to MRU.
+        let existing = cache.getOrInsert(duplicate, forKey: "k1", cost: 10)
+        XCTAssertTrue(existing === first, "getOrInsert must preserve existing cached instance identity")
+        XCTAssertEqual(cache.totalCost, 80, "getOrInsert hit must not mutate existing entry cost")
+
+        // Inserting k3 evicts LRU (k2), proving k1 was promoted to MRU by getOrInsert.
+        XCTAssertTrue(cache.getOrInsert(third, forKey: "k3", cost: 40) === third)
+        XCTAssertTrue(cache.value(forKey: "k1") === first)
+        XCTAssertNil(cache.value(forKey: "k2"))
+        XCTAssertTrue(cache.value(forKey: "k3") === third)
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.totalCost, 80)
+
+        // Oversized candidate (> totalCostLimit) is returned without inserting or evicting.
+        let huge = Box("huge")
+        XCTAssertTrue(cache.getOrInsert(huge, forKey: "huge", cost: 101) === huge)
+        XCTAssertNil(cache.value(forKey: "huge"))
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.totalCost, 80)
+
+        // Extreme negative / Int.max costs clamp and saturate safely in getOrInsert.
+        let unbounded = AppIconResolver.BoundedCache<Box>(countLimit: 4, totalCostLimit: 0)
+        let neg = Box("neg")
+        let maxBox = Box("max")
+        XCTAssertTrue(unbounded.getOrInsert(neg, forKey: "neg", cost: Int.min) === neg)
+        XCTAssertEqual(unbounded.totalCost, 0)
+        XCTAssertTrue(unbounded.getOrInsert(maxBox, forKey: "max", cost: Int.max) === maxBox)
+        XCTAssertEqual(unbounded.totalCost, Int.max)
+    }
+
+    func test_cachedIcon_isNonBlockingAndDoesNotPopulateColdEntries() throws {
+        // Blank/whitespace keys return nil without touching LaunchServices.
+        for blank in ["", " ", "  \t\n "] {
+            XCTAssertNil(AppIconResolver.cachedIcon(for: blank))
+        }
+
+        // Cold Finder lookup via cachedIcon returns nil and must not populate cache.
+        XCTAssertNil(AppIconResolver.cachedIcon(for: "com.apple.finder"))
+        XCTAssertNil(AppIconResolver.cachedIcon(for: "  com.apple.finder \n"))
+
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let syntheticID = "com.halo.tests.cachedIcon.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.cachedIcon(for: syntheticID))
+
+        // After prefetchIcon inserts into cache, cachedIcon returns the exact NSImage instance.
+        AppIconResolver.prefetchIcon(bundleID: syntheticID, url: finderURL)
+        let cached = AppIconResolver.cachedIcon(for: syntheticID)
+        XCTAssertNotNil(cached)
+        XCTAssertTrue(cached === AppIconResolver.cachedIcon(for: "  \(syntheticID)\t"))
+        XCTAssertTrue(cached === AppIconResolver.icon(for: syntheticID))
+    }
+
     // MARK: - Blank / whitespace bundleID rejection
 
     func test_blankAndWhitespaceBundleIDs_areRejectedEarly() throws {

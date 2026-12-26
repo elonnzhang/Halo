@@ -248,6 +248,7 @@ struct ProfileImportPreviewSheet: View {
 
     @State private var skipMissingApps = false
     @State private var appNameCache: [String: String] = [:]
+    @State private var appIconCache: [String: NSImage] = [:]
 
     private var preview: ProfileImportPreview { pending.preview }
 
@@ -261,6 +262,7 @@ struct ProfileImportPreviewSheet: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
             }
             Divider()
             VStack(alignment: .leading, spacing: 14) {
@@ -278,22 +280,23 @@ struct ProfileImportPreviewSheet: View {
             .padding(18)
             Divider()
             HaloSheetFooter {
-                Button("Cancel", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                Button("Import") {
-                    onImport(skipMissingApps)
+                HStack(spacing: 8) {
+                    Button("Cancel", action: onCancel)
+                        .compatGlassButtonStyle()
+                        .keyboardShortcut(.cancelAction)
+                    Button("Import") {
+                        onImport(skipMissingApps)
+                    }
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut(.defaultAction)
                 }
-                .compatGlassProminentButtonStyle()
-                .keyboardShortcut(.defaultAction)
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: 480)
         .frame(minHeight: 340, maxHeight: 560)
-        .onAppear {
-            populateAppNameCache()
-        }
-        .compatOnChange(of: pending.id) { _ in
-            populateAppNameCache()
+        .task(id: pending.id) {
+            await loadInstalledAppMetadata()
         }
     }
 
@@ -301,14 +304,53 @@ struct ProfileImportPreviewSheet: View {
         appNameCache[bundleID] ?? bundleID
     }
 
-    private func populateAppNameCache() {
-        var resolved: [String: String] = [:]
+    private func loadInstalledAppMetadata() async {
+        var seen = Set<String>()
+        var uniqueBundleIDs: [String] = []
         for entry in preview.profiles {
-            for bundleID in entry.installedBundleIDs where resolved[bundleID] == nil {
-                resolved[bundleID] = ProfileTransferUI.displayName(for: bundleID)
+            for bundleID in entry.installedBundleIDs where seen.insert(bundleID).inserted {
+                uniqueBundleIDs.append(bundleID)
             }
         }
-        appNameCache = resolved
+        guard !uniqueBundleIDs.isEmpty else {
+            appNameCache = [:]
+            appIconCache = [:]
+            return
+        }
+
+        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], installedIDs: [String]) in
+            var names: [String: String] = [:]
+            var installedIDs: [String] = []
+            names.reserveCapacity(uniqueBundleIDs.count)
+            installedIDs.reserveCapacity(uniqueBundleIDs.count)
+            for bundleID in uniqueBundleIDs {
+                if Task.isCancelled { return ([:], []) }
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                    names[bundleID] = (url.lastPathComponent as NSString).deletingPathExtension
+                    AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
+                    installedIDs.append(bundleID)
+                } else {
+                    names[bundleID] = bundleID
+                }
+            }
+            return (names, installedIDs)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        guard !Task.isCancelled else { return }
+        var resolvedIcons: [String: NSImage] = [:]
+        resolvedIcons.reserveCapacity(result.installedIDs.count)
+        for bundleID in result.installedIDs {
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                resolvedIcons[bundleID] = icon
+            }
+        }
+        appNameCache = result.names
+        appIconCache = resolvedIcons
     }
 
     private var headerSubtitle: String {
@@ -350,6 +392,7 @@ struct ProfileImportPreviewSheet: View {
                 Circle()
                     .fill(entry.ambientTint?.swiftUIColor ?? Color.secondary.opacity(0.45))
                     .frame(width: 9, height: 9)
+                    .accessibilityHidden(true)
                 Text(entry.resolvedName)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 8)
@@ -468,16 +511,18 @@ struct ProfileImportPreviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(entry.installedBundleIDs, id: \.self) { bundleID in
                         HStack(spacing: 7) {
-                            if let icon = AppIconResolver.icon(for: bundleID) {
+                            if let icon = appIconCache[bundleID] {
                                 Image(nsImage: icon)
                                     .resizable()
                                     .frame(width: 16, height: 16)
                                     .cornerRadius(3)
+                                    .accessibilityHidden(true)
                             } else {
                                 Image(systemName: "app.fill")
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 16, height: 16)
+                                    .accessibilityHidden(true)
                             }
                             Text(cachedDisplayName(for: bundleID))
                                 .font(.system(size: 12))
@@ -497,6 +542,7 @@ struct ProfileImportPreviewSheet: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(skipMissingApps ? Color.secondary : Color.orange)
                                 .frame(width: 16, height: 16)
+                                .accessibilityHidden(true)
                             Text(bundleID)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(skipMissingApps ? .secondary : .primary)
@@ -543,6 +589,7 @@ struct ProfileImportPreviewSheet: View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
                 .font(.system(size: 9.5, weight: .medium))
+                .accessibilityHidden(true)
             Text(text)
                 .font(HaloFont.micro)
                 .lineLimit(1)
@@ -559,6 +606,7 @@ struct ProfileImportPreviewSheet: View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
                 .font(.system(size: 10.5))
+                .accessibilityHidden(true)
             Text(text)
                 .font(HaloFont.micro)
         }
@@ -653,6 +701,7 @@ struct ConfigDoctorSheet: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(healthy ? Color.green : Color.accentColor)
                     .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
             }
 
             Divider()
@@ -662,6 +711,7 @@ struct ConfigDoctorSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
+                            .accessibilityHidden(true)
                         Text(cleanupConfirmationText(fixed))
                             .font(HaloFont.captionMedium)
                         Spacer(minLength: 0)
@@ -772,6 +822,7 @@ struct ConfigDoctorSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
+                .accessibilityHidden(true)
             Text(issueCountLabel(report.issueCount))
                 .font(HaloFont.bodyMedium)
             Spacer(minLength: 8)
@@ -814,6 +865,7 @@ struct ConfigDoctorSheet: View {
                 Image(systemName: categoryIcon(category))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
                 Text(categoryTitle(category))
                     .font(HaloFont.sectionTitle)
                 Text("\(findings.count)")
@@ -860,6 +912,7 @@ struct ConfigDoctorSheet: View {
                             .truncationMode(isDisplayTrigger ? .tail : .middle)
                     }
                     .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

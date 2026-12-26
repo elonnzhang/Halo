@@ -119,6 +119,36 @@ public enum AppIconResolver {
             withExtendedLifetime(displaced) {}
         }
 
+        /// Atomically return the existing cached value for `key` (promoting it
+        /// to MRU) or insert `candidate` and return it. Preserves reference
+        /// identity across concurrent cold loads under a single lock acquisition.
+        func getOrInsert(_ candidate: Value, forKey key: String, cost: Int = 0) -> Value {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            let result: Value = lock.withLockUnchecked { state in
+                if let index = state.entries.index(forKey: key) {
+                    state.clock &+= 1
+                    state.entries.values[index].lastAccess = state.clock
+                    return state.entries.values[index].value
+                }
+                if totalCostLimit > 0, clampedCost > totalCostLimit {
+                    return candidate
+                }
+                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
+                state.clock &+= 1
+                state.entries[key] = Entry(
+                    value: candidate,
+                    cost: clampedCost,
+                    lastAccess: state.clock
+                )
+                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
+                evictIfNeeded(&state, keeping: key, evicted: &displaced)
+                return candidate
+            }
+            withExtendedLifetime(displaced) {}
+            return result
+        }
+
         func removeAll() {
             var removed: [Value] = []
             lock.withLockUnchecked { state in
@@ -199,6 +229,12 @@ public enum AppIconResolver {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Non-blocking `NSImage` cache lookup with zero LaunchServices or disk I/O.
+    public static func cachedIcon(for bundleID: String) -> NSImage? {
+        guard let key = normalizedBundleID(bundleID) else { return nil }
+        return cache.value(forKey: key)
+    }
+
     public static func icon(for bundleID: String) -> NSImage? {
         guard let key = normalizedBundleID(bundleID) else { return nil }
         if let cached = cache.value(forKey: key) {
@@ -207,8 +243,7 @@ public enum AppIconResolver {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
-        cache.setValue(image, forKey: key)
-        return image
+        return cache.getOrInsert(image, forKey: key)
     }
 
     /// Return a pre-decoded fixed-resolution `CGImage` ready for zero-stall
@@ -258,7 +293,7 @@ public enum AppIconResolver {
         if cache.value(forKey: key) != nil { return }
         guard let resolvedURL = url ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: key) else { return }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
-        cache.setValueIfAbsent(loaded, forKey: key)
+        _ = cache.getOrInsert(loaded, forKey: key)
     }
 
     /// Force-load and cache an `NSImage` + pre-decoded `CGImage`.

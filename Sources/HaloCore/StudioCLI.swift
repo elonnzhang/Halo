@@ -598,11 +598,96 @@ public enum StudioCLI {
 
         let nvmRoot = "\(home)/.nvm/versions/node"
         if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
-            for version in versions.sorted().reversed().prefix(16) {
+            for version in sortedNvmVersionsDescending(versions).prefix(16) {
                 appendDir("\(nvmRoot)/\(version)/bin")
             }
         }
         return dirs
+    }
+
+    private struct ParsedNvmVersion {
+        let components: [Int]
+        let isPrerelease: Bool
+        let prerelease: String
+    }
+
+    private static func parseNvmVersion(_ raw: String) -> ParsedNvmVersion? {
+        var body = raw[...]
+        if body.first == "v" || body.first == "V" {
+            body = body.dropFirst()
+        }
+        guard !body.isEmpty else { return nil }
+
+        let corePart: Substring
+        let isPrerelease: Bool
+        let prerelease: String
+        if let dash = body.firstIndex(of: "-") {
+            corePart = body[..<dash]
+            prerelease = String(body[body.index(after: dash)...])
+            isPrerelease = true
+        } else {
+            corePart = body
+            prerelease = ""
+            isPrerelease = false
+        }
+
+        let parts = corePart.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty else { return nil }
+        var components: [Int] = []
+        components.reserveCapacity(parts.count)
+        for part in parts {
+            guard !part.isEmpty,
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(part)
+            else {
+                return nil
+            }
+            components.append(value)
+        }
+        return ParsedNvmVersion(
+            components: components,
+            isPrerelease: isPrerelease,
+            prerelease: prerelease
+        )
+    }
+
+    /// Sort `~/.nvm/versions/node` directory names in semver-aware descending
+    /// order so newer Node versions (`v22.10.0 > v22.1.0 > v20.11.0 > v18.20.0
+    /// > v9.0.0`) are searched first, stable releases outrank prereleases of the
+    /// same version, semver entries outrank non-semver entries, and ties break
+    /// deterministically by raw name.
+    internal static func sortedNvmVersionsDescending(_ versions: [String]) -> [String] {
+        let posixLocale = Locale(identifier: "en_US_POSIX")
+        return versions
+            .map { (raw: $0, parsed: parseNvmVersion($0)) }
+            .sorted { lhs, rhs in
+                switch (lhs.parsed, rhs.parsed) {
+                case let (l?, r?):
+                    let count = max(l.components.count, r.components.count)
+                    for idx in 0..<count {
+                        let lv = idx < l.components.count ? l.components[idx] : 0
+                        let rv = idx < r.components.count ? r.components[idx] : 0
+                        if lv != rv { return lv > rv }
+                    }
+                    if l.isPrerelease != r.isPrerelease {
+                        return !l.isPrerelease
+                    }
+                    if l.isPrerelease {
+                        let cmp = l.prerelease.compare(r.prerelease, options: .numeric, locale: posixLocale)
+                        if cmp != .orderedSame { return cmp == .orderedDescending }
+                    }
+                    return lhs.raw > rhs.raw
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    let cmp = lhs.raw.compare(rhs.raw, options: .numeric, locale: posixLocale)
+                    if cmp != .orderedSame { return cmp == .orderedDescending }
+                    return lhs.raw > rhs.raw
+                }
+            }
+            .map(\.raw)
     }
 
     internal static func discoverBinary(named name: String, config: Configuration) -> String? {

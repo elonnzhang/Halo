@@ -9,9 +9,33 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     private static let preferredContentSize = CGSize(width: 560, height: 640)
     private static let minContentSize = CGSize(width: 420, height: 420)
 
-    private var window: NSWindow?
+    nonisolated(unsafe) private var window: NSWindow?
     private var completion: ((String?) -> Void)?
     private var sessionToken: UInt64 = 0
+
+    private struct WindowHandle: @unchecked Sendable {
+        let window: NSWindow
+    }
+
+    deinit {
+        guard let window else { return }
+        let handle = WindowHandle(window: window)
+        let cleanup: @MainActor () -> Void = {
+            handle.window.delegate = nil
+            handle.window.orderOut(nil)
+            handle.window.close()
+            if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: handle.window) {
+                NSApp?.setActivationPolicy(.accessory)
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
+        }
+    }
 
     func show(forSlot slot: Int, completion: @escaping (String?) -> Void) {
         sessionToken &+= 1

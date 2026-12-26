@@ -90,9 +90,9 @@ public final class HoneycombLensModel: ObservableObject {
 
     private var lastDisplayDate: TimeInterval?
     private var pauseScheduled: Bool = false
-    private var pauseTask: Task<Void, Never>?
-    private var scrollIdleTask: Task<Void, Never>?
-    private var zoomBadgeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var pauseTask: Task<Void, Never>?
+    nonisolated(unsafe) private var scrollIdleTask: Task<Void, Never>?
+    nonisolated(unsafe) private var zoomBadgeTask: Task<Void, Never>?
     private var isScrollingActive: Bool = false
 
     private var dragLast: CGPoint?
@@ -139,6 +139,18 @@ public final class HoneycombLensModel: ObservableObject {
     }
 
     init(state: GridState) { self.state = state }
+
+    deinit {
+        pauseTask?.cancel()
+        scrollIdleTask?.cancel()
+        zoomBadgeTask?.cancel()
+    }
+
+    /// Test seam returning currently live task handles so unit tests can assert
+    /// `deinit` cancels every scheduled timer/task deterministically.
+    internal var _activeTasksForTests: [Task<Void, Never>] {
+        [pauseTask, scrollIdleTask, zoomBadgeTask].compactMap { $0 }
+    }
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var reduceMotion: Bool {

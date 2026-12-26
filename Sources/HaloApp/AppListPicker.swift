@@ -32,13 +32,14 @@ private final class AppCatalogLoader: ObservableObject {
             // by bundleID, alphabetically sorted — coverage parity for free.
             let scanned = GridState.scanInstalledApps()
             guard !Task.isCancelled else { return }
+            let runningIDs = Set(
+                NSWorkspace.shared.runningApplications
+                    .filter { !$0.isTerminated && $0.activationPolicy == .regular }
+                    .compactMap(\.bundleIdentifier)
+            )
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }
-                let runningIDs = Set(
-                    NSWorkspace.shared.runningApplications
-                        .filter { !$0.isTerminated && $0.activationPolicy == .regular }
-                        .compactMap(\.bundleIdentifier)
-                )
                 self.apps = scanned
                 self.runningBundleIDs = runningIDs
                 self.isLoading = false
@@ -140,6 +141,7 @@ struct AppListPicker: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     Text(NSLocalizedString("No matching apps", comment: "App picker empty state"))
                         .font(.headline)
                     Text(NSLocalizedString("Try a different name or bundle ID.", comment: "App picker empty state"))
@@ -233,12 +235,22 @@ struct AppListPicker: View {
                     Button { onPick(app.bundleID) } label: {
                         AppGridTile(
                             bundleID: app.bundleID,
+                            url: app.url,
                             name: app.name,
-                            isRunning: isRunning,
-                            isTopMatch: isTopMatch
+                            isRunning: isRunning
                         )
                     }
                     .buttonStyle(AppGridTileButtonStyle(isTopMatch: isTopMatch))
+                    .accessibilityLabel(
+                        Text(isRunning
+                            ? "\(app.name), \(NSLocalizedString("Running", comment: "App picker status"))"
+                            : app.name)
+                    )
+                    .accessibilityHint(
+                        isTopMatch
+                            ? Text(NSLocalizedString("Top search match. Press Return to select.", comment: "App picker VoiceOver hint for top match"))
+                            : Text(verbatim: "")
+                    )
                 }
             }
         }
@@ -246,7 +258,9 @@ struct AppListPicker: View {
 
     private var searchRow: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             TextField("Search apps", text: $search)
                 .textFieldStyle(.plain)
                 .font(HaloFont.body)
@@ -324,28 +338,47 @@ private struct AppGridTileButtonStyle: ButtonStyle {
         let configuration: Configuration
         let isTopMatch: Bool
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.colorSchemeContrast) private var colorSchemeContrast
         @State private var isHovering = false
 
         var body: some View {
             let isPressed = configuration.isPressed
+            let isIncreasedContrast = colorSchemeContrast == .increased
             let shape = RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
             let fillOpacity: Double = isPressed ? 0.11 : (isHovering ? 0.085 : 0.045)
             let borderOpacity: Double = isPressed ? 0.18 : (isHovering ? 0.15 : 0.07)
 
+            let backgroundFill: Color = if isTopMatch {
+                Color.accentColor.opacity(
+                    isIncreasedContrast
+                        ? (isPressed ? 0.26 : (isHovering ? 0.20 : 0.16))
+                        : (isPressed ? 0.16 : 0.10)
+                )
+            } else if isIncreasedContrast {
+                (isPressed || isHovering) ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill
+            } else {
+                Color.primary.opacity(fillOpacity)
+            }
+
+            let borderColor: Color = if isTopMatch {
+                Color.accentColor.opacity(isIncreasedContrast ? 0.95 : 0.75)
+            } else if isIncreasedContrast {
+                SettingsLayout.groupStroke
+            } else {
+                Color.primary.opacity(borderOpacity)
+            }
+
+            let borderWidth: CGFloat = if isTopMatch {
+                1.5
+            } else if isIncreasedContrast {
+                (isPressed || isHovering) ? 1.5 : 1.25
+            } else {
+                0.6
+            }
+
             configuration.label
-                .background(
-                    shape.fill(
-                        isTopMatch
-                            ? Color.accentColor.opacity(isPressed ? 0.16 : 0.10)
-                            : Color.primary.opacity(fillOpacity)
-                    )
-                )
-                .overlay(
-                    shape.strokeBorder(
-                        isTopMatch ? Color.accentColor.opacity(0.75) : Color.primary.opacity(borderOpacity),
-                        lineWidth: isTopMatch ? 1.5 : 0.6
-                    )
-                )
+                .background(shape.fill(backgroundFill))
+                .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
                 .contentShape(shape)
                 .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
                 .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isHovering)
@@ -362,9 +395,18 @@ private struct AppGridTileButtonStyle: ButtonStyle {
 /// real tiles replace it with zero layout jump.
 private struct AppGridSkeletonTile: View {
     let reduceMotion: Bool
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var pulsing = false
 
+    private var isIncreasedContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
     private var fillOpacity: Double {
+        if isIncreasedContrast {
+            if reduceMotion { return 0.16 }
+            return pulsing ? 0.22 : 0.12
+        }
         if reduceMotion { return 0.09 }
         return pulsing ? 0.14 : 0.07
     }
@@ -389,11 +431,14 @@ private struct AppGridSkeletonTile: View {
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
         .background(
             RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
+                .fill(isIncreasedContrast ? SettingsLayout.controlFill : Color.primary.opacity(0.035))
         )
         .overlay(
             RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.055), lineWidth: 0.6)
+                .strokeBorder(
+                    isIncreasedContrast ? SettingsLayout.groupStroke : Color.primary.opacity(0.055),
+                    lineWidth: isIncreasedContrast ? 1.25 : 0.6
+                )
         )
         .onAppear {
             syncPulse(reduceMotion: reduceMotion)
@@ -418,21 +463,26 @@ private struct AppGridSkeletonTile: View {
     }
 }
 
-/// One Finder-minimal tile: app icon + name. The icon loads through the shared
-/// `AppIconResolver` cache via `.task(id:)` — the same pattern the ALL grid's
-/// `IconCell` uses, so a recycled tile re-fetches when its bundleID changes.
+/// One Finder-minimal tile: app icon + name. Prefetched icons hit the shared
+/// `AppIconResolver` cache synchronously with zero placeholder flash, while
+/// cold icons beyond the warm-up window load off-main via `Task.detached` so
+/// scrolling never blocks `@MainActor`.
 private struct AppGridTile: View {
     let bundleID: String
+    let url: URL
     let name: String
     let isRunning: Bool
-    var isTopMatch: Bool = false
     @State private var icon: NSImage?
+    @State private var loadedBundleID: String?
 
     var body: some View {
+        let displayedIcon = (loadedBundleID == bundleID ? icon : nil)
+            ?? AppIconResolver.cachedIcon(for: bundleID)
+
         VStack(spacing: 7) {
             Group {
-                if let icon {
-                    Image(nsImage: icon)
+                if let displayedIcon {
+                    Image(nsImage: displayedIcon)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
@@ -452,6 +502,7 @@ private struct AppGridTile: View {
                         .accessibilityHidden(true)
                 }
             }
+            .accessibilityHidden(true)
             Text(name)
                 .font(HaloFont.captionMedium)
                 .lineLimit(2)
@@ -462,14 +513,30 @@ private struct AppGridTile: View {
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
-        .accessibilityLabel(Text(isRunning ? "\(name), \(NSLocalizedString("Running", comment: "App picker status"))" : name))
-        .accessibilityHint(
-            isTopMatch
-                ? Text(NSLocalizedString("Top search match. Press Return to select.", comment: "App picker VoiceOver hint for top match"))
-                : Text(verbatim: "")
-        )
         .task(id: bundleID) {
-            icon = AppIconResolver.icon(for: bundleID)
+            if let cached = AppIconResolver.cachedIcon(for: bundleID) {
+                icon = cached
+                loadedBundleID = bundleID
+                return
+            }
+            if loadedBundleID != bundleID {
+                icon = nil
+                loadedBundleID = nil
+            }
+            let targetID = bundleID
+            let targetURL = url
+            let fetchTask = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return }
+                AppIconResolver.prefetchIcon(bundleID: targetID, url: targetURL)
+            }
+            await withTaskCancellationHandler {
+                await fetchTask.value
+            } onCancel: {
+                fetchTask.cancel()
+            }
+            guard !Task.isCancelled, bundleID == targetID else { return }
+            icon = AppIconResolver.cachedIcon(for: targetID)
+            loadedBundleID = targetID
         }
     }
 }

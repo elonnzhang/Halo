@@ -40,6 +40,7 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var burst: Burst?
     @Published private(set) var aimTarget: PracticeTarget?
     @Published private(set) var aimMissHint: String?
+    @Published private(set) var isAimSettling = false
     @Published private(set) var missCount = 0
     @Published private(set) var accessibilityGranted: Bool
     /// Identity colour the backdrop leans toward (last hit / summon).
@@ -131,6 +132,11 @@ final class OnboardingModel: ObservableObject {
         "\(prefs.hotkeyModifiers.symbols)\(KeyName.label(for: prefs.hotkeyKeyCode))"
     }
 
+    /// Cached icon for a wheel slot from the pre-loaded `icons` snapshot.
+    func icon(forSlot index: Int) -> NSImage? {
+        icons.first { $0.id == index }?.icon
+    }
+
     // MARK: Lifecycle
 
     func start() {
@@ -161,6 +167,7 @@ final class OnboardingModel: ObservableObject {
         // Tear the current step down (aim reset task, AX polling, lowered
         // window level) so Esc / Skip from any step leaves nothing behind.
         leave(flow.step)
+        isAimSettling = false
         (NSApp.delegate as? AppDelegate)?.resumeHotkey()
     }
 
@@ -223,6 +230,8 @@ final class OnboardingModel: ObservableObject {
             // non-nil task makes `choose(slot:)` ignore every click.
             aimResetTask?.cancel()
             aimResetTask = nil
+            aimResetGeneration &+= 1
+            isAimSettling = false
             clearAimMissHint()
             wheelState.phase = .idle
         case .permission:
@@ -304,7 +313,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Aim step
 
     func choose(slot: Int) {
-        guard flow.step == .aim, let target = aimTarget, aimResetTask == nil else { return }
+        guard flow.step == .aim, let target = aimTarget, aimResetTask == nil, !isAimSettling else { return }
         if slot == target.slotIndex {
             clearAimMissHint()
             SoundEffectPlayer.shared.play(.commit)
@@ -370,13 +379,17 @@ final class OnboardingModel: ObservableObject {
         aimResetTask?.cancel()
         aimResetGeneration &+= 1
         let generation = aimResetGeneration
+        isAimSettling = true
         aimResetTask = Task { @MainActor [weak self] in
             // Clear only our own handle: a newer reset may already be queued.
             defer {
-                if let self, self.aimResetGeneration == generation { self.aimResetTask = nil }
+                if let self, self.aimResetGeneration == generation {
+                    self.aimResetTask = nil
+                    self.isAimSettling = false
+                }
             }
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.aimResetGeneration == generation else { return }
             withAnimation(self.motion(.easeInOut(duration: 0.2))) {
                 self.wheelState.phase = .idle
                 if pickNext { self.pickTarget() } else { self.aimTarget = nil }
@@ -406,11 +419,14 @@ final class OnboardingModel: ObservableObject {
 
     /// Practice overlay for the embedded real `RadialView`.
     func wheelOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
-        RadialPracticeOverlay(
+        let canInteract = interactive && !isAimSettling
+        return RadialPracticeOverlay(
             fitDiameter: fitDiameter,
-            // `choose(slot:)` ignores input while a hit is settling.
-            interactive: interactive,
-            pulsingTargetSlot: interactive ? aimTarget?.slotIndex : nil
+            // Disabling interaction while a hit settles keeps clicks and
+            // VoiceOver actions from overwriting `.committing` and stops the
+            // hit slot from pulsing during settlement.
+            interactive: canInteract,
+            pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil
         )
     }
 
@@ -499,9 +515,15 @@ final class OnboardingModel: ObservableObject {
         let hasHighlightedAimSlot = !flow.isCompleted(.aim)
             && wheelState.currentHoverSlot != nil
             && aimTarget != nil
-        switch flow.routeKey(input, hasHighlightedAimSlot: hasHighlightedAimSlot) {
+        switch flow.routeKey(
+            input,
+            hasHighlightedAimSlot: hasHighlightedAimSlot,
+            isAimSettling: isAimSettling
+        ) {
         case .ignore:
             return false
+        case .swallow:
+            return true
         case .skipAll:
             skipAll()
             return true
@@ -510,7 +532,6 @@ final class OnboardingModel: ObservableObject {
             return true
         case .advanceSelection(let delta):
             wheelState.advanceSelection(by: delta)
-            SoundEffectPlayer.shared.play(.slide)
             return true
         case .chooseHoveredSlot, .commitHighlighted:
             if let slot = wheelState.currentHoverSlot { choose(slot: slot) }

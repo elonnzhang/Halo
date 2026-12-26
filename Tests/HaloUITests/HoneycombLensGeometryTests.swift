@@ -1297,4 +1297,44 @@ final class HoneycombLensGeometryTests: XCTestCase {
         let overflowDt = HoneycombLensGeometry.springStep(value: 10, velocity: 1e200, target: 0, omega: 1e-308, dt: 1e308)
         XCTAssertTrue(overflowDt.value.isFinite && overflowDt.velocity.isFinite)
     }
+
+    func testDeinitCancelsActiveTasksAndDeallocatesWithoutCallingStop() async {
+        weak var weakState: GridState?
+        weak var weakLens: HoneycombLensModel?
+        var capturedTasks: [Task<Void, Never>] = []
+
+        do {
+            let state = GridState()
+            let lens = state.lens
+            weakState = state
+            weakLens = lens
+            lens.reduceMotionOverride = false
+            let ids = (0..<19).map { "app.\($0)" }
+            lens.sync(ids: ids, metrics: m)
+
+            // Spawn all three tasks (`scrollIdleTask`, `zoomBadgeTask`, and `pauseTask`)
+            // and deliberately drop the model without calling `stop()`.
+            lens.scroll(by: CGSize(width: -30, height: -15), phase: .changed)
+            lens.zoomBy(factor: 1.35)
+            lens.reduceMotionOverride = true
+            lens.stepDisplay(at: Date(timeIntervalSinceReferenceDate: 100.0))
+
+            capturedTasks = lens._activeTasksForTests
+            XCTAssertEqual(capturedTasks.count, 3, "Expected scrollIdleTask, zoomBadgeTask, and pauseTask to be live")
+            XCTAssertTrue(capturedTasks.allSatisfy { !$0.isCancelled })
+            XCTAssertNotNil(weakState)
+            XCTAssertNotNil(weakLens)
+        }
+
+        XCTAssertNil(weakLens, "HoneycombLensModel must deallocate cleanly with active tasks")
+        XCTAssertNil(weakState, "GridState must deallocate cleanly alongside HoneycombLensModel")
+        XCTAssertTrue(
+            capturedTasks.allSatisfy(\.isCancelled),
+            "HoneycombLensModel.deinit must cancel pauseTask, scrollIdleTask, and zoomBadgeTask"
+        )
+
+        for task in capturedTasks {
+            await task.value
+        }
+    }
 }

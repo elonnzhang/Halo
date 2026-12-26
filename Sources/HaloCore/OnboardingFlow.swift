@@ -65,6 +65,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
 /// Pure routing outcome for an onboarding key event.
 public enum OnboardingKeyAction: Equatable, Sendable {
     case ignore
+    case swallow
     case skipAll
     case chordPressed
     case advanceSelection(Int)
@@ -158,7 +159,8 @@ public struct OnboardingFlow: Equatable, Sendable {
     /// Route a key event for the current onboarding step without touching UI state.
     public func routeKey(
         _ input: OnboardingKeyInput,
-        hasHighlightedAimSlot: Bool = false
+        hasHighlightedAimSlot: Bool = false,
+        isAimSettling: Bool = false
     ) -> OnboardingKeyAction {
         // The chord only means something on the summon step; check it first
         // so chords with ⌃/⌥/⇧/⌘ (e.g. ⌃Space, ⌥Space, ⇧⌘…) still complete
@@ -174,6 +176,22 @@ public struct OnboardingFlow: Equatable, Sendable {
         }
 
         if step == .aim {
+            if isAimSettling {
+                switch input.keyCode {
+                case 123, 124, 125, 126, 49: // arrows, Space
+                    return .swallow
+                case 36, 76: // Return, Enter
+                    return isCompleted(.aim) ? .next : .swallow
+                default:
+                    if input.numberKeyCommitEnabled,
+                       let slot = input.digitSlot,
+                       slot >= 0,
+                       slot < input.slotCount {
+                        return .swallow
+                    }
+                    return .ignore
+                }
+            }
             switch input.keyCode {
             case 123, 126: // ←, ↑
                 return .advanceSelection(-1)

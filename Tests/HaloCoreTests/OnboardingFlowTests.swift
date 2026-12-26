@@ -328,6 +328,102 @@ final class OnboardingFlowTests: XCTestCase {
         )
     }
 
+    func testAimStepSettlingSwallowsAimControlsAndGuardsReturn() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        // Esc still skips onboarding during settlement.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 53), isAimSettling: true),
+            .skipAll
+        )
+
+        // Arrow keys and Space are swallowed so `.committing` is never overwritten.
+        for arrow in [123, 124, 125, 126] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: arrow), isAimSettling: true),
+                .swallow,
+                "Arrow keyCode(\(arrow)) should be swallowed during aim settling"
+            )
+        }
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: 2), isAimSettling: true),
+            .swallow
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: nil), isAimSettling: true),
+            .swallow
+        )
+
+        // In-range digit keys are swallowed when enabled; disabled or out-of-range pass through.
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0),
+                isAimSettling: true
+            ),
+            .swallow
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: false, slotCount: 8, digitSlot: 0),
+                isAimSettling: true
+            ),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 25, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 8),
+                isAimSettling: true
+            ),
+            .ignore
+        )
+
+        // Unrelated keys still pass through.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 0), isAimSettling: true),
+            .ignore
+        )
+
+        // Return / Enter are swallowed while `.aim` is still incomplete.
+        XCTAssertFalse(flow.isCompleted(.aim))
+        for enter in [36, 76] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: enter), hasHighlightedAimSlot: false, isAimSettling: true),
+                .swallow
+            )
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: enter), hasHighlightedAimSlot: true, isAimSettling: true),
+                .swallow
+            )
+        }
+
+        // Once `.aim` reaches required hits, Return / Enter immediately advance.
+        for _ in 0..<OnboardingFlow.aimHitsRequired {
+            flow.recordAimHit()
+        }
+        XCTAssertTrue(flow.isCompleted(.aim))
+        for enter in [36, 76] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: enter), hasHighlightedAimSlot: false, isAimSettling: true),
+                .next
+            )
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: enter), hasHighlightedAimSlot: true, isAimSettling: true),
+                .next
+            )
+        }
+        // Arrows, Space, and digits remain swallowed until settling completes.
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 124), isAimSettling: true), .swallow)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 49), isAimSettling: true), .swallow)
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0),
+                isAimSettling: true
+            ),
+            .swallow
+        )
+    }
+
     func testNonAimStepsNavigationKeys() {
         var flow = OnboardingFlow(accessibilityTrusted: false)
         let nonAimSteps = OnboardingStep.allCases.filter { $0 != .aim }

@@ -366,6 +366,71 @@ final class StudioCLITests: XCTestCase {
         try assertNoWorkspaceLeak()
     }
 
+    func test_sortedNvmVersionsDescending_semverAndNonSemverOrdering() throws {
+        let versions = [
+            "v9.0.0",
+            "v18.20.0",
+            "v20.11.0",
+            "v22.1.0",
+            "v22.10.0",
+            "v22.10.0-rc.2",
+            "v22.10.0-rc.10",
+            "zzz-custom",
+            "lts",
+            ".DS_Store",
+            "node-2",
+            "node-10",
+        ]
+
+        let sorted = StudioCLI.sortedNvmVersionsDescending(versions)
+        XCTAssertEqual(sorted, [
+            "v22.10.0",
+            "v22.10.0-rc.10",
+            "v22.10.0-rc.2",
+            "v22.1.0",
+            "v20.11.0",
+            "v18.20.0",
+            "v9.0.0",
+            "zzz-custom",
+            "node-10",
+            "node-2",
+            "lts",
+            ".DS_Store",
+        ])
+
+        // Deterministic tie-breaker when numeric components match.
+        XCTAssertEqual(
+            StudioCLI.sortedNvmVersionsDescending(["22.1.0", "v22.01.0", "v22.1.0"]),
+            ["v22.1.0", "v22.01.0", "22.1.0"]
+        )
+
+        // Malformed, empty, and integer-overflow version strings sort cleanly without trapping.
+        let malformed = ["", "v", "v1..0", "v22.0.0-", "v99999999999999999999999.0.0", "v22.0.0"]
+        let sortedMalformed = StudioCLI.sortedNvmVersionsDescending(malformed)
+        XCTAssertEqual(sortedMalformed.first, "v22.0.0")
+        XCTAssertEqual(Set(sortedMalformed), Set(malformed))
+
+        // Wire-through verification in `searchDirectories(config:)`.
+        let fm = FileManager.default
+        let nvmRoot = fakeHome.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        for name in ["v9.0.0", "v18.20.0", "v20.11.0", "v22.1.0", "v22.10.0", "zzz-custom"] {
+            try fm.createDirectory(
+                at: nvmRoot.appendingPathComponent("\(name)/bin", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        let dirs = StudioCLI.searchDirectories(config: makeConfig(environment: ["PATH": "/usr/bin:/bin"]))
+        let nvmDirs = dirs.filter { $0.hasPrefix(nvmRoot.path + "/") }
+        XCTAssertEqual(nvmDirs, [
+            "\(nvmRoot.path)/v22.10.0/bin",
+            "\(nvmRoot.path)/v22.1.0/bin",
+            "\(nvmRoot.path)/v20.11.0/bin",
+            "\(nvmRoot.path)/v18.20.0/bin",
+            "\(nvmRoot.path)/v9.0.0/bin",
+            "\(nvmRoot.path)/zzz-custom/bin",
+        ])
+    }
+
     func test_isolationUnavailableBlocksDetectGenerateAndRenderImageBeforeSpawning() async throws {
         let sentinel = testRoot.appendingPathComponent("unsandboxed-spawn-sentinel")
         let trapBin = try writeExecutable(at: testRoot.appendingPathComponent("trap"), script: "#!/bin/sh\ntouch \"\(sentinel.path)\"\nexit 0\n")

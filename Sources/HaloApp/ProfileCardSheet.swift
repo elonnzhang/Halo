@@ -63,6 +63,7 @@ struct ProfileCardSheet: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
             } trailing: {
                 Picker("Theme", selection: $theme) {
                     Text("Dark").tag(ProfileCardTheme.dark)
@@ -85,10 +86,11 @@ struct ProfileCardSheet: View {
                     .font(HaloFont.monoCaption)
                     .foregroundStyle(.secondary)
             } trailing: {
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-
                 HStack(spacing: 8) {
+                    Button("Done") { dismiss() }
+                        .compatGlassButtonStyle()
+                        .keyboardShortcut(.cancelAction)
+
                     Button {
                         copyCardToClipboard()
                     } label: {
@@ -96,6 +98,7 @@ struct ProfileCardSheet: View {
                             Image(systemName: copiedFeedback ? "checkmark.circle.fill" : "doc.on.doc")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(copiedFeedback ? Color.green : Color.primary)
+                                .accessibilityHidden(true)
                             Text(LocalizedStringKey(copiedFeedback ? "Copied" : "Copy Image"))
                         }
                     }
@@ -110,6 +113,7 @@ struct ProfileCardSheet: View {
                             if savedFeedback {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 12, weight: .medium))
+                                    .accessibilityHidden(true)
                             }
                             Text(LocalizedStringKey(savedFeedback ? "Saved" : "Save PNG…"))
                         }

@@ -169,18 +169,25 @@ struct OnboardingRootView: View {
 
 private struct OnboardingCardBackground: ViewModifier {
     let isDark: Bool
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let isIncreasedContrast = colorSchemeContrast == .increased
         let stroke = shape.strokeBorder(
-            LinearGradient(
-                colors: isDark
-                    ? [.white.opacity(0.22), .white.opacity(0.06)]
-                    : [.black.opacity(0.12), .black.opacity(0.05)],
-                startPoint: .top, endPoint: .bottom
-            ),
-            lineWidth: 0.9
+            isIncreasedContrast
+                ? AnyShapeStyle(isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.48))
+                : AnyShapeStyle(LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(0.22), .white.opacity(0.06)]
+                        : [.black.opacity(0.12), .black.opacity(0.05)],
+                    startPoint: .top, endPoint: .bottom
+                )),
+            lineWidth: isIncreasedContrast ? 1.5 : 0.9
         )
+        let backingFill = isIncreasedContrast
+            ? (isDark ? Color.black.opacity(0.84) : Color.white.opacity(0.94))
+            : (isDark ? Color.black.opacity(0.46) : Color.white.opacity(0.76))
         let meniscus = LinearGradient(
             colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
             startPoint: .top, endPoint: .center
@@ -200,9 +207,12 @@ private struct OnboardingCardBackground: ViewModifier {
                         blendingMode: .withinWindow,
                         state: .active
                     )
-                    (isDark ? Color.black.opacity(0.46) : Color.white.opacity(0.76))
-                    meniscus
+                    backingFill
+                    if !isIncreasedContrast {
+                        meniscus
+                    }
                 }
+                .allowsHitTesting(false)
             }
             .overlay(stroke.allowsHitTesting(false))
             .clipShape(shape)
@@ -240,6 +250,7 @@ private struct PrimaryPill: View {
     let muted: Bool
     let reduceMotion: Bool
     let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var label: some View {
         HStack(spacing: 7) {
@@ -251,45 +262,101 @@ private struct PrimaryPill: View {
     }
 
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
         if #available(macOS 26.0, *) {
-            // Pending steps drop to plain glass so the call to action only
-            // carries the palette tint once it can actually advance.
-            Group {
-                if muted {
-                    Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
-                        .buttonStyle(.glass)
-                } else {
-                    Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
-                        .buttonStyle(.glassProminent)
-                        .tint(tint)
+            if isIncreasedContrast {
+                highContrastGlassBody
+            } else {
+                // Pending steps drop to plain glass so the call to action only
+                // carries the palette tint once it can actually advance.
+                Group {
+                    if muted {
+                        Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
+                            .buttonStyle(.glass)
+                    } else {
+                        Button(action: action) { label.padding(.horizontal, 8).padding(.vertical, 3) }
+                            .buttonStyle(.glassProminent)
+                            .tint(tint)
+                    }
                 }
+                .buttonBorderShape(.capsule)
+                .controlSize(.extraLarge)
+                .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.extraLarge)
-            .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
         } else {
-            legacyBody
+            legacyBody(isIncreasedContrast: isIncreasedContrast)
         }
     }
 
-    private var legacyBody: some View {
-        Button(action: action) {
+    @available(macOS 26.0, *)
+    private var highContrastGlassBody: some View {
+        let shape = Capsule(style: .circular)
+        let backingFill: Color = muted
+            ? (isDark ? Color.black.opacity(0.78) : Color.white.opacity(0.92))
+            : (isDark ? Color.white.opacity(0.95) : Color.accentColor)
+        let borderColor: Color = muted
+            ? (isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.52))
+            : (isDark ? Color.white : Color.black.opacity(0.50))
+        return Button(action: action) {
             label
-            .foregroundStyle(muted ? Color.primary.opacity(0.75) : (isDark ? .black : .white))
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
-            .background(
-                Capsule(style: .circular).fill(
-                    muted
-                        ? AnyShapeStyle(Color.primary.opacity(isDark ? 0.12 : 0.07))
-                        : AnyShapeStyle(LinearGradient(
-                            colors: isDark ? [.white, .white.opacity(0.9)] : [tint, tint.opacity(0.85)],
-                            startPoint: .top, endPoint: .bottom))
+                .foregroundStyle(muted ? Color.primary : (isDark ? Color.black : Color.white))
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background {
+                    ZStack {
+                        shape
+                            .fill(.clear)
+                            .glassEffect(.regular.tint(muted ? nil : tint), in: shape)
+                            .allowsHitTesting(false)
+                        shape
+                            .fill(backingFill)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: 1.5)
+                        .allowsHitTesting(false)
                 )
-            )
-            .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(muted ? 0.14 : 0.06), lineWidth: 0.6))
-            .shadow(color: muted ? .clear : tint.opacity(0.45), radius: 12, y: 3)
-            .contentShape(Capsule(style: .circular))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
+    }
+
+    private func legacyBody(isIncreasedContrast: Bool) -> some View {
+        let shape = Capsule(style: .circular)
+        let fillStyle: AnyShapeStyle = {
+            if isIncreasedContrast {
+                if muted {
+                    return AnyShapeStyle(isDark ? Color.black.opacity(0.78) : Color.white.opacity(0.92))
+                }
+                return AnyShapeStyle(isDark ? Color.white : Color.accentColor)
+            }
+            return muted
+                ? AnyShapeStyle(Color.primary.opacity(isDark ? 0.12 : 0.07))
+                : AnyShapeStyle(LinearGradient(
+                    colors: isDark ? [.white, .white.opacity(0.9)] : [tint, tint.opacity(0.85)],
+                    startPoint: .top, endPoint: .bottom))
+        }()
+        let borderColor: Color = isIncreasedContrast
+            ? (muted
+                ? (isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.52))
+                : (isDark ? Color.white : Color.black.opacity(0.50)))
+            : Color.primary.opacity(muted ? 0.14 : 0.06)
+        return Button(action: action) {
+            label
+                .foregroundStyle(muted
+                    ? (isIncreasedContrast ? Color.primary : Color.primary.opacity(0.75))
+                    : (isDark ? .black : .white))
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(shape.fill(fillStyle).allowsHitTesting(false))
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.5 : 0.6)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: muted ? .clear : tint.opacity(0.45), radius: 12, y: 3)
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
@@ -306,34 +373,139 @@ private struct OnboardingGlassButton<Content: View>: View {
     var tint: Color? = nil
     let action: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let hcBacking: Color = (isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92)
+        let hcBorder: Color = isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50)
+
         if #available(macOS 26.0, *) {
-            Button(action: action) {
-                content
-                    .frame(width: circle ? 22 : nil, height: circle ? 22 : nil)
-                    .padding(.horizontal, circle ? 0 : 6).padding(.vertical, 2)
+            if isIncreasedContrast {
+                if circle {
+                    Button(action: action) {
+                        content
+                            .frame(width: 40, height: 40)
+                            .background {
+                                ZStack {
+                                    Circle()
+                                        .fill(.clear)
+                                        .glassEffect(.regular.tint(tint), in: Circle())
+                                        .allowsHitTesting(false)
+                                    Circle()
+                                        .fill(hcBacking)
+                                        .allowsHitTesting(false)
+                                    if let tint {
+                                        Circle()
+                                            .fill(tint.opacity(isDark ? 0.28 : 0.16))
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                            }
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(hcBorder, lineWidth: 1.5)
+                                    .allowsHitTesting(false)
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    let shape = Capsule(style: .circular)
+                    Button(action: action) {
+                        content
+                            .padding(.horizontal, tint == nil ? 16 : 18).padding(.vertical, tint == nil ? 11 : 10)
+                            .background {
+                                ZStack {
+                                    shape
+                                        .fill(.clear)
+                                        .glassEffect(.regular.tint(tint), in: shape)
+                                        .allowsHitTesting(false)
+                                    shape
+                                        .fill(hcBacking)
+                                        .allowsHitTesting(false)
+                                    if let tint {
+                                        shape
+                                            .fill(tint.opacity(isDark ? 0.28 : 0.16))
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                            }
+                            .overlay(
+                                shape
+                                    .strokeBorder(hcBorder, lineWidth: 1.5)
+                                    .allowsHitTesting(false)
+                            )
+                            .contentShape(shape)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Button(action: action) {
+                    content
+                        .frame(width: circle ? 22 : nil, height: circle ? 22 : nil)
+                        .padding(.horizontal, circle ? 0 : 6).padding(.vertical, 2)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(circle ? .circle : .capsule)
+                .controlSize(.large)
+                .tint(tint)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(circle ? .circle : .capsule)
-            .controlSize(.large)
-            .tint(tint)
         } else if circle {
             Button(action: action) {
                 content
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(fill))
-                    .overlay(Circle().strokeBorder(stroke, lineWidth: 0.6))
+                    .background {
+                        ZStack {
+                            Circle()
+                                .fill(isIncreasedContrast ? hcBacking : fill)
+                                .allowsHitTesting(false)
+                            if isIncreasedContrast, let tint {
+                                Circle()
+                                    .fill(tint.opacity(isDark ? 0.28 : 0.16))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                isIncreasedContrast ? hcBorder : stroke,
+                                lineWidth: isIncreasedContrast ? 1.5 : 0.6
+                            )
+                            .allowsHitTesting(false)
+                    )
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
         } else {
+            let shape = Capsule(style: .circular)
             Button(action: action) {
                 content
                     .padding(.horizontal, tint == nil ? 16 : 18).padding(.vertical, tint == nil ? 11 : 10)
-                    .background(Capsule(style: .circular).fill(fill))
-                    .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: tint == nil ? 0.6 : 0.8))
-                    .contentShape(Capsule(style: .circular))
+                    .background {
+                        ZStack {
+                            shape
+                                .fill(isIncreasedContrast ? hcBacking : fill)
+                                .allowsHitTesting(false)
+                            if isIncreasedContrast, let tint {
+                                shape
+                                    .fill(tint.opacity(isDark ? 0.28 : 0.16))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .overlay(
+                        shape
+                            .strokeBorder(
+                                isIncreasedContrast ? hcBorder : stroke,
+                                lineWidth: isIncreasedContrast ? 1.5 : (tint == nil ? 0.6 : 0.8)
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .contentShape(shape)
             }
             .buttonStyle(.plain)
         }
@@ -518,6 +690,8 @@ private struct SummonStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var demoPress = 0
 
     init(model: OnboardingModel) {
@@ -559,6 +733,7 @@ private struct SummonStep: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .compatOnChange(of: reduceMotion) { if $0 { demoPress = 0 } }
         .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.45, dampingFraction: 0.75), value: model.summonPhase)
     }
 
@@ -625,9 +800,13 @@ private struct SummonStep: View {
 
     private var statusPill: some View {
         let done = model.summonPhase != .waiting
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let accent = done ? Color.green : tint
+        let shape = Capsule(style: .circular)
         return HStack(spacing: 8) {
             Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
-                .foregroundStyle(done ? Color.green : tint)
+                .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : accent)
                 .symbolEffectPulseIfAvailable(active: !done && !reduceMotion)
                 .accessibilityHidden(true)
             Text(verbatim: done
@@ -636,8 +815,31 @@ private struct SummonStep: View {
         }
         .font(.system(size: 12, weight: .medium, design: .rounded))
         .padding(.horizontal, 14).padding(.vertical, 7)
-        .background(Capsule(style: .circular).fill(Color.primary.opacity(0.07)))
-        .overlay(Capsule(style: .circular).strokeBorder((done ? Color.green : tint).opacity(0.4), lineWidth: 0.7))
+        .background {
+            if isIncreasedContrast {
+                ZStack {
+                    shape
+                        .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
+                        .allowsHitTesting(false)
+                    shape
+                        .fill(accent.opacity(isDark ? 0.22 : 0.14))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                shape
+                    .fill(Color.primary.opacity(0.07))
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(
+            shape.strokeBorder(
+                isIncreasedContrast
+                    ? (isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50))
+                    : accent.opacity(0.4),
+                lineWidth: isIncreasedContrast ? 1.5 : 0.7
+            )
+            .allowsHitTesting(false)
+        )
         .accessibilityElement(children: .combine)
     }
 }
@@ -662,6 +864,8 @@ private struct AimStep: View {
     @ObservedObject private var wheel: HaloState
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     init(model: OnboardingModel) {
         self.model = model
@@ -736,16 +940,44 @@ private struct AimStep: View {
 
     @ViewBuilder
     private var targetChip: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isDark = colorScheme == .dark
+        let shape = Capsule(style: .circular)
+        let hcBorder: Color = isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50)
+
         if model.flow.isCompleted(.aim) {
             Label("Muscle memory unlocked", systemImage: "sparkles")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.green)
+                .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : Color.green)
                 .padding(.horizontal, 14).padding(.vertical, 6)
-                .background(Capsule(style: .circular).fill(Color.green.opacity(0.14)))
+                .background {
+                    if isIncreasedContrast {
+                        ZStack {
+                            shape
+                                .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
+                                .allowsHitTesting(false)
+                            shape
+                                .fill(Color.green.opacity(isDark ? 0.26 : 0.16))
+                                .allowsHitTesting(false)
+                        }
+                    } else {
+                        shape
+                            .fill(Color.green.opacity(0.14))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay {
+                    if isIncreasedContrast {
+                        shape
+                            .strokeBorder(hcBorder, lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
         } else if let target = model.aimTarget {
+            let chipTint = target.color?.swiftUIColor ?? .accentColor
             HStack(spacing: 8) {
-                if let bundleID = target.bundleID, let icon = AppIconResolver.icon(for: bundleID) {
+                if let icon = model.icon(forSlot: target.slotIndex) {
                     Image(nsImage: icon).resizable().frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                 }
@@ -754,13 +986,42 @@ private struct AimStep: View {
                     Text(verbatim: key)
                         .font(HaloFont.microSemibold)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous).fill(SettingsLayout.controlFill))
-                        .overlay(RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous).strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+                        .background(
+                            RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous)
+                                .fill(SettingsLayout.controlFill)
+                                .allowsHitTesting(false)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous)
+                                .strokeBorder(SettingsLayout.groupStroke, lineWidth: isIncreasedContrast ? 1.25 : 0.5)
+                                .allowsHitTesting(false)
+                        )
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(Capsule(style: .circular).fill((target.color?.swiftUIColor ?? .accentColor).opacity(0.18)))
-            .overlay(Capsule(style: .circular).strokeBorder((target.color?.swiftUIColor ?? .accentColor).opacity(0.5), lineWidth: 0.8))
+            .background {
+                if isIncreasedContrast {
+                    ZStack {
+                        shape
+                            .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
+                            .allowsHitTesting(false)
+                        shape
+                            .fill(chipTint.opacity(isDark ? 0.26 : 0.16))
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    shape
+                        .fill(chipTint.opacity(0.18))
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    isIncreasedContrast ? hcBorder : chipTint.opacity(0.5),
+                    lineWidth: isIncreasedContrast ? 1.5 : 0.8
+                )
+                .allowsHitTesting(false)
+            )
             .id(target.slotIndex)
             .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
             .accessibilityElement(children: .combine)
