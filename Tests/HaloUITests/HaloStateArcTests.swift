@@ -1481,4 +1481,119 @@ final class ActionArcGeometryTests: XCTestCase {
         }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1.0)
     }
+
+    // MARK: - Batch 188: Multi-ring canvasDiameter envelope propagation
+
+    func test_resolvedCanvasDiameter_handlesNilLargerSmallerAndInvalidOverrides() {
+        let base: CGFloat = 580
+
+        XCTAssertEqual(
+            ActionArcView.resolvedCanvasDiameter(override: nil, layoutTotalDiameter: base),
+            base
+        )
+        XCTAssertEqual(
+            ActionArcView.resolvedCanvasDiameter(override: 710, layoutTotalDiameter: base),
+            710
+        )
+        XCTAssertEqual(
+            ActionArcView.resolvedCanvasDiameter(override: 400, layoutTotalDiameter: base),
+            base
+        )
+        XCTAssertEqual(
+            ActionArcView.resolvedCanvasDiameter(override: base, layoutTotalDiameter: base),
+            base
+        )
+
+        for invalid in [CGFloat(0), -1, -580, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                ActionArcView.resolvedCanvasDiameter(override: invalid, layoutTotalDiameter: base),
+                base,
+                "invalid override \(invalid) must fall back to layoutTotalDiameter"
+            )
+        }
+    }
+
+    func test_windowShelf_singleRingInMultiRingEnvelopeUsesFullVisiblePanelSpace() {
+        // Single-ring 8-slot wheel with haloDiameter=300 has totalDiameter == 580pt,
+        // running inside a multi-ring session panel envelope sized to 710pt.
+        AppPreferences.shared.haloDiameter = 300
+        let singleLayout = RadialGeometry.liveRingLayout(slotCount: 8)
+        XCTAssertEqual(singleLayout.totalDiameter, 580, accuracy: 0.001)
+
+        let envelopeDiameter = ActionArcView.resolvedCanvasDiameter(
+            override: 710,
+            layoutTotalDiameter: singleLayout.totalDiameter
+        )
+        XCTAssertEqual(envelopeDiameter, 710, accuracy: 0.001)
+
+        // Slot 2 (3 o'clock, slotAngle = 0) with 6 chips on the right and 4 windows.
+        // Screen edges clip the top, bottom, and right of the 710pt panel (SwiftUI y-down,
+        // centre origin), leaving full-panel headroom on the left (-355pt) that the
+        // 580pt single-ring diameter (-290pt) previously threw away.
+        let slot = 2
+        let chipCount = 6
+        let windowCount = 4
+        let visibleBoundsDown = CGRect(x: -355, y: -130, width: 575, height: 260)
+        let visibleBoundsUp = CGRect(
+            x: visibleBoundsDown.minX,
+            y: -visibleBoundsDown.maxY,
+            width: visibleBoundsDown.width,
+            height: visibleBoundsDown.height
+        )
+        let slotAngle = singleLayout.bearingRadians(forSlot: slot)
+        let chipCenters = (0..<chipCount).map {
+            ActionArcGeometry.chipCenter(
+                chipIndex: $0,
+                slotIndex: slot,
+                layout: singleLayout,
+                chipCount: chipCount
+            )
+        }
+
+        // Regression baseline: passing the un-enveloped 580pt layout diameter cannot fit
+        // a full-width 200pt capsule beside the disc and is forced to narrow.
+        let squeezedShelf = ArcWindowShelfLayout.resolve(
+            slotAngle: slotAngle,
+            windowCount: windowCount,
+            canvasDiameter: singleLayout.totalDiameter,
+            visibleBounds: visibleBoundsDown,
+            discRadius: singleLayout.visibleOuterRadius,
+            chipCenters: chipCenters
+        )
+        XCTAssertLessThan(squeezedShelf.size.width, ArcWindowShelfLayout.maxCapsuleWidth)
+
+        // With the 710pt session envelope, the shelf fits a full-width 200pt capsule
+        // cleanly inside visibleBounds with zero overlap against the disc and all chips.
+        let envelopeShelf = ArcWindowShelfLayout.resolve(
+            slotAngle: slotAngle,
+            windowCount: windowCount,
+            canvasDiameter: envelopeDiameter,
+            visibleBounds: visibleBoundsDown,
+            discRadius: singleLayout.visibleOuterRadius,
+            chipCenters: chipCenters
+        )
+        XCTAssertEqual(envelopeShelf.size.width, ArcWindowShelfLayout.maxCapsuleWidth, accuracy: 0.001)
+
+        let shelfFrame = envelopeShelf.frame
+        XCTAssertTrue(
+            visibleBoundsUp.contains(shelfFrame),
+            "envelope shelf \(shelfFrame) must stay strictly inside visibleBounds \(visibleBoundsUp)"
+        )
+
+        // Exact nearest-point distance from shelf frame to wheel centre must clear disc + clearance.
+        let nearestX = min(max(0, shelfFrame.minX), shelfFrame.maxX)
+        let nearestY = min(max(0, shelfFrame.minY), shelfFrame.maxY)
+        XCTAssertGreaterThan(
+            hypot(nearestX, nearestY),
+            singleLayout.visibleOuterRadius + ArcWindowShelfLayout.discClearance
+        )
+
+        for (idx, center) in chipCenters.enumerated() {
+            let footprint = ArcWindowShelfLayout.chipFootprint(center: center)
+            XCTAssertFalse(
+                Self.rectsOverlap(shelfFrame, footprint),
+                "envelope shelf must clear chip \(idx) footprint"
+            )
+        }
+    }
 }

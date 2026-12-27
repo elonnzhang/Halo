@@ -16,6 +16,7 @@ public struct ActionArcView: View {
     public let selectedWindowIndex: Int?
     private let sectorCountOverride: Int?
     private let ringLayoutOverride: RadialRingLayout?
+    private let canvasDiameterOverride: CGFloat?
     private let isHighContrastOverride: Bool?
     private let visibleBounds: CGRect?
     private let onSelectWindowOverride: ((Int, String) -> Void)?
@@ -70,11 +71,22 @@ public struct ActionArcView: View {
         override ?? (prefsHighContrast || systemContrast == .increased)
     }
 
+    internal static func resolvedCanvasDiameter(
+        override: CGFloat?,
+        layoutTotalDiameter: CGFloat
+    ) -> CGFloat {
+        guard let override, override.isFinite, override > 0 else {
+            return layoutTotalDiameter
+        }
+        return max(override, layoutTotalDiameter)
+    }
+
     public init(
         arc: ActiveArc,
         hoverChip: Int?,
         sectorCount: Int? = nil,
         ringLayout: RadialRingLayout? = nil,
+        canvasDiameter: CGFloat? = nil,
         isHighContrast: Bool? = nil,
         visibleBounds: CGRect? = nil,
         selectedWindowIndex: Int? = nil,
@@ -86,6 +98,7 @@ public struct ActionArcView: View {
         self.selectedWindowIndex = selectedWindowIndex
         self.sectorCountOverride = sectorCount
         self.ringLayoutOverride = ringLayout
+        self.canvasDiameterOverride = canvasDiameter
         self.isHighContrastOverride = isHighContrast
         self.visibleBounds = visibleBounds
         self.onSelectWindowOverride = onSelectWindow
@@ -93,6 +106,10 @@ public struct ActionArcView: View {
     }
 
     public var body: some View {
+        let canvasDiameter = Self.resolvedCanvasDiameter(
+            override: canvasDiameterOverride,
+            layoutTotalDiameter: ringLayout.totalDiameter
+        )
         ZStack {
             ZStack {
                 // Layer 1: Liquid Glass circular bases inside one container so
@@ -110,38 +127,38 @@ public struct ActionArcView: View {
             // Layer 3: same-app window capsules (AX-trusted, ≥ 2 windows).
             // Clickable; stacked capsules share a `GlassEffectContainer` on
             // macOS 26+ while keeping crisp text in High Contrast and legacy.
-            windowShelfLayer
+            windowShelfLayer(canvasDiameter: canvasDiameter)
         }
         // Remount the whole arc when re-anchoring to a different slot so
         // the chip pop-in animation replays — gives the user a visible
         // "now we're on a different app's arc" cue rather than a
         // silent swap that looks like nothing happened.
         .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
-        .frame(width: ringLayout.totalDiameter,
-               height: ringLayout.totalDiameter)
+        .frame(width: canvasDiameter,
+               height: canvasDiameter)
     }
 
     // MARK: - Window capsules
 
     @ViewBuilder
-    private var windowShelfLayer: some View {
+    private func windowShelfLayer(canvasDiameter: CGFloat) -> some View {
         ZStack {
             if arc.windows.count >= 2 {
-                windowShelf
+                windowShelf(canvasDiameter: canvasDiameter)
                     .transition(.opacity)
             }
         }
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: arc.windows)
     }
 
-    private var windowShelf: some View {
+    private func windowShelf(canvasDiameter: CGFloat) -> some View {
         let windows = Array(arc.windows.prefix(WindowSwitcher.maxDisplayedWindows))
         let layout = ringLayout
         let chipCount = arc.chips.count
         let shelf = ArcWindowShelfLayout.resolve(
             slotAngle: slotAngleRadians,
             windowCount: windows.count,
-            canvasDiameter: layout.totalDiameter,
+            canvasDiameter: canvasDiameter,
             visibleBounds: visibleBounds,
             discRadius: layout.visibleOuterRadius,
             chipCenters: (0..<chipCount).map {

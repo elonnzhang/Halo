@@ -1386,7 +1386,7 @@ final class PracticeArenaModel: ObservableObject {
         guard let url = AppIconResolver.applicationURL(for: bundleID) else {
             return bundleID
         }
-        return (url.lastPathComponent as NSString).deletingPathExtension
+        return AppIconResolver.localizedAppName(for: url)
     }
 }
 

@@ -1191,6 +1191,7 @@ struct DiagnosticViewerSheet: View {
             }
 
             if invalidateMissing {
+                AppIconResolver.clearNameCache()
                 for bundleID in toResolve.union(iconsToPrefetch) {
                     guard !Task.isCancelled else { return }
                     AppIconResolver.invalidateMissing(for: bundleID)
@@ -1657,7 +1658,7 @@ struct DiagnosticViewerSheet: View {
         guard let url = AppIconResolver.applicationURL(for: bundleID) else {
             return nil
         }
-        return ((url.lastPathComponent as NSString).deletingPathExtension, url)
+        return (AppIconResolver.localizedAppName(for: url), url)
     }
 
     private nonisolated static func fetchRunningDockBundleIDsOffMain() -> [String] {

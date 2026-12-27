@@ -196,6 +196,19 @@ public enum LauncherSlotRefreshPolicy {
     }
 }
 
+/// Pure dismissal policy for the Wheel-specific onboarding overlay during
+/// launcher mode transitions.
+///
+/// Entering fullscreen ALL Launchpad (`enterGridModeBody`) orders out the
+/// Wheel panel, so any active Wheel-specific `OnboardingOverlay` (floating
+/// above the ALL panel level) must be dismissed immediately instead of
+/// lingering over the grid.
+public enum LauncherOnboardingTransitionPolicy {
+    public static func shouldDismissOverlay(enteringGridMode: Bool) -> Bool {
+        enteringGridMode
+    }
+}
+
 private func isValidFiniteRect(_ rect: CGRect) -> Bool {
     !rect.isNull
         && !rect.isInfinite

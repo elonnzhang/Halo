@@ -313,7 +313,7 @@ private struct TriggerAppChip: View {
                 let url = AppIconResolver.applicationURL(for: target)
                 let name: String
                 if let url {
-                    name = (url.lastPathComponent as NSString).deletingPathExtension
+                    name = AppIconResolver.localizedAppName(for: url)
                 } else {
                     name = target
                 }

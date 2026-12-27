@@ -1861,4 +1861,17 @@ final class LauncherInputRoutingTests: XCTestCase {
             "slot refreshes must run immediately when no cold-launch commit dwell is in flight"
         )
     }
+
+    // MARK: - LauncherOnboardingTransitionPolicy
+
+    func test_onboardingTransitionPolicy_dismissesOnlyWhenEnteringGridMode() {
+        XCTAssertTrue(
+            LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: true),
+            "entering fullscreen ALL Launchpad must dismiss any active Wheel OnboardingOverlay"
+        )
+        XCTAssertFalse(
+            LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: false),
+            "staying outside grid mode must not force-dismiss OnboardingOverlay"
+        )
+    }
 }

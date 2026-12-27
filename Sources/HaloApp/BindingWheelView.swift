@@ -675,7 +675,7 @@ struct BindingWheelView: View {
 
                 if targetNameIDs.contains(id) {
                     if let url = appURL() {
-                        resolvedNames[id] = (url.lastPathComponent as NSString).deletingPathExtension
+                        resolvedNames[id] = AppIconResolver.localizedAppName(for: url)
                     } else {
                         resolvedNames[id] = id
                     }

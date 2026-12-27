@@ -2106,4 +2106,166 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertEqual(lens.zoomBadgePercent, expectedMaxPercent)
         lens.stop()
     }
+
+    // MARK: - Batch 188: Pan & zoom overscroll deadzone vs haptic latch
+
+    func testSubDeadzonePinchReleaseSnapsZoomToBoundsAndClearsOverscrollLatch() {
+        let ids = (0..<37).map { "app.\($0)" }
+        let rubber = HoneycombLensGeometry.rubber
+
+        for endPhase in [NSEvent.Phase.ended, NSEvent.Phase.cancelled] {
+            // 1. Pinch ending inside the deadzone above maxZoom (`maxZoom + 0.0012`:
+            //    > 0.0005 haptic threshold, <= 0.002 spring threshold).
+            let maxState = GridState()
+            let maxLens = maxState.lens
+            maxLens.reduceMotionOverride = false
+            maxLens.sync(ids: ids, metrics: m)
+
+            let rawAboveMax = HoneycombLensGeometry.maxZoom + 0.0012 / rubber
+            let deltaAboveMax = rawAboveMax - 1.0
+            let anchor = CGSize(width: 90, height: -45)
+            maxLens.magnify(by: deltaAboveMax, phase: .began, anchorOffset: anchor)
+            XCTAssertEqual(maxLens.zoom, HoneycombLensGeometry.maxZoom + 0.0012, accuracy: 0.00005)
+            XCTAssertTrue(maxLens.isZoomOverscrolled, "phase=\(endPhase)")
+
+            let revBeforeMaxEnd = maxLens.inputRevision
+            maxLens.magnify(by: 0, phase: endPhase, anchorOffset: anchor)
+            XCTAssertEqual(maxLens.zoom, HoneycombLensGeometry.maxZoom, "phase=\(endPhase)")
+            XCTAssertEqual(maxLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, "phase=\(endPhase)")
+            XCTAssertFalse(maxLens.isZoomOverscrolled, "phase=\(endPhase)")
+            XCTAssertNil(maxLens.zoomTarget, "phase=\(endPhase)")
+            XCTAssertFalse(maxLens.isMoving, "phase=\(endPhase)")
+            XCTAssertFalse(maxLens.hasActiveAnimation, "phase=\(endPhase)")
+            XCTAssertGreaterThan(maxLens.inputRevision, revBeforeMaxEnd, "phase=\(endPhase)")
+            maxLens.stop()
+
+            // 2. Pinch ending inside the deadzone below minZoom (`minZoom - 0.0012`).
+            let minState = GridState()
+            let minLens = minState.lens
+            minLens.reduceMotionOverride = false
+            minLens.sync(ids: ids, metrics: m)
+
+            let rawBelowMin = HoneycombLensGeometry.minZoom - 0.0012 / rubber
+            let deltaBelowMin = rawBelowMin - 1.0
+            minLens.magnify(by: deltaBelowMin, phase: .began, anchorOffset: anchor)
+            XCTAssertEqual(minLens.zoom, HoneycombLensGeometry.minZoom - 0.0012, accuracy: 0.00005)
+            XCTAssertTrue(minLens.isZoomOverscrolled, "phase=\(endPhase)")
+
+            let revBeforeMinEnd = minLens.inputRevision
+            minLens.magnify(by: 0, phase: endPhase, anchorOffset: anchor)
+            XCTAssertEqual(minLens.zoom, HoneycombLensGeometry.minZoom, "phase=\(endPhase)")
+            XCTAssertEqual(minLens.rawPinchZoom, HoneycombLensGeometry.minZoom, "phase=\(endPhase)")
+            XCTAssertFalse(minLens.isZoomOverscrolled, "phase=\(endPhase)")
+            XCTAssertNil(minLens.zoomTarget, "phase=\(endPhase)")
+            XCTAssertFalse(minLens.isMoving, "phase=\(endPhase)")
+            XCTAssertFalse(minLens.hasActiveAnimation, "phase=\(endPhase)")
+            XCTAssertGreaterThan(minLens.inputRevision, revBeforeMinEnd, "phase=\(endPhase)")
+            minLens.stop()
+        }
+
+        // 3. Ultra-tiny overshoot (`<= 0.00001`, below applyZoom's early-return epsilon)
+        //    still snaps zoom and rawPinchZoom cleanly to maxZoom.
+        let tinyState = GridState()
+        let tinyLens = tinyState.lens
+        tinyLens.reduceMotionOverride = false
+        tinyLens.sync(ids: ids, metrics: m)
+
+        let rawTinyAboveMax = HoneycombLensGeometry.maxZoom + 0.000005 / rubber
+        tinyLens.magnify(by: rawTinyAboveMax - 1.0, phase: .began)
+        XCTAssertGreaterThan(tinyLens.zoom, HoneycombLensGeometry.maxZoom)
+        tinyLens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(tinyLens.zoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertEqual(tinyLens.rawPinchZoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertFalse(tinyLens.isZoomOverscrolled)
+        tinyLens.stop()
+    }
+
+    func testSubDeadzonePanOverscrollSnapsBackViaSnapBackAndZoomSettleAndClearsLatch() {
+        let ids = (0..<19).map { "app.\($0)" }
+        let gain = HoneycombLensModel.trackpadPanGain
+
+        // 1. Sub-deadzone pan past `bounds.maxX + 0.15` settled via `snapBackIfOutOfBounds()`
+        //    (scroll momentum ended).
+        let stateX = GridState()
+        let lensX = stateX.lens
+        lensX.reduceMotionOverride = false
+        lensX.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lensX.cells)
+
+        lensX.scroll(by: CGSize(width: -(bounds.maxX + 0.15) / gain, height: 0), phase: .changed)
+        XCTAssertEqual(lensX.at.x, bounds.maxX + 0.15, accuracy: 0.001)
+        XCTAssertTrue(lensX.isPanOverscrolled)
+
+        let revBeforeSnapX = lensX.inputRevision
+        lensX.scroll(by: .zero, momentumPhase: .ended)
+        XCTAssertEqual(lensX.at.x, bounds.maxX)
+        XCTAssertGreaterThanOrEqual(lensX.at.x, bounds.minX)
+        XCTAssertLessThanOrEqual(lensX.at.x, bounds.maxX)
+        XCTAssertFalse(lensX.isPanOverscrolled)
+        XCTAssertFalse(lensX.isMoving)
+        XCTAssertFalse(lensX.hasActiveAnimation)
+        XCTAssertGreaterThan(lensX.inputRevision, revBeforeSnapX)
+        lensX.stop()
+
+        // 2. Sub-deadzone pan past `bounds.minY - 0.15` settled via `snapBackIfOutOfBounds()`.
+        let stateY = GridState()
+        let lensY = stateY.lens
+        lensY.reduceMotionOverride = false
+        lensY.sync(ids: ids, metrics: m)
+
+        lensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.15) / gain), phase: .changed)
+        XCTAssertEqual(lensY.at.y, bounds.minY - 0.15, accuracy: 0.001)
+        XCTAssertTrue(lensY.isPanOverscrolled)
+
+        let revBeforeSnapY = lensY.inputRevision
+        lensY.scroll(by: .zero, momentumPhase: .ended)
+        XCTAssertEqual(lensY.at.y, bounds.minY)
+        XCTAssertGreaterThanOrEqual(lensY.at.y, bounds.minY)
+        XCTAssertLessThanOrEqual(lensY.at.y, bounds.maxY)
+        XCTAssertFalse(lensY.isPanOverscrolled)
+        XCTAssertFalse(lensY.isMoving)
+        XCTAssertFalse(lensY.hasActiveAnimation)
+        XCTAssertGreaterThan(lensY.inputRevision, revBeforeSnapY)
+        lensY.stop()
+
+        // 3. Sub-deadzone pan past `bounds.maxX + 0.15` when zoom spring settles inside `advance(dt:)`.
+        let zoomStateX = GridState()
+        let zoomLensX = zoomStateX.lens
+        zoomLensX.reduceMotionOverride = false
+        zoomLensX.sync(ids: ids, metrics: m)
+
+        // Start slightly overscrolled (+0.05) so `isPanOverscrolled` is latched, then
+        // zoom 1.0 -> 1.2 with an anchor that shifts `at.x` by an additional +0.10 to +0.15.
+        zoomLensX.scroll(by: CGSize(width: -(bounds.maxX + 0.05) / gain, height: 0), phase: .changed)
+        XCTAssertEqual(zoomLensX.at.x, bounds.maxX + 0.05, accuracy: 0.001)
+        XCTAssertTrue(zoomLensX.isPanOverscrolled)
+
+        let anchorShiftX = CGSize(width: 0.10 / (1.0 - 1.0 / 1.2), height: 0)
+        zoomLensX.zoomBy(factor: 1.2, anchorOffset: anchorShiftX)
+        for _ in 0..<240 { _ = zoomLensX.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(zoomLensX.zoom, 1.2, accuracy: 0.001)
+        XCTAssertEqual(zoomLensX.at.x, bounds.maxX)
+        XCTAssertFalse(zoomLensX.isPanOverscrolled)
+        XCTAssertFalse(zoomLensX.hasActiveAnimation)
+        zoomLensX.stop()
+
+        // 4. Sub-deadzone pan past `bounds.minY - 0.15` when zoom spring settles inside `advance(dt:)`.
+        let zoomStateY = GridState()
+        let zoomLensY = zoomStateY.lens
+        zoomLensY.reduceMotionOverride = false
+        zoomLensY.sync(ids: ids, metrics: m)
+
+        zoomLensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.05) / gain), phase: .changed)
+        XCTAssertEqual(zoomLensY.at.y, bounds.minY - 0.05, accuracy: 0.001)
+        XCTAssertTrue(zoomLensY.isPanOverscrolled)
+
+        let anchorShiftY = CGSize(width: 0, height: -0.10 / (1.0 - 1.0 / 1.2))
+        zoomLensY.zoomBy(factor: 1.2, anchorOffset: anchorShiftY)
+        for _ in 0..<240 { _ = zoomLensY.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(zoomLensY.zoom, 1.2, accuracy: 0.001)
+        XCTAssertEqual(zoomLensY.at.y, bounds.minY)
+        XCTAssertFalse(zoomLensY.isPanOverscrolled)
+        XCTAssertFalse(zoomLensY.hasActiveAnimation)
+        zoomLensY.stop()
+    }
 }

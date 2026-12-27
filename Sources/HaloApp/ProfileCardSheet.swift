@@ -285,7 +285,7 @@ struct ProfileCardSheet: View {
                 guard let url = AppIconResolver.applicationURL(for: bundleID) else {
                     return nil
                 }
-                return (url.lastPathComponent as NSString).deletingPathExtension
+                return AppIconResolver.localizedAppName(for: url)
             },
             extractedColorForBundleID: { bundleID in
                 localColors[bundleID] ?? nil

@@ -951,27 +951,11 @@ public final class GridState: ObservableObject {
         info: [String: Any]?,
         bundleURL: URL
     ) -> String {
-        let candidates: [Any?] = [
-            localizedInfo?["CFBundleDisplayName"],
-            localizedInfo?["CFBundleName"],
-            info?["CFBundleDisplayName"],
-            info?["CFBundleName"],
-        ]
-        for candidate in candidates {
-            if let raw = candidate as? String {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    return trimmed
-                }
-            }
-        }
-        let stem = (bundleURL.lastPathComponent as NSString)
-            .deletingPathExtension
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !stem.isEmpty {
-            return stem
-        }
-        return bundleURL.lastPathComponent
+        AppIconResolver.resolvedAppName(
+            localizedInfo: localizedInfo,
+            info: info,
+            bundleURL: bundleURL
+        )
     }
 
     nonisolated public static func orderApps(

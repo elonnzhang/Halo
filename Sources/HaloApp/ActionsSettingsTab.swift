@@ -727,7 +727,7 @@ struct ActionsTab: View {
                 if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
+                        resolvedNames[item.id] = AppIconResolver.localizedAppName(for: url)
                     }
                     if item.needsIcon {
                         AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
@@ -1139,7 +1139,7 @@ struct ActionEditorSheet: View {
                 return (needsName ? bundleID : nil, false)
             }
             let displayName = needsName
-                ? (url.lastPathComponent as NSString).deletingPathExtension
+                ? AppIconResolver.localizedAppName(for: url)
                 : nil
             var prefetchedIcon = false
             if needsIcon {

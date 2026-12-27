@@ -1145,5 +1145,228 @@ final class AppIconResolverCacheTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Localized app display names
+
+    func test_resolvedAppName_coversAllFiveFallbackTiersTrimmingNonStringsAndNonAppURLs() {
+        let appURL = URL(fileURLWithPath: "/Applications/RawDiskApp.app")
+
+        // Tier 1: localized CFBundleDisplayName (trimmed) wins over all lower tiers.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: [
+                    "CFBundleDisplayName": "  备忘录 \n",
+                    "CFBundleName": "LocalizedShort",
+                ],
+                info: [
+                    "CFBundleDisplayName": "InfoDisplay",
+                    "CFBundleName": "InfoName",
+                ],
+                bundleURL: appURL
+            ),
+            "备忘录"
+        )
+
+        // Tier 2: localized CFBundleName used when localized display name is blank or non-String.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: [
+                    "CFBundleDisplayName": "   \t\n ",
+                    "CFBundleName": "\tLocalizedName  ",
+                ],
+                info: [
+                    "CFBundleDisplayName": "InfoDisplay",
+                    "CFBundleName": "InfoName",
+                ],
+                bundleURL: appURL
+            ),
+            "LocalizedName"
+        )
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: [
+                    "CFBundleDisplayName": 42,
+                    "CFBundleName": "LocalizedAfterInt",
+                ],
+                info: [
+                    "CFBundleDisplayName": "InfoDisplay",
+                    "CFBundleName": "InfoName",
+                ],
+                bundleURL: appURL
+            ),
+            "LocalizedAfterInt"
+        )
+
+        // Tier 3: info CFBundleDisplayName used when localized entries are missing/blank/non-String.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: [
+                    "CFBundleDisplayName": ["not", "a", "string"],
+                    "CFBundleName": "   ",
+                ],
+                info: [
+                    "CFBundleDisplayName": "  Notes Display \n",
+                    "CFBundleName": "NotesName",
+                ],
+                bundleURL: appURL
+            ),
+            "Notes Display"
+        )
+
+        // Tier 4: info CFBundleName used when higher tiers are missing/blank/non-String.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: nil,
+                info: [
+                    "CFBundleDisplayName": NSNumber(value: 1),
+                    "CFBundleName": "  Notes Short \t",
+                ],
+                bundleURL: appURL
+            ),
+            "Notes Short"
+        )
+
+        // Tier 5a: trimmed filename stem when all dictionary candidates fail.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: ["CFBundleDisplayName": "", "CFBundleName": 0],
+                info: ["CFBundleDisplayName": " \n ", "CFBundleName": false],
+                bundleURL: URL(fileURLWithPath: "/Applications/  My Utility .app")
+            ),
+            "My Utility"
+        )
+
+        // Tier 5b: blank stem after deleting extension falls back to lastPathComponent.
+        let blankStemURL = URL(fileURLWithPath: "/Applications/   .app")
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: nil,
+                info: nil,
+                bundleURL: blankStemURL
+            ),
+            "   .app"
+        )
+
+        // Non-.app URLs fall back cleanly to stem / lastPathComponent.
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: nil,
+                info: nil,
+                bundleURL: URL(fileURLWithPath: "/tmp/Readme.txt")
+            ),
+            "Readme"
+        )
+        XCTAssertEqual(
+            AppIconResolver.resolvedAppName(
+                localizedInfo: nil,
+                info: nil,
+                bundleURL: URL(fileURLWithPath: "/usr/local/bin/halo-cli")
+            ),
+            "halo-cli"
+        )
+    }
+
+    func test_localizedAppName_syntheticLocalizedBundleAndCacheBehavior() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HaloLocalizedAppNameTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let bundleURL = tempRoot.appendingPathComponent("RawDiskBundleName.app", isDirectory: true)
+        let contentsURL = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        let resourcesURL = contentsURL.appendingPathComponent("Resources", isDirectory: true)
+        let baseLprojURL = resourcesURL.appendingPathComponent("Base.lproj", isDirectory: true)
+        let enLprojURL = resourcesURL.appendingPathComponent("en.lproj", isDirectory: true)
+
+        try FileManager.default.createDirectory(at: baseLprojURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: enLprojURL, withIntermediateDirectories: true)
+
+        let infoPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.halo.tests.synthetic.localized.\(UUID().uuidString)",
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundlePackageType": "APPL",
+            "CFBundleDisplayName": "Unlocalized Info Display",
+            "CFBundleName": "Unlocalized Info Name",
+        ]
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: infoPlist,
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: contentsURL.appendingPathComponent("Info.plist"))
+
+        let stringsContent = "\"CFBundleDisplayName\" = \"Localized Test App\";\n"
+        try stringsContent.write(
+            to: baseLprojURL.appendingPathComponent("InfoPlist.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try stringsContent.write(
+            to: enLprojURL.appendingPathComponent("InfoPlist.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        XCTAssertEqual(AppIconResolver._nameCacheCountLimit(), 256)
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 0)
+
+        let first = AppIconResolver.localizedAppName(for: bundleURL)
+        XCTAssertEqual(first, "Localized Test App")
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
+
+        // Repeat call (including non-standardized path variant) hits the same cache entry.
+        let unstandardizedURL = tempRoot
+            .appendingPathComponent(".", isDirectory: true)
+            .appendingPathComponent("RawDiskBundleName.app", isDirectory: true)
+        let second = AppIconResolver.localizedAppName(for: unstandardizedURL)
+        XCTAssertEqual(second, "Localized Test App")
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
+
+        // Regular file with .app extension (not a bundle directory) falls back without caching.
+        let fakeFileAppURL = tempRoot.appendingPathComponent("NotADirectory.app", isDirectory: false)
+        try Data("stub".utf8).write(to: fakeFileAppURL)
+        XCTAssertEqual(AppIconResolver.localizedAppName(for: fakeFileAppURL), "NotADirectory")
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
+    }
+
+    func test_localizedAppName_nonexistentAndNonAppURLsFallBackCleanlyWithoutCaching() {
+        let missingAppURL = URL(fileURLWithPath: "/Applications/HaloNonexistent-\(UUID().uuidString).app")
+        let expectedStem = (missingAppURL.lastPathComponent as NSString).deletingPathExtension
+        XCTAssertEqual(AppIconResolver.localizedAppName(for: missingAppURL), expectedStem)
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 0)
+
+        let nonAppURL = URL(fileURLWithPath: "/tmp/HaloArchive.zip")
+        XCTAssertEqual(AppIconResolver.localizedAppName(for: nonAppURL), "HaloArchive")
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 0)
+
+        let remoteURL = URL(string: "https://example.com/RemoteTool.app")!
+        XCTAssertEqual(AppIconResolver.localizedAppName(for: remoteURL), "RemoteTool")
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 0)
+    }
+
+    func test_localizedAppName_finderBundleResolvesAndCaches() throws {
+        let finderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: finderURL.path),
+            "Finder.app not present at /System/Library/CoreServices/Finder.app"
+        )
+
+        let resolved = AppIconResolver.localizedAppName(for: finderURL)
+        XCTAssertFalse(resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
+
+        if let bundle = Bundle(url: finderURL) {
+            let expected = AppIconResolver.resolvedAppName(
+                localizedInfo: bundle.localizedInfoDictionary,
+                info: bundle.infoDictionary,
+                bundleURL: finderURL
+            )
+            XCTAssertEqual(resolved, expected)
+        }
+
+        // Second lookup returns the identical cached name without adding a duplicate entry.
+        XCTAssertEqual(AppIconResolver.localizedAppName(for: finderURL), resolved)
+        XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
+    }
 }
 

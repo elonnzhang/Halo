@@ -240,6 +240,11 @@ public enum AppIconResolver {
     /// on every render/refresh cycle. Stores monotonic expiration uptime.
     private static let missingCache = BoundedCache<TimeInterval>(countLimit: 256)
 
+    /// Bounded LRU cache of localized app display names keyed by standardized
+    /// file URL path so SwiftUI views and metadata loaders do not repeatedly
+    /// parse `InfoPlist.loctable` / `Info.plist` from disk on every render.
+    private static let nameCache = BoundedCache<String>(countLimit: 256)
+
     static let defaultMissingTTL: TimeInterval = 30.0
 
     private struct NegativeCacheConfig: Sendable {
@@ -303,6 +308,84 @@ public enum AppIconResolver {
     public static func applicationURL(for bundleID: String) -> URL? {
         guard let key = normalizedBundleID(bundleID) else { return nil }
         return resolveApplicationURL(forKey: key)
+    }
+
+    /// Resolve an application bundle's human-facing display name from its
+    /// localized and base Info.plist dictionaries, falling back to the bundle
+    /// filename stem.
+    ///
+    /// Priority order (trimming `.whitespacesAndNewlines`, skipping blank or
+    /// non-`String` values):
+    /// 1. `localizedInfo["CFBundleDisplayName"]`
+    /// 2. `localizedInfo["CFBundleName"]`
+    /// 3. `info["CFBundleDisplayName"]`
+    /// 4. `info["CFBundleName"]`
+    /// 5. Trimmed `(bundleURL.lastPathComponent as NSString).deletingPathExtension`,
+    ///    falling back to `bundleURL.lastPathComponent` if empty.
+    nonisolated internal static func resolvedAppName(
+        localizedInfo: [String: Any]?,
+        info: [String: Any]?,
+        bundleURL: URL
+    ) -> String {
+        let candidates: [Any?] = [
+            localizedInfo?["CFBundleDisplayName"],
+            localizedInfo?["CFBundleName"],
+            info?["CFBundleDisplayName"],
+            info?["CFBundleName"],
+        ]
+        for candidate in candidates {
+            if let raw = candidate as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        let stem = (bundleURL.lastPathComponent as NSString)
+            .deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stem.isEmpty {
+            return stem
+        }
+        return bundleURL.lastPathComponent
+    }
+
+    /// Resolve the localized human-facing display name for an application
+    /// bundle at `url`.
+    ///
+    /// Thread-safe (`nonisolated`) and backed by a bounded LRU cache keyed by
+    /// standardized file URL path so SwiftUI view bodies and background
+    /// metadata loaders avoid re-parsing `InfoPlist.loctable` / `Info.plist`
+    /// on every render. Non-`.app`, non-file, or nonexistent URLs fall back
+    /// cleanly to the filename stem without caching missing paths.
+    nonisolated public static func localizedAppName(for url: URL) -> String {
+        guard url.isFileURL, url.pathExtension.lowercased() == "app" else {
+            return resolvedAppName(localizedInfo: nil, info: nil, bundleURL: url)
+        }
+        let standardizedURL = url.standardizedFileURL
+        let cacheKey = standardizedURL.path
+        if let cached = nameCache.value(forKey: cacheKey) {
+            return cached
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cacheKey, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              let bundle = Bundle(url: standardizedURL)
+        else {
+            return resolvedAppName(localizedInfo: nil, info: nil, bundleURL: standardizedURL)
+        }
+        let resolved = resolvedAppName(
+            localizedInfo: bundle.localizedInfoDictionary,
+            info: bundle.infoDictionary,
+            bundleURL: standardizedURL
+        )
+        return nameCache.getOrInsert(resolved, forKey: cacheKey)
+    }
+
+    /// Clear cached localized app display names (for example on manual
+    /// Diagnostics refresh after an app is updated in place).
+    nonisolated public static func clearNameCache() {
+        nameCache.removeAll()
     }
 
     /// Clear any cached negative lookup for `bundleID` (for example when an
@@ -471,6 +554,7 @@ public enum AppIconResolver {
         cache.removeAll()
         cgCache.removeAll()
         missingCache.removeAll()
+        nameCache.removeAll()
         negativeConfigLock.withLock { $0 = NegativeCacheConfig() }
     }
 
@@ -495,6 +579,10 @@ public enum AppIconResolver {
     }
 
     internal static func _missingCacheCountLimit() -> Int { missingCache.countLimit }
+
+    internal static func _nameCacheCountLimit() -> Int { nameCache.countLimit }
+
+    internal static func _nameCacheCountForTests() -> Int { nameCache.count }
 
     public static func _cacheCountLimit() -> Int { cache.countLimit }
 }

@@ -1514,7 +1514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func lookupAppName(bundleID: String) -> String? {
         guard let url = AppIconResolver.applicationURL(for: bundleID)
         else { return nil }
-        let name = (url.lastPathComponent as NSString).deletingPathExtension
+        let name = AppIconResolver.localizedAppName(for: url)
         nameCache[bundleID] = name
         return name
     }
@@ -2100,6 +2100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func enterGridModeBody() {
         guard !state.isGridMode else { return }
         cancelPendingLaunchCommit()
+        if LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: true) {
+            onboarding.dismiss()
+        }
         // Trigger an app scan on first entry. Subsequent entries reuse
         // the cached list so cycle Tab → ALL → Tab → ALL doesn't churn
         // the disk.

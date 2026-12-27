@@ -241,6 +241,7 @@ public struct RadialView: View {
                     hoverChip: state.arcHoverChip,
                     sectorCount: state.slotCount,
                     ringLayout: layout,
+                    canvasDiameter: diameter,
                     isHighContrast: isHighContrast,
                     visibleBounds: state.visibleCanvasBounds,
                     selectedWindowIndex: state.arcSelectedWindowIndex,

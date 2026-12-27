@@ -571,9 +571,12 @@ public final class HoneycombLensModel: ObservableObject {
             guard isPinching else { return }
             isPinching = false
             let clamped = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+            rawPinchZoom = clamped
             if abs(clamped - zoom) > 0.002 {
                 zoomAnchorOffset = anchorOffset
                 if reduceMotion {
+                    zoomTarget = nil
+                    zoomVelocity = 0
                     applyZoom(clamped, anchorOffset: anchorOffset)
                     pauseDisplayIfIdle()
                     bumpInput()
@@ -581,6 +584,17 @@ public final class HoneycombLensModel: ObservableObject {
                     zoomTarget = clamped
                     wakeDisplay()
                 }
+            } else if clamped != zoom {
+                zoomTarget = nil
+                zoomVelocity = 0
+                if abs(clamped - zoom) > 0.00001 {
+                    applyZoom(clamped, anchorOffset: anchorOffset)
+                } else {
+                    zoom = clamped
+                    noteZoomOverscrollIfNeeded()
+                }
+                pauseDisplayIfIdle()
+                bumpInput()
             }
             snapBackIfOutOfBounds()
             bumpZoomBadge(target: clamped)
@@ -803,6 +817,9 @@ public final class HoneycombLensModel: ObservableObject {
                     if hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 {
                         panTarget = clamped
                         active = true
+                    } else if clamped != at {
+                        at = clamped
+                        notePanOverscrollIfNeeded()
                     }
                 }
             } else {
@@ -1023,7 +1040,16 @@ public final class HoneycombLensModel: ObservableObject {
 
     private func snapBackIfOutOfBounds() {
         let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
-        guard hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 else { return }
+        guard hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 else {
+            if clamped != at {
+                cancelPanMotion()
+                at = clamped
+                notePanOverscrollIfNeeded()
+                pauseDisplayIfIdle()
+                bumpInput()
+            }
+            return
+        }
         if reduceMotion {
             cancelPanMotion()
             at = clamped

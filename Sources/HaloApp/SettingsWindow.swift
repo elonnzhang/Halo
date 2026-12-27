@@ -1040,7 +1040,7 @@ struct AppsTab: View {
                 if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = (url.lastPathComponent as NSString).deletingPathExtension
+                        resolvedNames[item.id] = AppIconResolver.localizedAppName(for: url)
                     }
                     if item.needsIcon {
                         AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
@@ -1203,7 +1203,7 @@ struct AppsTab: View {
     private func resolveDisplayName(for bundleID: String) -> String {
         guard let url = AppIconResolver.applicationURL(for: bundleID)
         else { return bundleID }
-        return (url.lastPathComponent as NSString).deletingPathExtension
+        return AppIconResolver.localizedAppName(for: url)
     }
 }
 
