@@ -25,6 +25,7 @@ struct PendingProfileImport: Identifiable, Sendable {
 enum ProfileTransferUI {
     private static var isExporting = false
     private static var isImporting = false
+    private static var isTransferBusy: Bool { isExporting || isImporting }
     static var haloProfileType: UTType {
         UTType(filenameExtension: ProfileTransfer.fileExtension, conformingTo: .json) ?? .json
     }
@@ -134,7 +135,7 @@ enum ProfileTransferUI {
         suggestedFileName: String,
         actions: [String: [HaloAction]]? = nil
     ) async {
-        guard !isExporting else { return }
+        guard !isTransferBusy, canPresentSettingsModal else { return }
         guard !profiles.isEmpty else {
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
@@ -204,7 +205,7 @@ enum ProfileTransferUI {
     /// thread so file I/O and LaunchServices installation probes never stall
     /// the Settings UI.
     static func chooseImportFileAsync(prefs: AppPreferences) async -> PendingProfileImport? {
-        guard !isImporting else { return nil }
+        guard !isTransferBusy, canPresentSettingsModal else { return nil }
         isImporting = true
         defer { isImporting = false }
 
@@ -306,7 +307,42 @@ enum ProfileTransferUI {
         ProfileTransfer.sanitizedExportBasename(raw)
     }
 
+    private static var settingsWindow: NSWindow? {
+        NSApp?.windows.first { $0.contentViewController is NSHostingController<SettingsRootView> }
+    }
+
+    static var canPresentSettingsModal: Bool {
+        guard NSApp?.modalWindow == nil else { return false }
+        guard let window = settingsWindow,
+              window.isVisible,
+              !window.isMiniaturized,
+              window.attachedSheet == nil,
+              window.sheets.isEmpty else {
+            return false
+        }
+        return true
+    }
+
     private static func presentErrorAlert(title: String, message: String) {
+        guard canPresentSettingsModal else {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let toastMessage: String
+            if trimmedMessage.isEmpty {
+                toastMessage = trimmedTitle
+            } else if trimmedTitle.isEmpty {
+                toastMessage = trimmedMessage
+            } else {
+                toastMessage = "\(trimmedTitle) — \(trimmedMessage)"
+            }
+            SettingsToastCenter.shared.show(
+                toastMessage,
+                systemImage: "exclamationmark.triangle.fill",
+                tone: .warning,
+                duration: 4.5
+            )
+            return
+        }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -861,6 +897,7 @@ struct ConfigDoctorSheet: View {
             scanTask?.cancel()
             scanTask = nil
             isScanning = false
+            pendingCleanup = nil
         }
         .alert(
             pendingCleanup?.title ?? "",
@@ -919,6 +956,7 @@ struct ConfigDoctorSheet: View {
             }
             .compatGlassProminentButtonStyle()
             .controlSize(.small)
+            .disabled(pendingCleanup != nil)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -979,6 +1017,7 @@ struct ConfigDoctorSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
+                .disabled(pendingCleanup != nil)
                 .accessibilityLabel(Text(verbatim: String(
                     format: NSLocalizedString("Fix %@", comment: "Config Doctor category Fix button accessibility label"),
                     categoryTitle(category)

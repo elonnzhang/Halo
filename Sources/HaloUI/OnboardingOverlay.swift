@@ -14,7 +14,16 @@ public final class OnboardingOverlay {
     public static let defaultsKey = "halo.onboarding.shown"
     public static let displaySeconds: TimeInterval = 8
 
+    internal static let chipSize = NSSize(width: 368, height: 86)
+    private static let panelMargin: CGFloat = 50
+    internal static let panelSize = NSSize(
+        width: chipSize.width + 2 * panelMargin,
+        height: chipSize.height + 2 * panelMargin
+    )
+
     private nonisolated(unsafe) var window: NSPanel?
+    private weak var anchorWindow: NSWindow?
+    private nonisolated(unsafe) var geometryObservers: [NSObjectProtocol] = []
     private var presentationGeneration: UInt64 = 0
     private var isDismissing: Bool = false
     private nonisolated(unsafe) var autoDismissWorkItem: DispatchWorkItem?
@@ -25,6 +34,7 @@ public final class OnboardingOverlay {
 
     internal var hasWindow: Bool { window != nil }
     internal var isWindowVisible: Bool { window?.isVisible ?? false }
+    internal var windowFrame: NSRect? { window?.frame }
     internal var windowLevel: NSWindow.Level? { window?.level }
     internal var windowCollectionBehavior: NSWindow.CollectionBehavior? { window?.collectionBehavior }
     internal var windowHidesOnDeactivate: Bool? { window?.hidesOnDeactivate }
@@ -32,6 +42,9 @@ public final class OnboardingOverlay {
     internal var isDismissingState: Bool { isDismissing }
     internal var hasActiveDismissDeadlineTask: Bool { dismissDeadlineTask != nil }
     internal var currentGeneration: UInt64 { presentationGeneration }
+    internal var geometryObserverCount: Int { geometryObservers.count }
+    internal var hasAnchorWindow: Bool { anchorWindow != nil }
+    internal private(set) var refitCount: Int = 0
 
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -39,21 +52,30 @@ public final class OnboardingOverlay {
 
     public init() {}
 
+    private struct TeardownHandles: @unchecked Sendable {
+        let panel: NSPanel?
+        let observers: [NSObjectProtocol]
+    }
+
     deinit {
         autoDismissWorkItem?.cancel()
         dismissDeadlineTask?.cancel()
-        if let panel = window {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    panel.orderOut(nil)
-                }
-            } else {
-                let orphanedPanel = panel
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        orphanedPanel.orderOut(nil)
-                    }
-                }
+        let handles = TeardownHandles(
+            panel: window,
+            observers: geometryObservers
+        )
+        guard handles.panel != nil || !handles.observers.isEmpty else { return }
+        let cleanup: @MainActor () -> Void = {
+            for observer in handles.observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            handles.panel?.orderOut(nil)
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
             }
         }
     }
@@ -93,6 +115,8 @@ public final class OnboardingOverlay {
         isDismissing = true
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
+        removeGeometryObservers()
+        anchorWindow = nil
 
         let generation = presentationGeneration
         let rm = reduceMotion
@@ -131,6 +155,8 @@ public final class OnboardingOverlay {
     private func finishDismiss(panel: NSPanel?, generation: UInt64) {
         guard presentationGeneration == generation else { return }
         cancelDismissDeadline()
+        removeGeometryObservers()
+        anchorWindow = nil
         panel?.orderOut(nil)
         if window === panel || window == nil {
             window = nil
@@ -141,6 +167,98 @@ public final class OnboardingOverlay {
     private func cancelDismissDeadline() {
         dismissDeadlineTask?.cancel()
         dismissDeadlineTask = nil
+    }
+
+    private func installGeometryObservers(for anchor: NSWindow) {
+        removeGeometryObservers()
+        let generation = presentationGeneration
+        let center = NotificationCenter.default
+        let screenObserver = center.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.presentationGeneration == generation else { return }
+                self.refitToAnchor()
+            }
+        }
+        let moveObserver = center.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: anchor,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.presentationGeneration == generation else { return }
+                self.refitToAnchor()
+            }
+        }
+        let resizeObserver = center.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: anchor,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.presentationGeneration == generation else { return }
+                self.refitToAnchor()
+            }
+        }
+        geometryObservers = [screenObserver, moveObserver, resizeObserver]
+    }
+
+    private func removeGeometryObservers() {
+        guard !geometryObservers.isEmpty else { return }
+        let observers = geometryObservers
+        geometryObservers.removeAll()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private static func framesMatch(_ lhs: NSRect, _ rhs: NSRect, tolerance: CGFloat = 0.5) -> Bool {
+        abs(lhs.origin.x - rhs.origin.x) <= tolerance
+            && abs(lhs.origin.y - rhs.origin.y) <= tolerance
+            && abs(lhs.size.width - rhs.size.width) <= tolerance
+            && abs(lhs.size.height - rhs.size.height) <= tolerance
+    }
+
+    private static func placementFrame(for halo: NSWindow) -> NSRect {
+        let screens = NSScreen.screens
+        let haloCenter = CGPoint(x: halo.frame.midX, y: halo.frame.midY)
+        let targetScreen: NSScreen?
+        if let containingIndex = RadialPanelFrame.screenIndex(
+            containing: haloCenter,
+            in: screens.map(\.frame)
+        ) {
+            targetScreen = screens[containingIndex]
+        } else if let owning = halo.screen, screens.contains(where: { $0 === owning }) {
+            targetScreen = owning
+        } else {
+            targetScreen = NSScreen.main ?? screens.first
+        }
+        return chipFrame(
+            forHalo: halo.frame,
+            in: targetScreen?.visibleFrame ?? .zero,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+    }
+
+    internal func refitToAnchor() {
+        guard let panel = window,
+              panel.isVisible,
+              !isDismissing,
+              let anchor = anchorWindow
+        else { return }
+        refitCount &+= 1
+        let targetFrame = Self.placementFrame(for: anchor)
+        if !Self.framesMatch(panel.frame, targetFrame) {
+            panel.setFrame(targetFrame, display: true)
+        }
+        let targetLevel = Self.panelLevel(over: anchor.level)
+        if panel.level != targetLevel {
+            panel.level = targetLevel
+        }
     }
 
     /// Keep the click-through first-summon tip strictly above the Halo wheel
@@ -158,6 +276,8 @@ public final class OnboardingOverlay {
         cancelDismissDeadline()
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
+        removeGeometryObservers()
+        anchorWindow = nil
         if let prior = window {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0
@@ -170,22 +290,7 @@ public final class OnboardingOverlay {
         presentationGeneration &+= 1
         let generation = presentationGeneration
 
-        let chipSize = NSSize(width: 368, height: 86)
-        let panelMargin: CGFloat = 50
-        let panelSize = NSSize(
-            width: chipSize.width + 2 * panelMargin,
-            height: chipSize.height + 2 * panelMargin
-        )
-        let targetScreen = halo.screen
-            ?? SecondaryWindowPlacement.screen(
-                containing: CGPoint(x: halo.frame.midX, y: halo.frame.midY)
-            )
-        let frame = Self.chipFrame(
-            forHalo: halo.frame,
-            in: targetScreen?.visibleFrame ?? .zero,
-            chipSize: chipSize,
-            panelSize: panelSize
-        )
+        let frame = Self.placementFrame(for: halo)
 
         let w = NSPanel(
             contentRect: frame,
@@ -207,6 +312,8 @@ public final class OnboardingOverlay {
         w.alphaValue = 0
         w.orderFrontRegardless()
         window = w
+        anchorWindow = halo
+        installGeometryObservers(for: halo)
 
         let rm = reduceMotion
         NSAnimationContext.runAnimationGroup { ctx in

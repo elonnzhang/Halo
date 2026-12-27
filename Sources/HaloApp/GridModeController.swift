@@ -161,9 +161,13 @@ final class GridModeController {
         invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
+        // Refit the hidden wheel to the live display topology before ordering
+        // it back to the front: display unplug/move/resize events that landed
+        // while ALL was active skipped `HaloWindow.refitToCurrentScreen()`
+        // because the wheel panel was ordered out.
+        wheel.prepareForGridReturn()
         // Cross-fade: bring the wheel panel back at alpha 0, animate
-        // up while the grid animates down. orderOut preserved the
-        // wheel's frame, so it returns to exactly where it was.
+        // up while the grid animates down.
         let wheelPanel = wheel.panel
         wheelPanel.ignoresMouseEvents = false
         wheelPanel.alphaValue = 0

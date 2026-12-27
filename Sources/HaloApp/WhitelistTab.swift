@@ -40,6 +40,10 @@ struct WhitelistTab: View {
     @State private var appInfoCache: [String: CachedAppInfo] = [:]
     @State private var iconCacheVersion: UInt64 = 0
 
+    private var hasActiveModal: Bool {
+        pickerVisible || confirmingRecommended
+    }
+
     private var whitelistMetadataKey: MetadataKey {
         MetadataKey(
             whitelistedBundleIDs: prefs.whitelistedBundleIDs,
@@ -54,12 +58,14 @@ struct WhitelistTab: View {
                 subtitle: "Halo won't summon while these apps are frontmost."
             ) {
                 Button {
+                    guard !hasActiveModal else { return }
                     cancelRecommendedScan()
                     pickerVisible = true
                 } label: {
                     Label("Add app…", systemImage: "plus")
                 }
                 .compatGlassProminentButtonStyle()
+                .disabled(hasActiveModal)
             }
 
             if let recent = suppression.tracker.mostRecent,
@@ -190,6 +196,9 @@ struct WhitelistTab: View {
         }
         .onDisappear {
             cancelRecommendedScan()
+            pickerVisible = false
+            confirmingRecommended = false
+            pendingRecommended = nil
             revealRequestID = UUID()
             revealTask?.cancel()
             revealTask = nil
@@ -206,7 +215,7 @@ struct WhitelistTab: View {
 
     private var recommendedButton: some View {
         Button("Apply recommended") {
-            guard !isScanningRecommended, !pickerVisible else { return }
+            guard !isScanningRecommended, !hasActiveModal else { return }
             let scanID = UUID()
             recommendedScanID = scanID
             isScanningRecommended = true
@@ -229,7 +238,10 @@ struct WhitelistTab: View {
                 } onCancel: {
                     worker.cancel()
                 }
-                guard !Task.isCancelled, recommendedScanID == scanID, !pickerVisible else { return }
+                guard !Task.isCancelled,
+                      recommendedScanID == scanID,
+                      !hasActiveModal,
+                      ProfileTransferUI.canPresentSettingsModal else { return }
                 guard !recommended.isEmpty else {
                     SettingsToastCenter.shared.show(
                         NSLocalizedString(
@@ -247,7 +259,7 @@ struct WhitelistTab: View {
             }
         }
         .compatGlassButtonStyle()
-        .disabled(isScanningRecommended)
+        .disabled(isScanningRecommended || hasActiveModal)
     }
 
     private var emptyState: some View {

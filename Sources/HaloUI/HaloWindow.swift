@@ -49,8 +49,8 @@ public final class HaloWindow {
     /// switching between profiles with different wheel scales or slot counts
     /// always re-clamps from the same origin and never flips the profile tab
     /// bar between top and bottom mid-summon.
-    private var summonAnchor: CGPoint?
-    private var summonEdgeAnchor: SummonEdgeAnchor?
+    internal var summonAnchor: CGPoint?
+    internal var summonEdgeAnchor: SummonEdgeAnchor?
     private var slotCountObserver: AnyCancellable?
     private var hapticPhaseObserver: AnyCancellable?
     private var hapticArcObserver: AnyCancellable?
@@ -691,19 +691,16 @@ public final class HaloWindow {
     }
 
     /// Resume hover tracking after returning from the ALL grid. Reconciles any
-    /// artwork scale or edge-anchor change that occurred while the wheel was
-    /// hidden behind ALL, without re-summoning or warping the cursor.
+    /// artwork scale, display-topology, or edge-anchor change that occurred
+    /// while the wheel was hidden behind ALL, without re-summoning or warping
+    /// the cursor.
     public func resumeCursorTracking() {
         guard isWheelActivelyPresented else {
             hideBackdrop(animated: false)
             return
         }
         panel.ignoresMouseEvents = false
-        if let screen = activeScreen(for: currentAnchorPoint()) {
-            syncVisiblePresentation(on: screen)
-        } else {
-            hideBackdrop(animated: false)
-        }
+        refitToCurrentScreen()
         cursorGeneration &+= 1
         installCursorTimer()
     }
@@ -793,8 +790,12 @@ public final class HaloWindow {
 
     // MARK: - Panel layout & backdrop sync
 
+    private var hasActiveWheelSession: Bool {
+        state.phase != .hidden && !state.isGridMode
+    }
+
     private var isWheelActivelyPresented: Bool {
-        panel.isVisible && state.phase != .hidden && !state.isGridMode
+        panel.isVisible && hasActiveWheelSession
     }
 
     private func currentAnchorPoint() -> CGPoint {
@@ -848,11 +849,27 @@ public final class HaloWindow {
         )
     }
 
+    /// Recompute and refit wheel placement to the live display topology before
+    /// ordering the wheel panel back to the front on `ALL → Wheel` return.
+    /// Runs even when `panel.isVisible` is `false` (ordered out while ALL owned
+    /// the screen) so `orderFrontRegardless()` never flashes a stale/off-screen
+    /// frame; backdrop presentation is deferred until `resumeCursorTracking()`.
+    public func prepareForGridReturn() {
+        guard hasActiveWheelSession, !isDismissing else { return }
+        refitPanelToLiveScreen(syncPresentation: false)
+    }
+
     internal func refitToCurrentScreen() {
         guard isWheelActivelyPresented, !isDismissing else { return }
+        refitPanelToLiveScreen(syncPresentation: true)
+    }
+
+    private func refitPanelToLiveScreen(syncPresentation: Bool) {
         let anchor = currentAnchorPoint()
         guard let screen = activeScreen(for: anchor) else {
-            hideBackdrop(animated: false)
+            if syncPresentation {
+                hideBackdrop(animated: false)
+            }
             return
         }
         let containingScreenExists = NSScreen.screens.contains {
@@ -871,7 +888,9 @@ public final class HaloWindow {
             forceFrameUpdate: false
         )
         summonEdgeAnchor = placement.edgeAnchor
-        presentBackdrop(on: screen)
+        if syncPresentation {
+            presentBackdrop(on: screen)
+        }
     }
 
     private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.5) -> Bool {

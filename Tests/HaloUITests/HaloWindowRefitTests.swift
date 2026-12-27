@@ -195,4 +195,173 @@ final class HaloWindowRefitTests: XCTestCase {
             accuracy: 1.0
         )
     }
+
+    func test_prepareForGridReturn_refitsHiddenWheelFromStaleOffscreenAnchorAndUnlocksEdgeAnchor() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        var theme = StudioTheme()
+        theme.backdrop = .dim
+        state.artwork = StudioArtwork(theme: theme)
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        // Simulate a wheel that was summoned on a now-disconnected external display,
+        // entered ALL (so `panel` was ordered out), and is now leaving ALL
+        // (`state.isGridMode = false` while `state.phase != .hidden` and `!panel.isVisible`).
+        state.phase = .idle
+        state.isGridMode = false
+        let staleOffscreenAnchor = CGPoint(x: 25_000, y: 25_000)
+        window.summonAnchor = staleOffscreenAnchor
+        window.summonEdgeAnchor = .top
+        state.edgeAnchor = .top
+
+        let staleSize = window.panel.frame.size
+        let staleFrame = NSRect(
+            x: staleOffscreenAnchor.x - staleSize.width / 2,
+            y: staleOffscreenAnchor.y - staleSize.height / 2,
+            width: staleSize.width,
+            height: staleSize.height
+        )
+        window.panel.orderOut(nil)
+        window.panel.setFrame(staleFrame, display: false)
+        XCTAssertFalse(window.panel.isVisible)
+
+        let updatesBefore = window.panelFrameUpdateCount
+        window.prepareForGridReturn()
+
+        // Must refit while still hidden (before orderFrontRegardless) without presenting backdrop early.
+        XCTAssertFalse(window.panel.isVisible)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertGreaterThan(window.panelFrameUpdateCount, updatesBefore)
+
+        // Anchor must recenter onto a live screen's visibleFrame, unlocking stale `.top`.
+        let refittedAnchor = try XCTUnwrap(window.summonAnchor)
+        let targetScreen = try XCTUnwrap(
+            NSScreen.screens.first { RadialPanelFrame.containsInclusive($0.frame, point: refittedAnchor) } ?? screen
+        )
+        let visible = targetScreen.visibleFrame
+        XCTAssertEqual(refittedAnchor.x, visible.midX, accuracy: 1.0)
+        XCTAssertEqual(refittedAnchor.y, visible.midY, accuracy: 1.0)
+        XCTAssertEqual(window.summonEdgeAnchor, SummonEdgeAnchor.none)
+        XCTAssertEqual(state.edgeAnchor, .none)
+
+        // Panel frame, state.center, and state.visibleCanvasBounds must all match live placement.
+        XCTAssertEqual(window.panel.frame.midX, visible.midX, accuracy: 1.0)
+        XCTAssertEqual(window.panel.frame.midY, visible.midY, accuracy: 1.0)
+        XCTAssertEqual(state.center.x, window.panel.frame.midX, accuracy: 0.5)
+        XCTAssertEqual(state.center.y, window.panel.frame.midY, accuracy: 0.5)
+
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let expectedBounds = HaloWindow.visibleCanvasBounds(
+            visibleFrame: visible,
+            panelFrame: window.panel.frame,
+            wheelScale: state.wheelScale,
+            canvasDiameter: layout.totalDiameter
+        )
+        XCTAssertEqual(state.visibleCanvasBounds, expectedBounds)
+
+        // Ordering the wheel front and resuming cursor tracking must now present the deferred backdrop.
+        window.panel.orderFrontRegardless()
+        window.resumeCursorTracking()
+        XCTAssertTrue(window.isBackdropPresented)
+    }
+
+    func test_prepareForGridReturn_isNoOpWhenHiddenOrStillInGridMode() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let sentinel = NSRect(x: 120, y: 140, width: window.panel.frame.width, height: window.panel.frame.height)
+        window.panel.setFrame(sentinel, display: false)
+        let staleAnchor = CGPoint(x: 25_000, y: 25_000)
+
+        // 1. Session hidden (`state.phase == .hidden`) → no-op.
+        state.phase = .hidden
+        state.isGridMode = false
+        window.summonAnchor = staleAnchor
+        let updatesWhileHidden = window.panelFrameUpdateCount
+        window.prepareForGridReturn()
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesWhileHidden)
+        XCTAssertEqual(window.panel.frame, sentinel)
+        XCTAssertEqual(window.summonAnchor, staleAnchor)
+
+        // 2. Still in ALL grid mode (`state.isGridMode == true`) → no-op.
+        state.phase = .idle
+        state.isGridMode = true
+        let updatesWhileGrid = window.panelFrameUpdateCount
+        window.prepareForGridReturn()
+        XCTAssertEqual(window.panelFrameUpdateCount, updatesWhileGrid)
+        XCTAssertEqual(window.panel.frame, sentinel)
+        XCTAssertEqual(window.summonAnchor, staleAnchor)
+    }
+
+    func test_resumeCursorTracking_refitsVisibleWheelFromStaleOffscreenAnchor() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let priorVirtualPointer = ProcessInfo.processInfo.environment["HALO_VIRTUAL_POINTER"]
+        setenv("HALO_VIRTUAL_POINTER", "1", 1)
+        addTeardownBlock {
+            if let priorVirtualPointer {
+                setenv("HALO_VIRTUAL_POINTER", priorVirtualPointer, 1)
+            } else {
+                unsetenv("HALO_VIRTUAL_POINTER")
+            }
+        }
+
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = true
+        window.backdrop.reduceMotionOverride = true
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let initialAnchor = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        window.summon(at: initialAnchor)
+        XCTAssertTrue(window.panel.isVisible)
+
+        // Simulate a visible wheel whose anchor/frame were stranded off-screen
+        // without going through `prepareForGridReturn()`.
+        window.summonAnchor = CGPoint(x: 25_000, y: 25_000)
+        window.summonEdgeAnchor = .bottom
+        state.edgeAnchor = .bottom
+        let driftedFrame = NSRect(
+            x: 24_500,
+            y: 24_500,
+            width: window.panel.frame.width,
+            height: window.panel.frame.height
+        )
+        window.panel.setFrame(driftedFrame, display: false)
+        let updatesBefore = window.panelFrameUpdateCount
+
+        window.resumeCursorTracking()
+
+        XCTAssertGreaterThan(window.panelFrameUpdateCount, updatesBefore)
+        let refittedAnchor = try XCTUnwrap(window.summonAnchor)
+        let targetScreen = try XCTUnwrap(
+            NSScreen.screens.first { RadialPanelFrame.containsInclusive($0.frame, point: refittedAnchor) } ?? screen
+        )
+        let visible = targetScreen.visibleFrame
+        XCTAssertEqual(refittedAnchor.x, visible.midX, accuracy: 1.0)
+        XCTAssertEqual(refittedAnchor.y, visible.midY, accuracy: 1.0)
+        XCTAssertEqual(window.summonEdgeAnchor, SummonEdgeAnchor.none)
+        XCTAssertEqual(state.edgeAnchor, .none)
+        XCTAssertEqual(window.panel.frame.midX, visible.midX, accuracy: 1.0)
+        XCTAssertEqual(window.panel.frame.midY, visible.midY, accuracy: 1.0)
+        XCTAssertEqual(state.center.x, window.panel.frame.midX, accuracy: 0.5)
+        XCTAssertEqual(state.center.y, window.panel.frame.midY, accuracy: 0.5)
+    }
 }

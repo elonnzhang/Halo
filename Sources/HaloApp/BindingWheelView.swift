@@ -21,6 +21,8 @@ struct BindingWheelView: View {
 
     @State private var editingTarget: WheelSlotID? = nil
     @State private var pickerTarget: WheelSlotID? = nil
+    @State private var pendingPickerTask: Task<Void, Never>? = nil
+    @State private var pendingPickerTarget: WheelSlotID? = nil
     @State private var draggedSlot: WheelSlotID? = nil
     @State private var hoverSlot: Int? = nil
     @State private var cachedAppNames: [String: String] = [:]
@@ -143,6 +145,11 @@ struct BindingWheelView: View {
         .compatOnChange(of: prefs.activeProfileID) { _ in
             resetInteractionState()
         }
+        // Prune stale popover/sheet targets if the active profile is deleted
+        // or its slot layout changes underneath an open editor/picker.
+        .compatOnChange(of: prefs.profiles) { newProfiles in
+            pruneTargetsForProfiles(newProfiles, liveSlots: liveSlots)
+        }
         // Dismiss the slot editor if pin mutations, Spatial Memory Mode toggles,
         // or live slot changes (e.g. an open Dock app quitting) leave the edited
         // slot out of range, on another profile, or empty.
@@ -177,8 +184,7 @@ struct BindingWheelView: View {
             await refreshMetadataCaches(for: metadataCacheKey)
         }
         .onDisappear {
-            draggedSlot = nil
-            hoverSlot = nil
+            resetInteractionState()
         }
         .sheet(item: $pickerTarget) { item in
             AppPickerSheet { picked in
@@ -378,12 +384,17 @@ struct BindingWheelView: View {
         }()
 
         Button {
+            cancelPendingPickerHandoff()
             draggedSlot = nil
             hoverSlot = nil
+            let nextTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
             if isPinned || autoApp != nil {
-                editingTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
+                if editingTarget != nextTarget {
+                    dismissColorPanelIfVisible()
+                }
+                editingTarget = nextTarget
             } else if canPin {
-                pickerTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
+                openPicker(for: nextTarget)
             }
         } label: {
             slotIcon(
@@ -410,10 +421,12 @@ struct BindingWheelView: View {
                 iconCacheVersion: iconCacheVersion,
                 prefs: prefs,
                 onChangeApp: {
-                    editingTarget = nil
-                    pickerTarget = WheelSlotID(slot: slot, profileID: targetProfileID)
+                    openPicker(for: WheelSlotID(slot: slot, profileID: targetProfileID))
                 },
-                onClose: { editingTarget = nil }
+                onClose: {
+                    editingTarget = nil
+                    dismissColorPanelIfVisible()
+                }
             )
         }
         .help(helpText(slot: slot, pinnedID: pinnedID, autoApp: autoApp, resolved: resolved, canPin: canPin))
@@ -735,16 +748,111 @@ struct BindingWheelView: View {
             get: { editingTarget == WheelSlotID(slot: slot, profileID: prefs.activeProfileID) },
             set: { isOn in
                 let expected = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
-                if !isOn && editingTarget == expected { editingTarget = nil }
+                if !isOn && editingTarget == expected {
+                    editingTarget = nil
+                    dismissColorPanelIfVisible()
+                }
             }
         )
     }
 
+    private func dismissColorPanelIfVisible() {
+        if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+            NSColorPanel.shared.orderOut(nil)
+        }
+    }
+
+    private func cancelPendingPickerHandoff() {
+        pendingPickerTask?.cancel()
+        pendingPickerTask = nil
+        pendingPickerTarget = nil
+    }
+
+    private func openPicker(for target: WheelSlotID) {
+        guard pickerTarget == nil else { return }
+        dismissColorPanelIfVisible()
+        cancelPendingPickerHandoff()
+        if editingTarget != nil {
+            editingTarget = nil
+            pendingPickerTarget = target
+            pendingPickerTask = Task { @MainActor in
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                pendingPickerTask = nil
+                pendingPickerTarget = nil
+                guard editingTarget == nil,
+                      pickerTarget == nil,
+                      prefs.activeProfileID == target.profileID,
+                      target.slot >= 0,
+                      target.slot < prefs.slotCount else {
+                    return
+                }
+                pickerTarget = target
+            }
+        } else {
+            pickerTarget = target
+        }
+    }
+
     private func resetInteractionState() {
+        cancelPendingPickerHandoff()
         editingTarget = nil
         pickerTarget = nil
         draggedSlot = nil
         hoverSlot = nil
+        dismissColorPanelIfVisible()
+    }
+
+    private func pruneTargetsForProfiles(
+        _ newProfiles: [BindingProfile],
+        liveSlots: [Int: WheelResolvedSlot]
+    ) {
+        guard let activeProfile = newProfiles.first(where: { $0.id == prefs.activeProfileID }) else {
+            resetInteractionState()
+            return
+        }
+        let activeSlotCount = max(4, min(12, activeProfile.slotCount))
+        let displaySlotCount = activeProfile.slotSource == .runningDockApps
+            ? max(1, liveSlots.count)
+            : activeSlotCount
+
+        if let target = editingTarget {
+            let inBounds = target.profileID == activeProfile.id
+                && target.slot >= 0
+                && target.slot < displaySlotCount
+            let pinnedID = (inBounds && target.slot < activeSlotCount)
+                ? (activeProfile.pinnedBundleIDs[safe: target.slot] ?? nil)
+                : nil
+            let autoApp = (inBounds && pinnedID == nil) ? liveSlots[target.slot]?.app : nil
+            if !inBounds || (pinnedID == nil && autoApp == nil) {
+                editingTarget = nil
+                dismissColorPanelIfVisible()
+            }
+        }
+
+        if let target = pickerTarget {
+            let valid = target.profileID == activeProfile.id
+                && target.slot >= 0
+                && target.slot < activeSlotCount
+            if !valid {
+                pickerTarget = nil
+            }
+        }
+
+        if let pendingTarget = pendingPickerTarget {
+            let valid = pendingTarget.profileID == activeProfile.id
+                && pendingTarget.slot >= 0
+                && pendingTarget.slot < activeSlotCount
+            if !valid {
+                cancelPendingPickerHandoff()
+            }
+        }
+
+        if let dragged = draggedSlot,
+           dragged.profileID != activeProfile.id || dragged.slot < 0 || dragged.slot >= activeSlotCount {
+            draggedSlot = nil
+            hoverSlot = nil
+        }
     }
 
     private func dismissEditingIfSlotEmpty(
@@ -757,12 +865,14 @@ struct BindingWheelView: View {
               target.slot >= 0,
               target.slot < displaySlotCount else {
             editingTarget = nil
+            dismissColorPanelIfVisible()
             return
         }
         let pinnedID = target.slot < prefs.slotCount ? (pins[safe: target.slot] ?? nil) : nil
         let autoApp = pinnedID == nil ? liveSlots[target.slot]?.app : nil
         if pinnedID == nil && autoApp == nil {
             editingTarget = nil
+            dismissColorPanelIfVisible()
         }
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import HaloCore
 @testable import HaloUI
@@ -202,5 +203,207 @@ final class OnboardingGeometryTests: XCTestCase {
         XCTAssertEqual(OnboardingGeometry.honeycombRing(of: lastInPrevRing), 1_753_413_055)
         XCTAssertEqual(OnboardingGeometry.honeycombRing(of: firstInMaxRing), 1_753_413_056)
         XCTAssertEqual(OnboardingGeometry.honeycombRing(of: Int.max), 1_753_413_056)
+    }
+
+    // MARK: - OnboardingOverlay live refit & geometry observer lifecycle
+
+    @MainActor
+    func testOnboardingOverlayChipFrameRefitsAcrossAnchorMovesAndScreenResizes() {
+        let chipSize = OnboardingOverlay.chipSize
+        let panelSize = OnboardingOverlay.panelSize
+        let fullScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Default centered halo → chip sits 18pt below halo.
+        let centeredHalo = NSRect(x: 560, y: 290, width: 320, height: 320)
+        let belowFrame = OnboardingOverlay.chipFrame(
+            forHalo: centeredHalo,
+            in: fullScreen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(belowFrame.midX, centeredHalo.midX, accuracy: accuracy)
+        XCTAssertEqual(belowFrame.midY, centeredHalo.minY - chipSize.height / 2 - 18, accuracy: accuracy)
+
+        // Anchor moved near the bottom edge → chip flips 18pt above halo.
+        let bottomHalo = NSRect(x: 560, y: 20, width: 320, height: 320)
+        let aboveFrame = OnboardingOverlay.chipFrame(
+            forHalo: bottomHalo,
+            in: fullScreen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(aboveFrame.midX, bottomHalo.midX, accuracy: accuracy)
+        XCTAssertEqual(aboveFrame.midY, bottomHalo.maxY + chipSize.height / 2 + 18, accuracy: accuracy)
+
+        // Screen shrunk / external display unplugged leaving halo off-screen →
+        // chip clamps inside the live visible screen with 8pt edge inset.
+        let compactScreen = NSRect(x: 0, y: 40, width: 1024, height: 600)
+        let offscreenHalo = NSRect(x: 2400, y: 1200, width: 320, height: 320)
+        let clampedFrame = OnboardingOverlay.chipFrame(
+            forHalo: offscreenHalo,
+            in: compactScreen,
+            chipSize: chipSize,
+            panelSize: panelSize
+        )
+        let clampedChipMinX = clampedFrame.midX - chipSize.width / 2
+        let clampedChipMaxX = clampedFrame.midX + chipSize.width / 2
+        let clampedChipMinY = clampedFrame.midY - chipSize.height / 2
+        let clampedChipMaxY = clampedFrame.midY + chipSize.height / 2
+        XCTAssertGreaterThanOrEqual(clampedChipMinX, compactScreen.minX + 8 - accuracy)
+        XCTAssertLessThanOrEqual(clampedChipMaxX, compactScreen.maxX - 8 + accuracy)
+        XCTAssertGreaterThanOrEqual(clampedChipMinY, compactScreen.minY + 8 - accuracy)
+        XCTAssertLessThanOrEqual(clampedChipMaxY, compactScreen.maxY - 8 + accuracy)
+    }
+
+    @MainActor
+    private func waitUntil(
+        timeout: Duration = .milliseconds(500),
+        condition: () -> Bool
+    ) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while !condition() {
+            if clock.now >= deadline { return false }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    @MainActor
+    func testOnboardingOverlayRefitsOnAnchorMoveResizeAndScreenParametersChange() async throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let visible = screen.visibleFrame
+        let initialAnchorFrame = NSRect(
+            x: visible.midX - 160,
+            y: visible.midY - 160,
+            width: 320,
+            height: 320
+        )
+        let anchor = NSPanel(
+            contentRect: initialAnchorFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        anchor.level = .popUpMenu
+        anchor.orderFrontRegardless()
+        addTeardownBlock { anchor.orderOut(nil) }
+
+        let unrelatedWindow = NSPanel(
+            contentRect: NSRect(x: visible.minX + 40, y: visible.minY + 40, width: 200, height: 200),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        addTeardownBlock { unrelatedWindow.orderOut(nil) }
+
+        let overlay = OnboardingOverlay()
+        overlay.reduceMotionOverride = true
+        addTeardownBlock {
+            overlay.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        }
+
+        overlay.present(over: anchor, trigger: .leftOption)
+        XCTAssertTrue(overlay.isWindowVisible)
+        XCTAssertTrue(overlay.hasAnchorWindow)
+        XCTAssertEqual(overlay.geometryObserverCount, 3)
+
+        let expectedInitial = OnboardingOverlay.chipFrame(
+            forHalo: anchor.frame,
+            in: visible,
+            chipSize: OnboardingOverlay.chipSize,
+            panelSize: OnboardingOverlay.panelSize
+        )
+        let actualInitial = try XCTUnwrap(overlay.windowFrame)
+        XCTAssertEqual(actualInitial.origin.x, expectedInitial.origin.x, accuracy: 1.0)
+        XCTAssertEqual(actualInitial.origin.y, expectedInitial.origin.y, accuracy: 1.0)
+
+        // 1. Anchor moves near bottom edge → NSWindow.didMoveNotification refits overlay above anchor.
+        let movedAnchorFrame = NSRect(
+            x: visible.midX - 100,
+            y: visible.minY + 12,
+            width: 320,
+            height: 320
+        )
+        anchor.setFrame(movedAnchorFrame, display: true)
+        let movedRefitted = try await waitUntil { overlay.refitCount >= 1 }
+        XCTAssertTrue(movedRefitted)
+
+        let expectedAfterMove = OnboardingOverlay.chipFrame(
+            forHalo: anchor.frame,
+            in: visible,
+            chipSize: OnboardingOverlay.chipSize,
+            panelSize: OnboardingOverlay.panelSize
+        )
+        let actualAfterMove = try XCTUnwrap(overlay.windowFrame)
+        XCTAssertGreaterThanOrEqual(overlay.refitCount, 1)
+        XCTAssertEqual(actualAfterMove.origin.x, expectedAfterMove.origin.x, accuracy: 1.0)
+        XCTAssertEqual(actualAfterMove.origin.y, expectedAfterMove.origin.y, accuracy: 1.0)
+
+        // 2. Anchor resizes in place (origin unchanged) → isolates NSWindow.didResizeNotification.
+        let refitsBeforeResize = overlay.refitCount
+        let resizedAnchorFrame = NSRect(
+            origin: anchor.frame.origin,
+            size: NSSize(width: 440, height: 440)
+        )
+        anchor.setFrame(resizedAnchorFrame, display: true)
+        let resizedRefitted = try await waitUntil { overlay.refitCount > refitsBeforeResize }
+        XCTAssertTrue(resizedRefitted)
+
+        let expectedAfterResize = OnboardingOverlay.chipFrame(
+            forHalo: anchor.frame,
+            in: visible,
+            chipSize: OnboardingOverlay.chipSize,
+            panelSize: OnboardingOverlay.panelSize
+        )
+        let actualAfterResize = try XCTUnwrap(overlay.windowFrame)
+        XCTAssertGreaterThan(overlay.refitCount, refitsBeforeResize)
+        XCTAssertEqual(actualAfterResize.origin.x, expectedAfterResize.origin.x, accuracy: 1.0)
+        XCTAssertEqual(actualAfterResize.origin.y, expectedAfterResize.origin.y, accuracy: 1.0)
+
+        // 3. Unrelated window move must not trigger refit.
+        let refitsBeforeUnrelated = overlay.refitCount
+        NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: unrelatedWindow)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(overlay.refitCount, refitsBeforeUnrelated)
+
+        // 4. Screen parameters change triggers refitToAnchor().
+        let refitsBeforeScreenChange = overlay.refitCount
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        let screenRefitted = try await waitUntil { overlay.refitCount == refitsBeforeScreenChange + 1 }
+        XCTAssertTrue(screenRefitted)
+
+        // 5. Re-presenting replaces observers without duplication (still 3, and 1 refit per notification).
+        overlay.present(over: anchor, trigger: .command)
+        XCTAssertEqual(overlay.geometryObserverCount, 3)
+        let refitsAfterRepresent = overlay.refitCount
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        let representRefitted = try await waitUntil { overlay.refitCount == refitsAfterRepresent + 1 }
+        XCTAssertTrue(representRefitted)
+
+        // 6. Dismiss tears down all observers and clears anchorWindow so later notifications are no-ops.
+        overlay.dismiss()
+        XCTAssertEqual(overlay.geometryObserverCount, 0)
+        XCTAssertFalse(overlay.hasAnchorWindow)
+        let refitsAfterDismiss = overlay.refitCount
+        NotificationCenter.default.post(
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: NSApp
+        )
+        NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: anchor)
+        NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: anchor)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(overlay.refitCount, refitsAfterDismiss)
     }
 }

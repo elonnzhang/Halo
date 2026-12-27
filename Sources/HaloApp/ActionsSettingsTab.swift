@@ -17,6 +17,7 @@ struct ActionsTab: View {
     @State private var selectedBundleID: String?
     @State private var draftBundleID: String?
     @State private var sheet: Destination?
+    @State private var pendingEditorBundleID: String?
     @State private var appNameCache: [String: String] = [:]
     @State private var missingIconBundleIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
@@ -43,10 +44,11 @@ struct ActionsTab: View {
                 .actions,
                 subtitle: "Press Shift on the wheel to open the Action Arc for the highlighted app."
             ) {
-                Button { sheet = .picker } label: {
+                Button { openPicker() } label: {
                     Label("Add app…", systemImage: "plus")
                 }
                 .compatGlassProminentButtonStyle()
+                .disabled(sheet != nil || pendingEditorBundleID != nil)
             }
             Group {
                 if apps.isEmpty {
@@ -57,11 +59,12 @@ struct ActionsTab: View {
                         )
                         chipExplainer
                         Button {
-                            sheet = .picker
+                            openPicker()
                         } label: {
                             Label("Add app…", systemImage: "plus")
                         }
                         .compatGlassButtonStyle()
+                        .disabled(sheet != nil || pendingEditorBundleID != nil)
                     }
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity)
@@ -113,16 +116,28 @@ struct ActionsTab: View {
             }
         }
         .onDisappear {
+            pendingEditorBundleID = nil
+            sheet = nil
             revealRequestID = UUID()
             revealTask?.cancel()
             revealTask = nil
             revealingBundleID = nil
         }
-        .sheet(item: $sheet) { destination in
+        .sheet(item: $sheet, onDismiss: {
+            guard let bundleID = pendingEditorBundleID else { return }
+            pendingEditorBundleID = nil
+            let count = prefs.actions(forBundleID: bundleID).count
+            if count > 0 {
+                selectedBundleID = bundleID
+            }
+            guard count < HaloAction.maxCustomChipsPerApp else { return }
+            addAction(for: bundleID)
+        }) { destination in
             switch destination {
             case .picker:
                 AppPickerSheet { picked in
                     guard let picked else {
+                        pendingEditorBundleID = nil
                         sheet = nil
                         return
                     }
@@ -159,25 +174,40 @@ struct ActionsTab: View {
         focusBundleID = nil
     }
 
+    private func openPicker() {
+        guard sheet == nil, pendingEditorBundleID == nil else { return }
+        sheet = .picker
+    }
+
     /// Picker / empty-chip entry: add a new action while below the cap,
-    /// otherwise just select the app so its list is shown.
+    /// otherwise just select the app so its list is shown. When invoked while
+    /// `.picker` is presented, defer `.editor(...)` until `.picker` finishes
+    /// dismissing so macOS 13–15 SwiftUI never races a non-nil sheet swap.
     private func editAction(for id: String) {
         let count = prefs.actions(forBundleID: id).count
         if count > 0 {
             selectedBundleID = id
         }
         guard count < HaloAction.maxCustomChipsPerApp else {
+            pendingEditorBundleID = nil
             sheet = nil
             return
         }
-        addAction(for: id)
+        if case .picker = sheet {
+            pendingEditorBundleID = id
+            sheet = nil
+        } else {
+            addAction(for: id)
+        }
     }
 
     private func addAction(for id: String) {
+        guard sheet == nil, pendingEditorBundleID == nil else { return }
         sheet = .editor(ActionEditorTarget(bundleID: id, existing: nil))
     }
 
     private func editAction(at index: Int, for id: String) {
+        guard sheet == nil, pendingEditorBundleID == nil else { return }
         let current = prefs.actions(forBundleID: id)
         guard current.indices.contains(index) else { return }
         sheet = .editor(ActionEditorTarget(bundleID: id, existing: current[index]))
@@ -515,7 +545,7 @@ struct ActionsTab: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
-            .disabled(atLimit)
+            .disabled(atLimit || sheet != nil || pendingEditorBundleID != nil)
             .background(rowBackground)
             .overlay(rowStroke)
             if atLimit {
@@ -585,6 +615,7 @@ struct ActionsTab: View {
             reorderButtons(index: index, count: count, bundleID: id)
             Button("Edit") { editAction(at: index, for: id) }
                 .compatGlassButtonStyle()
+                .disabled(sheet != nil || pendingEditorBundleID != nil)
             Button {
                 duplicateAction(at: index, for: id)
             } label: {
@@ -854,6 +885,7 @@ struct ActionEditorSheet: View {
     @State private var testRunTask: Task<Void, Never>?
     @State private var testRunID = UUID()
     @State private var isTesting = false
+    @State private var isChoosingFolder = false
     private enum FocusField: Hashable {
         case label
         case payload
@@ -1085,6 +1117,7 @@ struct ActionEditorSheet: View {
             clearTestFeedback()
         }
         .onDisappear {
+            isChoosingFolder = false
             testRunID = UUID()
             isTesting = false
             testRunTask?.cancel()
@@ -1337,6 +1370,10 @@ struct ActionEditorSheet: View {
     /// Directory-only picker for Open Folder; stores the path with `~`
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
+        guard !isChoosingFolder, NSApp?.modalWindow == nil else { return }
+        isChoosingFolder = true
+        defer { isChoosingFolder = false }
+
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1374,6 +1411,7 @@ struct ActionEditorSheet: View {
                         .onSubmit(submitIfValid)
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
+                        .disabled(isChoosingFolder)
                 }
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openFolder, payload: payload) != .valid {
                     Text("Enter a folder path starting with ~/ or /.")
