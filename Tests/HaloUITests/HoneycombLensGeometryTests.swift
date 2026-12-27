@@ -2052,4 +2052,58 @@ final class HoneycombLensGeometryTests: XCTestCase {
             lens.reset()
         }
     }
+
+    // MARK: - Batch 183: Rubber-band pinch release badge target
+
+    func testRubberBandPinchReleaseSetsZoomBadgeToClampedTargetImmediately() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        let expectedMaxPercent = Int((HoneycombLensGeometry.maxZoom * 100).rounded())
+        let expectedMinPercent = Int((HoneycombLensGeometry.minZoom * 100).rounded())
+
+        // 1. Over-max pinch release (.ended) updates badge immediately to clamped maxZoom (165%)
+        //    while the spring animates back from the overscrolled live zoom.
+        lens.magnify(by: 0.9, phase: .began)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertGreaterThan(lens.zoomBadgePercent ?? 0, expectedMaxPercent)
+
+        lens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(lens.zoomTarget ?? 0, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom, "spring has not stepped yet")
+        XCTAssertEqual(
+            lens.zoomBadgePercent,
+            expectedMaxPercent,
+            "releasing an over-max pinch must display clamped maxZoom percentage immediately"
+        )
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.005)
+
+        // 2. Under-min pinch release (.ended) updates badge immediately to clamped minZoom (45%)
+        //    while the spring animates back from the overscrolled live zoom.
+        lens.magnify(by: -0.9, phase: .began)
+        XCTAssertLessThan(lens.zoom, HoneycombLensGeometry.minZoom)
+        XCTAssertLessThan(lens.zoomBadgePercent ?? 100, expectedMinPercent)
+
+        lens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(lens.zoomTarget ?? 0, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertLessThan(lens.zoom, HoneycombLensGeometry.minZoom, "spring has not stepped yet")
+        XCTAssertEqual(
+            lens.zoomBadgePercent,
+            expectedMinPercent,
+            "releasing an under-min pinch must display clamped minZoom percentage immediately"
+        )
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.minZoom, accuracy: 0.005)
+
+        // 3. Cancelled over-max pinch also clamps the badge immediately.
+        lens.magnify(by: 3.5, phase: .began)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+        lens.magnify(by: 0, phase: .cancelled)
+        XCTAssertEqual(lens.zoomBadgePercent, expectedMaxPercent)
+        lens.stop()
+    }
 }

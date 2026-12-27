@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var studioWindow: StudioWindowController?
     private var artworkProfileID: UUID?
     private var artworkLoad: Task<Void, Never>?
+    private var artworkCache = ProfileArtworkCache()
     private var knownProfileIDs: Set<UUID> = []
 
     var activeArtwork: StudioArtwork { state.artwork }
@@ -473,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let currentProfileIDs = Set(prefs.profiles.map(\.id))
         let removedProfileIDs = knownProfileIDs.subtracting(currentProfileIDs)
         knownProfileIDs = currentProfileIDs
+        artworkCache.prune(keeping: currentProfileIDs)
         if !removedProfileIDs.isEmpty {
             StudioModel.requestAssetPrune(storage: studioStorage, prefs: prefs)
         }
@@ -1614,10 +1616,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func loadArtwork(for id: UUID) {
+        if artworkProfileID == id, artworkLoad != nil, artworkCache.artwork(for: id) == nil {
+            return
+        }
         artworkLoad?.cancel()
+        artworkLoad = nil
         artworkProfileID = id
+
+        switch ProfileArtworkTransition.resolve(
+            for: id,
+            currentArtwork: state.artwork,
+            cache: artworkCache
+        ) {
+        case .keepCurrent:
+            return
+        case .applyCached(let cached):
+            window.setArtwork(cached)
+            return
+        case .resetToDefaultAndLoad:
+            window.setArtwork(StudioArtwork())
+        case .loadWithoutReset:
+            break
+        }
+
         artworkLoad = Task { [weak self, studioStorage] in
             let nextArtwork: StudioArtwork
+            let didLoadFromStorage: Bool
             do {
                 let theme = try await studioStorage.load(id)
                 if theme == StudioTheme() {
@@ -1625,14 +1649,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     nextArtwork = try await studioStorage.artwork(for: theme)
                 }
+                didLoadFromStorage = true
             } catch {
                 HaloLog.settings.info("Studio artwork unavailable, using built-in appearance")
                 nextArtwork = StudioArtwork()
+                didLoadFromStorage = false
             }
-            guard let self, !Task.isCancelled, self.prefs.activeProfileID == id else { return }
-            if self.state.artwork.theme != nextArtwork.theme
-                || (self.state.artwork.image == nil) != (nextArtwork.image == nil)
-                || (self.state.artwork.texture == nil) != (nextArtwork.texture == nil) {
+            guard let self, !Task.isCancelled else { return }
+            if self.artworkProfileID == id {
+                self.artworkLoad = nil
+            }
+            guard self.artworkProfileID == id,
+                  self.prefs.activeProfileID == id,
+                  self.prefs.profiles.contains(where: { $0.id == id }) else { return }
+            if didLoadFromStorage {
+                self.artworkCache.store(nextArtwork, for: id)
+            }
+            if !self.state.artwork.visuallyEquals(nextArtwork) {
                 self.window.setArtwork(nextArtwork)
             }
         }
@@ -1692,8 +1725,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         cachedColorsOnly: true
                     )
                 }, applied: { [weak self] id, artwork in
-                    guard let self, self.prefs.activeProfileID == id else { return }
+                    guard let self, self.prefs.profiles.contains(where: { $0.id == id }) else { return }
+                    self.artworkCache.store(artwork, for: id)
+                    if self.artworkProfileID == id {
+                        self.artworkLoad?.cancel()
+                        self.artworkLoad = nil
+                    }
+                    guard self.prefs.activeProfileID == id else { return }
                     self.artworkLoad?.cancel()
+                    self.artworkLoad = nil
                     self.artworkProfileID = id
                     self.window?.setArtwork(artwork)
                 })

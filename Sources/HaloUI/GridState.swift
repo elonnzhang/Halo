@@ -1092,15 +1092,15 @@ public final class GridState: ObservableObject {
     }
 
     /// Toggle the Running-Only filter (`⌘L` or the top-bar pill), keeping
-    /// selection valid on a matching running app and resetting zoom gently.
-    /// Lens centering is handled by `HoneycombLensView`'s model sync once the
-    /// filtered cell layout updates.
+    /// selection valid on a matching running app and resetting zoom gently
+    /// around the active selection. When the filtered list changes,
+    /// `HoneycombLensView`'s model sync re-targets the updated cell layout.
     public func toggleRunningOnlyFilter() {
         hoveredBundleID = nil
         runningOnlyFilter.toggle()
         reconcileFilterSelection()
         if abs(lens.zoom - 1.0) > 0.02 || abs((lens.zoomTarget ?? lens.zoom) - 1.0) > 0.02 {
-            lens.resetZoom()
+            lens.resetZoom(centeringOn: selectedBundleID)
         }
     }
 

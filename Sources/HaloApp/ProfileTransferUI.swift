@@ -785,8 +785,10 @@ struct ConfigDoctorSheet: View {
     @State private var report = ConfigDoctorReport(findings: [])
     @State private var hasCompletedInitialScan = false
     @State private var isScanning = false
+    @State private var isApplyingCleanup = false
     @State private var scanGeneration: UInt64 = 0
     @State private var scanTask: Task<Void, Never>?
+    @State private var cleanupTask: Task<Void, Never>?
     @State private var pendingCleanup: CleanupTarget?
     @State private var lastCleanupCount: Int?
 
@@ -798,7 +800,7 @@ struct ConfigDoctorSheet: View {
     }
 
     private var showScanningState: Bool {
-        isScanning || !hasCompletedInitialScan
+        isScanning || isApplyingCleanup || !hasCompletedInitialScan
     }
 
     var body: some View {
@@ -864,13 +866,13 @@ struct ConfigDoctorSheet: View {
 
             HaloSheetFooter {
                 Button("Rescan") {
-                    guard pendingCleanup == nil else { return }
+                    guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
                     lastCleanupCount = nil
                     rescan()
                 }
                 .compatGlassButtonStyle()
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(isScanning || pendingCleanup != nil)
+                .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
                 .help(Text(verbatim: "\(NSLocalizedString("Rescan", comment: "")) (⌘R)"))
             } trailing: {
                 Button("Done") { dismiss() }
@@ -896,7 +898,10 @@ struct ConfigDoctorSheet: View {
             scanGeneration &+= 1
             scanTask?.cancel()
             scanTask = nil
+            cleanupTask?.cancel()
+            cleanupTask = nil
             isScanning = false
+            isApplyingCleanup = false
             pendingCleanup = nil
         }
         .alert(
@@ -948,6 +953,7 @@ struct ConfigDoctorSheet: View {
                 .font(HaloFont.bodyMedium)
             Spacer(minLength: 8)
             Button("Fix all") {
+                guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
                 pendingCleanup = CleanupTarget(
                     categories: Set(report.nonEmptyCategories),
                     title: NSLocalizedString("Fix all configuration issues?", comment: ""),
@@ -956,7 +962,7 @@ struct ConfigDoctorSheet: View {
             }
             .compatGlassProminentButtonStyle()
             .controlSize(.small)
-            .disabled(pendingCleanup != nil)
+            .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -1006,6 +1012,7 @@ struct ConfigDoctorSheet: View {
                     .background(Capsule().fill(SettingsLayout.controlFill))
                 Spacer(minLength: 8)
                 Button("Fix") {
+                    guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
                     pendingCleanup = CleanupTarget(
                         categories: [category],
                         title: String(
@@ -1017,7 +1024,7 @@ struct ConfigDoctorSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .disabled(pendingCleanup != nil)
+                .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
                 .accessibilityLabel(Text(verbatim: String(
                     format: NSLocalizedString("Fix %@", comment: "Config Doctor category Fix button accessibility label"),
                     categoryTitle(category)
@@ -1052,40 +1059,38 @@ struct ConfigDoctorSheet: View {
     }
 
     private func performCleanup(_ target: CleanupTarget) {
+        guard !isApplyingCleanup else { return }
         let currentReport = report
-        if !target.categories.contains(.brokenActionPayloads) {
-            let result = ConfigDoctor.applyCleanup(
-                report: currentReport,
-                categories: target.categories,
-                to: prefs
-            )
-            lastCleanupCount = result.totalFixed
-            rescan()
-            return
-        }
+        let candidateInstallBundleIDs = ConfigDoctor.candidateInstallCheckBundleIDs(
+            in: currentReport,
+            categories: target.categories
+        )
 
-        let brokenFolderActionIDs = Set(currentReport.findings.compactMap { finding -> UUID? in
-            if case .brokenActionPayload(_, let actionID, _, .openFolder) = finding {
-                return actionID
-            }
-            return nil
-        })
-        var seenPaths = Set<String>()
         var candidatePaths: [String] = []
-        for actions in prefs.allActionBindings.values {
-            for action in actions where action.kind == .openFolder && brokenFolderActionIDs.contains(action.id) {
-                if let path = ActionExecutor.folderURL(from: action.payload)?.path,
-                   seenPaths.insert(path).inserted {
-                    candidatePaths.append(path)
+        if target.categories.contains(.brokenActionPayloads) {
+            let brokenFolderActionIDs = Set(currentReport.findings.compactMap { finding -> UUID? in
+                if case .brokenActionPayload(_, let actionID, _, .openFolder) = finding {
+                    return actionID
+                }
+                return nil
+            })
+            var seenPaths = Set<String>()
+            for actions in prefs.allActionBindings.values {
+                for action in actions where action.kind == .openFolder && brokenFolderActionIDs.contains(action.id) {
+                    if let path = ActionExecutor.folderURL(from: action.payload)?.path,
+                       seenPaths.insert(path).inserted {
+                        candidatePaths.append(path)
+                    }
                 }
             }
         }
 
-        if candidatePaths.isEmpty {
+        if candidateInstallBundleIDs.isEmpty && candidatePaths.isEmpty {
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
                 categories: target.categories,
                 to: prefs,
+                isAppInstalled: { _ in true },
                 doesPathExist: { _ in true }
             )
             lastCleanupCount = result.totalFixed
@@ -1094,21 +1099,38 @@ struct ConfigDoctorSheet: View {
         }
 
         scanTask?.cancel()
+        scanTask = nil
+        cleanupTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration
-        isScanning = true
+        isScanning = false
+        isApplyingCleanup = true
+        let bundleIDsToProbe = candidateInstallBundleIDs
         let pathsToProbe = candidatePaths
-        scanTask = Task {
-            let probeWorker = Task.detached(priority: .userInitiated) { () -> [String: Bool] in
-                var status: [String: Bool] = [:]
-                status.reserveCapacity(pathsToProbe.count)
-                for path in pathsToProbe {
-                    if Task.isCancelled { return status }
-                    status[path] = NSWorkspaceActionRuntime.isPlainDirectory(atPath: path)
+        cleanupTask = Task {
+            defer {
+                if scanGeneration == generation {
+                    isApplyingCleanup = false
+                    cleanupTask = nil
                 }
-                return status
             }
-            let pathStatus = await withTaskCancellationHandler {
+            let probeWorker = Task.detached(priority: .userInitiated) { () -> (installStatus: [String: Bool], pathStatus: [String: Bool]) in
+                var installStatus: [String: Bool] = [:]
+                installStatus.reserveCapacity(bundleIDsToProbe.count)
+                for bundleID in bundleIDsToProbe {
+                    if Task.isCancelled { return (installStatus, [:]) }
+                    installStatus[bundleID] = ProfileTransferUI.isAppInstalled(bundleID)
+                }
+
+                var pathStatus: [String: Bool] = [:]
+                pathStatus.reserveCapacity(pathsToProbe.count)
+                for path in pathsToProbe {
+                    if Task.isCancelled { return (installStatus, pathStatus) }
+                    pathStatus[path] = NSWorkspaceActionRuntime.isPlainDirectory(atPath: path)
+                }
+                return (installStatus, pathStatus)
+            }
+            let probeResult = await withTaskCancellationHandler {
                 await probeWorker.value
             } onCancel: {
                 probeWorker.cancel()
@@ -1118,15 +1140,20 @@ struct ConfigDoctorSheet: View {
                 report: currentReport,
                 categories: target.categories,
                 to: prefs,
-                doesPathExist: { pathStatus[$0] ?? true }
+                isAppInstalled: { probeResult.installStatus[$0] ?? true },
+                doesPathExist: { probeResult.pathStatus[$0] ?? true }
             )
             lastCleanupCount = result.totalFixed
-            scanTask = nil
+            isApplyingCleanup = false
+            cleanupTask = nil
             rescan()
         }
     }
 
     private func rescan() {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        isApplyingCleanup = false
         scanTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration

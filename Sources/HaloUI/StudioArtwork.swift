@@ -12,6 +12,62 @@ public struct StudioArtwork: Sendable {
         self.image = image
         self.texture = texture
     }
+
+    /// Compares theme parameters and decoded `CGImage` object identities.
+    public func visuallyEquals(_ other: StudioArtwork) -> Bool {
+        theme == other.theme && image === other.image && texture === other.texture
+    }
+}
+
+/// In-memory cache of decoded per-profile `StudioArtwork` so profile switches
+/// avoid redundant disk reads and `CGImage` decodes.
+public struct ProfileArtworkCache: Sendable {
+    private var entries: [UUID: StudioArtwork] = [:]
+
+    public init() {}
+
+    public func artwork(for profileID: UUID) -> StudioArtwork? {
+        entries[profileID]
+    }
+
+    public mutating func store(_ artwork: StudioArtwork, for profileID: UUID) {
+        entries[profileID] = artwork
+    }
+
+    public mutating func remove(for profileID: UUID) {
+        entries.removeValue(forKey: profileID)
+    }
+
+    public mutating func prune(keeping validIDs: Set<UUID>) {
+        entries = entries.filter { validIDs.contains($0.key) }
+    }
+
+    public var count: Int {
+        entries.count
+    }
+}
+
+/// Pure transition decision when switching the launcher's active profile
+/// artwork, separating synchronous cache hits and stale-artwork resets from
+/// asynchronous disk loads.
+public enum ProfileArtworkTransition {
+    public enum Action: Sendable {
+        case keepCurrent
+        case applyCached(StudioArtwork)
+        case resetToDefaultAndLoad
+        case loadWithoutReset
+    }
+
+    public static func resolve(
+        for profileID: UUID,
+        currentArtwork: StudioArtwork,
+        cache: ProfileArtworkCache
+    ) -> Action {
+        if let cached = cache.artwork(for: profileID) {
+            return currentArtwork.visuallyEquals(cached) ? .keepCurrent : .applyCached(cached)
+        }
+        return currentArtwork.visuallyEquals(StudioArtwork()) ? .loadWithoutReset : .resetToDefaultAndLoad
+    }
 }
 
 public extension Color {

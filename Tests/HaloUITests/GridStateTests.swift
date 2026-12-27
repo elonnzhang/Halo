@@ -2091,4 +2091,125 @@ final class GridStateTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 183: Running-only filter zoom reset preserves selectedBundleID camera focus
+
+    func test_toggleRunningOnlyFilter_preservesSelectedBundleIDCameraFocusWhenFilteredListUnchanged() {
+        let viewSize = CGSize(width: 1440, height: 900)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1, viewSize: viewSize)
+        let ids = (0..<19).map { "com.example.app.\($0)" }
+        let apps = ids.map { app($0, "App \($0)") }
+        let targetID = ids[10]
+
+        // 1. Animated mode: zoomed ALL with all apps running and non-first selectedBundleID.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            state.apps = apps
+            state.runningBundleIDs = Set(ids)
+            lens.sync(ids: ids, metrics: metrics)
+
+            let targetCell = lens.cells[10]
+            XCTAssertNotEqual(targetCell, lens.cells[0], "selected cell must not be the origin cell")
+
+            state.selectedBundleID = targetID
+            lens.centre(on: targetID)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            lens.zoomBy(factor: 1.45)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+            XCTAssertEqual(lens.at.x, targetCell.x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, targetCell.y, accuracy: 0.5)
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertTrue(state.runningOnlyFilter)
+            XCTAssertEqual(state.selectedBundleID, targetID)
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), ids)
+
+            // Simulate HoneycombLensView syncing with the unchanged filtered list.
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertEqual(lens.at.x, targetCell.x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, targetCell.y, accuracy: 0.5)
+            lens.stop()
+        }
+
+        // 2. Reduce Motion mode: snaps zoom to 1.0 immediately while staying centered on selectedBundleID.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = true
+            state.apps = apps
+            state.runningBundleIDs = Set(ids)
+            lens.sync(ids: ids, metrics: metrics)
+
+            let targetCell = lens.cells[10]
+            state.selectedBundleID = targetID
+            lens.centre(on: targetID)
+            lens.zoomBy(factor: 1.45)
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.0001)
+            XCTAssertEqual(lens.at, targetCell)
+
+            state.toggleRunningOnlyFilter()
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.at, targetCell)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+
+        // 3. Default lens.resetZoom() (⌘0) still centers on cells.first in both animated and Reduce Motion modes,
+        //    and an unknown centeringOn bundle ID falls back to cells.first.
+        for reduceMotion in [false, true] {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = reduceMotion
+            state.apps = apps
+            lens.sync(ids: ids, metrics: metrics)
+
+            state.selectedBundleID = targetID
+            lens.centre(on: targetID)
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            lens.zoomBy(factor: 1.35)
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            XCTAssertEqual(lens.at.x, lens.cells[10].x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, lens.cells[10].y, accuracy: 0.5)
+
+            lens.resetZoom()
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+
+            lens.centre(on: targetID)
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            lens.zoomBy(factor: 1.35)
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            XCTAssertEqual(lens.at.x, lens.cells[10].x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, lens.cells[10].y, accuracy: 0.5)
+            lens.resetZoom(centeringOn: "com.example.nonexistent")
+            if !reduceMotion {
+                for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+            lens.stop()
+        }
+    }
 }

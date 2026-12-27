@@ -583,7 +583,7 @@ public final class HoneycombLensModel: ObservableObject {
                 }
             }
             snapBackIfOutOfBounds()
-            bumpZoomBadge()
+            bumpZoomBadge(target: clamped)
             return
         }
 
@@ -622,24 +622,32 @@ public final class HoneycombLensModel: ObservableObject {
         wakeDisplay()
     }
 
-    public func resetZoom() {
+    public func resetZoom(centeringOn bundleID: String? = nil) {
         cancelActiveGesturesForKeyboardZoom()
         zoomAnchorOffset = .zero
         bumpZoomBadge(target: 1.0)
+        let targetCenter: CGPoint?
+        if let bundleID,
+           let idx = ids.firstIndex(of: bundleID),
+           idx < cells.count {
+            targetCenter = cells[idx]
+        } else {
+            targetCenter = cells.first
+        }
         if reduceMotion || cells.isEmpty {
             zoomTarget = nil
             zoomVelocity = 0
             zoom = 1.0
             isZoomOverscrolled = false
-            at = cells.first ?? .zero
+            at = targetCenter ?? .zero
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
         zoomTarget = 1.0
-        if let first = cells.first {
-            panTarget = first
+        if let targetCenter {
+            panTarget = targetCenter
         }
         wakeDisplay()
     }

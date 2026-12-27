@@ -328,18 +328,53 @@ public enum ConfigDoctor {
         )
     }
 
+    private static let installDependentCategories: Set<ConfigDoctorCategory> = [
+        .missingPinnedApps,
+        .staleOverflowPins,
+        .missingTriggers,
+        .missingActionTargets,
+        .missingWhitelistApps,
+    ]
+
+    /// Returns normalized, deduplicated bundle IDs (preserving report order)
+    /// from findings in `report` belonging to install-dependent categories
+    /// included in `categories`.
+    public static func candidateInstallCheckBundleIDs(
+        in report: ConfigDoctorReport,
+        categories: Set<ConfigDoctorCategory>
+    ) -> [String] {
+        let activeCategories = categories.intersection(installDependentCategories)
+        guard !activeCategories.isEmpty else { return [] }
+
+        var seen = Set<String>()
+        var result: [String] = []
+        for finding in report.findings {
+            guard activeCategories.contains(finding.category),
+                  let normalized = normalizedBundleID(finding.bundleID)
+            else { continue }
+            if seen.insert(normalized).inserted {
+                result.append(normalized)
+            }
+        }
+        return result
+    }
+
     /// Safely remove broken/stale entries reported in `report` from `prefs`,
     /// scoped to `categories` (defaults to all categories). Valid pins,
     /// overflow entries, actions, whitelist apps, and identity overrides are
-    /// left untouched. Safe to call repeatedly (idempotent).
+    /// left untouched. When `isAppInstalled` / `doesPathExist` are supplied,
+    /// install- and path-dependent findings are re-verified against live state
+    /// before removal. Safe to call repeatedly (idempotent).
     @MainActor
     @discardableResult
     public static func applyCleanup(
         report: ConfigDoctorReport,
         categories: Set<ConfigDoctorCategory> = Set(ConfigDoctorCategory.allCases),
         to prefs: AppPreferences,
+        isAppInstalled: ((String) -> Bool)? = nil,
         doesPathExist: ((String) -> Bool)? = nil
     ) -> ConfigDoctorCleanupResult {
+        let installCheck = isAppInstalled ?? { _ in false }
         var clearedMissingPins = 0
         var deduplicatedPins = 0
         var removedOverflowPins = 0
@@ -363,6 +398,7 @@ public enum ConfigDoctor {
                     for finding in report.findings {
                         guard case .missingPinnedApp(let profileID, _, let slotIndex, let bundleID) = finding,
                               let normalizedTarget = normalizedBundleID(bundleID),
+                              !installCheck(normalizedTarget),
                               let idx = profiles.firstIndex(where: { $0.id == profileID }),
                               profiles[idx].pinnedBundleIDs.indices.contains(slotIndex),
                               normalizedBundleID(profiles[idx].pinnedBundleIDs[slotIndex]) == normalizedTarget
@@ -407,10 +443,13 @@ public enum ConfigDoctor {
 
                     for (profileID, staleBundleIDs) in staleByProfile {
                         guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
+                        let liveVisiblePinned = Set(profiles[idx].pinnedBundleIDs.compactMap(normalizedBundleID))
                         let before = profiles[idx].overflowPinnedBundleIDs
                         let after = before.filter { entry in
                             guard let normalized = normalizedBundleID(entry) else { return true }
-                            return !staleBundleIDs.contains(normalized)
+                            guard staleBundleIDs.contains(normalized) else { return true }
+                            let stillStale = liveVisiblePinned.contains(normalized) || !installCheck(normalized)
+                            return !stillStale
                         }
                         if after.count != before.count {
                             profiles[idx].overflowPinnedBundleIDs = after
@@ -424,7 +463,8 @@ public enum ConfigDoctor {
                     var missingByProfile: [UUID: Set<String>] = [:]
                     for finding in report.findings {
                         guard case .missingTrigger(let profileID, _, let bundleID) = finding,
-                              let normalized = normalizedBundleID(bundleID)
+                              let normalized = normalizedBundleID(bundleID),
+                              !installCheck(normalized)
                         else { continue }
                         missingByProfile[profileID, default: []].insert(normalized)
                     }
@@ -530,6 +570,7 @@ public enum ConfigDoctor {
             for finding in report.findings {
                 guard case .missingActionTarget(let bundleID) = finding,
                       let normalized = normalizedBundleID(bundleID),
+                      !installCheck(normalized),
                       actionUpdates[normalized] == nil
                 else { continue }
                 if !prefs.actions(forBundleID: normalized).isEmpty {
@@ -570,10 +611,11 @@ public enum ConfigDoctor {
 
         if categories.contains(.missingWhitelistApps) {
             let missingSet = Set(report.findings.compactMap { finding -> String? in
-                if case .missingWhitelistApp(let bundleID) = finding {
-                    return normalizedBundleID(bundleID)
-                }
-                return nil
+                guard case .missingWhitelistApp(let bundleID) = finding,
+                      let normalized = normalizedBundleID(bundleID),
+                      !installCheck(normalized)
+                else { return nil }
+                return normalized
             })
             if !missingSet.isEmpty {
                 let before = prefs.whitelistedBundleIDs

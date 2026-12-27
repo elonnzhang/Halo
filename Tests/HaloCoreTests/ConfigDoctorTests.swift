@@ -1340,4 +1340,226 @@ final class ConfigDoctorTests: XCTestCase {
         XCTAssertEqual(legacyResult.removedBrokenActions, 1)
         XCTAssertEqual(legacyPrefs.actions(forBundleID: "com.apple.Safari"), [legacyFixedURL])
     }
+
+    // MARK: - Batch 184 / Wave-77: Live install & overflow re-verification
+
+    @MainActor
+    func test_applyCleanup_staleOverflowPin_unpinnedBeforeCleanup_preservesInstalledOverflowPin() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = ["com.apple.Safari", nil, nil, nil]
+            profiles[0].overflowPinnedBundleIDs = ["com.apple.Safari", "com.apple.Notes"]
+            return true
+        }
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(report.findings(in: .staleOverflowPins).count, 1)
+
+        // User unpins Safari from slot 0 before clicking Clean up.
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs[0] = nil
+            return true
+        }
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.staleOverflowPins],
+            to: prefs,
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertEqual(result.removedOverflowPins, 0)
+        XCTAssertEqual(result.totalFixed, 0)
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.apple.Safari", "com.apple.Notes"])
+    }
+
+    @MainActor
+    func test_applyCleanup_staleOverflowPin_stillInVisibleSlot_cleansDuplicateOverflowPin() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = ["com.apple.Safari", nil, nil, nil]
+            profiles[0].overflowPinnedBundleIDs = ["com.apple.Safari", "com.apple.Notes"]
+            return true
+        }
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(report.findings(in: .staleOverflowPins).count, 1)
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.staleOverflowPins],
+            to: prefs,
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertEqual(result.removedOverflowPins, 1)
+        XCTAssertEqual(result.totalFixed, 1)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.apple.Notes"])
+    }
+
+    @MainActor
+    func test_applyCleanup_staleOverflowPin_uninstalledNotInVisibleSlot_cleansOverflowPin() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = ["com.apple.Safari", nil, nil, nil]
+            profiles[0].overflowPinnedBundleIDs = ["com.missing.Overflow", "com.apple.Notes"]
+            return true
+        }
+
+        let installed: Set<String> = ["com.apple.Safari", "com.apple.Notes"]
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(report.findings(in: .staleOverflowPins).count, 1)
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.staleOverflowPins],
+            to: prefs,
+            isAppInstalled: { installed.contains($0) }
+        )
+        XCTAssertEqual(result.removedOverflowPins, 1)
+        XCTAssertEqual(result.totalFixed, 1)
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.apple.Notes"])
+    }
+
+    @MainActor
+    func test_applyCleanup_reinstalledApps_preservedAcrossAllInstallDependentCategories_whileCleaningUninstalledSiblings() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        var installed: Set<String> = ["com.apple.Safari"]
+
+        let restoredAction = HaloAction(label: "Open", kind: .runShortcut, payload: "Restored")
+        let deadAction = HaloAction(label: "Dead", kind: .runShortcut, payload: "Dead")
+
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = [
+                "com.reinstalled.Pin",
+                "com.stillmissing.Pin",
+                "com.apple.Safari",
+                nil,
+            ]
+            profiles[0].overflowPinnedBundleIDs = [
+                "com.reinstalled.Overflow",
+                "com.stillmissing.Overflow",
+            ]
+            profiles[0].triggerBundleIDs = [
+                "com.reinstalled.Trigger",
+                "com.stillmissing.Trigger",
+                "com.apple.Safari",
+            ]
+            return true
+        }
+        prefs.setActions([restoredAction], forBundleID: "com.reinstalled.Action")
+        prefs.setActions([deadAction], forBundleID: "com.stillmissing.Action")
+        prefs.whitelistedBundleIDs = [
+            "com.reinstalled.Whitelist",
+            "com.stillmissing.Whitelist",
+            "com.apple.Safari",
+        ]
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertEqual(report.findings(in: .missingPinnedApps).count, 2)
+        XCTAssertEqual(report.findings(in: .staleOverflowPins).count, 2)
+        XCTAssertEqual(report.findings(in: .missingTriggers).count, 2)
+        XCTAssertEqual(report.findings(in: .missingActionTargets).count, 2)
+        XCTAssertEqual(report.findings(in: .missingWhitelistApps).count, 2)
+
+        // First verify: if ALL reported apps are reinstalled, cleanup removes 0 items across all categories.
+        let allReinstalledResult = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: Set(ConfigDoctorCategory.allCases),
+            to: prefs,
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertEqual(allReinstalledResult.clearedMissingPins, 0)
+        XCTAssertEqual(allReinstalledResult.removedOverflowPins, 0)
+        XCTAssertEqual(allReinstalledResult.removedTriggers, 0)
+        XCTAssertEqual(allReinstalledResult.removedActionTargets, 0)
+        XCTAssertEqual(allReinstalledResult.removedWhitelistEntries, 0)
+        XCTAssertEqual(allReinstalledResult.totalFixed, 0)
+
+        // Now mark only the `com.reinstalled.*` apps as installed; `com.stillmissing.*` remain uninstalled.
+        installed.formUnion([
+            "com.reinstalled.Pin",
+            "com.reinstalled.Overflow",
+            "com.reinstalled.Trigger",
+            "com.reinstalled.Action",
+            "com.reinstalled.Whitelist",
+        ])
+
+        let partialResult = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: Set(ConfigDoctorCategory.allCases),
+            to: prefs,
+            isAppInstalled: { installed.contains($0) }
+        )
+        XCTAssertEqual(partialResult.clearedMissingPins, 1)
+        XCTAssertEqual(partialResult.removedOverflowPins, 1)
+        XCTAssertEqual(partialResult.removedTriggers, 1)
+        XCTAssertEqual(partialResult.removedActionTargets, 1)
+        XCTAssertEqual(partialResult.removedWhitelistEntries, 1)
+        XCTAssertEqual(partialResult.totalFixed, 5)
+
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, ["com.reinstalled.Pin", nil, "com.apple.Safari", nil])
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.reinstalled.Overflow"])
+        XCTAssertEqual(prefs.profiles[0].triggerBundleIDs, ["com.reinstalled.Trigger", "com.apple.Safari"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.reinstalled.Action"), [restoredAction])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.stillmissing.Action"), [])
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.reinstalled.Whitelist", "com.apple.Safari"])
+
+        let afterReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { installed.contains($0) })
+        XCTAssertTrue(afterReport.isHealthy)
+    }
+
+    func test_candidateInstallCheckBundleIDs_deduplicatesPreservesOrderAndExcludesNonInstallCategories() {
+        let profileID = UUID()
+        let report = ConfigDoctorReport(findings: [
+            .duplicatePin(profileID: profileID, profileName: "Main", slotIndices: [0, 1], bundleID: "com.excluded.Dup"),
+            .conflictingAppTrigger(profileID: profileID, profileName: "Main", ownerProfileName: "Owner", bundleID: "com.excluded.Conflict"),
+            .conflictingDisplayTrigger(profileID: profileID, profileName: "Main", ownerProfileName: "Owner", trigger: .externalDisplay),
+            .brokenActionPayload(bundleID: "com.excluded.Broken", actionID: UUID(), actionLabel: "Bad", kind: .openFolder),
+            .missingPinnedApp(profileID: profileID, profileName: "Main", slotIndex: 0, bundleID: "  com.one.Pin  "),
+            .staleOverflowPin(profileID: profileID, profileName: "Main", bundleID: "com.two.Overflow"),
+            .missingPinnedApp(profileID: profileID, profileName: "Main", slotIndex: 2, bundleID: "com.one.Pin"),
+            .missingTrigger(profileID: profileID, profileName: "Main", bundleID: "com.three.Trigger"),
+            .missingActionTarget(bundleID: "com.two.Overflow"),
+            .missingActionTarget(bundleID: "com.four.Action"),
+            .missingWhitelistApp(bundleID: "   "),
+            .missingWhitelistApp(bundleID: "com.five.Whitelist"),
+            .missingWhitelistApp(bundleID: "com.three.Trigger"),
+        ])
+
+        XCTAssertEqual(
+            ConfigDoctor.candidateInstallCheckBundleIDs(
+                in: report,
+                categories: Set(ConfigDoctorCategory.allCases)
+            ),
+            [
+                "com.one.Pin",
+                "com.two.Overflow",
+                "com.three.Trigger",
+                "com.four.Action",
+                "com.five.Whitelist",
+            ]
+        )
+
+        // Non-install categories only -> empty result.
+        XCTAssertEqual(
+            ConfigDoctor.candidateInstallCheckBundleIDs(
+                in: report,
+                categories: [.duplicatePins, .conflictingTriggers, .brokenActionPayloads]
+            ),
+            []
+        )
+
+        // Subset of install-dependent categories -> only matching findings in order.
+        XCTAssertEqual(
+            ConfigDoctor.candidateInstallCheckBundleIDs(
+                in: report,
+                categories: [.staleOverflowPins, .missingWhitelistApps]
+            ),
+            ["com.two.Overflow", "com.five.Whitelist", "com.three.Trigger"]
+        )
+    }
 }
