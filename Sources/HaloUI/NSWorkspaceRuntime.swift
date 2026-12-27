@@ -55,23 +55,59 @@ public struct NSWorkspaceRuntime: AppRuntime {
         return true
     }
 
+    /// Hard wall-clock deadline for `openApplication` completion callbacks so a
+    /// hung LaunchServices call cannot permanently lock launcher state.
+    internal static let openTimeout: TimeInterval = 15.0
+
     /// Wraps `openApplication`'s completion handler in a continuation so
     /// the caller (`switchToAsync`) can await the real result. The Halo
     /// fade-out can run concurrently because the awaiter is a Task; the
     /// main thread isn't blocked while suspended.
     private func openAndAwait(url: URL) async -> Bool {
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        await Self.openAndAwait(timeout: Self.openTimeout) { finish in
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
             NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
                 if let error = error {
                     let nsError = error as NSError
                     HaloLog.switcher.error("openApplication failed (domain=\(nsError.domain) code=\(nsError.code))")
-                    continuation.resume(returning: false)
+                    finish(false)
                 } else {
-                    continuation.resume(returning: app != nil)
+                    finish(app != nil)
                 }
             }
+        }
+    }
+
+    /// Awaits a callback-based app open operation with cooperative task
+    /// cancellation and a hard wall-clock `timeout`. Returns `false`
+    /// immediately without invoking `open` when already cancelled or when
+    /// `timeout` is non-positive or non-finite. Late completions after timeout
+    /// or cancellation are safely ignored.
+    internal static func openAndAwait(
+        timeout: TimeInterval = openTimeout,
+        open: @escaping @Sendable (@escaping @Sendable (Bool) -> Void) -> Void
+    ) async -> Bool {
+        guard !Task.isCancelled, timeout.isFinite, timeout > 0 else { return false }
+        let gate = ContinuationTimeoutGate<Bool>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                guard gate.install(continuation) else { return }
+                let timeoutItem = DispatchWorkItem {
+                    gate.resume(returning: false)
+                }
+                guard gate.setTimeoutItem(timeoutItem) else { return }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                    deadline: .now() + timeout,
+                    execute: timeoutItem
+                )
+                guard !gate.isResolved else { return }
+                open { succeeded in
+                    gate.resume(returning: succeeded)
+                }
+            }
+        } onCancel: {
+            gate.resume(returning: false)
         }
     }
 }

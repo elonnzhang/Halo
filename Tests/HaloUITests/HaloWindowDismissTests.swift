@@ -337,6 +337,49 @@ final class HaloWindowDismissTests: XCTestCase {
                 haloIsActive: false
             )
         )
+        // Must not restore when a Halo secondary window (Settings / Studio / Practice / PinPicker / Welcome)
+        // is visible, regardless of `requireHaloActive`.
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: true,
+                haloIsActive: true,
+                hasVisibleSecondaryWindow: true
+            )
+        )
+        XCTAssertFalse(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: false,
+                haloIsActive: false,
+                hasVisibleSecondaryWindow: true
+            )
+        )
+        // Explicit `hasVisibleSecondaryWindow: false` preserves restoration behavior.
+        XCTAssertTrue(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: true,
+                haloIsActive: true,
+                hasVisibleSecondaryWindow: false
+            )
+        )
+        XCTAssertTrue(
+            HaloWindow.shouldRestoreFallbackFrontApp(
+                isLauncherHidden: true,
+                isGridMode: false,
+                targetTerminated: false,
+                requireHaloActive: false,
+                haloIsActive: false,
+                hasVisibleSecondaryWindow: false
+            )
+        )
     }
 
     func test_dismiss_returnsCapturedPreviousFrontAppOnlyWhenDeferredAndVisible() {
@@ -409,6 +452,30 @@ final class HaloWindowDismissTests: XCTestCase {
         // Nil app → safe no-op.
         window.restoreFallbackFrontApp(nil)
         XCTAssertEqual(spy.activateCalls, 1)
+
+        // Visible Halo secondary window → skipped so fallback focus restoration
+        // never shoves Settings / Studio / Practice / PinPicker / Welcome behind another app.
+        let secondaryWindow = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 220, height: 140),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        secondaryWindow.isReleasedWhenClosed = false
+        defer {
+            secondaryWindow.orderOut(nil)
+            secondaryWindow.close()
+        }
+        secondaryWindow.orderBack(nil)
+        XCTAssertTrue(secondaryWindow.isVisible)
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 1)
+
+        // Closing the secondary window allows fallback restoration again.
+        secondaryWindow.orderOut(nil)
+        XCTAssertFalse(secondaryWindow.isVisible)
+        window.restoreFallbackFrontApp(spy)
+        XCTAssertEqual(spy.activateCalls, 2)
     }
 
     // MARK: - visibleCanvasBounds non-finite & valid math guards

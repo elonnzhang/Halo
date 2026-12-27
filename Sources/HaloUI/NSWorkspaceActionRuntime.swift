@@ -212,24 +212,45 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         return true
     }
 
+    /// Hard wall-clock deadline for `executeAppleScriptAsync` so a blocking
+    /// script (e.g. `delay 60` or a hung target app) cannot leave callers
+    /// suspended indefinitely.
+    internal static let appleScriptTimeout: TimeInterval = 15.0
+
     /// Compiles and executes `source` asynchronously on `appleScriptQueue`,
     /// reporting whether both compile and execution succeeded.
     ///
     /// Keeps Apple's non-thread-safe OSA component manager serialized with
     /// `runAppleScript(_:)` without blocking Swift's cooperative thread pool.
     /// Returns `false` immediately for empty/whitespace source or cancelled
-    /// tasks; if cancelled while queued or running, resumes immediately with
-    /// `false` and skips execution if not yet started.
+    /// tasks; if cancelled or timed out while queued or running, resumes
+    /// immediately with `false` and skips execution if not yet started.
     public static func executeAppleScriptAsync(_ source: String) async -> Bool {
+        await executeAppleScriptAsync(source, timeout: appleScriptTimeout)
+    }
+
+    internal static func executeAppleScriptAsync(
+        _ source: String,
+        timeout: TimeInterval = appleScriptTimeout,
+        execute: @escaping @Sendable (String) -> Bool = compileAndExecuteAppleScriptOnQueue
+    ) async -> Bool {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !Task.isCancelled else { return false }
+        guard !trimmed.isEmpty, !Task.isCancelled, timeout.isFinite, timeout > 0 else { return false }
         let gate = ContinuationTimeoutGate<Bool>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 guard gate.install(continuation) else { return }
+                let timeoutItem = DispatchWorkItem {
+                    gate.resume(returning: false)
+                }
+                guard gate.setTimeoutItem(timeoutItem) else { return }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                    deadline: .now() + timeout,
+                    execute: timeoutItem
+                )
                 Self.appleScriptQueue.async {
                     guard !gate.isResolved else { return }
-                    let succeeded = Self.compileAndExecuteAppleScriptOnQueue(source)
+                    let succeeded = execute(source)
                     gate.resume(returning: succeeded)
                 }
             }

@@ -35,12 +35,18 @@ final class GridModeController {
     private var wheelFadeGeneration: UInt = 0
     private var pendingWheelFadeGeneration: UInt?
     nonisolated(unsafe) private var wheelFadeDeadlineTask: Task<Void, Never>?
+    /// Monotonic token + task handle for an in-flight async ALL commit so a
+    /// newer summon, commit, cancel, local window open, or suspend cancels the
+    /// stale switch and prevents its failure handler from yanking focus back.
+    private var commitGeneration: UInt = 0
+    nonisolated(unsafe) private var commitTask: Task<Void, Never>?
     /// Runs after a context-menu action dismisses ALL for an external
     /// destination (Reveal in Finder), so the owner can refresh live slots.
     var onDidDismissForExternalAction: (() -> Void)? = nil
 
     deinit {
         wheelFadeDeadlineTask?.cancel()
+        commitTask?.cancel()
     }
 
     init(
@@ -70,8 +76,15 @@ final class GridModeController {
     /// single continuous transition, not a flash-cut. Both fades use
     /// matched easeOut/easeIn timings (0.16s) so they meet at ~50 %
     /// alpha at the midpoint.
+    func cancelPendingCommit() {
+        commitGeneration &+= 1
+        commitTask?.cancel()
+        commitTask = nil
+    }
+
     func enter(usageRecords: [UsageRecord], runningBundleIDs: Set<String>) {
         guard !state.isGridMode else { return }
+        cancelPendingCommit()
         invalidateWheelFade()
         let generation = wheelFadeGeneration
         pendingWheelFadeGeneration = generation
@@ -158,6 +171,7 @@ final class GridModeController {
     /// the app they originally summoned from.
     func leave() {
         guard state.isGridMode else { return }
+        cancelPendingCommit()
         invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
@@ -193,6 +207,7 @@ final class GridModeController {
     /// runs immediately afterward and owns those transitions cleanly.
     func dismissForWheelResummon() {
         guard state.isGridMode else { return }
+        cancelPendingCommit()
         invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
@@ -221,6 +236,7 @@ final class GridModeController {
             onNoSelection()
             return
         }
+        cancelPendingCommit()
         invalidateWheelFade()
         SoundEffectPlayer.shared.play(.commit)
         LiveCurationFeedback.commit()
@@ -233,12 +249,15 @@ final class GridModeController {
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
+        let generation = commitGeneration
         let switcher = self.switcher
-        Task { @MainActor [weak self, switcher] in
+        commitTask = Task { @MainActor [weak self, switcher] in
             let outcome = await switcher.switchToAsync(bundleID: bundleID)
+            guard !Task.isCancelled, let self, self.commitGeneration == generation else { return }
+            self.commitTask = nil
             if outcome == .failed {
                 HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
-                self?.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                self.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
             }
         }
     }
@@ -249,6 +268,7 @@ final class GridModeController {
     /// still holds the app Halo was summoned from, so dismissing it hands
     /// focus back there, as ESC on the wheel does.
     func cancel() {
+        cancelPendingCommit()
         invalidateWheelFade()
         state.phase = .hidden
         state.isGridMode = false
@@ -338,6 +358,7 @@ final class GridModeController {
     /// windows stays on top.
     @discardableResult
     func dismissForExternalAction() -> NSRunningApplication? {
+        cancelPendingCommit()
         invalidateWheelFade()
         let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
         gridWindow.dismiss(animated: true, restoreHiddenWindows: false)

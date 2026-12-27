@@ -691,7 +691,23 @@ public enum DiagnosticLogParser {
         limit: Int = 500,
         flush: Bool = true
     ) -> [DiagnosticLogEntry] {
-        guard limit > 0 else { return [] }
+        readTail(
+            from: url,
+            limit: limit,
+            flush: flush,
+            initialWindowBytes: 256 * 1024,
+            maxWindowBytes: 5 * 1024 * 1024
+        )
+    }
+
+    internal static func readTail(
+        from url: URL,
+        limit: Int,
+        flush: Bool = true,
+        initialWindowBytes: UInt64,
+        maxWindowBytes: UInt64
+    ) -> [DiagnosticLogEntry] {
+        guard limit > 0, initialWindowBytes > 0, maxWindowBytes >= initialWindowBytes else { return [] }
         if flush && url.standardizedFileURL == HaloLog.logFileURL.standardizedFileURL {
             HaloLog.flush()
         }
@@ -711,22 +727,49 @@ public enum DiagnosticLogParser {
         // Expand the tail read window backward in chunks until we have enough
         // complete structured entries (stripping any orphaned leading
         // continuation lines before the first structured header when reading
-        // from `offset > 0`) or reach the start of the file (capped at 5 MB,
-        // HaloLog's rotation cap).
-        let maxWindowBytes: UInt64 = 5 * 1024 * 1024
-        let estimatedBytes = UInt64(min(limit, Int(maxWindowBytes / 512))) * 512
-        var windowBytes = min(fileSize, max(256 * 1024, estimatedBytes))
+        // from `offset > 0`) or reach the start of the file (capped at
+        // `maxWindowBytes`).
+        var windowBytes = min(fileSize, initialWindowBytes)
 
         var lastParsed: [DiagnosticLogEntry] = []
         while true {
             let offset = fileSize > windowBytes ? (fileSize - windowBytes) : 0
-            guard Darwin.lseek(fd, off_t(offset), SEEK_SET) >= 0 else { return [] }
-            let readCap = Int(min(windowBytes, maxWindowBytes))
+            var startsAtLineBoundary = true
+            if offset > 0 {
+                // Inspect the byte immediately preceding `offset` so an exact
+                // newline boundary does not drop a complete leading structured
+                // entry (or misclassify a single trailing entry without `\n`).
+                // Reading 1 byte at `offset - 1` leaves `fd` positioned at
+                // `offset` for the bounded chunk read below.
+                guard Darwin.lseek(fd, off_t(offset - 1), SEEK_SET) >= 0 else { return [] }
+                var prevByte: UInt8 = 0
+                while true {
+                    let (count, readErr): (ssize_t, Int32) = withUnsafeMutableBytes(of: &prevByte) { raw in
+                        guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                        let n = Darwin.read(fd, base, 1)
+                        return (n, n < 0 ? errno : 0)
+                    }
+                    if count == 1 {
+                        startsAtLineBoundary = (prevByte == 0x0A)
+                        break
+                    } else if count == 0 {
+                        return []
+                    } else if readErr == EINTR {
+                        continue
+                    } else {
+                        return []
+                    }
+                }
+            } else {
+                guard Darwin.lseek(fd, 0, SEEK_SET) >= 0 else { return [] }
+            }
+
+            let readCap = Int(min(min(windowBytes, maxWindowBytes), UInt64(Int.max)))
             guard let data = readBoundedBytes(from: fd, maxBytes: readCap) else { return [] }
 
             let slice: Data.SubSequence
             let alignedToLineBoundary: Bool
-            if offset > 0 {
+            if offset > 0 && !startsAtLineBoundary {
                 if let nl = data.firstIndex(of: 0x0A) {
                     slice = data[data.index(after: nl)...]
                     alignedToLineBoundary = true
@@ -760,7 +803,8 @@ public enum DiagnosticLogParser {
                     break
                 }
             }
-            windowBytes = min(fileSize, min(maxWindowBytes, windowBytes * 2))
+            let doubled = windowBytes <= maxWindowBytes / 2 ? windowBytes * 2 : maxWindowBytes
+            windowBytes = min(fileSize, doubled)
         }
 
         if lastParsed.count > limit {

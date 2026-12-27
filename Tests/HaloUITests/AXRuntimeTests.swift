@@ -286,6 +286,121 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertFalse(runtimeError)
     }
 
+    func testExecuteAppleScriptAsyncDefaultTimeoutIsPositiveAndFinite() {
+        XCTAssertEqual(NSWorkspaceActionRuntime.appleScriptTimeout, 15.0, accuracy: 1e-9)
+        XCTAssertTrue(NSWorkspaceActionRuntime.appleScriptTimeout.isFinite)
+        XCTAssertGreaterThan(NSWorkspaceActionRuntime.appleScriptTimeout, 0)
+    }
+
+    func testExecuteAppleScriptAsyncTimesOutOnBlockingWorkAndIgnoresLateReturn() async {
+        let blocker = DispatchSemaphore(value: 0)
+        defer { blocker.signal() }
+
+        let start = ContinuousClock.now
+        let result = await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+            "delay 60",
+            timeout: 0.05
+        ) { _ in
+            _ = blocker.wait(timeout: .now() + 5.0)
+            return true
+        }
+        let elapsed = start.duration(to: .now)
+
+        XCTAssertFalse(result)
+        XCTAssertLessThan(elapsed, .milliseconds(500))
+
+        // Unblock and drain the serial AppleScript queue with a sentinel so any
+        // late `gate.resume(returning: true)` completes safely before teardown
+        // without risking a hang if the 50 ms timeout won the scheduling race.
+        blocker.signal()
+        let drained = await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+            "return 1",
+            timeout: 2.0
+        ) { _ in true }
+        XCTAssertTrue(drained)
+    }
+
+    func testExecuteAppleScriptAsyncMidFlightCancellationReturnsPromptlyAndSkipsQueuedWork() async {
+        let blocker = DispatchSemaphore(value: 0)
+        let (startedStream, signalStarted) = makeSignalStream()
+        let (finishedStream, signalFinished) = makeSignalStream()
+        let queuedExecuted = LockedFlag()
+        defer { blocker.signal() }
+
+        let runningTask = Task {
+            await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+                "return 1",
+                timeout: 5.0
+            ) { _ in
+                signalStarted.yield()
+                signalStarted.finish()
+                _ = blocker.wait(timeout: .now() + 5.0)
+                signalFinished.yield()
+                signalFinished.finish()
+                return true
+            }
+        }
+
+        // Wait until `runningTask` is actively occupying the serial AppleScript queue.
+        for await _ in startedStream { break }
+
+        // Enqueue a second task behind `runningTask` on the serial queue.
+        let queuedTask = Task {
+            await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+                "return 2",
+                timeout: 5.0
+            ) { _ in
+                queuedExecuted.setTrue()
+                return true
+            }
+        }
+
+        // Give `queuedTask` a brief moment to enqueue onto the serial queue.
+        try? await Task.sleep(for: .milliseconds(30))
+
+        let cancelQueuedStart = ContinuousClock.now
+        queuedTask.cancel()
+        let queuedResult = await queuedTask.value
+        let cancelQueuedElapsed = cancelQueuedStart.duration(to: .now)
+        XCTAssertFalse(queuedResult)
+        XCTAssertLessThan(cancelQueuedElapsed, .milliseconds(500))
+
+        let cancelRunningStart = ContinuousClock.now
+        runningTask.cancel()
+        let runningResult = await runningTask.value
+        let cancelRunningElapsed = cancelRunningStart.duration(to: .now)
+        XCTAssertFalse(runningResult)
+        XCTAssertLessThan(cancelRunningElapsed, .milliseconds(500))
+
+        // Unblock the running worker and drain the serial queue with a sentinel
+        // so `queuedTask`'s skipped block has definitely run its guard check.
+        blocker.signal()
+        for await _ in finishedStream { break }
+        let drained = await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+            "return 3",
+            timeout: 2.0
+        ) { _ in true }
+        XCTAssertTrue(drained)
+        XCTAssertFalse(queuedExecuted.value, "Cancelled queued AppleScript work must be skipped")
+    }
+
+    func testExecuteAppleScriptAsyncRejectsInvalidTimeoutsWithoutExecuting() async {
+        let executed = LockedFlag()
+        let invalidTimeouts: [TimeInterval] = [0, -1.0, .nan, .infinity, -.infinity]
+
+        for timeout in invalidTimeouts {
+            let result = await NSWorkspaceActionRuntime.executeAppleScriptAsync(
+                "return 1",
+                timeout: timeout
+            ) { _ in
+                executed.setTrue()
+                return true
+            }
+            XCTAssertFalse(result, "Expected false for invalid timeout \(timeout)")
+        }
+        XCTAssertFalse(executed.value, "Invalid timeouts must not invoke execute")
+    }
+
     // MARK: - FullScreenToggler.runWithTimeout
 
     func testFullScreenRunWithTimeoutReturnsFastResult() async {

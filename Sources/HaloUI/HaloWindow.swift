@@ -476,11 +476,13 @@ public final class HaloWindow {
         isGridMode: Bool,
         targetTerminated: Bool,
         requireHaloActive: Bool,
-        haloIsActive: Bool
+        haloIsActive: Bool,
+        hasVisibleSecondaryWindow: Bool = false
     ) -> Bool {
         isLauncherHidden
             && !isGridMode
             && !targetTerminated
+            && !hasVisibleSecondaryWindow
             && (!requireHaloActive || haloIsActive)
     }
 
@@ -492,12 +494,18 @@ public final class HaloWindow {
         requireHaloActive: Bool = false
     ) {
         guard let app else { return }
+        let hasSecondaryWindow = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            excluding: nil,
+            in: NSApp?.windows ?? [],
+            includeMiniaturized: false
+        )
         guard Self.shouldRestoreFallbackFrontApp(
             isLauncherHidden: state.phase == .hidden,
             isGridMode: isGridMode || state.isGridMode,
             targetTerminated: app.isTerminated,
             requireHaloActive: requireHaloActive,
-            haloIsActive: NSApp?.isActive ?? false
+            haloIsActive: NSApp?.isActive ?? false,
+            hasVisibleSecondaryWindow: hasSecondaryWindow
         ) else { return }
         app.activate(options: [])
     }

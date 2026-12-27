@@ -92,6 +92,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchCommitGeneration: UInt = 0
     private var launchCommitSlot: Int?
     private var launchCommitTask: Task<Void, Never>?
+    private var runningCommitGeneration: UInt = 0
+    private var runningCommitTask: Task<Void, Never>?
+    private var sceneLaunchGeneration: UInt = 0
+    private var sceneLaunchFallbackGeneration: UInt = 0
+    private var sceneLaunchTask: Task<Void, Never>?
     private var slotIconWarmupTask: Task<Void, Never>?
     private var inFlightIconWarmups: Set<String> = []
     private var pendingShakeOrigin: NSPoint?
@@ -224,6 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         grid.onDidDismissForExternalAction = { [weak self] in
             self?.cancelPendingLaunchCommit()
+            self?.cancelPendingRunningCommit()
             self?.hotkey?.resetHoldState()
             self?.doubleTapMonitor?.resetState()
             self?.onboarding.dismiss()
@@ -242,6 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onBeforeWindowCommit: { [weak self] in
                 self?.cancelPendingLaunchCommit()
+                self?.cancelPendingRunningCommit()
+                self?.grid?.cancelPendingCommit()
                 self?.hotkey?.resetHoldState()
                 self?.doubleTapMonitor?.resetState()
                 self?.onboarding.dismiss()
@@ -378,6 +386,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
         cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        cancelPendingSceneLaunch()
+        grid?.cancelPendingCommit()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
         artworkLoad?.cancel()
@@ -667,11 +678,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Launch every non-running pinned app in the currently active profile.
     private func launchActiveScene() {
+        guard !isLaunchingScene else { return }
         let fallbackApp = dismissActiveLauncherForLocalWindow()
-        guard !isLaunchingScene else {
-            window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
-            return
-        }
         let profile = prefs.activeProfile
         let pinned = profile.launchablePinnedBundleIDs
         guard !pinned.isEmpty else {
@@ -679,13 +687,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         isLaunchingScene = true
+        sceneLaunchGeneration &+= 1
+        let generation = sceneLaunchGeneration
+        let fallbackGeneration = sceneLaunchFallbackGeneration
         let sw = switcher
-        Task { @MainActor [weak self] in
-            defer { self?.isLaunchingScene = false }
+        let name = profile.name
+        sceneLaunchTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sceneLaunchGeneration == generation {
+                    self.isLaunchingScene = false
+                    self.sceneLaunchTask = nil
+                }
+            }
             let summary = await sw.launchScene(bundleIDs: pinned)
-            HaloLog.switcher.info("Menu bar launchScene '\(profile.name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
-            if summary.shouldRestorePreviousFront {
-                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            guard let self,
+                  !Task.isCancelled,
+                  self.sceneLaunchGeneration == generation
+            else { return }
+            HaloLog.switcher.info("Menu bar launchScene '\(name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
+            if summary.shouldRestorePreviousFront, self.sceneLaunchFallbackGeneration == fallbackGeneration {
+                self.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
             }
         }
     }
@@ -744,6 +765,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     private func dismissWheelForProfileMenuAction() -> NSRunningApplication? {
         cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
         onboarding.dismiss()
@@ -761,14 +784,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !pinned.isEmpty else { return }
         let fallbackApp = dismissWheelForProfileMenuAction()
         isLaunchingScene = true
+        sceneLaunchGeneration &+= 1
+        let generation = sceneLaunchGeneration
+        let fallbackGeneration = sceneLaunchFallbackGeneration
         let sw = switcher
         let name = profile.name
-        Task { @MainActor [weak self] in
-            defer { self?.isLaunchingScene = false }
+        sceneLaunchTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sceneLaunchGeneration == generation {
+                    self.isLaunchingScene = false
+                    self.sceneLaunchTask = nil
+                }
+            }
             let summary = await sw.launchScene(bundleIDs: pinned)
+            guard let self,
+                  !Task.isCancelled,
+                  self.sceneLaunchGeneration == generation
+            else { return }
             HaloLog.switcher.info("Wheel pill launchScene '\(name)' → launched=\(summary.launched.count), running=\(summary.alreadyRunning.count), failed=\(summary.failed.count)")
-            if summary.shouldRestorePreviousFront {
-                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            if summary.shouldRestorePreviousFront, self.sceneLaunchFallbackGeneration == fallbackGeneration {
+                self.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
             }
         }
     }
@@ -1084,9 +1119,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleSystemSuspendOrLock() {
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        cancelPendingSceneLaunch()
+        grid?.cancelPendingCommit()
         if state.phase != .hidden || state.isGridMode {
             HaloLog.summon.debug("dismiss launcher on system suspend/lock")
-            cancelPendingLaunchCommit()
             onboarding.dismiss()
             input?.resetScrollAccumulator()
             state.scrollAnchor = nil
@@ -1571,6 +1609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         HaloLog.summon.debug("summon source=\(source)")
         cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -1693,6 +1733,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// or yanks focus back to the pre-summon app.
     @discardableResult
     private func dismissActiveLauncherForLocalWindow() -> NSRunningApplication? {
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         guard state.phase != .hidden || state.isGridMode else { return nil }
         HaloLog.summon.debug("dismiss launcher for local window interaction")
         cancelPendingLaunchCommit()
@@ -1713,6 +1755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// open) without restoring `previousFrontApp`, so the newly clicked app
     /// keeps focus instead of having focus yanked back to the pre-summon app.
     private func dismissActiveLauncherForExternalClick() {
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         guard state.phase != .hidden || state.isGridMode else { return }
         HaloLog.summon.debug("dismiss launcher for external click")
         cancelPendingLaunchCommit(discardDeferredActivation: false)
@@ -1811,6 +1855,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
         // Tear down the first-summon onboarding chip as soon as the user
@@ -1919,11 +1965,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fallbackApp = window.dismiss()
         let bundleID = app.bundleID
         let switcher = self.switcher
-        Task { @MainActor [weak self, switcher] in
+        let generation = runningCommitGeneration
+        runningCommitTask = Task { @MainActor [weak self, switcher] in
             let outcome = await switcher.switchToAsync(bundleID: bundleID)
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningCommitGeneration == generation
+            else { return }
+            self.runningCommitTask = nil
             if outcome == .failed {
                 HaloLog.switcher.info("running commit failed bundleID=\(bundleID)")
-                self?.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                self.window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
             }
         }
     }
@@ -1943,6 +1995,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func cancel() {
         HaloLog.summon.debug("cancel")
         cancelPendingLaunchCommit()
+        cancelPendingRunningCommit()
+        grid?.cancelPendingCommit()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         hotkey?.resetHoldState()
@@ -1996,6 +2050,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resetTransientSlotRunStates()
     }
 
+    private func cancelPendingRunningCommit() {
+        runningCommitGeneration &+= 1
+        sceneLaunchFallbackGeneration &+= 1
+        runningCommitTask?.cancel()
+        runningCommitTask = nil
+    }
+
+    private func cancelPendingSceneLaunch() {
+        sceneLaunchGeneration &+= 1
+        sceneLaunchTask?.cancel()
+        sceneLaunchTask = nil
+        isLaunchingScene = false
+    }
+
     private func shakeAndDismiss(forSlot slotIndex: Int, generation: UInt) async {
         guard !Task.isCancelled,
               launchCommitGeneration == generation,
@@ -2004,7 +2072,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
 
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let shouldRestore = (NSApp?.isActive ?? false) && pendingPostCommitActivationBundleID == nil
+            let shouldRestore = (NSApp?.isActive ?? false)
+                && pendingPostCommitActivationBundleID == nil
+                && !SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                    excluding: nil,
+                    in: NSApp?.windows ?? [],
+                    includeMiniaturized: false
+                )
             window.dismiss(animated: true, restorePreviousFront: shouldRestore)
             return
         }
@@ -2036,7 +2110,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
         pendingShakeOrigin = nil
         window.panel.setFrameOrigin(origin)
-        let shouldRestore = (NSApp?.isActive ?? false) && pendingPostCommitActivationBundleID == nil
+        let shouldRestore = (NSApp?.isActive ?? false)
+            && pendingPostCommitActivationBundleID == nil
+            && !SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: nil,
+                in: NSApp?.windows ?? [],
+                includeMiniaturized: false
+            )
         window.dismiss(animated: true, restorePreviousFront: shouldRestore)
     }
 

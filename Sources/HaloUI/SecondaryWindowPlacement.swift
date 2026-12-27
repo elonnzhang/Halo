@@ -310,13 +310,14 @@ public enum SecondaryWindowPlacement {
     @MainActor
     public static func hasVisibleSecondaryWindow(
         excluding closing: NSWindow?,
-        in windows: [NSWindow] = NSApp.windows
+        in windows: [NSWindow] = NSApp.windows,
+        includeMiniaturized: Bool = true
     ) -> Bool {
         windows.contains { window in
             if let closing, isAttached(window, to: closing) {
                 return false
             }
-            guard window.isVisible || window.isMiniaturized else { return false }
+            guard window.isVisible || (includeMiniaturized && window.isMiniaturized) else { return false }
             if window is NSColorPanel || window is NSFontPanel {
                 return false
             }

@@ -1231,4 +1231,133 @@ final class UsageInsightsTests: XCTestCase {
             XCTAssertTrue(tail[idx].message.hasPrefix("final-\(idx) "))
         }
     }
+
+    // MARK: - Batch 199 / Wave-85: DiagnosticLogParser.readTail exact newline boundary
+
+    func test_parser_readTail_preservesLeadingEntryAtExactNewlineBoundaryForLimitAndMaxWindow() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-exact-nl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("exact-nl.log")
+        let prefix = "2026-06-15T08:00:00.000Z [INFO ] [lifecycle] prefix-before-cut\n"
+        let firstInWindow = "2026-06-15T08:01:00.000Z [INFO ] [usage] leading-window-entry\n"
+        let secondInWindow = "2026-06-15T08:02:00.000Z [WARN ] [switcher] second-window-entry\n"
+        let windowPayload = firstInWindow + secondInWindow
+        let fullData = Data((prefix + windowPayload).utf8)
+        let exactWindow = UInt64(windowPayload.utf8.count)
+
+        let cutOffset = fullData.count - Int(exactWindow)
+        XCTAssertGreaterThan(cutOffset, 0)
+        XCTAssertEqual(fullData[cutOffset - 1], 0x0A, "Test setup must place offset immediately after 0x0A")
+        try fullData.write(to: logURL, options: .atomic)
+
+        // 1. Exact newline boundary with `limit` reached in the initial window.
+        let atLimit = DiagnosticLogParser.readTail(
+            from: logURL,
+            limit: 2,
+            flush: false,
+            initialWindowBytes: exactWindow,
+            maxWindowBytes: exactWindow * 4
+        )
+        XCTAssertEqual(atLimit.map(\.message), ["leading-window-entry", "second-window-entry"])
+        XCTAssertTrue(atLimit.allSatisfy { $0.timestamp != nil })
+
+        // 2. Exact newline boundary at `maxWindowBytes` (no further expansion allowed).
+        let atMaxWindow = DiagnosticLogParser.readTail(
+            from: logURL,
+            limit: 10,
+            flush: false,
+            initialWindowBytes: exactWindow,
+            maxWindowBytes: exactWindow
+        )
+        XCTAssertEqual(atMaxWindow.map(\.message), ["leading-window-entry", "second-window-entry"])
+        XCTAssertTrue(atMaxWindow.allSatisfy { $0.timestamp != nil })
+
+        // Invalid window arguments fail closed.
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: logURL, limit: 2, flush: false, initialWindowBytes: 0, maxWindowBytes: exactWindow).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: logURL, limit: 2, flush: false, initialWindowBytes: exactWindow + 1, maxWindowBytes: exactWindow).isEmpty)
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: logURL, limit: 0, flush: false, initialWindowBytes: exactWindow, maxWindowBytes: exactWindow).isEmpty)
+    }
+
+    func test_parser_readTail_exactNewlineBoundarySingleFinalEntryWithoutTrailingNewline() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-no-trailing-nl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("single-final-no-nl.log")
+        let prefix = "2026-06-15T08:00:00.000Z [INFO ] [lifecycle] earlier-entry\n"
+        let finalEntryNoNewline = "2026-06-15T08:05:00.000Z [ERROR] [switcher] final-without-newline"
+        let fullData = Data((prefix + finalEntryNoNewline).utf8)
+        let exactWindow = UInt64(finalEntryNoNewline.utf8.count)
+
+        let cutOffset = fullData.count - Int(exactWindow)
+        XCTAssertGreaterThan(cutOffset, 0)
+        XCTAssertEqual(fullData[cutOffset - 1], 0x0A, "offset - 1 must be 0x0A")
+        XCTAssertFalse(Data(finalEntryNoNewline.utf8).contains(0x0A), "Final entry must have no trailing newline")
+        try fullData.write(to: logURL, options: .atomic)
+
+        // Single final structured entry with no trailing `\n` must be preserved
+        // intact when `limit == 1` and when capped at `maxWindowBytes`.
+        let singleAtLimit = DiagnosticLogParser.readTail(
+            from: logURL,
+            limit: 1,
+            flush: false,
+            initialWindowBytes: exactWindow,
+            maxWindowBytes: exactWindow * 4
+        )
+        XCTAssertEqual(singleAtLimit.count, 1)
+        XCTAssertEqual(singleAtLimit.first?.level, .error)
+        XCTAssertEqual(singleAtLimit.first?.category, "switcher")
+        XCTAssertEqual(singleAtLimit.first?.message, "final-without-newline")
+        XCTAssertNotNil(singleAtLimit.first?.timestamp)
+
+        let singleAtMaxCap = DiagnosticLogParser.readTail(
+            from: logURL,
+            limit: 5,
+            flush: false,
+            initialWindowBytes: exactWindow,
+            maxWindowBytes: exactWindow
+        )
+        XCTAssertEqual(singleAtMaxCap.count, 1)
+        XCTAssertEqual(singleAtMaxCap.first?.message, "final-without-newline")
+        XCTAssertNotNil(singleAtMaxCap.first?.timestamp)
+    }
+
+    func test_parser_readTail_midLineBoundaryStillStripsPartialAndOrphanedContinuations() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-midline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("midline.log")
+        let earlier = "2026-06-15T08:00:00.000Z [INFO ] [usage] earlier-entry\n"
+        let multiHeader = "2026-06-15T08:01:00.000Z [ERROR] [switcher] multi-parent\n"
+        let cont1 = "  cont-line-one-payload\n"
+        let cont2 = "  cont-line-two-payload\n"
+        let clean1 = "2026-06-15T08:02:00.000Z [INFO ] [perf] clean-one\n"
+        let clean2 = "2026-06-15T08:03:00.000Z [INFO ] [perf] clean-two\n"
+        let fullData = Data((earlier + multiHeader + cont1 + cont2 + clean1 + clean2).utf8)
+        try fullData.write(to: logURL, options: .atomic)
+
+        // Place cutoff strictly mid-line inside `cont1` so `file[offset - 1] != 0x0A`,
+        // leaving a partial `cont1`, an orphaned `cont2`, and two clean structured entries.
+        let tailFromMidCont1 = Data((String(cont1.dropFirst(6)) + cont2 + clean1 + clean2).utf8)
+        let midWindow = UInt64(tailFromMidCont1.count)
+        let cutOffset = fullData.count - Int(midWindow)
+        XCTAssertGreaterThan(cutOffset, 0)
+        XCTAssertNotEqual(fullData[cutOffset - 1], 0x0A, "Test setup must land mid-line")
+
+        let tail = DiagnosticLogParser.readTail(
+            from: logURL,
+            limit: 10,
+            flush: false,
+            initialWindowBytes: midWindow,
+            maxWindowBytes: midWindow
+        )
+        XCTAssertEqual(tail.map(\.message), ["clean-one", "clean-two"])
+        XCTAssertTrue(tail.allSatisfy { $0.timestamp != nil && $0.level != .unknown })
+    }
 }
