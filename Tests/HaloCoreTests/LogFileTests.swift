@@ -902,4 +902,96 @@ final class LogFileTests: XCTestCase {
         XCTAssertTrue(exportedText.contains("rotated line"))
         XCTAssertTrue(exportedText.contains("current line"))
     }
+
+    // MARK: - Batch 141 / Wave-56: Descriptor-anchored destination directory safety
+
+    func test_export_rejectsSymlinkedAndDanglingDestinationDirectory_andPreservesNormalExportBehavior() throws {
+        let logDir = dir.appendingPathComponent("logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let currentURL = logDir.appendingPathComponent("halo.log")
+        let missingRotated = logDir.appendingPathComponent("halo.log.1")
+        try "2026-06-15T08:05:00.000Z [INFO ] [test] export safety entry\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+
+        // 1. Live symlink pointing to a real directory must fail with .writeFailed
+        //    and create zero files inside the real target directory.
+        let realTargetDir = dir.appendingPathComponent("real-target-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: realTargetDir, withIntermediateDirectories: true)
+        let symlinkDestDir = dir.appendingPathComponent("symlink-dest", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDestDir, withDestinationURL: realTargetDir)
+
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: currentURL,
+                rotatedLogURL: missingRotated,
+                destinationDirectory: symlinkDestDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.writeFailed = error else {
+                XCTFail("Expected ExportError.writeFailed for symlinked destination, got \(error)")
+                return
+            }
+        }
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(atPath: realTargetDir.path).isEmpty,
+            "Symlinked destination must not create any files in target directory"
+        )
+
+        // 2. Dangling symlink destination must also fail with .writeFailed without creating target.
+        let missingTargetDir = dir.appendingPathComponent("never-created-out", isDirectory: true)
+        let danglingDestDir = dir.appendingPathComponent("dangling-dest", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: danglingDestDir, withDestinationURL: missingTargetDir)
+
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: currentURL,
+                rotatedLogURL: missingRotated,
+                destinationDirectory: danglingDestDir,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.writeFailed = error else {
+                XCTFail("Expected ExportError.writeFailed for dangling destination symlink, got \(error)")
+                return
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTargetDir.path))
+
+        // 3. Normal real directory still exports with 0o600 permissions and collision suffixes (-2, -3).
+        let fixedNow = Date(timeIntervalSince1970: 1_750_000_000)
+        let first = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: realTargetDir,
+            flush: {},
+            now: fixedNow
+        )
+        let second = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: realTargetDir,
+            flush: {},
+            now: fixedNow
+        )
+        let third = try DiagnosticLog.export(
+            currentLogURL: currentURL,
+            rotatedLogURL: missingRotated,
+            destinationDirectory: realTargetDir,
+            flush: {},
+            now: fixedNow
+        )
+
+        XCTAssertTrue(first.lastPathComponent.hasSuffix(".log"))
+        XCTAssertTrue(second.lastPathComponent.hasSuffix("-2.log"), second.lastPathComponent)
+        XCTAssertTrue(third.lastPathComponent.hasSuffix("-3.log"), third.lastPathComponent)
+
+        for exportedURL in [first, second, third] {
+            var st = stat()
+            XCTAssertEqual(Darwin.lstat(exportedURL.path, &st), 0)
+            XCTAssertEqual(st.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(st.st_mode & 0o777, 0o600)
+        }
+    }
 }

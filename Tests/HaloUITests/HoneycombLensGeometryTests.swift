@@ -1706,4 +1706,134 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.isMoving)
         lens.stop()
     }
+
+    // MARK: - Batch 142: Keyboard zoom cancels scroll/pinch/drag/pan gestures
+
+    func testResetZoomCancelsOutOfBoundsScrollIdleTaskAndSettlesOnFirstCell() async throws {
+        let ids = (0..<19).map { "app.\($0)" }
+
+        // 1. Animated mode: out-of-bounds scroll + resetZoom() must cancel scrollIdleTask
+        // so snapBackIfOutOfBounds() does not overwrite panTarget after 55–140ms.
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        lens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+        XCTAssertTrue(lens.isMoving)
+
+        lens.resetZoom()
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+        XCTAssertFalse(lens.isMoving)
+
+        // Wait well past the 140ms scrollIdleTask window and step again.
+        try await Task.sleep(for: .milliseconds(175))
+        for _ in 0..<60 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+
+        // 2. Reduce Motion mode: resetZoom() immediately cancels scrollIdleTask and clears isMoving.
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: ids, metrics: m)
+
+        rmLens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        rmLens.scroll(by: .zero, phase: .ended)
+        XCTAssertGreaterThan(rmLens.at.x, bounds.maxX)
+        XCTAssertTrue(rmLens.isMoving)
+
+        rmLens.resetZoom()
+        XCTAssertEqual(rmLens.at, rmLens.cells[0])
+        XCTAssertEqual(rmLens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(rmLens.isMoving)
+
+        try await Task.sleep(for: .milliseconds(175))
+        XCTAssertEqual(rmLens.at, rmLens.cells[0])
+        XCTAssertFalse(rmLens.isMoving)
+        rmLens.stop()
+    }
+
+    func testKeyboardZoomCancelsActivePinchAndDragClearsIsMovingAndAutoHidesZoomBadge() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // 1. Active pinch + hover interrupted by resetZoom().
+        lens.magnify(by: 0.3, phase: .began)
+        state.hoveredBundleID = "app.0"
+        XCTAssertTrue(lens.isMoving)
+        XCTAssertNotNil(lens.zoomBadgePercent)
+
+        lens.resetZoom()
+        XCTAssertNil(state.hoveredBundleID)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+        XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+        XCTAssertFalse(lens.isMoving, "resetZoom must clear isPinching so isMoving settles")
+
+        let resetBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { lens.zoomBadgePercent == nil }
+        XCTAssertTrue(resetBadgeHid, "zoom badge must auto-hide after resetZoom interrupts an active pinch")
+
+        // 2. Active pinch + active drag interrupted by zoomBy(_:).
+        lens.magnify(by: 0.2, phase: .began)
+        lens.drag(to: CGPoint(x: 400, y: 400))
+        state.hoveredBundleID = "app.1"
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertTrue(lens.isMoving)
+
+        let expectedZoom = min(lens.zoom * 1.15, HoneycombLensGeometry.maxZoom)
+        lens.zoomBy(factor: 1.15)
+        XCTAssertFalse(lens.isDragging, "zoomBy must clear active drag state")
+        XCTAssertNil(state.hoveredBundleID)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, expectedZoom, accuracy: 0.005)
+        XCTAssertFalse(lens.isMoving, "zoomBy must clear isPinching so isMoving settles")
+
+        let zoomByBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { lens.zoomBadgePercent == nil }
+        XCTAssertTrue(zoomByBadgeHid, "zoom badge must auto-hide after zoomBy interrupts an active pinch")
+        lens.stop()
+    }
+
+    func testResetZoomCancelsActiveInertialPanVelocityAndSettlesOnFirstCell() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // Fling left (negative screen dx -> positive world dx and strong positive-X panVelocity).
+        lens.drag(to: CGPoint(x: 800, y: 450))
+        try await Task.sleep(for: .milliseconds(16))
+        lens.drag(to: CGPoint(x: 560, y: 450))
+        let wasClick = lens.endDrag()
+        XCTAssertFalse(wasClick)
+        XCTAssertTrue(lens.isMoving)
+        XCTAssertGreaterThan(lens.at.x, 100)
+
+        let atBeforeReset = lens.at
+        lens.resetZoom()
+
+        // First physics step must move monotonically back toward cells[0] (0, 0),
+        // proving residual positive-X inertial panVelocity was zeroed.
+        _ = lens.advance(dt: 1.0 / 60.0)
+        XCTAssertLessThan(lens.at.x, atBeforeReset.x, "residual panVelocity must not kick spring away from cells.first")
+
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.5)
+        XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.5)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+    }
 }

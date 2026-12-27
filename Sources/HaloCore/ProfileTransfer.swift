@@ -640,20 +640,13 @@ public enum ProfileTransfer {
         case .appleScript:
             return nil
         case .openFolder:
-            var path = normalizePathSlashes(payload)
-            // Block ~otheruser/... (names a local account) while allowing "~" and "~/..."
-            if path.hasPrefix("~") && path != "~" && !path.hasPrefix("~/") {
+            guard let path = normalizedExportFolderPath(
+                payload,
+                homePrefix: homePrefix,
+                lowerHome: lowerHome
+            ) else {
                 return nil
             }
-            if !homePrefix.isEmpty {
-                let lower = path.lowercased()
-                if lower == lowerHome {
-                    path = "~"
-                } else if lower.hasPrefix(lowerHome + "/") {
-                    path = "~" + path.dropFirst(homePrefix.count)
-                }
-            }
-            if containsUserHomeSegment(path) { return nil }
             copy.payload = path
         case .openURL:
             // Inspect raw and iteratively percent-decoded forms (catches single- and
@@ -726,6 +719,79 @@ public enum ProfileTransfer {
         case 0x61...0x66: byte - 0x61 + 10   // 'a'...'f'
         default: nil
         }
+    }
+
+    /// Pure-Foundation lexical `.` / `..` normalization for `.openFolder` export
+    /// privacy. Resolves traversal segments before folding the current user's
+    /// home prefix to `~` and checking `containsUserHomeSegment`, so paths like
+    /// `/Users/alice/../bob/Secrets` or `~/../bob/Secrets` cannot bypass home
+    /// scrubbing and leak sibling account names into exported profiles.
+    private static func normalizedExportFolderPath(
+        _ raw: String,
+        homePrefix: String,
+        lowerHome: String
+    ) -> String? {
+        guard !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return nil
+        }
+        let path = normalizePathSlashes(raw)
+        // Block ~otheruser/... (names a local account) while allowing "~" and "~/..."
+        if path.hasPrefix("~") && path != "~" && !path.hasPrefix("~/") {
+            return nil
+        }
+
+        var resolved: String
+        if path == "~" || path.hasPrefix("~/") {
+            let suffix = path.dropFirst(1)
+            var stack: [Substring] = []
+            for segment in suffix.split(separator: "/") {
+                if segment.isEmpty || segment == "." {
+                    continue
+                }
+                if segment == ".." {
+                    guard !stack.isEmpty else { return nil }
+                    stack.removeLast()
+                } else {
+                    stack.append(segment)
+                }
+            }
+            resolved = stack.isEmpty ? "~" : "~/" + stack.joined(separator: "/")
+        } else if path.hasPrefix("/") {
+            var stack: [Substring] = []
+            for segment in path.split(separator: "/") {
+                if segment.isEmpty || segment == "." {
+                    continue
+                }
+                if segment == ".." {
+                    if !stack.isEmpty {
+                        stack.removeLast()
+                    }
+                } else {
+                    stack.append(segment)
+                }
+            }
+            resolved = "/" + stack.joined(separator: "/")
+            if !homePrefix.isEmpty {
+                let lower = resolved.lowercased()
+                if lower == lowerHome {
+                    resolved = "~"
+                } else if lower.hasPrefix(lowerHome + "/") {
+                    if let prefixRange = resolved.range(
+                        of: homePrefix + "/",
+                        options: [.anchored, .caseInsensitive]
+                    ) {
+                        resolved = "~/" + resolved[prefixRange.upperBound...]
+                    } else {
+                        resolved = "~" + resolved.dropFirst(homePrefix.count)
+                    }
+                }
+            }
+        } else {
+            return nil
+        }
+
+        if containsUserHomeSegment(resolved) { return nil }
+        return resolved
     }
 
     private static func normalizePathSlashes(_ value: String) -> String {

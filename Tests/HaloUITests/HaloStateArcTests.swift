@@ -336,6 +336,43 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertEqual(state.inputSelectionGeneration, genBefore)
     }
 
+    func test_updateHover_respectsArcWindowSelection_andReleasesOnPointerMove() {
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(3)
+        state.showArc(makeArc(slot: 3))
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+
+        // Stepping window capsules sets arcSelectedWindowIndex without inputOwnsSelection.
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertFalse(state.inputOwnsSelection)
+
+        // A parked cursor polled at 60 Hz must leave phase and arcSelectedWindowIndex intact,
+        // whether parked over another slot or inside the center deadzone.
+        state.updateHover(slot: 5, pointerMoved: false)
+        XCTAssertEqual(state.phase, .hovering(3))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+
+        state.updateHover(slot: nil, pointerMoved: false)
+        XCTAssertEqual(state.phase, .hovering(3))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+
+        // Real pointer movement to another slot clears arcSelectedWindowIndex and transitions phase.
+        state.updateHover(slot: 5, pointerMoved: true)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.phase, .hovering(5))
+
+        // Re-focus a window capsule, then verify real pointer movement to nil clears it and idles.
+        XCTAssertTrue(state.stepArcWindowSelection(by: -1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+        XCTAssertFalse(state.inputOwnsSelection)
+
+        state.updateHover(slot: nil, pointerMoved: true)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.phase, .idle)
+    }
+
     // MARK: - Live slot-refresh reconciliation (Batch 104 / Wave-37)
 
     private func makeSlots(_ bundleIDs: [String?]) -> [HaloSlot] {

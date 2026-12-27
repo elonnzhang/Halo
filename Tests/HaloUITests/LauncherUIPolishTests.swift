@@ -1715,4 +1715,53 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(reducedPulsing.shadowRadius, 10, accuracy: 0.0001)
         XCTAssertEqual(reducedPulsing.opacity, 0.85, accuracy: 0.0001)
     }
+
+    // MARK: - Batch 141 / Wave-56: Color Memory feedback keeps unrevealed slots hidden
+
+    func test_isSlotIdentityHidden_respectsHideIdentitiesRegardlessOfInteractiveState() {
+        // Live wheel (practice == nil) never hides identities.
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 0, practice: nil))
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 3, practice: nil))
+
+        // hideIdentities == false (e.g. Guided/Speed Drill or unavailable preview) never hides identities.
+        let visibleInteractive = RadialPracticeOverlay(
+            fitDiameter: 300,
+            interactive: true,
+            hideIdentities: false,
+            revealedSlots: []
+        )
+        let visibleNonInteractive = RadialPracticeOverlay(
+            fitDiameter: 300,
+            interactive: false,
+            hideIdentities: false,
+            revealedSlots: []
+        )
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 0, practice: visibleInteractive))
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 0, practice: visibleNonInteractive))
+
+        // Color Memory feedback window: interactive == false, hideIdentities == true.
+        // Only revealedSlots (target + chosen) are shown; every other slot stays hidden.
+        let colorMemoryFeedback = RadialPracticeOverlay(
+            fitDiameter: 300,
+            interactive: false,
+            hideIdentities: true,
+            revealedSlots: [1, 4]
+        )
+        XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 0, practice: colorMemoryFeedback))
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 1, practice: colorMemoryFeedback))
+        XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 2, practice: colorMemoryFeedback))
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 4, practice: colorMemoryFeedback))
+
+        // Active Color Memory round: interactive == true, hideIdentities == true.
+        let colorMemoryActive = RadialPracticeOverlay(
+            fitDiameter: 300,
+            interactive: true,
+            hideIdentities: true,
+            revealedSlots: [2]
+        )
+        XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 0, practice: colorMemoryActive))
+        XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 1, practice: colorMemoryActive))
+        XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 2, practice: colorMemoryActive))
+        XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 5, practice: colorMemoryActive))
+    }
 }

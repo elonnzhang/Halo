@@ -1602,4 +1602,87 @@ final class GridStateTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Batch 142: Cached reload after clearing usage & in-flight zoomTarget reset
+
+    func test_loadApps_cachedReloadClearsStaleUsageAndRunningOrderWhenHistoryCleared() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+
+        let alpha = app("com.example.a", "Alpha")
+        let beta = app("com.example.b", "Beta")
+        let zeta = app("com.example.z", "Zeta")
+        let zetaUsage = UsageRecord(
+            app: AppRef(bundleID: zeta.bundleID, name: zeta.name),
+            activations: 25,
+            lastUsed: Date()
+        )
+
+        state.loadApps(force: false, usageRecords: [zetaUsage], runningBundleIDs: [beta.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [zeta, alpha, beta])
+        await waitUntil { !state.isLoading }
+
+        XCTAssertEqual(state.apps.map(\.bundleID), [zeta.bundleID, beta.bundleID, alpha.bundleID])
+        XCTAssertGreaterThan(state.apps[0].usageScore, 0)
+        XCTAssertGreaterThan(state.apps[1].usageScore, 0)
+        XCTAssertEqual(state.apps[2].usageScore, 0)
+
+        // Clearing 7-day usage history & running apps on cached reload must zero all
+        // usage scores and restore canonical alphabetical order without re-scanning.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        let scanCountAfterClear = await scanner.scanCount
+        XCTAssertEqual(scanCountAfterClear, 1)
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID, zeta.bundleID])
+        XCTAssertTrue(state.apps.allSatisfy { $0.usageScore == 0 })
+
+        // Running-only boost (no usageRecords) is also cleared when runningBundleIDs empties.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [zeta.bundleID])
+        XCTAssertEqual(state.apps.first?.bundleID, zeta.bundleID)
+        XCTAssertEqual(state.apps.first?.usageScore ?? 0, 1.35, accuracy: 0.0001)
+
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID, zeta.bundleID])
+        XCTAssertTrue(state.apps.allSatisfy { $0.usageScore == 0 })
+    }
+
+    func test_toggleRunningOnlyFilter_resetsInFlightZoomTargetEvenWhenZoomIsStillOne() {
+        let state = GridState()
+        state.apps = [
+            app("com.example.a", "Alpha"),
+            app("com.example.b", "Beta"),
+            app("com.example.c", "Gamma"),
+        ]
+        state.runningBundleIDs = ["com.example.b"]
+        state.lens.reduceMotionOverride = false
+        state.lens.sync(ids: state.apps.map(\.bundleID), metrics: .scaled(1))
+
+        // Start a keyboard zoom spring without stepping physics: zoom is still 1.0,
+        // but zoomTarget is in flight at 1.3.
+        state.lens.zoomBy(factor: 1.3)
+        XCTAssertEqual(state.lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(state.lens.zoomTarget ?? 0, 1.3, accuracy: 0.0001)
+
+        state.toggleRunningOnlyFilter()
+        XCTAssertTrue(state.runningOnlyFilter)
+        XCTAssertEqual(
+            state.lens.zoomTarget ?? 0,
+            1.0,
+            accuracy: 0.0001,
+            "toggleRunningOnlyFilter must reset an in-flight zoomTarget even while zoom is still 1.0"
+        )
+
+        for _ in 0..<180 { _ = state.lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(state.lens.zoom, 1.0, accuracy: 0.005)
+        XCTAssertNil(state.lens.zoomTarget)
+
+        // When already settled at 1.0 with no in-flight zoomTarget, toggling does not
+        // spuriously start a resetZoom animation.
+        state.toggleRunningOnlyFilter()
+        XCTAssertFalse(state.runningOnlyFilter)
+        XCTAssertNil(state.lens.zoomTarget)
+        state.lens.stop()
+    }
 }

@@ -480,13 +480,16 @@ public final class HaloState: ObservableObject {
 
     /// - Parameter pointerMoved: pass `false` when the cursor has not moved
     ///   since the last sample (the 60 Hz poll re-reading a parked cursor).
-    ///   While the wheel or arrow keys own the highlight such a sample is
-    ///   ignored; real pointer movement, the drag gesture, and the default
-    ///   `true` hand the highlight back to the pointer.
+    ///   While the wheel, arrow keys, or keyboard window-capsule focus own the
+    ///   selection such a sample is ignored; real pointer movement, the drag
+    ///   gesture, and the default `true` hand the highlight back to the pointer.
     public func updateHover(slot: Int?, pointerMoved: Bool = true) {
-        if inputOwnsSelection {
+        if inputOwnsSelection || arcSelectedWindowIndex != nil {
             guard pointerMoved else { return }
             inputOwnsSelection = false
+            if arcSelectedWindowIndex != nil {
+                arcSelectedWindowIndex = nil
+            }
         }
         let resolvedSlot = slot.flatMap { (0..<slotCount).contains($0) ? $0 : nil }
         switch (phase, resolvedSlot) {

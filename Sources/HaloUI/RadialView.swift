@@ -152,9 +152,16 @@ public struct RadialView: View {
         return (alwaysShow && !activeProfileSpatialMemory) || presenterMode
     }
 
-    func isIdentityHidden(for slotID: Int) -> Bool {
-        guard let practice, practice.interactive, practice.hideIdentities else { return false }
+    internal static func isSlotIdentityHidden(
+        slotID: Int,
+        practice: RadialPracticeOverlay?
+    ) -> Bool {
+        guard let practice, practice.hideIdentities else { return false }
         return !practice.revealedSlots.contains(slotID)
+    }
+
+    func isIdentityHidden(for slotID: Int) -> Bool {
+        Self.isSlotIdentityHidden(slotID: slotID, practice: practice)
     }
 
     internal static func botanicalSlots(
@@ -180,7 +187,7 @@ public struct RadialView: View {
         let diameter = canvasDiameter(for: layout)
         let scale = effectiveScale(for: layout)
         let outerDiameter = diameter * scale
-        let needsIdentityFilter = (practice?.interactive == true) && (practice?.hideIdentities == true)
+        let needsIdentityFilter = (practice?.hideIdentities == true)
         return ZStack {
             haloGlow
             if state.artwork.theme.shape == .classic || state.artwork.theme.shape == .glass {

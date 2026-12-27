@@ -65,7 +65,7 @@ public final class HoneycombLensModel: ObservableObject {
     private var panTarget: CGPoint?
     private var isCoasting: Bool = false
 
-    private var zoomTarget: CGFloat?
+    internal private(set) var zoomTarget: CGFloat?
     private var zoomVelocity: CGFloat = 0
     private var zoomAnchorOffset: CGSize = .zero
     private var isPinching: Bool = false
@@ -587,17 +587,13 @@ public final class HoneycombLensModel: ObservableObject {
               factor.isFinite, factor > 0,
               anchorOffset.width.isFinite, anchorOffset.height.isFinite
         else { return }
-        scrollIdleTask?.cancel()
-        scrollIdleTask = nil
-        isScrollingActive = false
-        cancelPanMotion()
+        cancelActiveGesturesForKeyboardZoom()
         let base = zoomTarget ?? zoom
         let nextTarget = min(
             max(base * factor, HoneycombLensGeometry.minZoom),
             HoneycombLensGeometry.maxZoom
         )
         zoomAnchorOffset = anchorOffset
-        state?.hoveredBundleID = nil
         bumpZoomBadge(target: nextTarget)
 
         if reduceMotion {
@@ -615,10 +611,10 @@ public final class HoneycombLensModel: ObservableObject {
     }
 
     public func resetZoom() {
+        cancelActiveGesturesForKeyboardZoom()
         zoomAnchorOffset = .zero
         bumpZoomBadge(target: 1.0)
         if reduceMotion || cells.isEmpty {
-            cancelPanMotion()
             zoomTarget = nil
             zoomVelocity = 0
             zoom = 1.0
@@ -632,7 +628,6 @@ public final class HoneycombLensModel: ObservableObject {
         zoomTarget = 1.0
         if let first = cells.first {
             panTarget = first
-            isCoasting = false
         }
         wakeDisplay()
     }
@@ -1026,6 +1021,20 @@ public final class HoneycombLensModel: ObservableObject {
         panTarget = nil
         isCoasting = false
         panVelocity = .zero
+    }
+
+    private func cancelActiveGesturesForKeyboardZoom() {
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
+        isScrollingActive = false
+        isPinching = false
+        dragLast = nil
+        dragTravel = 0
+        dragVelocity = .zero
+        cancelPanMotion()
+        if state?.hoveredBundleID != nil {
+            state?.hoveredBundleID = nil
+        }
     }
 
     private func applyZoom(_ nextZoom: CGFloat, anchorOffset: CGSize) {

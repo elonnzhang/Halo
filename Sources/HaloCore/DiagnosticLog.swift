@@ -243,76 +243,137 @@ public enum DiagnosticLog {
         return dest
     }
 
-    /// Creates a `0600` temporary sibling file with `O_CREAT | O_EXCL | O_NOFOLLOW`,
-    /// writes all bytes, and publishes it to the first unused candidate name
-    /// (`<baseName>.<ext>`, `<baseName>-2.<ext>`, …) without overwriting any
-    /// existing file or following symlinks. Uses atomic `link(2)` + `unlink(2)`
-    /// on filesystems supporting hard links (APFS/HFS+), falling back to
-    /// atomic `renamex_np(2)` (`RENAME_EXCL`) before `lstat(2)` + `rename(2)`
-    /// if the filesystem rejects both hard links and exclusive renames.
+    private static func isSafePathComponent(_ component: String) -> Bool {
+        !component.isEmpty
+            && component != "."
+            && component != ".."
+            && !component.contains("/")
+            && !component.utf8.contains(0)
+    }
+
+    /// Anchors `directory` via `O_DIRECTORY | O_NOFOLLOW`, creates a `0600`
+    /// temporary sibling file with `openat(..., O_CREAT | O_EXCL | O_NOFOLLOW)`,
+    /// enforces `fchmod(fd, 0o600)`, writes all bytes, and publishes it to the
+    /// first unused candidate name (`<baseName>.<ext>`, `<baseName>-2.<ext>`, …)
+    /// without overwriting any existing file or following symlinks. Uses atomic
+    /// `linkat(2)` + `unlinkat(2)` on filesystems supporting hard links
+    /// (APFS/HFS+), falling back to atomic `renameatx_np(2)` (`RENAME_EXCL`)
+    /// before `fstatat(2)` (`AT_SYMLINK_NOFOLLOW`) + `renameat(2)` if the
+    /// filesystem rejects both hard links and exclusive renames.
     private static func writePrivateFileWithoutOverwriting(
         _ data: Data,
         baseName: String,
         extension ext: String,
         in directory: URL
     ) throws -> URL {
-        let tempURL = directory.appendingPathComponent(".\(baseName).\(UUID().uuidString).tmp")
-        let fd = Darwin.open(
-            tempURL.path,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            mode_t(0o600)
-        )
+        guard directory.isFileURL else {
+            throw ExportError.writeFailed("Destination directory is not a file URL")
+        }
+        guard isSafePathComponent(baseName), isSafePathComponent(ext) else {
+            throw ExportError.writeFailed("Invalid diagnostic filename")
+        }
+
+        var dirPath = directory.standardizedFileURL.path
+        while dirPath.count > 1 && dirPath.hasSuffix("/") {
+            dirPath.removeLast()
+        }
+        guard !dirPath.isEmpty, !dirPath.utf8.contains(0) else {
+            throw ExportError.writeFailed("Invalid destination directory path")
+        }
+
+        let dirfd = dirPath.withCString { cDir in
+            Darwin.open(cDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard dirfd >= 0 else {
+            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        }
+        defer { _ = Darwin.close(dirfd) }
+
+        var dirStat = stat()
+        guard Darwin.fstat(dirfd, &dirStat) == 0 else {
+            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        }
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw ExportError.writeFailed(String(cString: strerror(ENOTDIR)))
+        }
+
+        let tempName = ".\(baseName).\(UUID().uuidString).tmp"
+        let fd = tempName.withCString { cTemp in
+            Darwin.openat(
+                dirfd,
+                cTemp,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                mode_t(0o600)
+            )
+        }
         guard fd >= 0 else {
             throw ExportError.writeFailed(String(cString: strerror(errno)))
         }
         var tempMoved = false
         defer {
             if !tempMoved {
-                _ = Darwin.unlink(tempURL.path)
+                _ = tempName.withCString { Darwin.unlinkat(dirfd, $0, 0) }
             }
         }
 
         var writeErr: Int32 = 0
-        _ = Darwin.fchmod(fd, mode_t(0o600))
-        data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            var offset = 0
-            let total = rawBuffer.count
-            while offset < total {
-                let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
-                if written > 0 {
-                    offset += written
-                } else if written < 0, errno == EINTR {
-                    continue
-                } else {
-                    writeErr = (written == 0 || errno == 0) ? EIO : errno
-                    return
+        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
+            writeErr = errno
+        }
+        if writeErr == 0 {
+            data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var offset = 0
+                let total = rawBuffer.count
+                while offset < total {
+                    let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
+                    if written > 0 {
+                        offset += written
+                    } else if written < 0, errno == EINTR {
+                        continue
+                    } else {
+                        writeErr = (written == 0 || errno == 0) ? EIO : errno
+                        return
+                    }
                 }
             }
         }
         let closeResult = Darwin.close(fd)
+        let closeErr = closeResult == 0 ? Int32(0) : errno
         if writeErr != 0 {
             throw ExportError.writeFailed(String(cString: strerror(writeErr)))
         }
-        if closeResult != 0 {
-            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        if closeErr != 0 {
+            throw ExportError.writeFailed(String(cString: strerror(closeErr)))
         }
 
         var hardLinksUnsupported = false
         var renameExclUnsupported = false
         for attempt in 1...maxCollisionAttempts {
-            let filename = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
-            let candidate = directory.appendingPathComponent(filename)
+            let candidateName = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
 
             if !hardLinksUnsupported {
-                if Darwin.link(tempURL.path, candidate.path) == 0 {
-                    return candidate
+                let linkResult = tempName.withCString { cTemp in
+                    candidateName.withCString { cCandidate in
+                        Darwin.linkat(dirfd, cTemp, dirfd, cCandidate, 0)
+                    }
+                }
+                if linkResult == 0 {
+                    _ = tempName.withCString { Darwin.unlinkat(dirfd, $0, 0) }
+                    tempMoved = true
+                    return directory.appendingPathComponent(candidateName)
                 }
                 let linkErr = errno
                 if linkErr == EEXIST {
                     continue
                 }
-                if linkErr == EXDEV || linkErr == EPERM || linkErr == ENOTSUP || linkErr == EOPNOTSUPP || linkErr == EMLINK {
+                if linkErr == EXDEV
+                    || linkErr == EPERM
+                    || linkErr == EACCES
+                    || linkErr == ENOTSUP
+                    || linkErr == EOPNOTSUPP
+                    || linkErr == EMLINK
+                    || linkErr == EINVAL {
                     hardLinksUnsupported = true
                 } else {
                     throw ExportError.writeFailed(String(cString: strerror(linkErr)))
@@ -320,9 +381,14 @@ public enum DiagnosticLog {
             }
 
             if !renameExclUnsupported {
-                if Darwin.renamex_np(tempURL.path, candidate.path, UInt32(RENAME_EXCL)) == 0 {
+                let renameExclResult = tempName.withCString { cTemp in
+                    candidateName.withCString { cCandidate in
+                        Darwin.renameatx_np(dirfd, cTemp, dirfd, cCandidate, UInt32(RENAME_EXCL))
+                    }
+                }
+                if renameExclResult == 0 {
                     tempMoved = true
-                    return candidate
+                    return directory.appendingPathComponent(candidateName)
                 }
                 let renameExclErr = errno
                 if renameExclErr == EEXIST {
@@ -336,15 +402,23 @@ public enum DiagnosticLog {
             }
 
             var st = stat()
-            if Darwin.lstat(candidate.path, &st) == 0 {
+            let statResult = candidateName.withCString { cCandidate in
+                Darwin.fstatat(dirfd, cCandidate, &st, AT_SYMLINK_NOFOLLOW)
+            }
+            if statResult == 0 {
                 continue
             }
             if errno != ENOENT {
                 throw ExportError.writeFailed(String(cString: strerror(errno)))
             }
-            if Darwin.rename(tempURL.path, candidate.path) == 0 {
+            let renameResult = tempName.withCString { cTemp in
+                candidateName.withCString { cCandidate in
+                    Darwin.renameat(dirfd, cTemp, dirfd, cCandidate)
+                }
+            }
+            if renameResult == 0 {
                 tempMoved = true
-                return candidate
+                return directory.appendingPathComponent(candidateName)
             }
             throw ExportError.writeFailed(String(cString: strerror(errno)))
         }

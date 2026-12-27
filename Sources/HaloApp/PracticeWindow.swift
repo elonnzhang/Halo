@@ -545,7 +545,7 @@ final class PracticeArenaModel: ObservableObject {
         return RadialPracticeOverlay(
             fitDiameter: fitDiameter,
             interactive: interactive && feedback == nil,
-            hideIdentities: mode == .colorMemory,
+            hideIdentities: mode == .colorMemory && interactive,
             revealedSlots: revealed,
             directionLabels: directionLabels,
             pulsingTargetSlot: (mode == .guided && feedback == nil) ? displayedTarget?.slotIndex : nil,

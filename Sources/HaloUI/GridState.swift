@@ -738,7 +738,10 @@ public final class GridState: ObservableObject {
         self.latestUsageRecords = usageRecords
         if !force {
             if !apps.isEmpty {
-                if !usageRecords.isEmpty || !runningBundleIDs.isEmpty {
+                if !usageRecords.isEmpty
+                    || !runningBundleIDs.isEmpty
+                    || apps.contains(where: { $0.usageScore != 0 })
+                {
                     applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
                 }
                 return
@@ -808,7 +811,10 @@ public final class GridState: ObservableObject {
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {
         self.latestUsageRecords = records
         self.runningBundleIDs = runningBundleIDs
-        apps = Self.orderApps(apps, usageRecords: records, runningBundleIDs: runningBundleIDs)
+        let ordered = Self.orderApps(apps, usageRecords: records, runningBundleIDs: runningBundleIDs)
+        if ordered != apps {
+            apps = ordered
+        }
     }
 
     nonisolated public static func scanInstalledApps() -> [GridApp] {
@@ -1032,7 +1038,7 @@ public final class GridState: ObservableObject {
         hoveredBundleID = nil
         runningOnlyFilter.toggle()
         reconcileFilterSelection()
-        if abs(lens.zoom - 1.0) > 0.02 {
+        if abs(lens.zoom - 1.0) > 0.02 || abs((lens.zoomTarget ?? lens.zoom) - 1.0) > 0.02 {
             lens.resetZoom()
         }
     }

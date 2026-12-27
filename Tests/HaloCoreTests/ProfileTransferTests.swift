@@ -2069,4 +2069,61 @@ final class ProfileTransferTests: XCTestCase {
         let decodedProfile = try XCTUnwrap(doc.profiles.first)
         XCTAssertEqual(decodedProfile.identityOverrides, ["com.a": c2])
     }
+
+    // MARK: - Batch 141 / Wave-56: Lexical dot/dotdot normalization for .openFolder export privacy
+
+    func test_sanitizedActions_openFolder_lexicalNormalizationStripsHomeEscapesAndNormalizesSafePaths() throws {
+        // Traversal paths escaping the user's home or reaching sibling accounts must all be stripped.
+        let escapingPayloads = [
+            "/Users/alice/../bob/Secrets",
+            "~/../bob/Secrets",
+            "~/Work/../../bob/Notes",
+            "/Users/alice/a/../../bob/Secrets",
+            "~/..",
+        ]
+        for (idx, payload) in escapingPayloads.enumerated() {
+            let actions: [String: [HaloAction]] = [
+                "com.apple.Finder": [
+                    HaloAction(label: "Escape \(idx)", kind: .openFolder, payload: payload),
+                ],
+            ]
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                actions,
+                relevantBundleIDs: ["com.apple.Finder"],
+                homeDirectoryPath: fakeHome
+            )
+            XCTAssertNil(
+                sanitized,
+                "Expected escaping openFolder path '\(payload)' to be stripped during export"
+            )
+        }
+
+        // In-home lexical '.' and '..' segments normalize cleanly to canonical '~/...' or '~'.
+        let safeCases: [(input: String, expected: String)] = [
+            ("/Users/alice/./Downloads", "~/Downloads"),
+            ("/Users/alice/Downloads/../Desktop", "~/Desktop"),
+            ("~/Work/./Notes/../Docs", "~/Work/Docs"),
+            ("~/Work/..", "~"),
+        ]
+        for (idx, pair) in safeCases.enumerated() {
+            let actions: [String: [HaloAction]] = [
+                "com.apple.Finder": [
+                    HaloAction(label: "Safe \(idx)", kind: .openFolder, payload: pair.input),
+                ],
+            ]
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    actions,
+                    relevantBundleIDs: ["com.apple.Finder"],
+                    homeDirectoryPath: fakeHome
+                ),
+                "Expected safe openFolder path '\(pair.input)' to survive export"
+            )
+            XCTAssertEqual(
+                sanitized["com.apple.Finder"]?.map(\.payload),
+                [pair.expected],
+                "Unexpected normalized payload for '\(pair.input)'"
+            )
+        }
+    }
 }
