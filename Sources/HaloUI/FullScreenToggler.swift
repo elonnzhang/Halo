@@ -36,35 +36,41 @@ public enum FullScreenToggler {
     )
 
     /// Best-effort read. Returns false on any failure (invalid PID, AX not
-    /// granted, app has no focused/main window, attribute missing). Synchronous
-    /// AX IPC; call from a background queue (see `isFullscreenAsync`).
+    /// granted, app has no focused/main window, attribute missing). When the
+    /// focused window does not expose `AXFullScreen` (for example a sheet,
+    /// Find bar, Inspector, or Quick Look panel), falls back to the app's
+    /// distinct `kAXMainWindowAttribute`. Synchronous AX IPC; call from a
+    /// background queue (see `isFullscreenAsync`).
     public static func isFullscreen(forPID pid: pid_t) -> Bool {
         guard pid > 0, AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
-        guard let win = targetWindow(of: app) else { return false }
-        AXUIElementSetMessagingTimeout(win, messagingTimeoutSeconds)
-        var value: AnyObject?
-        let err = AXUIElementCopyAttributeValue(win, fullScreenAttr, &value)
-        guard err == .success else { return false }
-        return (value as? Bool) ?? false
+        AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
+        return resolveWithFallback(
+            focused: { windowAttribute(kAXFocusedWindowAttribute as CFString, of: app) },
+            main: { windowAttribute(kAXMainWindowAttribute as CFString, of: app) },
+            isSameWindow: { CFEqual($0, $1) },
+            attempt: { readFullscreen(of: $0) }
+        ) ?? false
     }
 
-    /// Toggle the fullscreen state of the target app's focused (or main)
-    /// window. Returns true on success. Failure modes: invalid PID, no AX
-    /// trust, no focused/main window, attribute unreadable or write rejected
-    /// (e.g. fullscreen-locked app). Synchronous AX IPC; call from a background
-    /// queue (see `toggleAsync`).
+    /// Toggle the fullscreen state of the target app's focused window, falling
+    /// back to a distinct main window when the focused window does not support
+    /// `AXFullScreen` (e.g. a sheet, Find bar, Inspector, or Quick Look panel)
+    /// or rejects the write. Returns true on success. Failure modes: invalid
+    /// PID, no AX trust, no focused/main window, attribute unreadable or write
+    /// rejected (e.g. fullscreen-locked app). Synchronous AX IPC; call from a
+    /// background queue (see `toggleAsync`).
     @discardableResult
     public static func toggle(forPID pid: pid_t) -> Bool {
         guard pid > 0, AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
-        guard let win = targetWindow(of: app) else { return false }
-        AXUIElementSetMessagingTimeout(win, messagingTimeoutSeconds)
-        var current: AnyObject?
-        guard AXUIElementCopyAttributeValue(win, fullScreenAttr, &current) == .success,
-              let isFs = current as? Bool else { return false }
-        let err = AXUIElementSetAttributeValue(win, fullScreenAttr, (!isFs) as CFBoolean)
-        return err == .success
+        AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
+        return resolveWithFallback(
+            focused: { windowAttribute(kAXFocusedWindowAttribute as CFString, of: app) },
+            main: { windowAttribute(kAXMainWindowAttribute as CFString, of: app) },
+            isSameWindow: { CFEqual($0, $1) },
+            attempt: { toggleFullscreen(of: $0) }
+        ) ?? false
     }
 
     /// Reads `isFullscreen(forPID:)` off the calling thread and returns
@@ -135,16 +141,43 @@ public enum FullScreenToggler {
         return main()
     }
 
-    /// Queries `kAXFocusedWindowAttribute` first and falls back to
-    /// `kAXMainWindowAttribute` when missing/error (background apps frequently
-    /// return `kAXErrorNoValue` for focused window while Halo is active, yet
-    /// still expose `kAXMainWindowAttribute`).
-    private static func targetWindow(of app: AXUIElement) -> AXUIElement? {
-        AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
-        return resolveTargetWindow(
-            focused: { windowAttribute(kAXFocusedWindowAttribute as CFString, of: app) },
-            main: { windowAttribute(kAXMainWindowAttribute as CFString, of: app) }
-        )
+    /// Runs `attempt` on the focused window first and falls back to the main
+    /// window when `focused()` is `nil` or `attempt(focusedWindow)` returns
+    /// `nil` (for example when a sheet, Find bar, Inspector, or Quick Look
+    /// panel is focused and does not expose `AXFullScreen`).
+    ///
+    /// Fast-path short-circuits `main()` whenever `attempt(focusedWindow)`
+    /// produces a result, and skips retrying `mainWindow` when `isSameWindow`
+    /// reports it is the same window as `focusedWindow`.
+    internal static func resolveWithFallback<Window, Result>(
+        focused: () -> Window?,
+        main: () -> Window?,
+        isSameWindow: (Window, Window) -> Bool,
+        attempt: (Window) -> Result?
+    ) -> Result? {
+        let focusedWindow = focused()
+        if let focusedWindow, let result = attempt(focusedWindow) {
+            return result
+        }
+        guard let mainWindow = main() else { return nil }
+        if let focusedWindow, isSameWindow(focusedWindow, mainWindow) {
+            return nil
+        }
+        return attempt(mainWindow)
+    }
+
+    private static func readFullscreen(of window: AXUIElement) -> Bool? {
+        AXUIElementSetMessagingTimeout(window, messagingTimeoutSeconds)
+        var value: AnyObject?
+        let err = AXUIElementCopyAttributeValue(window, fullScreenAttr, &value)
+        guard err == .success, let isFs = value as? Bool else { return nil }
+        return isFs
+    }
+
+    private static func toggleFullscreen(of window: AXUIElement) -> Bool? {
+        guard let isFs = readFullscreen(of: window) else { return nil }
+        let err = AXUIElementSetAttributeValue(window, fullScreenAttr, (!isFs) as CFBoolean)
+        return err == .success ? true : nil
     }
 
     private static func windowAttribute(_ attribute: CFString, of app: AXUIElement) -> AXUIElement? {

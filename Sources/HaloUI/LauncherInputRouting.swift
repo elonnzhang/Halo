@@ -474,6 +474,18 @@ public enum GridKeyRouting {
         !isRepeat
     }
 
+    /// Whether committing with an empty selection (`selectedBundleID == nil`)
+    /// should dismiss ALL Launchpad. Keeps ALL open while an active search
+    /// query, Running-Only filter, or initial catalog load explains the empty
+    /// selection.
+    public static func shouldDismissOnEmptyCommit(
+        hasActiveSearch: Bool,
+        runningOnlyFilter: Bool,
+        isLoading: Bool
+    ) -> Bool {
+        !(hasActiveSearch || runningOnlyFilter || isLoading)
+    }
+
     /// Routing policy for unmatched modifier chords in ALL Launchpad after
     /// dedicated ALL shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`, `⌘+`/`⌘-`/`⌘0`) have
     /// already been evaluated. Pure single-`⌘` stays `.handled` so background

@@ -138,13 +138,8 @@ struct AppListPicker: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            let filteredApps = filtered
-            let running = filteredApps.filter { loader.runningBundleIDs.contains($0.bundleID) }
-            let installed = filteredApps.filter { !loader.runningBundleIDs.contains($0.bundleID) }
-            let topMatchID: String? = !trimmedSearch.isEmpty
-                ? (running.first?.bundleID ?? filteredApps.first?.bundleID)
-                : nil
-            if filteredApps.isEmpty {
+            let ranked = rankedSearch
+            if ranked.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 24, weight: .light))
@@ -169,21 +164,20 @@ struct AppListPicker: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if !running.isEmpty {
-                            appSection(
-                                title: NSLocalizedString("Running now", comment: "App picker section"),
-                                apps: running,
-                                isRunning: true,
-                                topMatchID: topMatchID
-                            )
-                        }
-                        if !installed.isEmpty {
-                            appSection(
-                                title: NSLocalizedString("All applications", comment: "App picker section"),
-                                apps: installed,
-                                isRunning: false,
-                                topMatchID: topMatchID
-                            )
+                        if ranked.showsInstalledSectionFirst {
+                            if !ranked.installed.isEmpty {
+                                installedSection(apps: ranked.installed, topMatchID: ranked.topMatchID)
+                            }
+                            if !ranked.running.isEmpty {
+                                runningSection(apps: ranked.running, topMatchID: ranked.topMatchID)
+                            }
+                        } else {
+                            if !ranked.running.isEmpty {
+                                runningSection(apps: ranked.running, topMatchID: ranked.topMatchID)
+                            }
+                            if !ranked.installed.isEmpty {
+                                installedSection(apps: ranked.installed, topMatchID: ranked.topMatchID)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -221,6 +215,24 @@ struct AppListPicker: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(NSLocalizedString("Indexing applications...", comment: "App picker loading state")))
+    }
+
+    private func runningSection(apps: [GridState.GridApp], topMatchID: String?) -> some View {
+        appSection(
+            title: NSLocalizedString("Running now", comment: "App picker section"),
+            apps: apps,
+            isRunning: true,
+            topMatchID: topMatchID
+        )
+    }
+
+    private func installedSection(apps: [GridState.GridApp], topMatchID: String?) -> some View {
+        appSection(
+            title: NSLocalizedString("All applications", comment: "App picker section"),
+            apps: apps,
+            isRunning: false,
+            topMatchID: topMatchID
+        )
     }
 
     private func appSection(title: String, apps: [GridState.GridApp], isRunning: Bool, topMatchID: String?) -> some View {
@@ -277,10 +289,8 @@ struct AppListPicker: View {
                 .focused($searchFocused)
                 // Return commits the top visible match when searching — fast keyboard pin.
                 .onSubmit {
-                    guard !trimmedSearch.isEmpty else { return }
-                    let matches = filtered
-                    if let top = matches.first(where: { loader.runningBundleIDs.contains($0.bundleID) }) ?? matches.first {
-                        onPick(top.bundleID)
+                    if let topMatchID = rankedSearch.topMatchID {
+                        onPick(topMatchID)
                     }
                 }
             if !search.isEmpty {
@@ -303,25 +313,12 @@ struct AppListPicker: View {
         .padding(.vertical, 12)
     }
 
-    private var trimmedSearch: String {
-        search.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var filtered: [GridState.GridApp] {
-        let query = trimmedSearch
-        guard !query.isEmpty else { return loader.apps }
-        return loader.apps
-            .compactMap { app -> (app: GridState.GridApp, score: Int)? in
-                guard let score = GridState.fuzzyScore(query: query, app: app) else {
-                    return nil
-                }
-                return (app, score)
-            }
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
-            }
-            .map(\.app)
+    private var rankedSearch: AppPickerSearch.Result {
+        AppPickerSearch.rank(
+            apps: loader.apps,
+            query: search,
+            runningBundleIDs: loader.runningBundleIDs
+        )
     }
 }
 

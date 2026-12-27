@@ -848,6 +848,40 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 modifier combinations")
     }
 
+    func test_gridKeyRouting_shouldDismissOnEmptyCommitExhaustive8CombinationTruthTable() {
+        let cases: [(hasActiveSearch: Bool, runningOnlyFilter: Bool, isLoading: Bool, expected: Bool)] = [
+            // Only dismiss on empty commit when no search, no Running-Only filter, and not loading.
+            (false, false, false, true),
+            // Loading keeps ALL open.
+            (false, false, true,  false),
+            // Running-Only filter keeps ALL open.
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            // Active search keeps ALL open.
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.hasActiveSearch ? 4 : 0) | (c.runningOnlyFilter ? 2 : 0) | (c.isLoading ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                GridKeyRouting.shouldDismissOnEmptyCommit(
+                    hasActiveSearch: c.hasActiveSearch,
+                    runningOnlyFilter: c.runningOnlyFilter,
+                    isLoading: c.isLoading
+                ),
+                c.expected,
+                "Mismatch for hasActiveSearch=\(c.hasActiveSearch) runningOnlyFilter=\(c.runningOnlyFilter) isLoading=\(c.isLoading)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - WheelKeyRouting
 
     func test_wheelKeyRouting_escapeKeyExhaustive8ModifierTruthTable() {

@@ -60,6 +60,108 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertEqual(mainCallCount, 1)
     }
 
+    // MARK: - FullScreenToggler.resolveWithFallback
+
+    func testFullScreenResolveWithFallbackShortCircuitsMainWhenFocusedSucceeds() {
+        var mainCalled = false
+        var attempted: [String] = []
+        let result: Bool? = FullScreenToggler.resolveWithFallback(
+            focused: { "focused-window" },
+            main: {
+                mainCalled = true
+                return "main-window"
+            },
+            isSameWindow: ==,
+            attempt: { window in
+                attempted.append(window)
+                return false
+            }
+        )
+        XCTAssertEqual(result, false)
+        XCTAssertFalse(mainCalled)
+        XCTAssertEqual(attempted, ["focused-window"])
+    }
+
+    func testFullScreenResolveWithFallbackFallsBackToMainWhenFocusedIsUnsupported() {
+        var mainCallCount = 0
+        var attempted: [String] = []
+        let result: Bool? = FullScreenToggler.resolveWithFallback(
+            focused: { "inspector-panel" },
+            main: {
+                mainCallCount += 1
+                return "main-window"
+            },
+            isSameWindow: ==,
+            attempt: { window in
+                attempted.append(window)
+                return window == "main-window" ? true : nil
+            }
+        )
+        XCTAssertEqual(result, true)
+        XCTAssertEqual(mainCallCount, 1)
+        XCTAssertEqual(attempted, ["inspector-panel", "main-window"])
+    }
+
+    func testFullScreenResolveWithFallbackFallsBackToMainWhenFocusedIsNil() {
+        var mainCallCount = 0
+        var attempted: [String] = []
+        let result: Bool? = FullScreenToggler.resolveWithFallback(
+            focused: { Optional<String>.none },
+            main: {
+                mainCallCount += 1
+                return "main-window"
+            },
+            isSameWindow: ==,
+            attempt: { window in
+                attempted.append(window)
+                return true
+            }
+        )
+        XCTAssertEqual(result, true)
+        XCTAssertEqual(mainCallCount, 1)
+        XCTAssertEqual(attempted, ["main-window"])
+    }
+
+    func testFullScreenResolveWithFallbackDoesNotRetrySameWindowTwice() {
+        var mainCallCount = 0
+        var attempted: [String] = []
+        let result: Bool? = FullScreenToggler.resolveWithFallback(
+            focused: { "same-window" },
+            main: {
+                mainCallCount += 1
+                return "same-window"
+            },
+            isSameWindow: ==,
+            attempt: { window in
+                attempted.append(window)
+                return nil
+            }
+        )
+        XCTAssertNil(result)
+        XCTAssertEqual(mainCallCount, 1)
+        XCTAssertEqual(attempted, ["same-window"])
+    }
+
+    func testFullScreenResolveWithFallbackReturnsNilWhenBothWindowsUnsupported() {
+        var mainCallCount = 0
+        var attempted: [String] = []
+        let result: Bool? = FullScreenToggler.resolveWithFallback(
+            focused: { "sheet-window" },
+            main: {
+                mainCallCount += 1
+                return "main-window"
+            },
+            isSameWindow: ==,
+            attempt: { window in
+                attempted.append(window)
+                return nil
+            }
+        )
+        XCTAssertNil(result)
+        XCTAssertEqual(mainCallCount, 1)
+        XCTAssertEqual(attempted, ["sheet-window", "main-window"])
+    }
+
     func testFullScreenAsyncReadTimeoutAccommodatesFallbackWithinTightCap() {
         XCTAssertEqual(
             FullScreenToggler.asyncReadTimeoutSeconds,

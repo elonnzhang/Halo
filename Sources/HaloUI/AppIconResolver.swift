@@ -395,6 +395,16 @@ public enum AppIconResolver {
         missingCache.removeValue(forKey: key)
     }
 
+    /// Evict cached `NSImage`, pre-decoded `CGImage`, and negative lookup
+    /// entries for `bundleID` so a reinstalled or updated application decodes
+    /// its fresh icon instead of reusing stale bitmaps.
+    public static func invalidateIcon(for bundleID: String) {
+        guard let key = normalizedBundleID(bundleID) else { return }
+        cache.removeValue(forKey: key)
+        cgCache.removeValue(forKey: key)
+        missingCache.removeValue(forKey: key)
+    }
+
     /// Non-blocking `NSImage` cache lookup with zero LaunchServices or disk I/O.
     public static func cachedIcon(for bundleID: String) -> NSImage? {
         guard let key = normalizedBundleID(bundleID) else { return nil }

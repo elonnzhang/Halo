@@ -3012,4 +3012,540 @@ final class GridStateTests: XCTestCase {
             XCTAssertEqual(state.inFlightUrgentIconCount, 0)
         }
     }
+
+    // MARK: - Batch 209: Silent background catalog staleness refresh
+
+    private final class MutableFingerprintBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: GridState.CatalogFingerprint
+
+        init(_ initial: GridState.CatalogFingerprint) {
+            self.value = initial
+        }
+
+        func get() -> GridState.CatalogFingerprint {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func set(_ next: GridState.CatalogFingerprint) {
+            lock.lock()
+            defer { lock.unlock() }
+            value = next
+        }
+    }
+
+    private func fakeFingerprint(tag: String, timestamp: TimeInterval) -> GridState.CatalogFingerprint {
+        GridState.CatalogFingerprint(entries: [
+            GridState.CatalogFingerprint.Entry(
+                path: "/Applications/\(tag)",
+                exists: true,
+                modifiedAt: Date(timeIntervalSince1970: timestamp)
+            )
+        ])
+    }
+
+    func test_loadAppsWarmReentry_skipsRescanWhenCatalogFingerprintIsUnchanged() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "root", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let alpha = app("com.example.alpha", "Alpha")
+        let beta = app("com.example.beta", "Beta")
+
+        // Cold initial scan populates apps and records the baseline fingerprint.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha, beta])
+        await waitUntil { !state.isLoading }
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID])
+
+        // Warm re-entry with an unchanged fingerprint updates order synchronously
+        // without setting isLoading or triggering a second scan.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [beta.bundleID])
+        XCTAssertFalse(state.isLoading)
+        XCTAssertEqual(state.apps.map(\.bundleID), [beta.bundleID, alpha.bundleID])
+
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        let scanCount = await scanner.scanCount
+        XCTAssertEqual(scanCount, 1, "warm re-entry must skip rescan when CatalogFingerprint is unchanged")
+        XCTAssertFalse(state.isLoading)
+    }
+
+    func test_loadAppsWarmReentry_silentlyRefreshesWhenCatalogFingerprintChanges() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        let extractor = ControlledIdentityColorExtractor()
+        defer {
+            AppIconResolver._resetCacheForTests()
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let keptApp = app("com.test.catalog.kept", "Kept App")
+        let removedApp = app("com.test.catalog.removed", "Removed App")
+        let newlyInstalled = app("com.test.catalog.added", "Added App")
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        // 1. Cold scan populates [keptApp, removedApp] with fingerprint v1.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [keptApp.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [keptApp, removedApp])
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 2, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        // 2. Populate identityColorCache for removedApp, iconDecodeFailed for newlyInstalled,
+        //    and AppIconResolver's negative cache for newlyInstalled.
+        let removedColor = IdentityColor(lightness: 0.62, chroma: 0.16, hue: 200)
+        let colorRevBefore = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: removedApp.bundleID))
+        await extractor.waitForRequestCount(1)
+        await extractor.resumeRequest(for: removedApp.bundleID, color: removedColor)
+        await waitUntil { state.identityColorRevision == colorRevBefore + 1 }
+        XCTAssertEqual(state.cachedIdentityColorCount, 1)
+
+        state.requestIconDecode(bundleID: newlyInstalled.bundleID, url: newlyInstalled.url)
+        await decoder.waitForBatchCount(2)
+        await decoder.resumeBatch(at: 1, with: (decoded: 0, failed: [newlyInstalled.bundleID]))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.failedIconDecodeCount, 1)
+
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30,
+            clock: { 500 },
+            urlResolver: { _ in nil }
+        )
+        XCTAssertNil(AppIconResolver.applicationURL(for: newlyInstalled.bundleID))
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(newlyInstalled.bundleID))
+
+        // 3. Configure active search & Running-Only filter, then change fingerprint to v2.
+        state.searchQuery = "app"
+        state.runningOnlyFilter = true
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+
+        let iconRevBefore = state.iconCacheRevision
+        let filteredRevBefore = state.filteredAppsRevision
+        state.loadApps(
+            force: false,
+            usageRecords: [],
+            runningBundleIDs: [keptApp.bundleID, newlyInstalled.bundleID]
+        )
+        // Warm path remains synchronous and non-blocking with search & filter intact.
+        XCTAssertFalse(state.isLoading)
+        XCTAssertEqual(state.searchQuery, "app")
+        XCTAssertTrue(state.runningOnlyFilter)
+
+        // Background staleness check detects v2 != v1 and runs scan #2 off-main.
+        await scanner.waitForScanCount(2)
+        XCTAssertFalse(state.isLoading, "silent background refresh must never flip isLoading to true")
+
+        await scanner.resumeScan(at: 1, with: [keptApp, newlyInstalled])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        // Drain the gentle prefetch batch queued for newlyInstalled.
+        await decoder.waitForBatchCount(3)
+        let batches = await decoder.receivedBatches
+        XCTAssertEqual(batches[2], [newlyInstalled.bundleID])
+        await decoder.resumeBatch(at: 2, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        XCTAssertEqual(
+            Set(state.apps.map(\.bundleID)),
+            Set([keptApp.bundleID, newlyInstalled.bundleID])
+        )
+        XCTAssertNil(state.app(forBundleID: removedApp.bundleID))
+        XCTAssertNotNil(state.app(forBundleID: newlyInstalled.bundleID))
+        XCTAssertFalse(state.isLoading)
+        XCTAssertEqual(state.searchQuery, "app", "silent refresh must preserve active searchQuery")
+        XCTAssertTrue(state.runningOnlyFilter, "silent refresh must preserve runningOnlyFilter")
+        XCTAssertEqual(state.failedIconDecodeCount, 0, "newly installed app must be cleared from iconDecodeFailed")
+        XCTAssertFalse(
+            AppIconResolver._isMissingCachedForTests(newlyInstalled.bundleID),
+            "newly installed app must be invalidated from AppIconResolver negative cache"
+        )
+        XCTAssertEqual(
+            state.cachedIdentityColorCount,
+            0,
+            "removed app must be cleaned from identityColorCache"
+        )
+        XCTAssertGreaterThan(state.iconCacheRevision, iconRevBefore)
+        XCTAssertGreaterThan(state.filteredAppsRevision, filteredRevBefore)
+    }
+
+    func test_catalogModificationFingerprint_detectsBundleChangesInRootAndDepthOneSubdirectory() throws {
+        let root = try makeTempScanRoot()
+        let utilities = root.appendingPathComponent("Utilities", isDirectory: true)
+        try FileManager.default.createDirectory(at: utilities, withIntermediateDirectories: true)
+
+        let extraDir = try makeTempScanRoot()
+        let finderApp = extraDir.appendingPathComponent("Finder.app", isDirectory: true)
+        try createFakeAppBundle(at: finderApp, bundleID: "com.test.finder", displayName: "Finder")
+
+        // Symlink loop and non-app bundle in root must be skipped safely without hanging.
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("LoopBack"),
+            withDestinationURL: root
+        )
+        let nonAppBundle = root.appendingPathComponent("Plugin.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: nonAppBundle, withIntermediateDirectories: true)
+
+        let fp0 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        let fp0Repeat = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertEqual(fp0, fp0Repeat, "fingerprint must be deterministic when directories are unchanged")
+
+        // Adding a .app bundle in the root directory changes the fingerprint.
+        let rootApp = root.appendingPathComponent("Alpha.app", isDirectory: true)
+        try createFakeAppBundle(at: rootApp, bundleID: "com.test.fp.alpha", displayName: "Alpha")
+        let fp1 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertNotEqual(fp1, fp0, "adding .app to root must change CatalogFingerprint")
+
+        // Removing a .app bundle from the root directory changes the fingerprint.
+        try FileManager.default.removeItem(at: rootApp)
+        let fp2 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertNotEqual(fp2, fp1, "removing .app from root must change CatalogFingerprint")
+
+        // Adding a .app bundle inside a depth-1 subdirectory (Utilities) changes the fingerprint.
+        let subApp = utilities.appendingPathComponent("SubTool.app", isDirectory: true)
+        try createFakeAppBundle(at: subApp, bundleID: "com.test.fp.subtool", displayName: "SubTool")
+        let fp3 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertNotEqual(fp3, fp2, "adding .app to depth-1 subdirectory must change CatalogFingerprint")
+
+        // Removing a .app bundle from the depth-1 subdirectory changes the fingerprint.
+        try FileManager.default.removeItem(at: subApp)
+        let fp4 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertNotEqual(fp4, fp3, "removing .app from depth-1 subdirectory must change CatalogFingerprint")
+
+        // Modifying a file inside a skipped .bundle directory must NOT change the fingerprint.
+        let innerFile = nonAppBundle.appendingPathComponent("marker.txt")
+        try Data("x".utf8).write(to: innerFile)
+        let fp5 = GridState.catalogModificationFingerprint(in: [root], additionalAppURLs: [finderApp])
+        XCTAssertEqual(fp5, fp4, "changes inside skipped .bundle packages must not alter CatalogFingerprint")
+    }
+
+    func test_loadAppsWarmReentry_doesNotSpuriouslyRescanManuallySeededAppsWithoutPriorScan() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = {
+            GridState.CatalogFingerprint(entries: [
+                GridState.CatalogFingerprint.Entry(
+                    path: "/Applications",
+                    exists: true,
+                    modifiedAt: Date()
+                )
+            ])
+        }
+
+        let alpha = app("com.example.seed.alpha", "Alpha")
+        let beta = app("com.example.seed.beta", "Beta")
+        state.apps = [alpha, beta]
+
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [beta.bundleID])
+        XCTAssertFalse(
+            state.isCheckingCatalogStaleness,
+            "warm loadApps must not start a staleness rescan when lastCatalogFingerprint is nil"
+        )
+        XCTAssertEqual(state.apps.map(\.bundleID), [beta.bundleID, alpha.bundleID])
+
+        try? await Task.sleep(for: .milliseconds(30))
+        let scanCount = await scanner.scanCount
+        XCTAssertEqual(scanCount, 0, "manually seeded apps must never be spuriously rescanned or wiped")
+        XCTAssertEqual(state.apps.map(\.bundleID), [beta.bundleID, alpha.bundleID])
+    }
+
+    func test_loadAppsForce_cancelsInFlightStalenessRefreshAndBlocksStaleOverwrite() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let initialApp = app("com.test.force.initial", "Initial")
+        let staleApp = app("com.test.force.stale", "Stale")
+        let forcedApp = app("com.test.force.forced", "Forced")
+        let freshApp = app("com.test.force.fresh", "Fresh")
+
+        // 1. Cold scan populates initialApp with fingerprint v1.
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [initialApp])
+        await waitUntil { !state.isLoading }
+
+        // 2. Warm re-entry with changed fingerprint v2 starts background scan #2 (held suspended).
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // 3. Forced reload cancels the in-flight staleness check and runs scan #3 with v3.
+        fingerprintBox.set(fakeFingerprint(tag: "v3", timestamp: 3000))
+        state.loadApps(force: true)
+        XCTAssertFalse(state.isCheckingCatalogStaleness)
+        await scanner.waitForScanCount(3)
+        await scanner.resumeScan(at: 2, with: [forcedApp])
+        await waitUntil { !state.isLoading }
+        XCTAssertEqual(state.apps.map(\.bundleID), [forcedApp.bundleID])
+
+        // 4. Start a newer staleness check (scan #4, fingerprint v4) before resuming stale scan #2.
+        fingerprintBox.set(fakeFingerprint(tag: "v4", timestamp: 4000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(4)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // 5. Resuming stale scan #2 must neither overwrite forcedApp nor clear the active scan #4 task.
+        await scanner.resumeScan(at: 1, with: [staleApp])
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(state.apps.map(\.bundleID), [forcedApp.bundleID])
+        XCTAssertTrue(
+            state.isCheckingCatalogStaleness,
+            "stale cancelled staleness task must not clear a newer refreshIfStaleTask"
+        )
+
+        // 6. Completing scan #4 applies freshApp cleanly.
+        await scanner.resumeScan(at: 3, with: [freshApp])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertEqual(state.apps.map(\.bundleID), [freshApp.bundleID])
+    }
+
+    func test_catalogModificationFingerprint_detectsMissingDirectoryTransitioningToExisting() throws {
+        let parent = try makeTempScanRoot()
+        let missingAppsDir = parent.appendingPathComponent("HomeApps", isDirectory: true)
+
+        let fpMissing = GridState.catalogModificationFingerprint(in: [missingAppsDir], additionalAppURLs: [])
+        XCTAssertEqual(fpMissing.entries.count, 1)
+        XCTAssertEqual(fpMissing.entries.first?.exists, false)
+        XCTAssertNil(fpMissing.entries.first?.modifiedAt)
+
+        try FileManager.default.createDirectory(at: missingAppsDir, withIntermediateDirectories: true)
+        let fpCreated = GridState.catalogModificationFingerprint(in: [missingAppsDir], additionalAppURLs: [])
+        XCTAssertNotEqual(fpCreated, fpMissing, "creating a previously missing watched root must change fingerprint")
+        XCTAssertEqual(fpCreated.entries.count, 1)
+        XCTAssertEqual(fpCreated.entries.first?.exists, true)
+        XCTAssertNotNil(fpCreated.entries.first?.modifiedAt)
+    }
+
+    func test_loadAppsWarmReentry_backgroundRefreshPreservesNonFirstSearchSelectionAndIgnoresScoreDrift() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let alpha1 = app("com.test.sel.a1", "Alpha One")
+        let alpha2 = app("com.test.sel.a2", "Alpha Two")
+        let alpha3 = app("com.test.sel.a3", "Alpha Three")
+        let zeta = app("com.test.sel.z9", "Zeta")
+        let usage = [
+            UsageRecord(
+                app: AppRef(bundleID: alpha1.bundleID, name: alpha1.name),
+                activations: 5,
+                lastUsed: Date().addingTimeInterval(-60)
+            )
+        ]
+
+        // 1. Cold scan populates [alpha1, alpha2, alpha3].
+        state.loadApps(force: false, usageRecords: usage, runningBundleIDs: [])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha1, alpha2, alpha3])
+        await waitUntil { !state.isLoading }
+
+        // 2. Warm re-entry starts background refresh (scan #2); while scan #2 is in flight,
+        //    the user types a search query and selects non-#0 item (alpha2).
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false, usageRecords: usage, runningBundleIDs: [])
+        await scanner.waitForScanCount(2)
+        state.searchQuery = "alpha"
+        state.selectedBundleID = alpha2.bundleID
+        state.hoveredBundleID = alpha2.bundleID
+
+        // 3. Unrelated app (zeta) added: selection & hover on alpha2 must stay intact.
+        await scanner.resumeScan(at: 1, with: [alpha1, alpha2, alpha3, zeta])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertEqual(
+            state.selectedBundleID,
+            alpha2.bundleID,
+            "background catalog refresh must not hijack a valid non-#0 search selection back to index 0"
+        )
+        XCTAssertEqual(state.hoveredBundleID, alpha2.bundleID)
+
+        // 4. Spurious directory mtime bump (e.g. .DS_Store touch) with identical catalog & order
+        //    must ignore floating-point Date() usageScore drift and avoid revision churn.
+        fingerprintBox.set(fakeFingerprint(tag: "v3", timestamp: 3000))
+        state.loadApps(force: false, usageRecords: usage, runningBundleIDs: [])
+        await scanner.waitForScanCount(3)
+        state.selectedBundleID = alpha2.bundleID
+        try? await Task.sleep(for: .milliseconds(15))
+        let filteredRevBeforeNoOp = state.filteredAppsRevision
+        let iconRevBeforeNoOp = state.iconCacheRevision
+        await scanner.resumeScan(at: 2, with: [alpha1, alpha2, alpha3, zeta])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertEqual(state.filteredAppsRevision, filteredRevBeforeNoOp)
+        XCTAssertEqual(state.iconCacheRevision, iconRevBeforeNoOp)
+        XCTAssertEqual(state.selectedBundleID, alpha2.bundleID)
+
+        // 5. Removing the specifically selected & hovered app clears hover and falls back to #0 match.
+        fingerprintBox.set(fakeFingerprint(tag: "v4", timestamp: 4000))
+        state.loadApps(force: false, usageRecords: usage, runningBundleIDs: [])
+        await scanner.waitForScanCount(4)
+        state.selectedBundleID = alpha2.bundleID
+        state.hoveredBundleID = alpha2.bundleID
+        await scanner.resumeScan(at: 3, with: [alpha1, alpha3, zeta])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertNil(state.hoveredBundleID)
+        XCTAssertEqual(state.selectedBundleID, alpha1.bundleID)
+    }
+
+    func test_loadAppsWarmReentry_deduplicatesConcurrentStalenessChecks() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let alpha = app("com.test.dedup.alpha", "Alpha")
+        let beta = app("com.test.dedup.beta", "Beta")
+
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // Trigger staleness check #1 (scan #2 held suspended).
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // Back-to-back warm re-entry while staleness check is in flight must deduplicate
+        // without launching scan #3, while updating latest runningBundleIDs for commit.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [beta.bundleID])
+        try? await Task.sleep(for: .milliseconds(30))
+        let countWhileInFlight = await scanner.scanCount
+        XCTAssertEqual(countWhileInFlight, 2, "concurrent warm re-entries must share one in-flight staleness check")
+
+        await scanner.resumeScan(at: 1, with: [alpha, beta])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertEqual(state.apps.map(\.bundleID), [beta.bundleID, alpha.bundleID])
+    }
+
+    func test_appIconResolver_invalidateIconEvictsPositiveAndNegativeCachesAndRefreshReDecodesUpdatedApp() async throws {
+        let finderURL = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.finderID))
+        AppIconResolver._resetCacheForTests()
+        defer { AppIconResolver._resetCacheForTests() }
+
+        // 1. Direct AppIconResolver.invalidateIcon(for:) evicts both NSImage & CGImage positive caches.
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: Self.finderID, url: finderURL))
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
+        XCTAssertNotNil(AppIconResolver.cachedIcon(for: Self.finderID))
+
+        AppIconResolver.invalidateIcon(for: Self.finderID)
+        XCTAssertNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
+        XCTAssertNil(AppIconResolver.cachedIcon(for: Self.finderID))
+
+        // 2. Also evicts negative cache entries.
+        let missingID = "com.test.invalidate.missing"
+        AppIconResolver._setNegativeCacheForTests(ttl: 30, clock: { 100 }, urlResolver: { _ in nil })
+        XCTAssertNil(AppIconResolver.applicationURL(for: missingID))
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(missingID))
+        AppIconResolver.invalidateIcon(for: missingID)
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(missingID))
+
+        // 3. Background refresh for an updated app (URL changed) evicts its cached CGImage,
+        //    bumps identityColorGeneration & identityColorRevision, and queues a fresh decode.
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        let extractor = ControlledIdentityColorExtractor()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        let oldFinder = GridState.GridApp(bundleID: Self.finderID, name: "Finder", url: finderURL)
+        let movedFinder = GridState.GridApp(
+            bundleID: Self.finderID,
+            name: "Finder",
+            url: URL(fileURLWithPath: "/Applications/Finder.app")
+        )
+
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [oldFinder])
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        // Populate positive icon cache & in-flight identity color extraction for Finder.
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: Self.finderID, url: finderURL))
+        XCTAssertNotNil(AppIconResolver.cachedCGIcon(for: Self.finderID))
+        let colorGenBefore = state.currentIdentityColorGeneration
+        let colorRevBefore = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: Self.finderID))
+        await extractor.waitForRequestCount(1)
+
+        // Fingerprint changes and Finder URL updates: positive cache evicted, generation bumped, fresh prefetch queued.
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        await scanner.resumeScan(at: 1, with: [movedFinder])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertNil(
+            AppIconResolver.cachedCGIcon(for: Self.finderID),
+            "updated app must evict its stale cached CGImage on background refresh"
+        )
+        XCTAssertEqual(state.currentIdentityColorGeneration, colorGenBefore + 1)
+        XCTAssertGreaterThan(state.identityColorRevision, colorRevBefore)
+
+        // Stale in-flight identity color completion from prior generation must be ignored.
+        let staleColor = IdentityColor(lightness: 0.5, chroma: 0.1, hue: 120)
+        await extractor.resumeRequest(at: 0, color: staleColor)
+        try? await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(state.cachedIdentityColorCount, 0)
+
+        await decoder.waitForBatchCount(2)
+        let batches = await decoder.receivedBatches
+        XCTAssertEqual(batches[1], [Self.finderID])
+        await decoder.resumeBatch(at: 1, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+    }
 }

@@ -233,7 +233,13 @@ final class GridModeController {
         // `committingBundleID` stays set until the next entry resets it.
         guard state.gridState.committingBundleID == nil else { return }
         guard let bundleID = state.gridState.selectedBundleID else {
-            onNoSelection()
+            if GridKeyRouting.shouldDismissOnEmptyCommit(
+                hasActiveSearch: state.gridState.hasActiveSearchQuery,
+                runningOnlyFilter: state.gridState.runningOnlyFilter,
+                isLoading: state.gridState.isLoading
+            ) {
+                onNoSelection()
+            }
             return
         }
         cancelPendingCommit()

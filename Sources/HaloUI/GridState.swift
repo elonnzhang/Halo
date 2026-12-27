@@ -16,6 +16,29 @@ import HaloCore
 /// - lazy cached identity color extraction for hovered/selected icons.
 @MainActor
 public final class GridState: ObservableObject {
+    /// Lightweight snapshot of application directory modification timestamps
+    /// used to detect app installs, removals, or updates without recursing
+    /// into `.app` bundles.
+    public struct CatalogFingerprint: Equatable, Sendable {
+        public struct Entry: Equatable, Sendable {
+            public let path: String
+            public let exists: Bool
+            public let modifiedAt: Date?
+
+            public init(path: String, exists: Bool, modifiedAt: Date?) {
+                self.path = path
+                self.exists = exists
+                self.modifiedAt = modifiedAt
+            }
+        }
+
+        public let entries: [Entry]
+
+        public init(entries: [Entry] = []) {
+            self.entries = entries
+        }
+    }
+
     /// One installed app surfaced into the grid.
     public struct GridApp: Identifiable, Equatable, Sendable {
         public let bundleID: String
@@ -268,14 +291,20 @@ public final class GridState: ObservableObject {
     nonisolated(unsafe) private var iconDecodeTask: Task<Void, Never>?
     private var iconDecodeGeneration: UInt64 = 0
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
+    nonisolated(unsafe) private var refreshIfStaleTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
+    private var lastCatalogFingerprint: CatalogFingerprint?
     private var latestUsageRecords: [UsageRecord] = []
     /// Test seam allowing unit tests to inject a deterministic async scanner
     /// instead of touching the filesystem. Defaults to `Self.scanInstalledApps()`.
     internal var appScannerOverride: (@Sendable () async -> [GridApp])?
+    /// Test seam allowing unit tests to inject a deterministic catalog
+    /// modification fingerprint instead of touching the filesystem.
+    internal var catalogFingerprintOverride: (@Sendable () -> CatalogFingerprint)?
     /// Test seam allowing unit tests to inject a deterministic async icon batch
     /// decoder instead of touching `AppIconResolver`.
     internal var iconBatchDecoderOverride: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
+    internal var isCheckingCatalogStaleness: Bool { refreshIfStaleTask != nil }
     static let iconDecodeBatchSize = 6
 
     /// Queue a background decode for an icon missing from
@@ -851,6 +880,7 @@ public final class GridState: ObservableObject {
 
     deinit {
         loadTask?.cancel()
+        refreshIfStaleTask?.cancel()
         iconDecodeTask?.cancel()
     }
 
@@ -872,6 +902,7 @@ public final class GridState: ObservableObject {
                     applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
                 }
                 reconcileSearchSelection()
+                scheduleBackgroundRefreshIfStale()
                 return
             }
             if isLoading && loadTask != nil {
@@ -883,6 +914,7 @@ public final class GridState: ObservableObject {
         } else {
             loadTask?.cancel()
             loadTask = nil
+            lastCatalogFingerprint = nil
             cancelIconDecodeQueue()
             identityColorGeneration &+= 1
             identityColorCache.removeAll()
@@ -890,6 +922,8 @@ public final class GridState: ObservableObject {
             identityColorRevision &+= 1
         }
 
+        refreshIfStaleTask?.cancel()
+        refreshIfStaleTask = nil
         loadGeneration &+= 1
         let generation = loadGeneration
         isLoading = true
@@ -898,7 +932,17 @@ public final class GridState: ObservableObject {
         resetViewport()
 
         let scanner = appScannerOverride
+        let fingerprintProvider = catalogFingerprintOverride
         loadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // Capture the directory fingerprint BEFORE scanning so changes made
+            // while the scan is running still trigger a refresh on next reopen.
+            let scannedFingerprint: CatalogFingerprint
+            if let fingerprintProvider {
+                scannedFingerprint = fingerprintProvider()
+            } else {
+                scannedFingerprint = Self.catalogModificationFingerprint()
+            }
+            guard !Task.isCancelled else { return }
             let scanned: [GridApp]
             if let scanner {
                 scanned = await scanner()
@@ -915,6 +959,7 @@ public final class GridState: ObservableObject {
                     usageRecords: self.latestUsageRecords,
                     runningBundleIDs: self.runningBundleIDs
                 )
+                self.lastCatalogFingerprint = scannedFingerprint
                 self.apps = ordered
                 self.isLoading = false
                 self.loadTask = nil
@@ -925,11 +970,128 @@ public final class GridState: ObservableObject {
         }
     }
 
+    /// Deduplicated background staleness check run on warm ALL re-entry.
+    /// Keeps the warm path 100% synchronous and non-blocking: only rescans off
+    /// `@MainActor` when watched application directory timestamps actually differ
+    /// from the fingerprint captured on the last scan.
+    private func scheduleBackgroundRefreshIfStale() {
+        guard refreshIfStaleTask == nil,
+              let previousFingerprint = lastCatalogFingerprint
+        else { return }
+
+        let generation = loadGeneration
+        let scanner = appScannerOverride
+        let fingerprintProvider = catalogFingerprintOverride
+        refreshIfStaleTask = Task.detached(priority: .utility) { [weak self] in
+            let currentFingerprint: CatalogFingerprint
+            if let fingerprintProvider {
+                currentFingerprint = fingerprintProvider()
+            } else {
+                currentFingerprint = Self.catalogModificationFingerprint()
+            }
+            guard !Task.isCancelled, currentFingerprint != previousFingerprint else {
+                await MainActor.run { [weak self] in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.refreshIfStaleTask = nil
+                }
+                return
+            }
+
+            let scanned: [GridApp]
+            if let scanner {
+                scanned = await scanner()
+            } else {
+                scanned = PerfSignpost.measure("GridState.scanInstalledApps") {
+                    Self.scanInstalledApps()
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.refreshIfStaleTask = nil
+                guard !Task.isCancelled else { return }
+                self.applyBackgroundCatalogRefresh(scanned, fingerprint: currentFingerprint)
+            }
+        }
+    }
+
+    private func applyBackgroundCatalogRefresh(
+        _ scanned: [GridApp],
+        fingerprint: CatalogFingerprint
+    ) {
+        let oldAppsByID = appsByID
+        let oldIDs = Set(apps.map(\.bundleID))
+        let newIDs = Set(scanned.map(\.bundleID))
+        let addedIDs = newIDs.subtracting(oldIDs)
+        let removedIDs = oldIDs.subtracting(newIDs)
+        var updatedIDs: Set<String> = []
+        for app in scanned {
+            if let existing = oldAppsByID[app.bundleID],
+               existing.url != app.url || existing.name != app.name
+            {
+                updatedIDs.insert(app.bundleID)
+            }
+        }
+
+        let refreshedIDs = addedIDs.union(updatedIDs)
+        let invalidatedIDs = removedIDs.union(refreshedIDs)
+        var identityColorAffected = false
+        for bundleID in invalidatedIDs {
+            iconDecodeFailed.remove(bundleID)
+            AppIconResolver.invalidateIcon(for: bundleID)
+            if identityColorCache.removeValue(forKey: bundleID) != nil {
+                identityColorAffected = true
+            }
+            if identityColorInFlight.remove(bundleID) != nil {
+                identityColorAffected = true
+            }
+            if selectedBundleID == bundleID || hoveredBundleID == bundleID {
+                identityColorAffected = true
+            }
+        }
+        if !updatedIDs.isEmpty {
+            AppIconResolver.clearNameCache()
+        }
+        if !removedIDs.isEmpty || !updatedIDs.isEmpty {
+            identityColorGeneration &+= 1
+            identityColorInFlight.removeAll()
+        }
+        if identityColorAffected {
+            identityColorRevision &+= 1
+        }
+
+        let queueCleanupIDs = removedIDs.union(updatedIDs)
+        if !queueCleanupIDs.isEmpty {
+            for bundleID in queueCleanupIDs {
+                urgentIconInFlight.remove(bundleID)
+            }
+            urgentIconQueue.removeAll { queueCleanupIDs.contains($0.bundleID) }
+            prefetchIconQueue.removeAll { queueCleanupIDs.contains($0.bundleID) }
+        }
+
+        lastCatalogFingerprint = fingerprint
+        let ordered = Self.orderApps(
+            scanned,
+            usageRecords: latestUsageRecords,
+            runningBundleIDs: runningBundleIDs
+        )
+        let orderChanged = ordered.map(\.bundleID) != apps.map(\.bundleID)
+        let catalogChanged = !addedIDs.isEmpty || !removedIDs.isEmpty || !updatedIDs.isEmpty || orderChanged
+        if catalogChanged {
+            apps = ordered
+            reconcileFilterSelection()
+            iconCacheRevision &+= 1
+            let appsToPrefetch = ordered.filter { refreshedIDs.contains($0.bundleID) }
+            if !appsToPrefetch.isEmpty {
+                enqueueGentleIconPrefetch(appsToPrefetch)
+            }
+        }
+    }
+
     /// Background warm-up called shortly after app launch so the very first
     /// entry into ALL already has its app list and top icons ready without
     /// ever contending with wheel summons.
     public func warmUpIfNeeded(usageRecords: [UsageRecord] = [], runningBundleIDs: Set<String> = []) {
-        guard apps.isEmpty && !isLoading else { return }
+        guard apps.isEmpty && !isLoading && loadTask == nil else { return }
         loadApps(force: false, usageRecords: usageRecords, runningBundleIDs: runningBundleIDs)
     }
 
@@ -942,6 +1104,12 @@ public final class GridState: ObservableObject {
         startIconDecodeLoopIfNeeded()
     }
 
+    private func enqueueGentleIconPrefetch(_ apps: [GridApp]) {
+        guard !apps.isEmpty else { return }
+        prefetchIconQueue.append(contentsOf: apps.map { IconRequest(bundleID: $0.bundleID, url: $0.url) })
+        startIconDecodeLoopIfNeeded()
+    }
+
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {
         self.latestUsageRecords = records
         self.runningBundleIDs = runningBundleIDs
@@ -951,19 +1119,132 @@ public final class GridState: ObservableObject {
         }
     }
 
-    nonisolated public static func scanInstalledApps() -> [GridApp] {
+    nonisolated public static let defaultAdditionalAppURLs: [URL] = [
+        URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+    ]
+
+    nonisolated internal static func defaultSearchPaths() -> [URL] {
         let homeApps = FileManager.default
             .urls(for: .applicationDirectory, in: .userDomainMask)
             .first
-        let searchPaths: [URL] = [
+        return [
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
             homeApps,
         ].compactMap { $0 }
+    }
 
+    nonisolated public static func catalogModificationFingerprint() -> CatalogFingerprint {
+        catalogModificationFingerprint(
+            in: defaultSearchPaths(),
+            additionalAppURLs: defaultAdditionalAppURLs
+        )
+    }
+
+    /// Fast, shallow modification fingerprint for watched application root
+    /// directories, their depth-1 non-bundle subdirectories (such as `Utilities`),
+    /// and any additional system app URLs (such as `Finder.app`). Never recurses
+    /// into `.app` bundles, packages, or symlink loops.
+    nonisolated public static func catalogModificationFingerprint(
+        in directories: [URL],
+        additionalAppURLs: [URL] = defaultAdditionalAppURLs
+    ) -> CatalogFingerprint {
+        var entriesByPath: [String: CatalogFingerprint.Entry] = [:]
+        let fm = FileManager.default
+
+        for directory in directories {
+            let resolvedURL = directory.resolvingSymlinksInPath().standardizedFileURL
+            let standardizedPath = resolvedURL.path
+            let freshURL = URL(fileURLWithPath: standardizedPath)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: standardizedPath, isDirectory: &isDir), isDir.boolValue else {
+                entriesByPath[standardizedPath] = CatalogFingerprint.Entry(
+                    path: standardizedPath,
+                    exists: false,
+                    modifiedAt: nil
+                )
+                continue
+            }
+
+            let rootModifiedAt = (try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate
+            entriesByPath[standardizedPath] = CatalogFingerprint.Entry(
+                path: standardizedPath,
+                exists: true,
+                modifiedAt: rootModifiedAt
+            )
+
+            // Depth-1 non-bundle subdirs only (e.g. Utilities); deeper nesting stays outside the fast stat boundary.
+            let childURLs = (try? fm.contentsOfDirectory(
+                at: freshURL,
+                includingPropertiesForKeys: [
+                    .isDirectoryKey,
+                    .isPackageKey,
+                    .isSymbolicLinkKey,
+                    .contentTypeKey,
+                    .contentModificationDateKey,
+                ],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+
+            for child in childURLs {
+                if child.pathExtension.lowercased() == "app" {
+                    continue
+                }
+                guard let values = try? child.resourceValues(
+                    forKeys: [
+                        .isDirectoryKey,
+                        .isPackageKey,
+                        .isSymbolicLinkKey,
+                        .contentTypeKey,
+                        .contentModificationDateKey,
+                    ]
+                ),
+                      values.isDirectory == true,
+                      values.isPackage == false,
+                      values.isSymbolicLink == false,
+                      values.contentType?.conforms(to: .bundle) != true,
+                      values.contentType?.conforms(to: .package) != true
+                else { continue }
+
+                let childPath = child.standardizedFileURL.path
+                entriesByPath[childPath] = CatalogFingerprint.Entry(
+                    path: childPath,
+                    exists: true,
+                    modifiedAt: values.contentModificationDate
+                )
+            }
+        }
+
+        for appURL in additionalAppURLs {
+            let standardizedPath = appURL.standardizedFileURL.path
+            let freshURL = URL(fileURLWithPath: standardizedPath)
+            if fm.fileExists(atPath: standardizedPath) {
+                let modifiedAt = (try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate
+                entriesByPath[standardizedPath] = CatalogFingerprint.Entry(
+                    path: standardizedPath,
+                    exists: true,
+                    modifiedAt: modifiedAt
+                )
+            } else {
+                entriesByPath[standardizedPath] = CatalogFingerprint.Entry(
+                    path: standardizedPath,
+                    exists: false,
+                    modifiedAt: nil
+                )
+            }
+        }
+
+        return CatalogFingerprint(
+            entries: entriesByPath.values.sorted { $0.path < $1.path }
+        )
+    }
+
+    nonisolated public static func scanInstalledApps() -> [GridApp] {
         return scanInstalledApps(
-            in: searchPaths,
-            additionalAppURLs: [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
+            in: defaultSearchPaths(),
+            additionalAppURLs: defaultAdditionalAppURLs
         )
     }
 
