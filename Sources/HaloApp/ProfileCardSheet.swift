@@ -27,6 +27,10 @@ struct ProfileCardSheet: View {
         let bundleIDsBySlot: [Int: String]
         let cachedIcons: [Int: NSImage]
         let theme: ProfileCardTheme
+        let capturedRunningDockIDs: [String]?
+        let capturedRunningDockRevision: Int?
+        let hadMissingColors: Bool
+        let capturedMissingColorCount: Int
     }
 
     @State private var theme: ProfileCardTheme
@@ -449,12 +453,26 @@ struct ProfileCardSheet: View {
         if resolvedIcons.count > slotIcons.count {
             slotIcons = resolvedIcons
         }
+        let capturedRunningDockIDs = currentProfile.slotSource == .runningDockApps
+            ? cachedRunningDockIDs
+            : nil
+        let capturedRunningDockRevision = currentProfile.slotSource == .runningDockApps
+            ? scannedRunningDockRevision
+            : nil
+        let missingColorCount = missingColorBundleIDs(
+            for: slotBundleIDs,
+            profile: currentProfile
+        ).count
         return ExportSnapshot(
             profile: currentProfile,
             model: model,
             bundleIDsBySlot: slotBundleIDs,
             cachedIcons: resolvedIcons,
-            theme: theme
+            theme: theme,
+            capturedRunningDockIDs: capturedRunningDockIDs,
+            capturedRunningDockRevision: capturedRunningDockRevision,
+            hadMissingColors: missingColorCount > 0,
+            capturedMissingColorCount: missingColorCount
         )
     }
 
@@ -476,29 +494,66 @@ struct ProfileCardSheet: View {
         var resolvedRunningDockIDs: [String]? = (workingSnapshot.profile.slotSource == .runningDockApps)
             ? cachedRunningDockIDs
             : nil
-        if workingSnapshot.profile.slotSource == .runningDockApps,
-           (resolvedRunningDockIDs == nil || scannedRunningDockRevision != runningDockRevision) {
-            let targetRevision = runningDockRevision
-            let scanned = await Self.scanRunningDockBundleIDsOffMain()
-            resolvedRunningDockIDs = scanned
-            let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
-            workingSnapshot = ExportSnapshot(
-                profile: workingSnapshot.profile,
-                model: rebuilt.model,
-                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
-                cachedIcons: rebuilt.iconsBySlot,
-                theme: workingSnapshot.theme
-            )
-            if runningDockRevision == targetRevision,
-               currentProfile.id == workingSnapshot.profile.id,
-               currentProfile.slotSource == .runningDockApps {
-                cachedRunningDockIDs = scanned
-                scannedRunningDockRevision = targetRevision
-                if isSheetVisible, currentProfile == workingSnapshot.profile {
-                    slotBundleIDs = rebuilt.bundleIDsBySlot
-                    slotIcons = rebuilt.iconsBySlot
-                    cardModel = rebuilt.model
+        var resolvedRunningDockRevision: Int? = (workingSnapshot.profile.slotSource == .runningDockApps)
+            ? scannedRunningDockRevision
+            : nil
+        if workingSnapshot.profile.slotSource == .runningDockApps {
+            if resolvedRunningDockIDs == nil || resolvedRunningDockRevision != runningDockRevision {
+                let targetRevision = runningDockRevision
+                let scanned = await Self.scanRunningDockBundleIDsOffMain()
+                resolvedRunningDockIDs = scanned
+                resolvedRunningDockRevision = targetRevision
+                let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
+                let rebuiltMissingColorCount = missingColorBundleIDs(
+                    for: rebuilt.bundleIDsBySlot,
+                    profile: workingSnapshot.profile
+                ).count
+                workingSnapshot = ExportSnapshot(
+                    profile: workingSnapshot.profile,
+                    model: rebuilt.model,
+                    bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                    cachedIcons: rebuilt.iconsBySlot,
+                    theme: workingSnapshot.theme,
+                    capturedRunningDockIDs: scanned,
+                    capturedRunningDockRevision: targetRevision,
+                    hadMissingColors: rebuiltMissingColorCount > 0,
+                    capturedMissingColorCount: rebuiltMissingColorCount
+                )
+                if runningDockRevision == targetRevision,
+                   currentProfile.id == workingSnapshot.profile.id,
+                   currentProfile.slotSource == .runningDockApps {
+                    cachedRunningDockIDs = scanned
+                    scannedRunningDockRevision = targetRevision
+                    if isSheetVisible, currentProfile == workingSnapshot.profile {
+                        slotBundleIDs = rebuilt.bundleIDsBySlot
+                        slotIcons = rebuilt.iconsBySlot
+                        cardModel = rebuilt.model
+                    }
                 }
+            } else if resolvedRunningDockIDs != workingSnapshot.capturedRunningDockIDs
+                || resolvedRunningDockRevision != workingSnapshot.capturedRunningDockRevision {
+                // `.task` finished scanning running Dock apps between `makeExportSnapshot()`
+                // and `resolveExportSnapshotOffMain(_:)`; rebuild `workingSnapshot` from the
+                // fresh cache so the exported card includes all live Dock apps.
+                let rebuilt = buildCardData(
+                    for: workingSnapshot.profile,
+                    runningDockIDs: resolvedRunningDockIDs
+                )
+                let rebuiltMissingColorCount = missingColorBundleIDs(
+                    for: rebuilt.bundleIDsBySlot,
+                    profile: workingSnapshot.profile
+                ).count
+                workingSnapshot = ExportSnapshot(
+                    profile: workingSnapshot.profile,
+                    model: rebuilt.model,
+                    bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                    cachedIcons: rebuilt.iconsBySlot,
+                    theme: workingSnapshot.theme,
+                    capturedRunningDockIDs: resolvedRunningDockIDs,
+                    capturedRunningDockRevision: resolvedRunningDockRevision,
+                    hadMissingColors: rebuiltMissingColorCount > 0,
+                    capturedMissingColorCount: rebuiltMissingColorCount
+                )
             }
         }
 
@@ -507,16 +562,26 @@ struct ProfileCardSheet: View {
             for: workingSnapshot.bundleIDsBySlot,
             profile: workingSnapshot.profile
         )
-        guard !coldIcons.isEmpty || !missingColors.isEmpty else {
-            return workingSnapshot
+        let newlyExtracted: [String: IdentityColor?]
+        if !coldIcons.isEmpty || !missingColors.isEmpty {
+            newlyExtracted = await Self.warmupIconsAndColorsOffMain(
+                coldIconBundleIDs: coldIcons,
+                missingColorBundleIDs: missingColors
+            )
+            if !newlyExtracted.isEmpty {
+                applyExtractedColors(newlyExtracted)
+            }
+        } else {
+            newlyExtracted = [:]
         }
 
-        let newlyExtracted = await Self.warmupIconsAndColorsOffMain(
-            coldIconBundleIDs: coldIcons,
-            missingColorBundleIDs: missingColors
+        let remainingMissingColors = missingColorBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            profile: workingSnapshot.profile
         )
-        if !newlyExtracted.isEmpty {
-            applyExtractedColors(newlyExtracted)
+        let colorsWarmedConcurrently = workingSnapshot.hadMissingColors
+            && remainingMissingColors.count < workingSnapshot.capturedMissingColorCount
+        if !newlyExtracted.isEmpty || colorsWarmedConcurrently {
             let rebuilt = buildCardData(
                 for: workingSnapshot.profile,
                 runningDockIDs: resolvedRunningDockIDs
@@ -526,7 +591,11 @@ struct ProfileCardSheet: View {
                 model: rebuilt.model,
                 bundleIDsBySlot: rebuilt.bundleIDsBySlot,
                 cachedIcons: rebuilt.iconsBySlot,
-                theme: workingSnapshot.theme
+                theme: workingSnapshot.theme,
+                capturedRunningDockIDs: resolvedRunningDockIDs,
+                capturedRunningDockRevision: resolvedRunningDockRevision,
+                hadMissingColors: !remainingMissingColors.isEmpty,
+                capturedMissingColorCount: remainingMissingColors.count
             )
             if isSheetVisible,
                currentProfile == workingSnapshot.profile,

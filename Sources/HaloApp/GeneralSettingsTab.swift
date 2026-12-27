@@ -403,7 +403,7 @@ private func sliderRow<Value: BinaryFloatingPoint>(
 struct SystemSettings: View {
     @ObservedObject var prefs: AppPreferences
     @Environment(\.controlActiveState) private var controlActiveState
-    @State private var loginItemState: LoginItemState = LoginItemManager.currentState()
+    @State private var loginItemState: LoginItemState = .disabled
     @State private var showingConfigDoctor = false
     @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 

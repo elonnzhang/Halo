@@ -332,13 +332,6 @@ public struct RadialView: View {
         )
     }
 
-    /// Accent colour for the halo glow + wheel tint. Returns nil when no
-    /// slot is hovered (idle wheel). The arc has its own visual treatment
-    /// so we don't blend its accent here.
-    var currentHoverAccent: Color? {
-        hoveredSlot?.identityColor.swiftUIColor
-    }
-
     /// Ambient tint for the idle wheel — the active profile's chosen
     /// colour, faded so the wheel reads as "this is the Work profile"
     /// without competing with a hovered slot's stronger accent. `nil`

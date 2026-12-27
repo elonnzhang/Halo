@@ -522,6 +522,76 @@ final class MultiRingThemeTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testHoveredGlowColorIgnoresEmptySlotsAndPreservesProfileTintAndStudioThemeGlow() {
+        let appColor = IdentityColor.fromSRGB(r: 0.95, g: 0.30, b: 0.25)
+        let profileTint = IdentityColor.fromSRGB(r: 0.16, g: 0.68, b: 0.95)
+        let sampleApp = AppRef(bundleID: "com.example.demo", name: "Demo")
+
+        let emptySlot = HaloSlot(
+            id: 0,
+            app: nil,
+            identityColor: IdentityConflictResolver.neutral,
+            runState: .empty,
+            isPinned: false
+        )
+        let populatedSlot = HaloSlot(
+            id: 1,
+            app: sampleApp,
+            identityColor: appColor,
+            runState: .running,
+            isPinned: true
+        )
+
+        var pondTheme = StudioTheme()
+        pondTheme.shape = .leaf
+        pondTheme.color = "#50964D"
+
+        var classicTheme = StudioTheme()
+        classicTheme.shape = .classic
+
+        // Nil and empty slots return nil instead of IdentityConflictResolver.neutral.
+        XCTAssertNil(RadialView.hoveredGlowColor(for: nil))
+        XCTAssertNil(RadialView.hoveredGlowColor(for: emptySlot))
+        XCTAssertEqual(RadialView.hoveredGlowColor(for: populatedSlot), appColor)
+
+        // Hovering an empty slot preserves profileTint and Studio theme glow.
+        let emptyHoverColor = RadialView.hoveredGlowColor(for: emptySlot)
+        XCTAssertEqual(
+            RadialView.resolvedHaloGlowColor(
+                hoveredSlotColor: emptyHoverColor,
+                profileTint: profileTint,
+                theme: pondTheme
+            ),
+            profileTint
+        )
+        XCTAssertEqual(
+            RadialView.resolvedHaloGlowColor(
+                hoveredSlotColor: emptyHoverColor,
+                profileTint: nil,
+                theme: pondTheme
+            ),
+            IdentityColor.fromStudioHex(pondTheme.color)
+        )
+        XCTAssertNil(
+            RadialView.resolvedHaloGlowColor(
+                hoveredSlotColor: emptyHoverColor,
+                profileTint: nil,
+                theme: classicTheme
+            )
+        )
+
+        // Hovering a populated slot overrides both profileTint and Studio theme glow.
+        XCTAssertEqual(
+            RadialView.resolvedHaloGlowColor(
+                hoveredSlotColor: RadialView.hoveredGlowColor(for: populatedSlot),
+                profileTint: profileTint,
+                theme: pondTheme
+            ),
+            appColor
+        )
+    }
+
     // MARK: - 7b. Soft-edge sector mask parity across single- and multi-ring themes
 
     @MainActor

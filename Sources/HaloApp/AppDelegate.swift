@@ -257,7 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 cancel: { [weak self] in self?.cancel() },
                 commit: { [weak self] in self?.commitSelection() },
                 cycleProfile: { [weak self] delta in self?.cycleProfileWhileSummoned(by: delta) },
-                dismissForLocalWindowInteraction: { [weak self] in _ = self?.dismissActiveLauncherForLocalWindow() }
+                dismissForLocalWindowInteraction: { [weak self] in _ = self?.dismissActiveLauncherForLocalWindow() },
+                dismissForExternalClick: { [weak self] in self?.dismissActiveLauncherForExternalClick() }
             )
         )
         menuBar = MenuBarController(
@@ -1647,6 +1648,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return grid.dismissForExternalAction()
         }
         return window.dismiss(animated: true, restorePreviousFront: false)
+    }
+
+    /// Dismiss an active Wheel or ALL overlay after an external mouse click
+    /// (outside the Wheel on any display, or on another display while ALL is
+    /// open) without restoring `previousFrontApp`, so the newly clicked app
+    /// keeps focus instead of having focus yanked back to the pre-summon app.
+    private func dismissActiveLauncherForExternalClick() {
+        guard state.phase != .hidden || state.isGridMode else { return }
+        HaloLog.summon.debug("dismiss launcher for external click")
+        cancelPendingLaunchCommit()
+        hotkey?.resetHoldState()
+        doubleTapMonitor?.resetState()
+        onboarding.dismiss()
+        input?.resetScrollAccumulator()
+        state.scrollAnchor = nil
+        arc?.hideArc()
+        if state.isGridMode {
+            grid?.dismissForExternalAction()
+            return
+        }
+        window?.dismiss(animated: true, restorePreviousFront: false)
     }
 
     func openStudio() {

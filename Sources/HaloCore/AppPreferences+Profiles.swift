@@ -20,8 +20,8 @@ extension AppPreferences {
         // safe to call before profiles.v1 is initialised. SlotCount
         // determines the pin array length.
         let slot: Int = {
-            let raw = defaults.integer(forKey: Keys.slotCount)
-            return max(4, min(12, raw == 0 ? 8 : raw))
+            guard let raw = readNumericInt(forKey: Keys.slotCount), raw != 0 else { return 8 }
+            return max(4, min(12, raw))
         }()
 
         let hasLegacyBindings =

@@ -180,6 +180,243 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
     }
 
+    // MARK: - LauncherGlobalClickDismissPolicy
+
+    func test_globalClickDismiss_wheelDismissesOutsidePanelAndPreservesInsideAndEdges() {
+        let wheelFrame = CGRect(x: 400, y: 300, width: 320, height: 320)
+
+        // Click outside the wheel panel dismisses.
+        XCTAssertTrue(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 120.5,
+                profileMenuClosedAt: 100.0,
+                activePanelFrame: wheelFrame,
+                clickScreenPoint: CGPoint(x: 100, y: 100)
+            )
+        )
+
+        // Click inside the wheel panel or on its inclusive boundary does not dismiss.
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 120.5,
+                profileMenuClosedAt: 100.0,
+                activePanelFrame: wheelFrame,
+                clickScreenPoint: CGPoint(x: 560, y: 460)
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 120.5,
+                profileMenuClosedAt: 100.0,
+                activePanelFrame: wheelFrame,
+                clickScreenPoint: CGPoint(x: wheelFrame.maxX, y: wheelFrame.maxY)
+            )
+        )
+    }
+
+    func test_globalClickDismiss_multiDisplayAllDismissesOnSecondDisplayAndKeepsActiveDisplay() {
+        // ALL panel fills Display 1 (0..1728 × 0..1117).
+        let display1Panel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+
+        // Click on Display 1 (inside or on outer edge of ALL panel) does not dismiss.
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 300.0,
+                profileMenuClosedAt: 0,
+                gridContextMenuClosedAt: 0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: CGPoint(x: 864, y: 558)
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 300.0,
+                profileMenuClosedAt: 0,
+                gridContextMenuClosedAt: 0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: CGPoint(x: 1728, y: 1117)
+            )
+        )
+
+        // Clicks on Display 2 (to the right, left, or above Display 1) dismiss ALL.
+        for externalPoint in [
+            CGPoint(x: 2100, y: 500),
+            CGPoint(x: -400, y: 300),
+            CGPoint(x: 500, y: 1300),
+        ] {
+            XCTAssertTrue(
+                LauncherGlobalClickDismissPolicy.shouldDismiss(
+                    isVisible: true,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    clickTimestamp: 300.0,
+                    profileMenuClosedAt: 0,
+                    gridContextMenuClosedAt: 0,
+                    activePanelFrame: display1Panel,
+                    clickScreenPoint: externalPoint
+                ),
+                "Expected external click at \(externalPoint) to dismiss ALL on Display 1"
+            )
+        }
+    }
+
+    func test_globalClickDismiss_returnsFalseWhenHiddenOrMenusOpenOrRecentlyClosed() {
+        let display1Panel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let display2Point = CGPoint(x: 2200, y: 400)
+
+        // Hidden launcher never dismisses.
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 300.0,
+                profileMenuClosedAt: 0,
+                gridContextMenuClosedAt: 0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+
+        // Open profile pill menu or ALL context menu suppresses dismiss.
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: true,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 300.0,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: true,
+                clickTimestamp: 300.0,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+
+        // Closing click timestamps at or before profileMenuClosedAt / gridContextMenuClosedAt do not dismiss.
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 100.0,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 200.0,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 199.95,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+
+        // Subsequent click strictly after both menu close timestamps dismisses.
+        XCTAssertTrue(
+            LauncherGlobalClickDismissPolicy.shouldDismiss(
+                isVisible: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                clickTimestamp: 200.05,
+                profileMenuClosedAt: 100.0,
+                gridContextMenuClosedAt: 200.0,
+                activePanelFrame: display1Panel,
+                clickScreenPoint: display2Point
+            )
+        )
+    }
+
+    func test_globalClickDismiss_rejectsDegeneratePanelFramesAndNonFinitePoints() {
+        let validPoint = CGPoint(x: 2000, y: 500)
+        for degenerateFrame in [
+            CGRect.zero,
+            CGRect.null,
+            CGRect.infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 100),
+            CGRect(x: CGFloat.nan, y: 0, width: 320, height: 320),
+        ] {
+            XCTAssertFalse(
+                LauncherGlobalClickDismissPolicy.shouldDismiss(
+                    isVisible: true,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    clickTimestamp: 300.0,
+                    profileMenuClosedAt: 0,
+                    gridContextMenuClosedAt: 0,
+                    activePanelFrame: degenerateFrame,
+                    clickScreenPoint: validPoint
+                ),
+                "Degenerate frame \(degenerateFrame) must not trigger global click dismiss"
+            )
+        }
+
+        let validFrame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        for badPoint in [
+            CGPoint(x: CGFloat.nan, y: 500),
+            CGPoint(x: 2000, y: CGFloat.infinity),
+        ] {
+            XCTAssertFalse(
+                LauncherGlobalClickDismissPolicy.shouldDismiss(
+                    isVisible: true,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    clickTimestamp: 300.0,
+                    profileMenuClosedAt: 0,
+                    gridContextMenuClosedAt: 0,
+                    activePanelFrame: validFrame,
+                    clickScreenPoint: badPoint
+                ),
+                "Non-finite click point \(badPoint) must not trigger global click dismiss"
+            )
+        }
+    }
+
     // MARK: - GridKeyRouting
 
     func test_gridKeyRouting_spaceVariantsPreserveIMEAndSystemShortcuts() {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Pure summon suppression policy evaluated before opening the Wheel.
@@ -50,6 +51,55 @@ public enum LauncherLocalClickDismissPolicy {
             && clickTimestamp > gridContextMenuClosedAt
             && hasTargetWindow
             && !isTargetLauncherPanel
+    }
+}
+
+/// Pure routing decision for global mouse-down events outside Halo's own
+/// process (clicks aimed at other applications or the desktop, including on
+/// secondary displays while ALL Launchpad covers the active display).
+///
+/// Dismisses an active Wheel or ALL overlay when the click lands outside the
+/// active launcher panel's valid screen frame and is not part of opening or
+/// closing a Wheel profile menu or ALL context menu.
+public enum LauncherGlobalClickDismissPolicy {
+    public static func shouldDismiss(
+        isVisible: Bool,
+        isProfileMenuOpen: Bool,
+        isGridContextMenuOpen: Bool,
+        clickTimestamp: TimeInterval,
+        profileMenuClosedAt: TimeInterval,
+        gridContextMenuClosedAt: TimeInterval = 0,
+        activePanelFrame: CGRect,
+        clickScreenPoint: CGPoint
+    ) -> Bool {
+        guard isVisible,
+              !isProfileMenuOpen,
+              !isGridContextMenuOpen,
+              clickTimestamp > profileMenuClosedAt,
+              clickTimestamp > gridContextMenuClosedAt,
+              isValidFiniteRect(activePanelFrame),
+              clickScreenPoint.x.isFinite,
+              clickScreenPoint.y.isFinite
+        else {
+            return false
+        }
+        return !RadialPanelFrame.containsInclusive(activePanelFrame, point: clickScreenPoint)
+    }
+
+    private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && !rect.isEmpty
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
     }
 }
 

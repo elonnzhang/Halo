@@ -71,14 +71,16 @@ public enum HoneycombGeometry {
             return 1
         }
         let strip = rawStrip.standardized
-        if strip.contains(cellCenter) { return 0 }
-        let outer = strip.insetBy(dx: -band, dy: -band)
-        if !outer.contains(cellCenter) { return 1 }
+        guard !strip.isEmpty,
+              strip.minX.isFinite, strip.minY.isFinite,
+              strip.maxX.isFinite, strip.maxY.isFinite else {
+            return 1
+        }
         let dx = max(strip.minX - cellCenter.x, cellCenter.x - strip.maxX, 0)
         let dy = max(strip.minY - cellCenter.y, cellCenter.y - strip.maxY, 0)
         let dist = max(dx, dy)
-        let ratio = dist / band
-        guard ratio.isFinite else { return 1 }
-        return Double(min(max(ratio, 0), 1))
+        if dx == 0 && dy == 0 { return 0 }
+        guard dist.isFinite, dist < band else { return 1 }
+        return Double(min(max(dist / band, 0), 1))
     }
 }

@@ -304,6 +304,38 @@ public final class AppPreferences: ObservableObject {
         ])
     }
 
+    // MARK: - Type-safe numeric UserDefaults readers
+
+    internal func readNumericDouble(forKey key: String) -> Double? {
+        guard let raw = defaults.object(forKey: key) else { return nil }
+        if let number = raw as? NSNumber {
+            guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            return number.doubleValue
+        }
+        if let string = raw as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+            return value
+        }
+        return nil
+    }
+
+    internal func readNumericInt(forKey key: String) -> Int? {
+        guard let raw = defaults.object(forKey: key) else { return nil }
+        if let number = raw as? NSNumber {
+            guard CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite
+            else { return nil }
+            return Int(exactly: number)
+        }
+        if let string = raw as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return Int(trimmed)
+        }
+        return nil
+    }
+
     // MARK: - General settings
 
     public var summonPosition: SummonPosition {
@@ -323,7 +355,8 @@ public final class AppPreferences: ObservableObject {
 
     public var hotkeyKeyCode: UInt32 {
         get {
-            guard let raw = UInt32(exactly: defaults.integer(forKey: Keys.hotkeyKeyCode)),
+            guard let stored = readNumericInt(forKey: Keys.hotkeyKeyCode),
+                  let raw = UInt32(exactly: stored),
                   Self.validHotkeyKeyCodeRange.contains(raw)
             else { return 49 }
             return raw
@@ -339,7 +372,9 @@ public final class AppPreferences: ObservableObject {
 
     public var hotkeyModifiers: HotkeyModifiers {
         get {
-            guard let raw = UInt32(exactly: defaults.integer(forKey: Keys.hotkeyMods)) else {
+            guard let stored = readNumericInt(forKey: Keys.hotkeyMods),
+                  let raw = UInt32(exactly: stored)
+            else {
                 return [.command, .option]
             }
             return HotkeyModifiers(rawValue: raw).sanitized()
@@ -362,7 +397,9 @@ public final class AppPreferences: ObservableObject {
     /// value forward without surfacing it in UI.
     public var cmdHoldDuration: TimeInterval {
         get {
-            let raw = defaults.double(forKey: Keys.cmdHoldDuration)
+            guard let raw = readNumericDouble(forKey: Keys.cmdHoldDuration) else {
+                return 1.5
+            }
             let value = raw == 0 ? 1.5 : raw
             return Self.sanitized(value, default: 1.5, range: 0.5...3.0)
         }
@@ -382,7 +419,9 @@ public final class AppPreferences: ObservableObject {
     /// happen within the window.
     public var cmdDoubleTapGap: TimeInterval {
         get {
-            let raw = defaults.double(forKey: Keys.cmdDoubleTapGap)
+            guard let raw = readNumericDouble(forKey: Keys.cmdDoubleTapGap) else {
+                return 0.30
+            }
             let value = raw == 0 ? 0.30 : raw
             return Self.sanitized(value, default: 0.30, range: 0.15...0.50)
         }

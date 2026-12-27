@@ -10,8 +10,8 @@ import HaloUI
 ///
 /// Local monitors are inert while `state.phase == .hidden` and pass events
 /// through unchanged. Global monitors are installed only while Halo needs them
-/// (wheel visible for click-outside, ALL grid visible for trackpad gestures) so
-/// Halo generates zero WindowServer global-monitor IPC while hidden. Grid-mode
+/// (wheel or ALL grid visible for click-outside, ALL grid visible for trackpad
+/// gestures) so Halo generates zero WindowServer global-monitor IPC while hidden. Grid-mode
 /// input is forwarded to `GridModeController`, Action Arc toggles to
 /// `ActionArcController`, and the summon-level actions (cancel, commit, Tab
 /// profile cycle) go back to `AppDelegate` through `Handlers`.
@@ -24,6 +24,7 @@ final class InputMonitorCoordinator {
         var commit: @MainActor () -> Void
         var cycleProfile: @MainActor (_ delta: Int) -> Void
         var dismissForLocalWindowInteraction: @MainActor () -> Void
+        var dismissForExternalClick: @MainActor () -> Void
     }
 
     private let state: HaloState
@@ -148,7 +149,7 @@ final class InputMonitorCoordinator {
     }
 
     private func syncGlobalMonitors(isVisible: Bool, isGridMode: Bool) {
-        let needsClickOutside = isInstalled && isVisible && !isGridMode
+        let needsClickOutside = isInstalled && (isVisible || isGridMode)
         if needsClickOutside {
             if clickOutsideMonitor == nil {
                 installClickOutsideMonitor()
@@ -589,24 +590,20 @@ final class InputMonitorCoordinator {
             let mouse = NSEvent.mouseLocation
             let clickTimestamp = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
-                guard let self = self, self.state.phase != .hidden else { return }
-                // A click that closes the ALL or profile pill context menu
-                // must not cancel, even when the NSMenu modal loop returns
-                // synchronously before WindowServer delivers this global
-                // monitor callback or before this MainActor Task executes.
-                if self.state.isProfileMenuOpen
-                    || clickTimestamp <= self.state.profileMenuClosedAt
-                    || self.state.gridState.isContextMenuOpen
-                    || clickTimestamp <= self.state.gridState.contextMenuClosedAt {
-                    return
-                }
-                // In grid mode the panel covers the whole screen, so
-                // a global click is always inside one of our windows;
-                // local taps are handled by the grid view's own gesture.
-                // Skip the cancel-on-outside-click path entirely.
-                if self.state.isGridMode { return }
-                if !RadialPanelFrame.containsInclusive(self.wheel.panel.frame, point: mouse) {
-                    self.handlers.cancel()
+                guard let self else { return }
+                let isVisible = self.state.phase != .hidden || self.grid.isActive
+                let activePanelFrame = self.grid.isActive ? self.grid.panel.frame : self.wheel.panel.frame
+                if LauncherGlobalClickDismissPolicy.shouldDismiss(
+                    isVisible: isVisible,
+                    isProfileMenuOpen: self.state.isProfileMenuOpen,
+                    isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+                    clickTimestamp: clickTimestamp,
+                    profileMenuClosedAt: self.state.profileMenuClosedAt,
+                    gridContextMenuClosedAt: self.state.gridState.contextMenuClosedAt,
+                    activePanelFrame: activePanelFrame,
+                    clickScreenPoint: mouse
+                ) {
+                    self.handlers.dismissForExternalClick()
                 }
             }
         }

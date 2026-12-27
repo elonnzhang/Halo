@@ -20,17 +20,25 @@ extension RadialView {
         return IdentityColor.fromStudioHex(theme.color)
     }
 
+    /// Returns the hovered slot's identity color only when that slot holds an app.
+    /// Hovering an empty slot returns `nil` so its neutral placeholder color does
+    /// not override the active profile tint, Studio theme glow, or idle glass state.
+    internal static func hoveredGlowColor(for slot: HaloSlot?) -> IdentityColor? {
+        slot?.app != nil ? slot?.identityColor : nil
+    }
+
     @ViewBuilder
     var haloGlow: some View {
         let layout = ringLayout
+        let activeHoveredColor = Self.hoveredGlowColor(for: hoveredSlot)
         let glowColor = Self.resolvedHaloGlowColor(
-            hoveredSlotColor: hoveredSlot?.identityColor,
+            hoveredSlotColor: activeHoveredColor,
             profileTint: state.profileTint,
             theme: state.artwork.theme
         )
         SoftMistHaloView(
             identityColor: glowColor,
-            isHovering: currentHoverAccent != nil,
+            isHovering: activeHoveredColor != nil,
             isPresented: Self.shouldAnimateSoftMist(
                 phase: state.phase,
                 isGridMode: state.isGridMode,
@@ -57,8 +65,9 @@ extension RadialView {
     var wheelBackground: some View {
         let layout = ringLayout
         let d = layout.discDiameter
-        let tint = currentHoverAccent ?? .clear
-        let isHovering = currentHoverAccent != nil
+        let activeHoveredColor = Self.hoveredGlowColor(for: hoveredSlot)
+        let tint = activeHoveredColor?.swiftUIColor ?? .clear
+        let isHovering = activeHoveredColor != nil
         // Liquid Glass already produces content-aware refraction; keep the
         // manual tint subtle there. On the legacy NSVisualEffectView path the
         // material is inert, so the manual tint is the only carrier of the

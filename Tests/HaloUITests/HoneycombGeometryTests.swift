@@ -115,4 +115,63 @@ final class HoneycombGeometryTests: XCTestCase {
             XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: insidePoint, strip: badStrip, band: 20), 1)
         }
     }
+
+    func testStripFadeOpacityGuardsZeroAreaAndOverflowingRectsAndHugeBand() {
+        // CGRect.zero and zero-width / zero-height strips must never create a ghost fade box near (0, 0).
+        let zeroAreaStrips: [CGRect] = [
+            .zero,
+            CGRect(x: 0, y: 0, width: 0, height: 40),
+            CGRect(x: 0, y: 0, width: 200, height: 0),
+            CGRect(x: 100, y: 100, width: 0, height: 0),
+        ]
+        for strip in zeroAreaStrips {
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: .zero, strip: strip, band: 20), 1)
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 5, y: 5), strip: strip, band: 20), 1)
+            XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 100, y: 100), strip: strip, band: 20), 1)
+        }
+
+        // Huge coordinates where origin + size overflows maxX / maxY to +.infinity return 1 cleanly.
+        let overflowStrips: [CGRect] = [
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: 100, height: 40),
+            CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 100, height: 40),
+            CGRect(x: CGFloat.greatestFiniteMagnitude * 0.75, y: 0, width: CGFloat.greatestFiniteMagnitude * 0.75, height: 40),
+        ]
+        for strip in overflowStrips {
+            let opacity = HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 10, y: 10), strip: strip, band: 20)
+            XCTAssertEqual(opacity, 1)
+        }
+
+        // Huge band (.greatestFiniteMagnitude) must not overflow insetBy and must stay finite in 0...1.
+        let strip = CGRect(x: 100, y: 100, width: 200, height: 40)
+        XCTAssertEqual(
+            HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 200, y: 120), strip: strip, band: .greatestFiniteMagnitude),
+            0
+        )
+        let outsideHugeBand = HoneycombGeometry.stripFadeOpacity(
+            cellCenter: CGPoint(x: 50, y: 120),
+            strip: strip,
+            band: .greatestFiniteMagnitude
+        )
+        XCTAssertTrue(outsideHugeBand.isFinite)
+        XCTAssertGreaterThanOrEqual(outsideHugeBand, 0)
+        XCTAssertLessThanOrEqual(outsideHugeBand, 1)
+
+        // Distance overflow (cellCenter far from strip) returns 1 cleanly.
+        let farStrip = CGRect(x: -CGFloat.greatestFiniteMagnitude * 0.75, y: 0, width: 100, height: 40)
+        XCTAssertEqual(
+            HoneycombGeometry.stripFadeOpacity(
+                cellCenter: CGPoint(x: CGFloat.greatestFiniteMagnitude * 0.75, y: 20),
+                strip: farStrip,
+                band: .greatestFiniteMagnitude
+            ),
+            1
+        )
+
+        // Normal inside, border (all 4 edges), band ramp, corner, and outside behavior.
+        XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 100, y: 120), strip: strip, band: 20), 0)
+        XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 300, y: 140), strip: strip, band: 20), 0)
+        XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 90, y: 85), strip: strip, band: 20), 0.75, accuracy: 0.0001)
+        XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 80, y: 120), strip: strip, band: 20), 1)
+        XCTAssertEqual(HoneycombGeometry.stripFadeOpacity(cellCenter: CGPoint(x: 350, y: 120), strip: strip, band: 20), 1)
+    }
 }

@@ -404,4 +404,156 @@ final class AppPreferencesBoundsTests: XCTestCase {
         XCTAssertEqual(afterReset.iconRadius, afterReset.defaultIconRadius, accuracy: 0.001)
         XCTAssertEqual(afterReset.panelScale, 1.0, accuracy: 0.001)
     }
+
+    // MARK: Type-safe numeric UserDefaults readers (corrupted strings / booleans / non-numeric types)
+
+    func test_readNumericHelpers_rejectBooleansNonNumericStringsAndForeignTypes() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let key = "halo.test.numericReader"
+
+        // Absent key
+        XCTAssertNil(prefs.readNumericDouble(forKey: key))
+        XCTAssertNil(prefs.readNumericInt(forKey: key))
+
+        // Booleans must be rejected (not coerced to 0 / 1)
+        for boolVal in [true, false] {
+            defaults.set(boolVal, forKey: key)
+            XCTAssertNil(prefs.readNumericDouble(forKey: key), "Bool \(boolVal) should be rejected by readNumericDouble")
+            XCTAssertNil(prefs.readNumericInt(forKey: key), "Bool \(boolVal) should be rejected by readNumericInt")
+        }
+
+        // Corrupted strings must be rejected
+        for badString in ["Space", "abc", "true", "false", "", "   \n\t ", "nan", "inf", "-infinity"] {
+            defaults.set(badString, forKey: key)
+            XCTAssertNil(prefs.readNumericDouble(forKey: key), "String '\(badString)' should be rejected by readNumericDouble")
+            XCTAssertNil(prefs.readNumericInt(forKey: key), "String '\(badString)' should be rejected by readNumericInt")
+        }
+
+        // Foreign plist types (Data, Array, Dictionary, Date) must be rejected
+        let foreignValues: [Any] = [Data([0x01, 0x02]), [1, 2], ["k": 1], Date(timeIntervalSince1970: 100)]
+        for foreign in foreignValues {
+            defaults.set(foreign, forKey: key)
+            XCTAssertNil(prefs.readNumericDouble(forKey: key))
+            XCTAssertNil(prefs.readNumericInt(forKey: key))
+        }
+
+        // Fractional numbers are accepted by readNumericDouble but rejected by readNumericInt (no silent truncation)
+        defaults.set(1.9, forKey: key)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 1.9, accuracy: 0.0001)
+        XCTAssertNil(prefs.readNumericInt(forKey: key))
+
+        defaults.set("1.9", forKey: key)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 1.9, accuracy: 0.0001)
+        XCTAssertNil(prefs.readNumericInt(forKey: key))
+
+        // Valid numbers & whitespace-padded numeric strings are accepted
+        defaults.set(49, forKey: key)
+        XCTAssertEqual(prefs.readNumericInt(forKey: key), 49)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 49.0, accuracy: 0.0001)
+
+        defaults.set(0, forKey: key)
+        XCTAssertEqual(prefs.readNumericInt(forKey: key), 0)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 0.0, accuracy: 0.0001)
+
+        defaults.set("  49 \n", forKey: key)
+        XCTAssertEqual(prefs.readNumericInt(forKey: key), 49)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 49.0, accuracy: 0.0001)
+
+        defaults.set("  0.78 \t", forKey: key)
+        XCTAssertEqual(prefs.readNumericDouble(forKey: key) ?? -1, 0.78, accuracy: 0.0001)
+        XCTAssertNil(prefs.readNumericInt(forKey: key))
+    }
+
+    func test_numericProperties_fallBackToDefaultsOnCorruptedTypesAndAcceptValidStrings() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        let corruptedValues: [Any] = [
+            "Space",
+            "abc",
+            "true",
+            "",
+            true,
+            false,
+            Data([0xFF]),
+            ["bad"],
+        ]
+
+        // 1. Hotkey properties: corrupted strings/booleans/Data/Array never coerce to 0 (⌘⌥A) or 1 (⌘Space).
+        for bad in corruptedValues {
+            defaults.set(bad, forKey: AppPreferences.Keys.hotkeyKeyCode)
+            defaults.set(bad, forKey: AppPreferences.Keys.hotkeyMods)
+            XCTAssertEqual(prefs.hotkeyKeyCode, 49, "Corrupted hotkeyKeyCode \(bad) must fall back to 49")
+            XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option], "Corrupted hotkeyMods \(bad) must fall back to [.command, .option]")
+        }
+        // Fractional floats must also fall back rather than silently truncating.
+        defaults.set(1.9, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(1.9, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        // Valid numeric strings work.
+        defaults.set("36", forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set("4", forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 36)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.control])
+
+        // 2. Timing properties: cmdHoldDuration & cmdDoubleTapGap
+        for bad in corruptedValues {
+            defaults.set(bad, forKey: AppPreferences.Keys.cmdHoldDuration)
+            defaults.set(bad, forKey: AppPreferences.Keys.cmdDoubleTapGap)
+            XCTAssertEqual(prefs.cmdHoldDuration, 1.5, accuracy: 0.001, "Corrupted cmdHoldDuration \(bad)")
+            XCTAssertEqual(prefs.cmdDoubleTapGap, 0.30, accuracy: 0.001, "Corrupted cmdDoubleTapGap \(bad)")
+        }
+        defaults.set("2.25", forKey: AppPreferences.Keys.cmdHoldDuration)
+        defaults.set("0.35", forKey: AppPreferences.Keys.cmdDoubleTapGap)
+        XCTAssertEqual(prefs.cmdHoldDuration, 2.25, accuracy: 0.001)
+        XCTAssertEqual(prefs.cmdDoubleTapGap, 0.35, accuracy: 0.001)
+
+        // 3. Layout properties (including cached write-through invalidation on corruption)
+        prefs.haloDiameter = 340
+        prefs.iconSize = 54
+        prefs.iconRadius = 110
+        prefs.panelScale = 1.25
+
+        for bad in corruptedValues {
+            defaults.set(bad, forKey: AppPreferences.Keys.haloDiameter)
+            defaults.set(bad, forKey: AppPreferences.Keys.iconSize)
+            defaults.set(bad, forKey: AppPreferences.Keys.iconRadius)
+            defaults.set(bad, forKey: AppPreferences.Keys.panelScale)
+
+            XCTAssertEqual(prefs.haloDiameter, AppPreferences.defaultHaloDiameter, accuracy: 0.001, "Corrupted haloDiameter \(bad)")
+            XCTAssertEqual(prefs.iconSize, AppPreferences.defaultIconSize, accuracy: 0.001, "Corrupted iconSize \(bad)")
+            XCTAssertEqual(prefs.iconRadius, prefs.defaultIconRadius, accuracy: 0.001, "Corrupted iconRadius \(bad)")
+            XCTAssertEqual(prefs.panelScale, 1.0, accuracy: 0.001, "Corrupted panelScale \(bad)")
+        }
+        defaults.set("320", forKey: AppPreferences.Keys.haloDiameter)
+        defaults.set("52", forKey: AppPreferences.Keys.iconSize)
+        defaults.set("1.20", forKey: AppPreferences.Keys.panelScale)
+        XCTAssertEqual(prefs.haloDiameter, 320, accuracy: 0.001)
+        XCTAssertEqual(prefs.iconSize, 52, accuracy: 0.001)
+        XCTAssertEqual(prefs.panelScale, 1.20, accuracy: 0.001)
+
+        // 4. Backdrop & ALL lens properties
+        for bad in corruptedValues {
+            defaults.set(bad, forKey: AppPreferences.Keys.backdropOpacity)
+            defaults.set(bad, forKey: AppPreferences.Keys.lensRimFade)
+            defaults.set(bad, forKey: AppPreferences.Keys.lensTilt)
+            defaults.set(bad, forKey: AppPreferences.Keys.lensEllipse)
+
+            XCTAssertEqual(prefs.backdropOpacity, AppPreferences.backdropOpacityDefault, accuracy: 0.001, "Corrupted backdropOpacity \(bad)")
+            XCTAssertEqual(prefs.lensRimFade, AppPreferences.lensRimFadeDefault, accuracy: 0.001, "Corrupted lensRimFade \(bad)")
+            XCTAssertEqual(prefs.lensTilt, AppPreferences.lensTiltDefault, accuracy: 0.001, "Corrupted lensTilt \(bad)")
+            XCTAssertEqual(prefs.lensEllipseRatio, AppPreferences.lensEllipseDefault, accuracy: 0.001, "Corrupted lensEllipseRatio \(bad)")
+        }
+        defaults.set("0.62", forKey: AppPreferences.Keys.backdropOpacity)
+        defaults.set("0.50", forKey: AppPreferences.Keys.lensRimFade)
+        defaults.set("18", forKey: AppPreferences.Keys.lensTilt)
+        defaults.set("1.85", forKey: AppPreferences.Keys.lensEllipse)
+        XCTAssertEqual(prefs.backdropOpacity, 0.62, accuracy: 0.001)
+        XCTAssertEqual(prefs.lensRimFade, 0.50, accuracy: 0.001)
+        XCTAssertEqual(prefs.lensTilt, 18, accuracy: 0.001)
+        XCTAssertEqual(prefs.lensEllipseRatio, 1.85, accuracy: 0.001)
+    }
 }

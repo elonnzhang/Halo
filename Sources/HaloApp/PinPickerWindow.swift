@@ -29,6 +29,9 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             handle.window.orderOut(nil)
             handle.window.close()
             if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: handle.window) {
+                if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                    NSColorPanel.shared.orderOut(nil)
+                }
                 NSApp?.setActivationPolicy(.accessory)
             }
         }
@@ -188,6 +191,9 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
 
     private func restoreActivationPolicyIfNeeded(excluding closingWindow: NSWindow) {
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closingWindow) {
+            if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                NSColorPanel.shared.orderOut(nil)
+            }
             NSApp.setActivationPolicy(.accessory)
         }
     }

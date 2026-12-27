@@ -1098,12 +1098,24 @@ final class StudioModel: ObservableObject {
         return ids
     }
 
+    static var haloThemeType: UTType {
+        UTType(filenameExtension: "halotheme", conformingTo: .json) ?? .json
+    }
+
+    static var allowedThemeImportTypes: [UTType] {
+        var types: [UTType] = [haloThemeType]
+        if haloThemeType != .json {
+            types.append(.json)
+        }
+        return types
+    }
+
     var canImport: Bool { !loading && !saving && !generating && !importing }
 
     func importFile(_ kind: ImportKind) {
         guard canImport else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = kind == .theme ? [UTType(filenameExtension: "halotheme") ?? .json] : [.png, .jpeg, .webP]
+        panel.allowedContentTypes = kind == .theme ? Self.allowedThemeImportTypes : [.png, .jpeg, .webP]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         importFromURL(url, kind: kind)
     }
@@ -1209,7 +1221,8 @@ final class StudioModel: ObservableObject {
 
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ProfileTransfer.sanitizedExportBasename(profile.name, fallback: "Halo") + ".halotheme"
-        panel.allowedContentTypes = [UTType(filenameExtension: "halotheme") ?? .json]
+        panel.allowedContentTypes = [Self.haloThemeType]
+        panel.allowsOtherFileTypes = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         handedOffToTask = true

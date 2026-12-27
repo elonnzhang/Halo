@@ -23,10 +23,9 @@ extension AppPreferences {
     }
 
     internal func readLayoutRaw(forKey key: String) -> (snapshot: LayoutRawValueSnapshot, value: Double) {
-        guard defaults.object(forKey: key) != nil else {
+        guard let value = readNumericDouble(forKey: key) else {
             return (.absent, 0)
         }
-        let value = defaults.double(forKey: key)
         return (.number(Self.canonicalDoubleBitPattern(value)), value)
     }
 
@@ -190,10 +189,9 @@ extension AppPreferences {
     /// the ALL Launchpad background (0.20...1.00, default 0.78).
     public var backdropOpacity: Double {
         get {
-            guard defaults.object(forKey: Keys.backdropOpacity) != nil else {
+            guard let raw = readNumericDouble(forKey: Keys.backdropOpacity) else {
                 return Self.backdropOpacityDefault
             }
-            let raw = defaults.double(forKey: Keys.backdropOpacity)
             return Self.sanitized(raw, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
         }
         set {
@@ -219,11 +217,11 @@ extension AppPreferences {
     /// opaque, 0.36 matches the flat sheet.
     public var lensRimFade: CGFloat {
         get {
-            guard defaults.object(forKey: Keys.lensRimFade) != nil else {
+            guard let raw = readNumericDouble(forKey: Keys.lensRimFade) else {
                 return Self.lensRimFadeDefault
             }
             return Self.sanitized(
-                CGFloat(defaults.double(forKey: Keys.lensRimFade)),
+                CGFloat(raw),
                 default: Self.lensRimFadeDefault,
                 range: Self.lensRimFadeRange
             )
@@ -240,11 +238,11 @@ extension AppPreferences {
     /// Degrees an ALL icon turns away from the viewer at the screen edge.
     public var lensTilt: CGFloat {
         get {
-            guard defaults.object(forKey: Keys.lensTilt) != nil else {
+            guard let raw = readNumericDouble(forKey: Keys.lensTilt) else {
                 return Self.lensTiltDefault
             }
             return Self.sanitized(
-                CGFloat(defaults.double(forKey: Keys.lensTilt)),
+                CGFloat(raw),
                 default: Self.lensTiltDefault,
                 range: Self.lensTiltRange
             )
@@ -272,11 +270,11 @@ extension AppPreferences {
     /// Long-axis : short-axis ratio of the ALL lens when not automatic.
     public var lensEllipseRatio: CGFloat {
         get {
-            guard defaults.object(forKey: Keys.lensEllipse) != nil else {
+            guard let raw = readNumericDouble(forKey: Keys.lensEllipse) else {
                 return Self.lensEllipseDefault
             }
             return Self.sanitized(
-                CGFloat(defaults.double(forKey: Keys.lensEllipse)),
+                CGFloat(raw),
                 default: Self.lensEllipseDefault,
                 range: Self.lensEllipseRange
             )
