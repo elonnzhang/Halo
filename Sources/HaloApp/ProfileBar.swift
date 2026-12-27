@@ -74,8 +74,18 @@ struct ProfileBar<Page: View>: View {
                 clearDragState()
             }
         }
+        .compatOnChange(of: prefs.profiles) { newProfiles in
+            if let id = renamingID, !newProfiles.contains(where: { $0.id == id }) {
+                cancelRename()
+            }
+            if let id = draggedID, !newProfiles.contains(where: { $0.id == id }) {
+                clearDragState()
+            } else if let id = dropTargetID, !newProfiles.contains(where: { $0.id == id }) {
+                dropTargetID = nil
+            }
+        }
         .onDisappear {
-            if let id = renamingID { commitRename(for: id) }
+            commitActiveRenameIfNeeded()
             clearDragState()
             importTask?.cancel()
             importTask = nil
@@ -284,7 +294,7 @@ struct ProfileBar<Page: View>: View {
                     Button("Move Right") { moveProfile(profile.id, by: 1) }
                 }
                 if canDelete {
-                    Button("Delete") { deletingID = profile.id }
+                    Button("Delete") { requestDelete(profile) }
                 }
             }
         }
@@ -397,14 +407,18 @@ struct ProfileBar<Page: View>: View {
         }
         Divider()
         Button("Share Profile Card…") {
-            sharingCardProfile = profile
+            commitActiveRenameIfNeeded()
+            sharingCardProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         }
         Button("Export Profile…") {
-            startExportProfiles([profile], suggestedFileName: profile.name)
+            commitActiveRenameIfNeeded()
+            let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+            startExportProfiles([liveProfile], suggestedFileName: liveProfile.name)
         }
         .disabled(isExportingProfile)
         if includeExportAll && prefs.profiles.count > 1 {
             Button("Export All Profiles…") {
+                commitActiveRenameIfNeeded()
                 startExportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
             }
             .disabled(isExportingProfile)
@@ -415,7 +429,7 @@ struct ProfileBar<Page: View>: View {
         .disabled(isImportingProfile)
         Divider()
         Button("Delete", role: .destructive) {
-            deletingID = profile.id
+            requestDelete(profile)
         }
         .disabled(prefs.profiles.count <= 1)
     }
@@ -434,10 +448,21 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startRename(_ profile: BindingProfile) {
-        if let id = renamingID, id != profile.id { commitRename(for: id) }
+        if renamingID == profile.id {
+            renameFieldFocused = true
+            return
+        }
+        commitActiveRenameIfNeeded()
+        let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         didSelectRenameText = false
-        renameDraft = profile.name
-        renamingID = profile.id
+        renameDraft = liveProfile.name
+        renamingID = liveProfile.id
+    }
+
+    private func commitActiveRenameIfNeeded() {
+        if let id = renamingID {
+            commitRename(for: id)
+        }
     }
 
     private func commitRename(for id: UUID) {
@@ -454,22 +479,33 @@ struct ProfileBar<Page: View>: View {
         didSelectRenameText = false
     }
 
+    private func requestDelete(_ profile: BindingProfile) {
+        if renamingID == profile.id {
+            cancelRename()
+        } else {
+            commitActiveRenameIfNeeded()
+        }
+        deletingID = profile.id
+    }
+
     private func duplicate(_ profile: BindingProfile) {
+        commitActiveRenameIfNeeded()
+        let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         let copyBase = String(
             format: NSLocalizedString("%@ copy", comment: "Default name when duplicating a profile"),
-            profile.name
+            liveProfile.name
         )
         let name = ProfileTransfer.uniqueProfileName(
             base: copyBase,
             existingNames: prefs.profiles.map(\.name)
         )
-        let copy = prefs.addProfile(name: name, cloning: profile.id)
+        let copy = prefs.addProfile(name: name, cloning: liveProfile.id)
         (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(copy.id)
     }
 
     private func moveProfile(_ id: UUID, by delta: Int) {
-        if let activeRenameID = renamingID { commitRename(for: activeRenameID) }
+        commitActiveRenameIfNeeded()
         guard let currentIndex = prefs.profiles.firstIndex(where: { $0.id == id }) else { return }
         let targetIndex = currentIndex + delta
         guard targetIndex >= 0, targetIndex < prefs.profiles.count else { return }
@@ -485,9 +521,11 @@ struct ProfileBar<Page: View>: View {
     @State private var isLaunchingScene = false
 
     private func launchScene(for profile: BindingProfile, bundleIDs: [String]) {
+        commitActiveRenameIfNeeded()
         guard !isLaunchingScene, !bundleIDs.isEmpty else { return }
         isLaunchingScene = true
-        let profileName = profile.name
+        let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+        let profileName = liveProfile.name
         Task { @MainActor in
             defer { isLaunchingScene = false }
             let summary = await Switcher.live().launchScene(bundleIDs: bundleIDs)
@@ -582,6 +620,7 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startImportProfile() {
+        commitActiveRenameIfNeeded()
         guard !isImportingProfile else { return }
         importTask?.cancel()
         let currentID = UUID()
@@ -643,6 +682,7 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startNewProfile() {
+        commitActiveRenameIfNeeded()
         newName = defaultNewProfileName()
         newStart = .cloneActive
         showingNewSheet = true

@@ -89,6 +89,9 @@ final class SettingsWindowController {
             self?.removeScreenObserver()
             SettingsToastCenter.shared.dismiss()
             if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
+                if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                    NSColorPanel.shared.orderOut(nil)
+                }
                 NSApp.setActivationPolicy(.accessory)
             }
         }
@@ -131,10 +134,12 @@ final class SettingsWindowController {
                maxCount: SettingsSection.allCases.count
            ),
            let section = SettingsSection.allCases[safe: index] {
+            if event.isARepeat { return nil }
             SettingsFocusCoordinator.shared.requestFocus(section)
             return nil
         }
         if Self.isShortcutsSheetCommand(event, modifiers: mods) {
+            if event.isARepeat { return nil }
             SettingsFocusCoordinator.shared.requestShowShortcuts()
             return nil
         }
@@ -352,7 +357,11 @@ final class SettingsFocusCoordinator: ObservableObject {
 
     func requestFocus(_ section: SettingsSection, bundleID: String? = nil) {
         pendingSection = section
-        pendingActionsBundleID = bundleID
+        if section != .actions {
+            pendingActionsBundleID = nil
+        } else if let bundleID {
+            pendingActionsBundleID = bundleID
+        }
         tick &+= 1
     }
 

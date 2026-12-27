@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import HaloCore
 
@@ -482,12 +483,78 @@ public struct ActionArcView: View {
         }
     }
 
+    nonisolated internal static let symbolAvailabilityCacheLimit = 256
+
+    private struct SymbolAvailabilityCacheState: Sendable {
+        struct Entry: Sendable {
+            var available: Bool
+            var lastAccess: UInt64
+        }
+
+        var entries: [String: Entry] = [:]
+        var clock: UInt64 = 0
+    }
+
+    nonisolated private static let symbolAvailabilityCache = OSAllocatedUnfairLock(
+        initialState: SymbolAvailabilityCacheState()
+    )
+
+    nonisolated internal static func resetSymbolAvailabilityCache() {
+        symbolAvailabilityCache.withLock { state in
+            state.entries.removeAll(keepingCapacity: false)
+            state.clock = 0
+        }
+    }
+
+    nonisolated internal static var symbolAvailabilityCacheCount: Int {
+        symbolAvailabilityCache.withLock { $0.entries.count }
+    }
+
+    /// Thread-safe, bounded LRU lookup of SF Symbol availability on the
+    /// running macOS version. Avoids repeated AppKit `NSImage(systemSymbolName:)`
+    /// probes during Action Arc hover/re-render frames.
+    @usableFromInline
+    nonisolated internal static func cachedSymbolAvailability(_ name: String) -> Bool {
+        cachedSymbolAvailability(name) {
+            NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
+        }
+    }
+
+    nonisolated internal static func cachedSymbolAvailability(
+        _ name: String,
+        probe: (String) -> Bool
+    ) -> Bool {
+        if let cached = symbolAvailabilityCache.withLock({ state -> Bool? in
+            guard let index = state.entries.index(forKey: name) else { return nil }
+            state.clock &+= 1
+            state.entries.values[index].lastAccess = state.clock
+            return state.entries.values[index].available
+        }) {
+            return cached
+        }
+
+        let available = probe(name)
+        symbolAvailabilityCache.withLock { state in
+            state.clock &+= 1
+            if state.entries[name] == nil && state.entries.count >= symbolAvailabilityCacheLimit {
+                if let oldestKey = state.entries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+                    state.entries.removeValue(forKey: oldestKey)
+                }
+            }
+            state.entries[name] = SymbolAvailabilityCacheState.Entry(
+                available: available,
+                lastAccess: state.clock
+            )
+        }
+        return available
+    }
+
     /// Resolves a custom action's SF Symbol name, falling back to its kind's
     /// guaranteed macOS 13+ default symbol when an imported `.haloprofile`
     /// references a symbol unavailable on the running macOS version.
     public static func resolvedCustomSymbolName(
         for action: HaloAction,
-        isAvailable: (String) -> Bool = { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
+        isAvailable: (String) -> Bool = { cachedSymbolAvailability($0) }
     ) -> String {
         let trimmed = action.effectiveSFSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

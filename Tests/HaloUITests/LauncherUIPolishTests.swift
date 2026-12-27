@@ -1934,4 +1934,106 @@ final class LauncherUIPolishTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Batch 166 / Wave-68: Bounded thread-safe SF Symbol availability cache
+
+    func test_actionArcView_cachedSymbolAvailability_cachesHitsEnforcesBoundAndIsolatesCustomProbe() {
+        ActionArcView.resetSymbolAvailabilityCache()
+        addTeardownBlock { ActionArcView.resetSymbolAvailabilityCache() }
+
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, 0)
+
+        // 1. Repeated lookups for both valid and invalid symbols hit the cache after the first probe.
+        var probeCalls: [String: Int] = [:]
+        let countingProbe: (String) -> Bool = { name in
+            probeCalls[name, default: 0] += 1
+            return name == "star.fill"
+        }
+
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("star.fill", probe: countingProbe))
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("star.fill", probe: countingProbe))
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("star.fill", probe: countingProbe))
+        XCTAssertEqual(probeCalls["star.fill"], 1)
+
+        XCTAssertFalse(ActionArcView.cachedSymbolAvailability("com.halo.bogus.symbol", probe: countingProbe))
+        XCTAssertFalse(ActionArcView.cachedSymbolAvailability("com.halo.bogus.symbol", probe: countingProbe))
+        XCTAssertEqual(probeCalls["com.halo.bogus.symbol"], 1)
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, 2)
+
+        // 2. Explicit `isAvailable` closure bypasses and never pollutes the cache.
+        var customProbeCount = 0
+        let cachedAction = HaloAction(label: "Star", kind: .openURL, payload: "https://example.com", sfSymbol: "star.fill")
+        XCTAssertEqual(
+            ActionArcView.resolvedCustomSymbolName(for: cachedAction, isAvailable: { _ in
+                customProbeCount += 1
+                return false
+            }),
+            HaloActionKind.openURL.defaultSFSymbol
+        )
+        XCTAssertEqual(customProbeCount, 1)
+
+        let uncachedCustomAction = HaloAction(label: "Custom", kind: .openURL, payload: "https://example.com", sfSymbol: "com.halo.uncached.custom")
+        XCTAssertEqual(
+            ActionArcView.resolvedCustomSymbolName(for: uncachedCustomAction, isAvailable: { _ in true }),
+            "com.halo.uncached.custom"
+        )
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, 2)
+
+        // 3. Default `resolvedCustomSymbolName(for:)` uses the cache and matches expected fallbacks.
+        ActionArcView.resetSymbolAvailabilityCache()
+        let realValid = HaloAction(label: "Bolt", kind: .openFolder, payload: "~", sfSymbol: "bolt.fill")
+        let realMissing = HaloAction(label: "Missing", kind: .openFolder, payload: "~", sfSymbol: "com.halo.nonexistent.symbol.cachetest")
+        let defaultSym = HaloAction(label: "Default", kind: .openFolder, payload: "~", sfSymbol: HaloActionKind.openFolder.defaultSFSymbol)
+
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: defaultSym), HaloActionKind.openFolder.defaultSFSymbol)
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, 0, "Kind default should short-circuit before cache")
+
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: realValid), "bolt.fill")
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: realValid), "bolt.fill")
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: realMissing), HaloActionKind.openFolder.defaultSFSymbol)
+        XCTAssertEqual(ActionArcView.resolvedCustomSymbolName(for: realMissing), HaloActionKind.openFolder.defaultSFSymbol)
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, 2)
+
+        // Subsequent probe for already-cached symbols does not invoke a new probe closure.
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("bolt.fill", probe: { _ in
+            XCTFail("Expected cache hit for bolt.fill")
+            return false
+        }))
+        XCTAssertFalse(ActionArcView.cachedSymbolAvailability("com.halo.nonexistent.symbol.cachetest", probe: { _ in
+            XCTFail("Expected cache hit for negative symbol entry")
+            return true
+        }))
+
+        // 4. Cache enforces its upper bound (256 entries) via LRU eviction.
+        ActionArcView.resetSymbolAvailabilityCache()
+        let limit = ActionArcView.symbolAvailabilityCacheLimit
+        for i in 0..<limit {
+            _ = ActionArcView.cachedSymbolAvailability("sym.\(i)", probe: { _ in true })
+        }
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, limit)
+
+        // Touch sym.0 so it becomes MRU while sym.1 remains LRU.
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("sym.0", probe: { _ in
+            XCTFail("sym.0 should still be cached")
+            return false
+        }))
+
+        // Insert 10 more unique symbols; count stays capped at limit.
+        for i in limit..<(limit + 10) {
+            _ = ActionArcView.cachedSymbolAvailability("sym.\(i)", probe: { _ in true })
+        }
+        XCTAssertEqual(ActionArcView.symbolAvailabilityCacheCount, limit)
+
+        // sym.0 survived eviction; sym.1 was evicted and triggers a fresh probe.
+        XCTAssertTrue(ActionArcView.cachedSymbolAvailability("sym.0", probe: { _ in
+            XCTFail("Recently accessed sym.0 should survive LRU eviction")
+            return false
+        }))
+        var reprobedEvicted = false
+        XCTAssertFalse(ActionArcView.cachedSymbolAvailability("sym.1", probe: { _ in
+            reprobedEvicted = true
+            return false
+        }))
+        XCTAssertTrue(reprobedEvicted)
+    }
 }

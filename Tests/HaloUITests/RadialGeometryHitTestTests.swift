@@ -1080,6 +1080,85 @@ final class RadialGeometryHitTestTests: XCTestCase {
         XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: CGFloat.infinity, y: 450), in: sideBySide))
         XCTAssertNil(RadialPanelFrame.screenIndex(containing: CGPoint(x: 720, y: -CGFloat.infinity), in: sideBySide))
     }
+
+    // MARK: - Batch 166 / Wave-68: RadialPanelFrame.edgeAnchor degenerate guards & tolerance sanitization
+
+    func test_edgeAnchor_degenerateRectsAndNonFiniteOrNegativeTolerance() {
+        let validVisible = CGRect(x: 0, y: 40, width: 1440, height: 860) // minY=40, maxY=900
+        let centeredFrame = CGRect(x: 360, y: 200, width: 720, height: 500) // minY=200, maxY=700
+        let nearTopFrame = CGRect(x: 360, y: 398, width: 720, height: 500) // maxY=898 (2pt from maxY=900)
+        let exactTopFrame = CGRect(x: 360, y: 400, width: 720, height: 500) // maxY=900 (flush)
+        let nearBottomFrame = CGRect(x: 360, y: 42, width: 720, height: 500) // minY=42 (2pt from minY=40)
+        let exactBottomFrame = CGRect(x: 360, y: 40, width: 720, height: 500) // minY=40 (flush)
+
+        // Invalid visibleFrame rects always return .none.
+        let badVisibleFrames: [CGRect] = [
+            .null,
+            .infinite,
+            .zero,
+            CGRect(x: 0, y: 0, width: 0, height: 860),
+            CGRect(x: 0, y: 0, width: 1440, height: -100),
+            CGRect(x: CGFloat.nan, y: 40, width: 1440, height: 860),
+            CGRect(x: 0, y: CGFloat.nan, width: 1440, height: 860),
+            CGRect(x: 0, y: 40, width: CGFloat.nan, height: 860),
+            CGRect(x: 0, y: 40, width: 1440, height: CGFloat.infinity),
+            CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 1440, height: CGFloat.greatestFiniteMagnitude),
+        ]
+        for badVisible in badVisibleFrames {
+            XCTAssertEqual(
+                RadialPanelFrame.edgeAnchor(for: exactTopFrame, in: badVisible),
+                .none,
+                "bad visibleFrame=\(badVisible)"
+            )
+        }
+
+        // Invalid panel frame rects always return .none.
+        let badFrames: [CGRect] = [
+            .null,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 400, width: 720, height: 500),
+            CGRect(x: 360, y: CGFloat.nan, width: 720, height: 500),
+            CGRect(x: 360, y: 400, width: CGFloat.nan, height: 500),
+            CGRect(x: 360, y: 400, width: 720, height: CGFloat.nan),
+            CGRect(x: 360, y: CGFloat.infinity, width: 720, height: 500),
+            CGRect(x: 360, y: -CGFloat.infinity, width: 720, height: 500),
+            CGRect(x: 360, y: CGFloat.greatestFiniteMagnitude, width: 720, height: CGFloat.greatestFiniteMagnitude),
+        ]
+        for badFrame in badFrames {
+            XCTAssertEqual(
+                RadialPanelFrame.edgeAnchor(for: badFrame, in: validVisible),
+                .none,
+                "bad frame=\(badFrame)"
+            )
+        }
+
+        // Negative tolerance clamps to 0: 2pt gap is .none, exact flush stays .top / .bottom.
+        for negativeTol: CGFloat in [-0.5, -4, -100] {
+            XCTAssertEqual(RadialPanelFrame.edgeAnchor(for: nearTopFrame, in: validVisible, tolerance: negativeTol), .none)
+            XCTAssertEqual(RadialPanelFrame.edgeAnchor(for: nearBottomFrame, in: validVisible, tolerance: negativeTol), .none)
+            XCTAssertEqual(RadialPanelFrame.edgeAnchor(for: exactTopFrame, in: validVisible, tolerance: negativeTol), .top)
+            XCTAssertEqual(RadialPanelFrame.edgeAnchor(for: exactBottomFrame, in: validVisible, tolerance: negativeTol), .bottom)
+        }
+
+        // Non-finite tolerances (.nan, +.infinity, -.infinity) fall back to edgeAnchorTolerance (4pt).
+        for nonFiniteTol: CGFloat in [.nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                RadialPanelFrame.edgeAnchor(for: centeredFrame, in: validVisible, tolerance: nonFiniteTol),
+                .none,
+                "centered frame with tolerance=\(nonFiniteTol)"
+            )
+            XCTAssertEqual(
+                RadialPanelFrame.edgeAnchor(for: nearTopFrame, in: validVisible, tolerance: nonFiniteTol),
+                .top,
+                "near-top frame with tolerance=\(nonFiniteTol)"
+            )
+            XCTAssertEqual(
+                RadialPanelFrame.edgeAnchor(for: nearBottomFrame, in: validVisible, tolerance: nonFiniteTol),
+                .bottom,
+                "near-bottom frame with tolerance=\(nonFiniteTol)"
+            )
+        }
+    }
 }
 
 // MARK: - Action Arc click hit-test & window shelf vs. screen edges

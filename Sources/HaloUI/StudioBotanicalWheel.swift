@@ -56,9 +56,27 @@ struct StudioBotanicalWheel: View, Equatable {
                         context.clip(to: Path(ellipseIn: opening), options: .inverse)
                     }
                 }
+                let discRadius = discDiameter / 2
+                let resolvedTexture: (image: GraphicsContext.ResolvedImage, rect: CGRect)? = {
+                    guard let texture = artwork.texture else { return nil }
+                    let imageSize = CGSize(width: texture.width, height: texture.height)
+                    let rect = StudioGeometry.crop(
+                        image: imageSize,
+                        in: CGSize(width: discDiameter, height: discDiameter),
+                        x: 0.5,
+                        y: 0.5
+                    )
+                    let offsetRect = rect.offsetBy(dx: -discRadius, dy: -discRadius)
+                    guard rect.width > 0, rect.height > 0,
+                          offsetRect.origin.x.isFinite, offsetRect.origin.y.isFinite,
+                          offsetRect.size.width.isFinite, offsetRect.size.height.isFinite else {
+                        return nil
+                    }
+                    return (context.resolve(Image(decorative: texture, scale: 1)), offsetRect)
+                }()
+                let theme = artwork.theme
                 for slot in slotKeys.reversed() {
                     guard let ring = layout.ring(forSlot: slot.id) else { continue }
-                    let theme = artwork.theme
                     let style = slot.bundleID.flatMap { theme.petals[$0] }
                     let rawLength = style?.length ?? 1
                     let safeLength = (rawLength.isFinite && rawLength > 0) ? rawLength : 1
@@ -66,9 +84,10 @@ struct StudioBotanicalWheel: View, Equatable {
                     let safeIconScale = (rawIconScale.isFinite && rawIconScale > 0) ? rawIconScale : 1
                     let sector = StudioSector(slot: slot.id, ring: ring, layout: layout,
                                               theme: theme, length: safeLength)
-                    let blade = StudioBladeGeometry(sector: sector, radius: discDiameter / 2)
+                    let blade = StudioBladeGeometry(sector: sector, radius: discRadius)
                     let color = Color(studioHex: style?.color ?? theme.color)
-                    draw(blade, in: context, color: color, ring: ring, iconScale: safeIconScale)
+                    draw(blade, in: context, color: color, ring: ring, iconScale: safeIconScale,
+                         resolvedTexture: resolvedTexture)
                 }
             }
         }
@@ -79,7 +98,8 @@ struct StudioBotanicalWheel: View, Equatable {
     }
 
     private func draw(_ blade: StudioBladeGeometry, in context: GraphicsContext,
-                      color: Color, ring: RadialRing, iconScale: Double) {
+                      color: Color, ring: RadialRing, iconScale: Double,
+                      resolvedTexture: (image: GraphicsContext.ResolvedImage, rect: CGRect)?) {
         let outline = blade.outline(underlapping: true)
         guard !outline.isEmpty, blade.angle.isFinite, blade.radius.isFinite, blade.radius > 0 else {
             return
@@ -101,20 +121,12 @@ struct StudioBotanicalWheel: View, Equatable {
             shadow.stroke(blade.margin(underlapping: true), with: .color(.black), lineWidth: 5)
         }
         local.fill(outline, with: .color(color))
-        if let texture = artwork.texture {
-            let diameter = safeDiscDiameter
-            let size = CGSize(width: texture.width, height: texture.height)
-            let rect = StudioGeometry.crop(image: size, in: CGSize(width: diameter, height: diameter), x: 0.5, y: 0.5)
-            let offsetRect = rect.offsetBy(dx: -blade.radius, dy: -blade.radius)
-            if rect.width > 0, rect.height > 0,
-               offsetRect.origin.x.isFinite, offsetRect.origin.y.isFinite,
-               offsetRect.size.width.isFinite, offsetRect.size.height.isFinite {
-                var textured = local
-                textured.clip(to: outline)
-                textured.rotate(by: .radians(-blade.angle))
-                textured.opacity = 0.72
-                textured.draw(Image(decorative: texture, scale: 1), in: offsetRect)
-            }
+        if let resolvedTexture {
+            var textured = local
+            textured.clip(to: outline)
+            textured.rotate(by: .radians(-blade.angle))
+            textured.opacity = 0.72
+            textured.draw(resolvedTexture.image, in: resolvedTexture.rect)
         }
         // Project the same upper-left light onto each blade's tangent and axis.
         let incidence = blade.angle + .pi / 4
@@ -146,7 +158,7 @@ struct StudioBotanicalWheel: View, Equatable {
         context.fill(outline, with: .radialGradient(gradient, center: .zero,
                                                     startRadius: startRadius, endRadius: tip))
         let radius = blade.sector.iconRadius * blade.radius
-        if radius.isFinite {
+        if radius.isFinite, radius > 0 {
             let fold = Gradient(stops: [
                 .init(color: root.opacity(0.28), location: 0),
                 .init(color: light.opacity(0.25 - 0.20 * across), location: 0.22),
@@ -154,8 +166,9 @@ struct StudioBotanicalWheel: View, Equatable {
                 .init(color: light.opacity(0.21 + 0.17 * across), location: 0.80),
                 .init(color: root.opacity(0.24), location: 1)
             ])
-            context.fill(outline, with: .linearGradient(fold, startPoint: blade.point(-1, at: radius),
-                                                        endPoint: blade.point(1, at: radius)))
+            let span = blade.foldSpanPoints(at: radius)
+            context.fill(outline, with: .linearGradient(fold, startPoint: span.start,
+                                                        endPoint: span.end))
         }
         let silk = Gradient(colors: [root.opacity(0.32), root.opacity(0.14), .clear])
         for index in -6...6 {
@@ -183,8 +196,9 @@ struct StudioBotanicalWheel: View, Equatable {
         let folds = Gradient(colors: [jade.opacity(0.25), sun.opacity(0.14 - 0.11 * across),
                                       jade.opacity(0.18), .clear, sun.opacity(0.11 + 0.09 * across),
                                       jade.opacity(0.12), sun.opacity(0.04), jade.opacity(0.25)])
-        context.fill(outline, with: .linearGradient(folds, startPoint: blade.point(-1, at: tip),
-                                                    endPoint: blade.point(1, at: tip)))
+        let span = blade.foldSpanPoints(at: tip)
+        context.fill(outline, with: .linearGradient(folds, startPoint: span.start,
+                                                    endPoint: span.end))
         let veins = blade.veins()
         let veinLight = Gradient(colors: [sun.opacity(0.62), sun.opacity(0.28), sun.opacity(0.11)])
         context.stroke(veins.primary, with: .radialGradient(veinLight, center: .zero, startRadius: 0,

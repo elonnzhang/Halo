@@ -155,9 +155,10 @@ public enum WheelSlotResolver {
         }
         let hasPins = !pinnedSet.isEmpty
 
-        // Compute the full top-N once; reuse it both to fill unpinned slots
-        // (in `.usageAndPins` mode) and to rank slots during OKLCH hue-conflict
-        // resolution across both modes.
+        // Compute the top-N once for `.usageAndPins` autofill (respecting
+        // exact MFU/MRU quotas within `userMaxN`) and extend across ALL active
+        // usage records below when ranking slots for OKLCH hue-conflict
+        // resolution.
         let freqEngine = HaloEngine(profile: frequencyProfile, pinned: [])
         let freqTopN = freqEngine.top(n: userMaxN, from: filteredRecords)
 
@@ -247,19 +248,22 @@ public enum WheelSlotResolver {
             return extractColor(app.bundleID)
         }
 
-        // Higher-frequency apps lock their hue first; pinned apps outside
-        // top-N (and empty slots) fall back to Int.max, tie-broken by index.
+        // Higher-frequency apps lock their hue first across ALL tracked usage
+        // records (not just the top `userMaxN`), so multi-ring `.runningDockApps`
+        // (13–36 apps) and pinned apps ranked beyond `userMaxN` preserve true
+        // usage priority; untracked apps and empty slots fall back to Int.max,
+        // tie-broken by slot index.
         // In Spatial Memory Mode, hue resolution is pinned to slot index order
         // so both slot positions and petal hues stay invariant to usage.
         let usageOrder: [Int]
         if slotSource == .usageAndPins && spatialMemoryMode {
             usageOrder = Array(0..<displayN)
         } else {
-            let frequencyRanking = freqTopN
-                .enumerated()
-                .reduce(into: [String: Int]()) { acc, pair in
-                    acc[pair.element.bundleID] = pair.offset
-                }
+            let frequencyRanking = Self.buildFrequencyRanking(
+                topN: freqTopN,
+                filteredRecords: filteredRecords,
+                frequencyProfile: frequencyProfile
+            )
             usageOrder = (0..<displayN).sorted { lhs, rhs in
                 let lr = placed[lhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
                 let rr = placed[rhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
@@ -287,6 +291,58 @@ public enum WheelSlotResolver {
             configuredSlotCount: userMaxN,
             slots: resolvedSlots
         )
+    }
+
+    /// Builds a complete bundleID → usage-rank table starting with `topN`
+    /// (preserving `HaloEngine`'s exact `userMaxN` MFU/MRU quota ordering) and
+    /// appending all remaining canonicalized active records in profile order so
+    /// apps ranked beyond `userMaxN` retain relative priority during hue-conflict
+    /// resolution.
+    private static func buildFrequencyRanking(
+        topN: [AppRef],
+        filteredRecords: [UsageRecord],
+        frequencyProfile: FrequencyProfile
+    ) -> [String: Int] {
+        var ranking: [String: Int] = [:]
+        ranking.reserveCapacity(max(topN.count, filteredRecords.count))
+        for (offset, app) in topN.enumerated() {
+            ranking[app.bundleID] = offset
+        }
+        guard !filteredRecords.isEmpty else { return ranking }
+
+        let activeRecords = HaloEngine.canonicalise(filteredRecords).filter { $0.activations > 0 }
+        guard activeRecords.count > ranking.count else { return ranking }
+
+        let remaining = activeRecords.filter { ranking[$0.app.bundleID] == nil }
+        let orderedRemaining: [UsageRecord]
+        switch frequencyProfile {
+        case .mruOnly:
+            orderedRemaining = remaining.sorted { lhs, rhs in
+                switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame:
+                    if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+                    return lhs.app.bundleID < rhs.app.bundleID
+                }
+            }
+        case .mfuOnly, .balanced:
+            orderedRemaining = remaining.sorted { lhs, rhs in
+                if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
+                switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame: return lhs.app.bundleID < rhs.app.bundleID
+                }
+            }
+        }
+
+        var nextRank = topN.count
+        for record in orderedRemaining {
+            ranking[record.app.bundleID] = nextRank
+            nextRank += 1
+        }
+        return ranking
     }
 }
 

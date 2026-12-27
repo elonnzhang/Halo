@@ -1059,8 +1059,20 @@ public enum RadialPanelFrame {
         in visibleFrame: CGRect,
         tolerance: CGFloat = edgeAnchorTolerance
     ) -> SummonEdgeAnchor {
-        let flushTop = frame.maxY >= visibleFrame.maxY - tolerance
-        let flushBottom = frame.minY <= visibleFrame.minY + tolerance
+        guard isValidFiniteRect(visibleFrame),
+              !frame.isNull,
+              !frame.isInfinite,
+              frame.origin.x.isFinite,
+              frame.origin.y.isFinite,
+              frame.size.width.isFinite,
+              frame.size.height.isFinite,
+              frame.minY.isFinite,
+              frame.maxY.isFinite else {
+            return .none
+        }
+        let safeTolerance = tolerance.isFinite ? max(0, tolerance) : edgeAnchorTolerance
+        let flushTop = frame.maxY >= visibleFrame.maxY - safeTolerance
+        let flushBottom = frame.minY <= visibleFrame.minY + safeTolerance
         if flushTop && flushBottom {
             // A panel taller than the visible frame touches both edges. Put the
             // profile strip on the side that pokes less past the screen.

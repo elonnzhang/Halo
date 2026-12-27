@@ -337,4 +337,51 @@ final class StudioBladeGeometryTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Fold gradient span points (1-slot non-degenerate & multi-slot parity)
+
+    func test_foldSpanPoints_singleSlotIsHorizontalSymmetricAndMultiSlotMatchesBladePoints() {
+        let radius: CGFloat = 190
+        let distance: CGFloat = 120
+
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+
+            // 1-slot blade: non-degenerate horizontal span (-d, 0) -> (+d, 0).
+            let singleSector = StudioSector(index: 0, count: 1, theme: theme)
+            let singleBlade = StudioBladeGeometry(sector: singleSector, radius: radius)
+            let singleSpan = singleBlade.foldSpanPoints(at: distance)
+            XCTAssertTrue(singleSpan.start.x.isFinite && singleSpan.start.y.isFinite)
+            XCTAssertTrue(singleSpan.end.x.isFinite && singleSpan.end.y.isFinite)
+            XCTAssertNotEqual(singleSpan.start, singleSpan.end, "\(shape) 1-slot span must be non-degenerate")
+            XCTAssertEqual(singleSpan.start.x, -distance, accuracy: 1e-9, "\(shape) 1-slot start.x")
+            XCTAssertEqual(singleSpan.start.y, 0, accuracy: 1e-9, "\(shape) 1-slot start.y")
+            XCTAssertEqual(singleSpan.end.x, distance, accuracy: 1e-9, "\(shape) 1-slot end.x")
+            XCTAssertEqual(singleSpan.end.y, 0, accuracy: 1e-9, "\(shape) 1-slot end.y")
+
+            // Multi-slot blades: match (point(-1, at:), point(1, at:)) exactly.
+            for count in [2, 4, 8, 12] {
+                let sector = StudioSector(index: 0, count: count, theme: theme)
+                let blade = StudioBladeGeometry(sector: sector, radius: radius)
+                let span = blade.foldSpanPoints(at: distance)
+                let expectedStart = blade.point(-1, at: distance)
+                let expectedEnd = blade.point(1, at: distance)
+
+                XCTAssertTrue(span.start.x.isFinite && span.start.y.isFinite)
+                XCTAssertTrue(span.end.x.isFinite && span.end.y.isFinite)
+                XCTAssertNotEqual(span.start, span.end, "\(shape) count=\(count) span must be non-degenerate")
+                XCTAssertEqual(span.start.x, expectedStart.x, accuracy: 1e-9, "\(shape) count=\(count) start.x")
+                XCTAssertEqual(span.start.y, expectedStart.y, accuracy: 1e-9, "\(shape) count=\(count) start.y")
+                XCTAssertEqual(span.end.x, expectedEnd.x, accuracy: 1e-9, "\(shape) count=\(count) end.x")
+                XCTAssertEqual(span.end.y, expectedEnd.y, accuracy: 1e-9, "\(shape) count=\(count) end.y")
+            }
+
+            // Invalid / non-positive / non-finite distances sanitize cleanly to (.zero, .zero).
+            for badDistance: CGFloat in [0, -1, -120, .nan, .infinity, -.infinity] {
+                let badSpan = singleBlade.foldSpanPoints(at: badDistance)
+                XCTAssertEqual(badSpan.start, .zero, "\(shape) distance=\(badDistance)")
+                XCTAssertEqual(badSpan.end, .zero, "\(shape) distance=\(badDistance)")
+            }
+        }
+    }
 }

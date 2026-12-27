@@ -564,4 +564,114 @@ final class WheelSlotSnapshotTests: XCTestCase {
             1
         )
     }
+
+    // MARK: - Batch 166 / Wave-68: Full-history hue-conflict ranking beyond userMaxN
+
+    func test_runningDockApps_multiRingHueConflict_preservesUsagePriorityBeyondUserMaxN() {
+        // 16 running apps with slotCount = 8 (multi-ring 16 slots):
+        // Rank #1 has 160 activations / 1m ago down to rank #16 with 10 activations / 16m ago.
+        // Place lower-ranked app #15 BEFORE app #10 in `runningBundleIDs` so slot-index
+        // tie-breaking would have let #15 steal #10's hue if ranking were truncated at userMaxN.
+        let rankedIDs = (1...16).map { "com.example.app\($0)" }
+        let records: [UsageRecord] = rankedIDs.enumerated().map { idx, id in
+            record(id, name: "App\(idx + 1)", activations: (16 - idx) * 10, minutesAgo: Double(idx + 1))
+        }
+
+        let app10 = "com.example.app10"
+        let app15 = "com.example.app15"
+        var runningOrder = rankedIDs.filter { $0 != app10 && $0 != app15 }
+        runningOrder.insert(app15, at: 0) // slot 0 (earlier slot index, lower usage rank #15)
+        runningOrder.append(app10)        // slot 15 (later slot index, higher usage rank #10)
+
+        let collidingBlue = color(hue: 210)
+        let expectedShift = 360.0 / 16.0 * 0.4 // 9.0°
+
+        for profile in FrequencyProfile.allCases {
+            let snapshot = WheelSlotResolver.resolve(
+                slotCount: 8,
+                frequencyProfile: profile,
+                pinnedBundleIDs: Array(repeating: nil, count: 8),
+                usageRecords: records,
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { ($0 == app10 || $0 == app15) ? collidingBlue : nil },
+                slotSource: .runningDockApps,
+                runningBundleIDs: runningOrder
+            )
+
+            XCTAssertEqual(snapshot.displaySlotCount, 16, "profile=\(profile)")
+            let slot15 = snapshot.slots[0]
+            let slot10 = snapshot.slots[15]
+            XCTAssertEqual(slot15.app?.bundleID, app15, "profile=\(profile)")
+            XCTAssertEqual(slot10.app?.bundleID, app10, "profile=\(profile)")
+            XCTAssertEqual(
+                slot10.identityColor.hue,
+                210,
+                accuracy: 0.001,
+                "Higher-ranked #10 must keep original hue for profile=\(profile)"
+            )
+            XCTAssertEqual(
+                slot15.identityColor.hue,
+                210 + expectedShift,
+                accuracy: 0.001,
+                "Lower-ranked #15 must shift hue for profile=\(profile)"
+            )
+        }
+    }
+
+    func test_usageAndPins_pinnedAppsRankedBeyondUserMaxN_preserveUsagePriorityOnHueConflict() {
+        // 12 tracked apps with slotCount = 8:
+        // Pin #12 at slot 0 and #10 at slot 1 (both ranked beyond userMaxN = 8, with #12 at the
+        // earlier slot index). Unpinned slots 2...7 autofill with the top-6 usage apps.
+        let rankedIDs = (1...12).map { "com.example.app\($0)" }
+        let records: [UsageRecord] = rankedIDs.enumerated().map { idx, id in
+            record(id, name: "App\(idx + 1)", activations: (12 - idx) * 10, minutesAgo: Double(idx + 1))
+        }
+
+        let app10 = "com.example.app10"
+        let app12 = "com.example.app12"
+        var pins: [String?] = Array(repeating: nil, count: 8)
+        pins[0] = app12 // slot 0 (earlier slot index, lower usage rank #12)
+        pins[1] = app10 // slot 1 (later slot index, higher usage rank #10)
+
+        let collidingBlue = color(hue: 210)
+        let expectedShift = 360.0 / 8.0 * 0.4 // 18.0°
+
+        for profile in FrequencyProfile.allCases {
+            let snapshot = WheelSlotResolver.resolve(
+                slotCount: 8,
+                frequencyProfile: profile,
+                pinnedBundleIDs: pins,
+                usageRecords: records,
+                identityOverride: { _ in nil },
+                appRef: { AppRef(bundleID: $0, name: $0) },
+                extractColor: { ($0 == app10 || $0 == app12) ? collidingBlue : nil },
+                slotSource: .usageAndPins
+            )
+
+            XCTAssertEqual(snapshot.displaySlotCount, 8, "profile=\(profile)")
+            XCTAssertEqual(snapshot.slots[0].app?.bundleID, app12, "profile=\(profile)")
+            XCTAssertEqual(snapshot.slots[1].app?.bundleID, app10, "profile=\(profile)")
+            XCTAssertTrue(snapshot.slots[0].isPinned)
+            XCTAssertTrue(snapshot.slots[1].isPinned)
+            // Autofill slots 2...7 still receive top-6 unpinned apps from HaloEngine.
+            XCTAssertEqual(
+                snapshot.slots[2..<8].compactMap { $0.app?.bundleID },
+                Array(rankedIDs.prefix(6)),
+                "profile=\(profile) autofill order must be preserved"
+            )
+            XCTAssertEqual(
+                snapshot.slots[1].identityColor.hue,
+                210,
+                accuracy: 0.001,
+                "Higher-ranked pinned #10 must keep original hue for profile=\(profile)"
+            )
+            XCTAssertEqual(
+                snapshot.slots[0].identityColor.hue,
+                210 + expectedShift,
+                accuracy: 0.001,
+                "Lower-ranked pinned #12 must shift hue for profile=\(profile)"
+            )
+        }
+    }
 }

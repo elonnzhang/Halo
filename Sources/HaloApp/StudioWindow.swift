@@ -110,12 +110,16 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     func windowWillEnterFullScreen(_ notification: Notification) { model.immersive = true }
     func windowWillExitFullScreen(_ notification: Notification) { model.immersive = false }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { model.immersive = false }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { model.immersive = true }
     func windowShouldClose(_ sender: NSWindow) -> Bool { !model.saving }
 
     func windowWillClose(_ notification: Notification) {
         removeScreenObserver()
         model.prepareForClose()
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
+            if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                NSColorPanel.shared.orderOut(nil)
+            }
             NSApp.setActivationPolicy(.accessory)
         }
     }

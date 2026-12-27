@@ -40,6 +40,18 @@ struct StudioBladeGeometry {
         return CGPoint(x: x, y: y)
     }
 
+    /// Start and end points for the cross-blade linear fold gradient at `distance`.
+    /// For a 1-slot full-circle blade (`spread >= π`), `point(-1, at:)` and `point(1, at:)`
+    /// both land at `(0, +distance)`, creating a degenerate zero-length gradient; return a
+    /// non-degenerate horizontal span across the blade instead.
+    internal func foldSpanPoints(at distance: CGFloat) -> (start: CGPoint, end: CGPoint) {
+        guard distance.isFinite, distance > 0 else { return (.zero, .zero) }
+        if sector.count == 1 || spread >= .pi - 1e-6 {
+            return (CGPoint(x: -distance, y: 0), CGPoint(x: distance, y: 0))
+        }
+        return (point(-1, at: distance), point(1, at: distance))
+    }
+
     func rim(_ side: Double) -> CGPoint {
         guard side.isFinite else { return .zero }
         return point(side, at: safeRadius * sector.outerFraction(at: side))
