@@ -342,12 +342,13 @@ public final class MenuBarController {
     /// Show or hide the menu-bar "Launch Scene" action for the active profile.
     public func setLaunchScene(profileName: String, hasPinnedApps: Bool) {
         let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let next: LaunchSceneState = hasPinnedApps ? .visible(profileName: trimmed) : .hidden
+        let canShow = hasPinnedApps && menuBox.onLaunchActiveScene != nil
+        let next: LaunchSceneState = canShow ? .visible(profileName: trimmed) : .hidden
         guard next != lastLaunchSceneState else { return }
         lastLaunchSceneState = next
 
-        launchSceneItem.isHidden = !hasPinnedApps
-        if hasPinnedApps {
+        launchSceneItem.isHidden = !canShow
+        if canShow {
             launchSceneItem.title = MenuBarFocusPresentation.launchSceneTitle(profileName: trimmed)
         }
     }

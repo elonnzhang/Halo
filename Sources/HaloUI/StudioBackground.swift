@@ -410,6 +410,7 @@ public final class StudioActivity: ObservableObject {
     @Published public private(set) var tool = ""
     @Published private var entries: [UUID: Entry] = [:]
     private var activeProfileID: UUID?
+    private var publishedProfileID: UUID?
 
     public init() {}
 
@@ -417,7 +418,8 @@ public final class StudioActivity: ObservableObject {
 
     public func selectProfile(_ profileID: UUID) {
         activeProfileID = profileID
-        syncPublished()
+        publishedProfileID = profileID
+        syncPublished(for: profileID)
     }
 
     public func prune(keeping liveProfileIDs: Set<UUID>) {
@@ -428,9 +430,12 @@ public final class StudioActivity: ObservableObject {
         }
         if let active = activeProfileID, !liveProfileIDs.contains(active) {
             activeProfileID = nil
-            syncPublished()
-        } else if activeProfileID == nil && removedAny {
-            syncPublished()
+            publishedProfileID = nil
+            setPublished(status: nil, tool: "")
+        } else if activeProfileID == nil,
+                  let published = publishedProfileID,
+                  !liveProfileIDs.contains(published) {
+            syncFallbackPublished()
         }
     }
 
@@ -438,16 +443,28 @@ public final class StudioActivity: ObservableObject {
         let target = profileID ?? activeProfileID
         if let target {
             if let status {
-                entries[target] = Entry(status: status, tool: tool)
-            } else {
+                let nextEntry = Entry(status: status, tool: tool)
+                if entries[target] != nextEntry {
+                    entries[target] = nextEntry
+                }
+            } else if entries[target] != nil {
                 entries.removeValue(forKey: target)
             }
-            if activeProfileID == nil || target == activeProfileID {
+
+            if let activeProfileID {
+                if target == activeProfileID {
+                    publishedProfileID = target
+                    syncPublished(for: target)
+                }
+            } else if status != nil {
+                publishedProfileID = target
                 syncPublished(for: target)
+            } else if publishedProfileID == target {
+                syncFallbackPublished()
             }
         } else {
-            self.tool = status == nil ? "" : tool
-            self.status = status
+            publishedProfileID = nil
+            setPublished(status: status, tool: status == nil ? "" : tool)
         }
     }
 
@@ -462,12 +479,49 @@ public final class StudioActivity: ObservableObject {
     private func syncPublished(for profileID: UUID? = nil) {
         let id = profileID ?? activeProfileID
         if let id, let entry = entries[id] {
-            status = entry.status
-            tool = entry.tool
+            setPublished(status: entry.status, tool: entry.tool)
         } else {
-            status = nil
-            tool = ""
+            setPublished(status: nil, tool: "")
         }
+    }
+
+    private func syncFallbackPublished() {
+        if let fallback = fallbackEntry() {
+            publishedProfileID = fallback.id
+            setPublished(status: fallback.entry.status, tool: fallback.entry.tool)
+        } else {
+            publishedProfileID = nil
+            setPublished(status: nil, tool: "")
+        }
+    }
+
+    private func setPublished(status nextStatus: Status?, tool nextTool: String) {
+        if status != nextStatus {
+            status = nextStatus
+        }
+        if tool != nextTool {
+            tool = nextTool
+        }
+    }
+
+    private static func fallbackPriority(for status: Status) -> Int {
+        switch status {
+        case .running: return 0
+        case .needsInput: return 1
+        case .done: return 2
+        case .failed: return 3
+        }
+    }
+
+    private func fallbackEntry() -> (id: UUID, entry: Entry)? {
+        entries.min { lhs, rhs in
+            let lhsPriority = Self.fallbackPriority(for: lhs.value.status)
+            let rhsPriority = Self.fallbackPriority(for: rhs.value.status)
+            if lhsPriority != rhsPriority {
+                return lhsPriority < rhsPriority
+            }
+            return lhs.key.uuidString < rhs.key.uuidString
+        }.map { (id: $0.key, entry: $0.value) }
     }
 }
 

@@ -120,13 +120,12 @@ public enum ConstellationGeometry {
 
     // MARK: Layout
 
-    /// Places up to `maxNodes` nodes: every slotted app (by slot index) on the
-    /// inner orbit, then runner-ups (by 7-day activations) on the outer orbit.
-    /// Nodes with an empty `id`, or neither a slot nor any activation, are
-    /// skipped; duplicate ids keep their first slotted occurrence.
-    public static func layout(nodes: [ConstellationNodeInput], in size: CGSize) -> [ConstellationNodeLayout] {
-        guard isUsable(size) else { return [] }
-
+    /// Canonical list of up to `maxNodes` nodes that will be plotted on the
+    /// constellation: every meaningful slotted app (by slot index) followed by
+    /// runner-ups (by 7-day activations). Nodes with an empty `id`, or neither
+    /// a slot nor any activation, are skipped; duplicate ids keep their first
+    /// slotted occurrence.
+    public static func plottedNodes(from nodes: [ConstellationNodeInput]) -> [ConstellationNodeInput] {
         var seen: Set<String> = []
         var slotted: [ConstellationNodeInput] = []
         var runnerUps: [ConstellationNodeInput] = []
@@ -154,6 +153,19 @@ public enum ConstellationGeometry {
 
         let innerNodes = Array(slotted.prefix(maxNodes))
         let outerNodes = Array(runnerUps.prefix(maxNodes - innerNodes.count))
+        return innerNodes + outerNodes
+    }
+
+    /// Places up to `maxNodes` nodes: every slotted app (by slot index) on the
+    /// inner orbit, then runner-ups (by 7-day activations) on the outer orbit.
+    /// Nodes with an empty `id`, or neither a slot nor any activation, are
+    /// skipped; duplicate ids keep their first slotted occurrence.
+    public static func layout(nodes: [ConstellationNodeInput], in size: CGSize) -> [ConstellationNodeLayout] {
+        guard isUsable(size) else { return [] }
+
+        let plotted = plottedNodes(from: nodes)
+        let innerNodes = plotted.filter(\.isSlotted)
+        let outerNodes = plotted.filter { !$0.isSlotted }
 
         let axes = orbitAxes(in: size)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)

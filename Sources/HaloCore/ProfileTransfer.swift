@@ -910,19 +910,28 @@ public enum ProfileTransfer {
         )
     }
 
+    static func normalizedBundleIDSet<S: Sequence>(_ bundleIDs: S) -> Set<String>
+    where S.Element == String {
+        Set(bundleIDs.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        })
+    }
+
     static func computeProfileActionBreakdown(
         customActions: [String: [HaloAction]]?,
         existingActionBundleIDs: Set<String>,
         includeBundleID: (String) -> Bool
     ) -> ActionImportBreakdown {
         guard let map = customActions else { return ActionImportBreakdown() }
+        let normalizedExisting = normalizedBundleIDSet(existingActionBundleIDs)
         var willAdd = 0
         var skippedExisting = 0
         for bundleID in map.keys.sorted() {
             guard let list = map[bundleID], !list.isEmpty,
                   includeBundleID(bundleID)
             else { continue }
-            if existingActionBundleIDs.contains(bundleID) {
+            if normalizedExisting.contains(bundleID) {
                 skippedExisting += list.count
             } else {
                 willAdd += list.count
@@ -939,6 +948,7 @@ public enum ProfileTransfer {
         existingActionBundleIDs: Set<String>,
         includeBundleID: (String) -> Bool
     ) -> ActionImportBreakdown {
+        let normalizedExisting = normalizedBundleIDSet(existingActionBundleIDs)
         var seenBundleIDs: Set<String> = []
         var willAdd = 0
         var skippedExisting = 0
@@ -949,7 +959,7 @@ public enum ProfileTransfer {
                       seenBundleIDs.insert(bundleID).inserted,
                       includeBundleID(bundleID)
                 else { continue }
-                if existingActionBundleIDs.contains(bundleID) {
+                if normalizedExisting.contains(bundleID) {
                     skippedExisting += list.count
                 } else {
                     willAdd += list.count
@@ -971,12 +981,17 @@ public enum ProfileTransfer {
         existing: [String: [HaloAction]],
         skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
     ) -> [String: [HaloAction]] {
+        let existingBundleIDs: Set<String> = Set(existing.compactMap { rawBundleID, actions in
+            guard !actions.isEmpty else { return nil }
+            let trimmed = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        })
         var out: [String: [HaloAction]] = [:]
         for profile in document.profiles {
             guard let map = profile.customActions else { continue }
             for bundleID in map.keys.sorted() {
                 guard out[bundleID] == nil,
-                      existing[bundleID]?.isEmpty ?? true,
+                      !existingBundleIDs.contains(bundleID),
                       isAppInstalled?(bundleID) ?? true,
                       let list = map[bundleID], !list.isEmpty
                 else { continue }
@@ -1259,7 +1274,7 @@ extension AppPreferences {
         guard !document.profiles.isEmpty else { return [] }
 
         var usedNames = profiles.map(\.name)
-        var claimedTriggers = Set(profiles.flatMap(\.triggerBundleIDs))
+        var claimedTriggers = ProfileTransfer.normalizedBundleIDSet(profiles.flatMap(\.triggerBundleIDs))
         var claimedDisplayTriggers = Set(profiles.map(\.displayTrigger).filter { $0 != .any })
         var created: [BindingProfile] = []
         created.reserveCapacity(document.profiles.count)

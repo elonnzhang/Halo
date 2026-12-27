@@ -15,6 +15,7 @@ final class MenuBarWhitelistTests: XCTestCase {
     }
 
     private var toggled: [String] = []
+    private var launchSceneCalls = 0
     private var presenterToggles = 0
     private var studioOpens = 0
     private var practiceOpens = 0
@@ -22,6 +23,7 @@ final class MenuBarWhitelistTests: XCTestCase {
 
     override func setUp() async throws {
         toggled = []
+        launchSceneCalls = 0
         presenterToggles = 0
         studioOpens = 0
         practiceOpens = 0
@@ -30,6 +32,7 @@ final class MenuBarWhitelistTests: XCTestCase {
             onSettings: {},
             onProfileSelect: { _ in },
             onToggleSuppressFocusApp: { [weak self] in self?.toggled.append($0) },
+            onLaunchActiveScene: { [weak self] in self?.launchSceneCalls += 1 },
             onTogglePresenterMode: { [weak self] in self?.presenterToggles += 1 },
             onOpenStudio: { [weak self] in self?.studioOpens += 1 },
             onOpenPractice: { [weak self] in self?.practiceOpens += 1 },
@@ -266,6 +269,39 @@ final class MenuBarWhitelistTests: XCTestCase {
         controller.setLaunchScene(profileName: "   ", hasPinnedApps: true)
         XCTAssertFalse(controller.launchSceneItem.isHidden)
         XCTAssertEqual(controller.launchSceneItem.title, "Launch Scene")
+    }
+
+    func testLaunchSceneHiddenWhenHandlerNilAndTogglesWhenProvided() throws {
+        let withoutHandler = MenuBarController(
+            onSummon: {},
+            onSettings: {},
+            onProfileSelect: { _ in },
+            onToggleSuppressFocusApp: { _ in },
+            onLaunchActiveScene: nil,
+            onQuit: {}
+        )
+        defer { withoutHandler.teardown() }
+
+        XCTAssertTrue(withoutHandler.launchSceneItem.isHidden)
+        withoutHandler.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        XCTAssertTrue(
+            withoutHandler.launchSceneItem.isHidden,
+            "launchSceneItem must remain hidden when onLaunchActiveScene is nil even if hasPinnedApps is true"
+        )
+        withoutHandler.setLaunchScene(profileName: "Work", hasPinnedApps: false)
+        XCTAssertTrue(withoutHandler.launchSceneItem.isHidden)
+
+        // When onLaunchActiveScene is provided, visibility toggles cleanly and clicking fires the handler.
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        XCTAssertFalse(controller.launchSceneItem.isHidden)
+        XCTAssertEqual(controller.launchSceneItem.title, "Launch “Work”")
+        let target = try XCTUnwrap(controller.launchSceneItem.target as? NSObject)
+        let action = try XCTUnwrap(controller.launchSceneItem.action)
+        target.perform(action, with: controller.launchSceneItem)
+        XCTAssertEqual(launchSceneCalls, 1)
+
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: false)
+        XCTAssertTrue(controller.launchSceneItem.isHidden)
     }
 
     // MARK: - Presenter Mode

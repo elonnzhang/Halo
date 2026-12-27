@@ -291,13 +291,13 @@ struct AppListPicker: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(searchFocused ? nil : .cancelAction)
                 .accessibilityLabel(Text(NSLocalizedString("Clear search", comment: "App picker clear search")))
             }
             Button("Cancel") { onPick(nil) }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .keyboardShortcut(search.isEmpty ? .cancelAction : nil)
+                .keyboardShortcut(!searchFocused && search.isEmpty ? .cancelAction : nil)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

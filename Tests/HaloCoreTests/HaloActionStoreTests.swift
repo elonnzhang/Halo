@@ -86,6 +86,10 @@ final class HaloActionStoreTests: XCTestCase {
         XCTAssertEqual(b.effectiveSFSymbol, "globe")
         let c = HaloAction(label: "x", kind: .appleScript, payload: "say \"hi\"", sfSymbol: "")
         XCTAssertEqual(c.effectiveSFSymbol, "applescript")
+        let whitespaceOnly = HaloAction(label: "x", kind: .openFolder, payload: "~/Downloads", sfSymbol: "   \n\t ")
+        XCTAssertEqual(whitespaceOnly.effectiveSFSymbol, "folder")
+        let padded = HaloAction(label: "x", kind: .openURL, payload: "https://example.com", sfSymbol: "  sparkles\n\t ")
+        XCTAssertEqual(padded.effectiveSFSymbol, "sparkles")
     }
 
     // MARK: - Multiple custom actions (Action Arc 2.0)

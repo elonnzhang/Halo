@@ -869,8 +869,14 @@ struct ActionEditorSheet: View {
     @State private var testRunTask: Task<Void, Never>?
     @State private var testRunID = UUID()
     @State private var isTesting = false
-    @FocusState private var labelFocused: Bool
-    @FocusState private var scriptEditorFocused: Bool
+    private enum FocusField: Hashable {
+        case label
+        case payload
+        case symbol
+        case script
+    }
+
+    @FocusState private var focusedField: FocusField?
 
     private struct QuickPickSymbol: Identifiable {
         let name: String
@@ -989,7 +995,7 @@ struct ActionEditorSheet: View {
                     Text("Label").font(HaloFont.sectionTitle)
                     TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
                         .labelsHidden()
-                        .focused($labelFocused)
+                        .focused($focusedField, equals: .label)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -1045,7 +1051,7 @@ struct ActionEditorSheet: View {
                 HStack(spacing: 8) {
                     Button("Cancel") { onFinish(nil) }
                         .compatGlassButtonStyle()
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(focusedField == nil ? .cancelAction : nil)
                     Button(target.existing == nil
                            ? LocalizedStringKey("Add")
                            : LocalizedStringKey("Save")) {
@@ -1053,7 +1059,7 @@ struct ActionEditorSheet: View {
                     }
                     .compatGlassProminentButtonStyle()
                     .keyboardShortcut(
-                        scriptEditorFocused
+                        focusedField == .script
                             ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
                             : .defaultAction
                     )
@@ -1070,7 +1076,14 @@ struct ActionEditorSheet: View {
             }
             updateSymbolValidity()
             DispatchQueue.main.async {
-                labelFocused = true
+                focusedField = .label
+            }
+        }
+        .onExitCommand {
+            if focusedField != nil {
+                focusedField = nil
+            } else {
+                onFinish(nil)
             }
         }
         .task(id: target.bundleID) {
@@ -1079,8 +1092,9 @@ struct ActionEditorSheet: View {
         .compatOnChange(of: symbol) { _ in updateSymbolValidity() }
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
         .compatOnChange(of: kind) { newKind in
-            if newKind != .appleScript {
-                scriptEditorFocused = false
+            if (focusedField == .script && newKind != .appleScript)
+                || (focusedField == .payload && newKind == .appleScript) {
+                focusedField = nil
             }
             clearTestFeedback()
         }
@@ -1267,6 +1281,7 @@ struct ActionEditorSheet: View {
                     .font(HaloFont.body)
                 TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
                     .labelsHidden()
+                    .focused($focusedField, equals: .symbol)
                 Image(systemName: previewName)
                     .frame(width: 24)
                     .foregroundStyle(invalid ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
@@ -1368,6 +1383,7 @@ struct ActionEditorSheet: View {
                 HStack(spacing: 8) {
                     TextField("Folder path", text: $payload, prompt: Text(verbatim: "~/Downloads"))
                         .labelsHidden()
+                        .focused($focusedField, equals: .payload)
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
                 }
@@ -1386,6 +1402,7 @@ struct ActionEditorSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 TextField("URL", text: $payload, prompt: Text(verbatim: "https://…  vscode://…  obsidian://…"))
                     .labelsHidden()
+                    .focused($focusedField, equals: .payload)
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openURL, payload: payload) != .valid {
                     if ActionExecutor.hasBlockedURLScheme(payload) {
                         Text("This URL scheme isn't allowed for security reasons.")
@@ -1408,6 +1425,7 @@ struct ActionEditorSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
                     .labelsHidden()
+                    .focused($focusedField, equals: .payload)
                 if !trimmedPayload.isEmpty, let parsed = KeyboardShortcut.parse(payload) {
                     Text("Sends \(parsed.displaySymbols) to the target app. Needs Accessibility permission.")
                         .font(.caption)
@@ -1446,6 +1464,7 @@ struct ActionEditorSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Run Shortcut", text: $payload, prompt: Text("Shortcut name (e.g. Daily Plan)"))
                     .labelsHidden()
+                    .focused($focusedField, equals: .payload)
                 Text("Matches by exact name in the Shortcuts app.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1458,7 +1477,7 @@ struct ActionEditorSheet: View {
                 TextEditor(text: $payload)
                     .font(.system(.body, design: .monospaced))
                     .frame(height: 120)
-                    .focused($scriptEditorFocused)
+                    .focused($focusedField, equals: .script)
                     .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
                     .background(

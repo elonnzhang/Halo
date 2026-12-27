@@ -75,6 +75,9 @@ public struct HaloAction: Identifiable, Codable, Equatable, Sendable {
 
     /// The symbol the renderer should draw — user override if set, otherwise kind default.
     public var effectiveSFSymbol: String {
-        sfSymbol?.isEmpty == false ? sfSymbol! : kind.defaultSFSymbol
+        if let trimmed = sfSymbol?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return trimmed
+        }
+        return kind.defaultSFSymbol
     }
 }

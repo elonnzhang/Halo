@@ -128,11 +128,12 @@ public struct AppConstellationView: View {
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let plotted = ConstellationGeometry.plottedNodes(from: nodes)
         VStack(spacing: 0) {
             GeometryReader { proxy in
-                stage(size: proxy.size)
+                stage(size: proxy.size, plotted: plotted)
             }
-            infoBar
+            infoBar(plotted: plotted)
                 .frame(height: Self.infoBarHeight)
         }
         .background(stageBackground(shape))
@@ -150,24 +151,22 @@ public struct AppConstellationView: View {
             }
         }
         .compatOnChange(of: nodes) { newNodes in
-            if let hoveredID, !newNodes.contains(where: { $0.id == hoveredID }) {
+            let plottedIDs = Set(ConstellationGeometry.plottedNodes(from: newNodes).map(\.id))
+            if let hoveredID, !plottedIDs.contains(hoveredID) {
                 self.hoveredID = nil
             }
-            if let selectedID, !newNodes.contains(where: { $0.id == selectedID }) {
+            if let selectedID, !plottedIDs.contains(selectedID) {
                 self.selectedID = nil
             }
         }
         .onDisappear {
+            hoveredID = nil
+            selectedID = nil
             onSelectionChange?(nil)
         }
-        .task(id: nodes.map(\.id)) {
-            var seen = Set<String>()
-            let coldIDs = nodes.compactMap { node -> String? in
-                let id = node.id
-                guard seen.insert(id).inserted,
-                      AppIconResolver.cachedIcon(for: id) == nil
-                else { return nil }
-                return id
+        .task(id: plotted.map(\.id)) {
+            let coldIDs = plotted.compactMap { node -> String? in
+                AppIconResolver.cachedIcon(for: node.id) == nil ? node.id : nil
             }
             guard !coldIDs.isEmpty else { return }
             let worker = Task.detached(priority: .userInitiated) { () -> Bool in
@@ -193,7 +192,7 @@ public struct AppConstellationView: View {
 
     // MARK: - Stage
 
-    private func stage(size: CGSize) -> some View {
+    private func stage(size: CGSize, plotted: [ConstellationNodeInput]) -> some View {
         let layout = PerfSignpost.measure("constellation.layout") {
             ConstellationGeometry.layout(nodes: nodes, in: size)
         }
@@ -203,7 +202,7 @@ public struct AppConstellationView: View {
         let style = currentChromeStyle
 
         return ZStack(alignment: .topLeading) {
-            nebula(axes: axes.outer)
+            nebula(axes: axes.outer, plotted: plotted)
                 .position(center)
 
             Ellipse()
@@ -250,8 +249,8 @@ public struct AppConstellationView: View {
         )
     }
 
-    private func nebula(axes: CGSize) -> some View {
-        let tint = nodes.first(where: \.isSlotted)?.color.swiftUIColor ?? Color.white
+    private func nebula(axes: CGSize, plotted: [ConstellationNodeInput]) -> some View {
+        let tint = plotted.first(where: \.isSlotted)?.color.swiftUIColor ?? Color.white
         // Elliptical gradient fades to clear inside its own frame, so the
         // glow has no hard edge on a wide, flat stage.
         return Rectangle()
@@ -391,14 +390,14 @@ public struct AppConstellationView: View {
     // MARK: - Info bar
 
     @ViewBuilder
-    private var infoBar: some View {
+    private func infoBar(plotted: [ConstellationNodeInput]) -> some View {
         let style = currentChromeStyle
         ZStack {
-            if let active = nodes.first(where: { $0.id == activeID }) {
+            if let active = plotted.first(where: { $0.id == activeID }) {
                 hoverDetails(active)
                     .transition(.opacity)
             } else {
-                legend
+                legend(plotted: plotted)
                     .transition(.opacity)
             }
         }
@@ -473,7 +472,7 @@ public struct AppConstellationView: View {
         }
     }
 
-    private var legend: some View {
+    private func legend(plotted: [ConstellationNodeInput]) -> some View {
         let style = currentChromeStyle
         return HStack(spacing: 12) {
             HStack(spacing: 5) {
@@ -498,7 +497,7 @@ public struct AppConstellationView: View {
             legendDot(sourceColor(for: .pinned, isSlotted: true), "Pinned")
             legendDot(sourceColor(for: .mfu, isSlotted: true), "MFU")
             legendDot(sourceColor(for: .mru, isSlotted: true), "MRU")
-            if nodes.contains(where: { $0.isSlotted && $0.source == .openApp }) {
+            if plotted.contains(where: { $0.isSlotted && $0.source == .openApp }) {
                 legendDot(sourceColor(for: .openApp, isSlotted: true), "Open")
             }
             legendDot(sourceColor(for: .empty, isSlotted: false), "Runner-up")

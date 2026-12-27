@@ -183,6 +183,10 @@ final class ProfileStripHitTestTests: XCTestCase {
         typealias Catcher = ProfilePillSecondaryClickCatcher.CatcherView
         XCTAssertTrue(Catcher.isSecondaryClick(try event(.rightMouseDown)))
         XCTAssertTrue(Catcher.isSecondaryClick(try event(.leftMouseDown, .control)))
+        XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseDown, [.control, .option])), "⌃⌥ + left-click must not open context menu")
+        XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseDown, [.control, .command])), "⌃⌘ + left-click must not open context menu")
+        XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseDown, [.control, .shift])), "⌃⇧ + left-click must not open context menu")
+        XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseDown, [.control, .option, .command])))
         XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseDown)), "plain left click must reach the pill Button")
         XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseUp)))
     }

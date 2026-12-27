@@ -202,7 +202,12 @@ final class StudioBackdropPanel {
             if initialScale != 1.0 {
                 Task { @MainActor [weak self] in
                     guard let self, self.transitionGeneration == generation else { return }
-                    self.settleEnterScaleIfNeeded(reduceMotion: self.reduceMotion, duration: enterDuration)
+                    let rm = self.reduceMotion
+                    let allowsScale = StudioBackdropTransitionPolicy.enterInitialScale(
+                        reduceMotion: rm,
+                        backdrop: self.model.artwork.theme.backdrop
+                    ) != 1.0
+                    self.settleEnterScaleIfNeeded(animated: !rm && allowsScale, duration: enterDuration)
                 }
             }
         } else if wasHiding {
@@ -221,10 +226,15 @@ final class StudioBackdropPanel {
                 host?.layoutSubtreeIfNeeded()
                 Task { @MainActor [weak self] in
                     guard let self, self.transitionGeneration == generation else { return }
-                    self.settleEnterScaleIfNeeded(reduceMotion: self.reduceMotion, duration: enterDuration)
+                    let rm = self.reduceMotion
+                    let allowsScale = StudioBackdropTransitionPolicy.enterInitialScale(
+                        reduceMotion: rm,
+                        backdrop: self.model.artwork.theme.backdrop
+                    ) != 1.0
+                    self.settleEnterScaleIfNeeded(animated: !rm && allowsScale, duration: enterDuration)
                 }
             } else {
-                settleEnterScaleIfNeeded(reduceMotion: rm, duration: enterDuration)
+                settleEnterScaleIfNeeded(animated: !rm && initialScale != 1.0, duration: enterDuration)
             }
         } else {
             // Already visible (Backdrop A -> Backdrop B): keep the window steady
@@ -239,13 +249,13 @@ final class StudioBackdropPanel {
             } else {
                 window.alphaValue = 1
             }
-            settleEnterScaleIfNeeded(reduceMotion: rm, duration: enterDuration)
+            settleEnterScaleIfNeeded(animated: !rm && initialScale != 1.0, duration: enterDuration)
         }
     }
 
-    private func settleEnterScaleIfNeeded(reduceMotion: Bool, duration: TimeInterval) {
+    private func settleEnterScaleIfNeeded(animated: Bool, duration: TimeInterval) {
         guard model.enterScale != 1.0 else { return }
-        if reduceMotion {
+        if !animated {
             lastEnterScaleSettleWasAnimated = false
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true

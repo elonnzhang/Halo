@@ -406,7 +406,8 @@ struct ProfilePillSecondaryClickCatcher: NSViewRepresentable {
             case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
                 return true
             case .leftMouseDown:
-                return event.modifierFlags.contains(.control)
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                return modifiers.contains(.control) && modifiers.isDisjoint(with: [.command, .option, .shift])
             default:
                 return false
             }

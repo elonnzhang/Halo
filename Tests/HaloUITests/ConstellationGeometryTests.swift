@@ -419,4 +419,39 @@ final class ConstellationGeometryTests: XCTestCase {
         XCTAssertEqual(result.map(\.id), ["com.test.c", "com.test.a", "com.test.b", "com.test.d"])
         assertInsideCanvas(result, canvas)
     }
+
+    func testPlottedNodesMatchesLayoutAcrossDuplicatesZeroActivityAndCap() {
+        let idleRunnerUp = runnerUp("idle", activations: 0, score: 0.4)
+        let negativeRunnerUp = runnerUp("neg", activations: -1, score: 0.9)
+        let blankID = ConstellationNodeInput(
+            id: "", label: "Blank", activations7d: 99, normalizedScore: 1,
+            activationShare: 0.5, source: .openApp, isSlotted: true, slotIndex: 0, color: color
+        )
+        let pinnedZero = slot(0, score: 0, activations: 0, source: .pinned)
+        let dupRunnerUpFirst = runnerUp("slot0", activations: 999, score: 1.0)
+        let slottedRemainder = (1..<12).map { slot($0, score: 0.9 - Double($0) * 0.05, activations: 30 - $0) }
+        let extraRunnerUps = (0..<20).map { runnerUp("extra\($0)", activations: 25 - $0, score: 0.6 - Double($0) * 0.02) }
+        let droppedOpenSlot = ConstellationNodeInput(
+            id: "com.test.slot99", label: "Dropped", activations7d: 1, normalizedScore: 0.1,
+            activationShare: 0.01, source: .openApp, isSlotted: false, slotIndex: nil, color: color
+        )
+
+        let raw: [ConstellationNodeInput] =
+            [idleRunnerUp, negativeRunnerUp, blankID, dupRunnerUpFirst, droppedOpenSlot]
+            + extraRunnerUps.reversed()
+            + slottedRemainder.reversed()
+            + [pinnedZero]
+
+        let plotted = ConstellationGeometry.plottedNodes(from: raw)
+        let laidOut = ConstellationGeometry.layout(nodes: raw, in: canvas)
+
+        XCTAssertEqual(plotted, laidOut.map(\.input))
+        XCTAssertEqual(plotted.count, ConstellationGeometry.maxNodes)
+        XCTAssertEqual(plotted.first, pinnedZero, "slotted entry wins over earlier runner-up duplicate")
+        XCTAssertFalse(plotted.contains { $0.id.isEmpty })
+        XCTAssertFalse(plotted.contains { $0.id == idleRunnerUp.id || $0.id == negativeRunnerUp.id })
+        XCTAssertFalse(plotted.contains { $0.id == droppedOpenSlot.id }, "runner-ups beyond maxNodes are truncated")
+        XCTAssertEqual(plotted.prefix(12).map(\.slotIndex), (0..<12).map { Optional($0) })
+        XCTAssertEqual(plotted.dropFirst(12).map(\.id), (0..<12).map { "com.test.extra\($0)" })
+    }
 }

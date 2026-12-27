@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Combine
 import CoreGraphics
 import SwiftUI
 import HaloCore
@@ -1081,5 +1082,170 @@ final class BackdropTransitionTests: XCTestCase {
             false,
             "wasHiding re-entry under Reduce Motion must snap enterScale without scale animation"
         )
+    }
+
+    // MARK: - Batch 162: Non-scaling backdrop enterScale snap & StudioActivity nil-activeProfile isolation
+
+    @MainActor
+    func test_backdropPanel_switchAndHideInterruptOntoBlurOrDim_snapsEnterScaleWithoutAnimation() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        var blur = StudioTheme()
+        blur.backdrop = .blur
+        var dim = StudioTheme()
+        dim.backdrop = .dim
+
+        // 1. Mid-enter switch `.pond -> .blur` while already visible must snap enterScale synchronously without animation.
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        state.artwork = StudioArtwork(theme: blur)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            backdrop.lastEnterScaleSettleWasAnimated,
+            false,
+            "switching mid-enter from .pond to .blur must snap enterScale with animations disabled"
+        )
+
+        // 2. Mid-enter switch `.pond -> .dim` must also snap enterScale without animation.
+        backdrop.hide(animated: false)
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        state.artwork = StudioArtwork(theme: dim)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            backdrop.lastEnterScaleSettleWasAnimated,
+            false,
+            "switching mid-enter from .pond to .dim must snap enterScale with animations disabled"
+        )
+
+        // 3. Hide-interrupt `.pond -> .blur` (wasHiding branch) must snap enterScale without animation.
+        backdrop.hide(animated: false)
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        XCTAssertEqual(backdrop.model.enterScale, StudioBackdropTransitionPolicy.normalEnterInitialScale, accuracy: 0.0001)
+
+        state.artwork = StudioArtwork(theme: blur)
+        backdrop.present(behind: wheel, on: screen, state: state)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+        XCTAssertEqual(backdrop.model.enterScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            backdrop.lastEnterScaleSettleWasAnimated,
+            false,
+            "interrupting hide from .pond onto .blur must snap enterScale with animations disabled"
+        )
+    }
+
+    @MainActor
+    func test_studioActivity_nilActiveProfile_crossProfileClearPruneAndNoOpSuppression() {
+        let activity = StudioActivity()
+        let profileA = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let profileB = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let profileC = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+
+        var changeCount = 0
+        let cancellable = activity.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Profile A starts running with activeProfileID == nil.
+        activity.report(.running, tool: "Codex", for: profileA)
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+
+        // No-op repeat report for A emits zero objectWillChange notifications.
+        changeCount = 0
+        activity.report(.running, tool: "Codex", for: profileA)
+        XCTAssertEqual(changeCount, 0, "identical report must not emit redundant objectWillChange")
+
+        // Another profile B reporting nil must NOT clobber A's active .running status and must emit zero changes.
+        changeCount = 0
+        activity.report(nil, tool: "", for: profileB)
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertEqual(changeCount, 0, "clearing an absent background profile must not emit objectWillChange")
+
+        // Profile B reports .failed (becomes published), then Profile B clears -> deterministically falls back to A (.running).
+        activity.report(.failed, tool: "Claude", for: profileB)
+        XCTAssertEqual(activity.status, .failed)
+        XCTAssertEqual(activity.tool, "Claude")
+
+        activity.report(nil, tool: "", for: profileB)
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+        XCTAssertNil(activity.entry(for: profileB))
+
+        // Add B (.failed) and C (.done); clearing C falls back to A (.running preferred over .failed).
+        activity.report(.failed, tool: "sd-cli", for: profileB)
+        activity.report(.done, tool: "Halo", for: profileC)
+        XCTAssertEqual(activity.status, .done)
+        XCTAssertEqual(activity.tool, "Halo")
+
+        activity.report(nil, tool: "", for: profileC)
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+
+        // Pruning B while A is published keeps A published (does not clear A).
+        activity.prune(keeping: [profileA])
+        XCTAssertNil(activity.entry(for: profileB))
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+
+        // No-op prune emits zero objectWillChange notifications.
+        changeCount = 0
+        activity.prune(keeping: [profileA])
+        XCTAssertEqual(changeCount, 0, "no-op prune must not emit objectWillChange")
+
+        // When two live profiles remain and the published one is pruned, fallback prefers .running over .failed,
+        // and ties break deterministically by uuidString.
+        activity.report(.running, tool: "WorkerB", for: profileB)
+        activity.report(.done, tool: "WorkerC", for: profileC)
+        XCTAssertEqual(activity.status, .done)
+        XCTAssertEqual(activity.tool, "WorkerC")
+
+        activity.prune(keeping: [profileA, profileB])
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex", "profileA uuidString sorts before profileB")
+
+        // Pruning all remaining profiles clears published status/tool cleanly.
+        activity.prune(keeping: [])
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+
+        // No-op clear when already empty emits zero objectWillChange notifications.
+        changeCount = 0
+        activity.report(nil, tool: "")
+        activity.report(nil, tool: "", for: profileA)
+        XCTAssertEqual(changeCount, 0, "redundant nil reports must not emit objectWillChange")
+
+        // With activeProfileID selected, redundant report and selectProfile also emit zero objectWillChange.
+        activity.selectProfile(profileA)
+        activity.report(.needsInput, tool: "Codex", for: profileA)
+        changeCount = 0
+        activity.report(.needsInput, tool: "Codex", for: profileA)
+        activity.selectProfile(profileA)
+        XCTAssertEqual(changeCount, 0, "identical report/selectProfile on active profile must emit zero objectWillChange")
     }
 }

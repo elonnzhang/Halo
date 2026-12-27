@@ -2233,4 +2233,97 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertTrue(imported[1].spatialMemoryMode)
         XCTAssertTrue(imported[2].spatialMemoryMode)
     }
+
+    // MARK: - Batch 161 / Wave-66: Whitespace normalization parity for Bundle IDs
+
+    func test_actionBreakdownAndRestorableActions_normalizeWhitespacePaddedExistingBundleIDs() {
+        let safariAction1 = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        let safariAction2 = HaloAction(label: "New Tab", kind: .keyboardShortcut, payload: "cmd+t")
+        let finderAction = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let notesAction = HaloAction(label: "Daily", kind: .runShortcut, payload: "Daily Note")
+        let localSafariAction = HaloAction(label: "Local", kind: .openURL, payload: "https://local.example")
+
+        let profile1 = ExportedProfile(
+            name: "First",
+            slotCount: 4,
+            pinnedBundleIDs: ["com.apple.Safari", "com.apple.Finder", nil, nil],
+            customActions: [
+                "com.apple.Safari": [safariAction1, safariAction2],
+                "com.apple.Finder": [finderAction],
+            ]
+        )
+        let profile2 = ExportedProfile(
+            name: "Second",
+            slotCount: 4,
+            pinnedBundleIDs: ["com.apple.Safari", "com.apple.Notes", nil, nil],
+            customActions: [
+                "com.apple.Safari": [safariAction1],
+                "com.apple.Notes": [notesAction],
+            ]
+        )
+        let doc = ProfileTransferDocument(profiles: [profile1, profile2])
+
+        // Whitespace-padded and blank entries in existingActionBundleIDs match canonical action keys.
+        let paddedExistingIDs: Set<String> = ["  com.apple.Safari \n", "\t", "   "]
+        let profileBreakdown = ProfileTransfer.actionBreakdown(
+            for: profile1.customActions,
+            existingActionBundleIDs: paddedExistingIDs
+        )
+        XCTAssertEqual(profileBreakdown, ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 2))
+
+        let documentBreakdown = ProfileTransfer.actionBreakdown(
+            in: doc,
+            existingActionBundleIDs: paddedExistingIDs
+        )
+        XCTAssertEqual(documentBreakdown, ActionImportBreakdown(willAddCount: 2, skippedExistingCount: 2))
+
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingActionBundleIDs: paddedExistingIDs,
+            isAppInstalled: { _ in true }
+        )
+        XCTAssertEqual(preview.profiles[0].actionBreakdown, ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 2))
+        XCTAssertEqual(preview.profiles[1].actionBreakdown, ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 1))
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 2, skippedExistingCount: 2))
+
+        // Whitespace-padded non-empty keys in `existing` protect local actions; empty-list and blank keys do not.
+        let restored = ProfileTransfer.restorableActions(
+            in: doc,
+            existing: [
+                "  com.apple.Safari\t\n": [localSafariAction],
+                "com.apple.Safari": [],
+                " com.apple.Finder ": [],
+                "   ": [localSafariAction],
+            ]
+        )
+        XCTAssertNil(restored["com.apple.Safari"])
+        XCTAssertEqual(restored["com.apple.Finder"], [finderAction])
+        XCTAssertEqual(restored["com.apple.Notes"], [notesAction])
+        XCTAssertEqual(restored.keys.sorted(), ["com.apple.Finder", "com.apple.Notes"])
+    }
+
+    @MainActor
+    func test_importProfiles_detectsConflictingWhitespacePaddedExistingTriggers() throws {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let existingProfile = BindingProfile(
+            name: "Existing",
+            pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil],
+            slotCount: 4,
+            triggerBundleIDs: ["  com.apple.dt.Xcode \n", "   ", "\tcom.apple.Terminal  "]
+        )
+        prefs.appendProfiles([existingProfile], switchingToFirst: false)
+
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Imported",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.dt.Xcode", "com.apple.Safari", nil, nil],
+                triggerBundleIDs: ["com.apple.dt.Xcode", "com.apple.Terminal", "com.apple.Safari"]
+            ),
+        ])
+
+        let imported = prefs.importProfiles(from: doc)
+        let created = try XCTUnwrap(imported.first)
+        XCTAssertEqual(created.triggerBundleIDs, ["com.apple.Safari"])
+    }
 }
