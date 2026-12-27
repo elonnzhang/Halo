@@ -238,6 +238,7 @@ final class HaloStateArcTests: XCTestCase {
         // Return switches to the new slot instead of executing the old chip.
         state.advanceSelection(by: 1)
         XCTAssertEqual(state.currentHoverSlot, 4)
+        XCTAssertNil(state.activeArc)
         XCTAssertNil(state.arcHoverChip)
         XCTAssertTrue(state.inputOwnsSelection)
 
@@ -264,6 +265,7 @@ final class HaloStateArcTests: XCTestCase {
         state.arcHoverChip = 1
 
         state.advanceSelection(by: 1)
+        XCTAssertNil(state.activeArc)
         XCTAssertNil(state.arcHoverChip)
         XCTAssertTrue(state.inputOwnsSelection)
 
@@ -612,6 +614,155 @@ final class HaloStateArcTests: XCTestCase {
         state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 4)
         XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
         XCTAssertEqual(state.activeArc?.windows, [])
+    }
+
+    func test_reconcileAfterSlotUpdate_sparseOutOfOrderSlots_keepsArcAtStableSlotID() {
+        let color = IdentityColor(lightness: 0.6, chroma: 0.18, hue: 210)
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder")
+        let safariArc = ActiveArc(
+            slotIndex: 3,
+            bundleID: safari.bundleID,
+            appName: safari.name,
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+
+        let state = HaloState()
+        state.slotCount = 4
+        state.slots = [
+            HaloSlot(id: 3, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.phase = .hovering(3)
+        state.scrollAnchor = 3
+        state.showArc(safariArc)
+        state.updateActiveArcFullscreen(true, forBundleID: safari.bundleID, slotIndex: 3)
+        state.updateActiveArcWindows(twoWindows, forBundleID: safari.bundleID, slotIndex: 3)
+        state.arcHoverChip = 1
+
+        // Sparse and out-of-order `slots` still holds Safari at stable `id == 3`
+        // (even though its array index is 0); arc must stay anchored at 3.
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertEqual(state.activeArc?.slotIndex, 3)
+        XCTAssertEqual(state.activeArc?.bundleID, safari.bundleID)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        XCTAssertEqual(state.arcHoverChip, 1)
+        XCTAssertEqual(state.phase, .hovering(3))
+        XCTAssertEqual(state.scrollAnchor, 3)
+    }
+
+    func test_reconcileAfterSlotUpdate_sparseOutOfOrderSlots_reanchorsToMovedSlotID() {
+        let color = IdentityColor(lightness: 0.6, chroma: 0.18, hue: 210)
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder")
+        let safariArc = ActiveArc(
+            slotIndex: 3,
+            bundleID: safari.bundleID,
+            appName: safari.name,
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+
+        let state = HaloState()
+        state.slotCount = 4
+        state.slots = [
+            HaloSlot(id: 3, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.phase = .hovering(3)
+        state.showArc(safariArc)
+        state.updateActiveArcFullscreen(true, forBundleID: safari.bundleID, slotIndex: 3)
+        state.updateActiveArcWindows(twoWindows, forBundleID: safari.bundleID, slotIndex: 3)
+        state.arcHoverChip = 2
+
+        // Safari moves to `id == 2`, still stored at array index 0.
+        state.slots = [
+            HaloSlot(id: 2, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertEqual(state.activeArc?.slotIndex, 2)
+        XCTAssertEqual(state.phase, .hovering(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+
+        // Delayed AX update referencing the original opening slot (3) still applies.
+        state.updateActiveArcFullscreen(false, forBundleID: safari.bundleID, slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+
+        // Also tracks `.previewing` across a sparse move to `id == 1` at array index 0.
+        state.phase = .previewing(2)
+        state.slots = [
+            HaloSlot(id: 1, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertEqual(state.activeArc?.slotIndex, 1)
+        XCTAssertEqual(state.phase, .previewing(1))
+    }
+
+    func test_reconcileAfterSlotUpdate_sparseSlots_dismissesArcWhenSlotIDOutOfRange() {
+        let color = IdentityColor(lightness: 0.6, chroma: 0.18, hue: 210)
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder")
+        let safariArc = ActiveArc(
+            slotIndex: 3,
+            bundleID: safari.bundleID,
+            appName: safari.name,
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+
+        let state = HaloState()
+        state.slotCount = 4
+        state.slots = [
+            HaloSlot(id: 3, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.phase = .hovering(3)
+        state.showArc(safariArc)
+        state.updateActiveArcWindows(twoWindows, forBundleID: safari.bundleID, slotIndex: 3)
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+
+        // Safari moves to `id == 5` (>= slotCount == 4) at array index 0: arc must dismiss.
+        state.slots = [
+            HaloSlot(id: 5, app: safari, identityColor: color, runState: .running),
+            HaloSlot(id: 0, app: finder, identityColor: color, runState: .running),
+        ]
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+
+        // Late AX updates must not resurrect the dismissed arc.
+        state.updateActiveArcFullscreen(true, forBundleID: safari.bundleID, slotIndex: 3)
+        state.updateActiveArcWindows(twoWindows, forBundleID: safari.bundleID, slotIndex: 5)
+        XCTAssertNil(state.activeArc)
     }
 }
 

@@ -293,7 +293,7 @@ final class InputMonitorCoordinator {
         if WheelKeyRouting.allowsArrowKey(hasControl: hasControl, hasOption: hasOption) {
             // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
             // across the capsules; ←/→ fall through to `advanceSelection`, which
-            // clears both `arcSelectedWindowIndex` and `arcHoverChip`.
+            // closes `activeArc` (and clears `arcSelectedWindowIndex` and `arcHoverChip`).
             if state.activeArc != nil {
                 if keyCode == 126, state.stepArcWindowSelection(by: -1) { return nil }
                 if keyCode == 125, state.stepArcWindowSelection(by: 1) { return nil }
@@ -369,11 +369,15 @@ final class InputMonitorCoordinator {
     private func togglePinUnderCursor() {
         guard !state.isGridMode, state.phase != .hidden else { return }
         if case .committing = state.phase { return }
-        guard let slot = state.currentHoverSlot,
-              state.slots.indices.contains(slot),
-              let bundleID = state.slots[slot].app?.bundleID
+        guard let slotID = state.currentHoverSlot,
+              let slot = LauncherSlotLookupPolicy.slot(
+                  withID: slotID,
+                  in: state.slots,
+                  slotCount: state.slotCount
+              ),
+              let bundleID = slot.app?.bundleID
         else { return }
-        guard prefs.togglePinInActiveProfile(bundleID: bundleID, preferredSlot: slot) != .unsupportedSlotSource else { return }
+        guard prefs.togglePinInActiveProfile(bundleID: bundleID, preferredSlot: slotID) != .unsupportedSlotSource else { return }
         if state.activeArc != nil {
             state.hideArc()
         }

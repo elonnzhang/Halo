@@ -236,10 +236,10 @@ public final class HaloState: ObservableObject {
     public private(set) var inputSelectionGeneration: UInt = 0
 
     /// Move the highlighted slot by `delta` (positive = clockwise, in
-    /// natural slot-index order), wrapping modulo `slotCount`. Called by
-    /// AppDelegate's scrollWheel monitor when Settings → Navigation →
-    /// Scroll to switch slots is on, and by the arrow keys. No-op when Halo
-    /// is hidden or empty.
+    /// natural slot-index order), wrapping modulo `slotCount`. Dismisses any
+    /// open Action Arc before advancing. Called by AppDelegate's scrollWheel
+    /// monitor when Settings → Navigation → Scroll to switch slots is on, and
+    /// by the arrow keys. No-op when Halo is hidden or empty.
     ///
     /// Anchor priority lives in `SlotCycle.nextIndex` (pure, tested).
     public func advanceSelection(by delta: Int) {
@@ -259,8 +259,12 @@ public final class HaloState: ObservableObject {
             scrollAnchor = nil
         }
         let previous = currentHoverSlot
-        arcHoverChip = nil
-        arcSelectedWindowIndex = nil
+        if activeArc != nil {
+            hideArc()
+        } else {
+            arcHoverChip = nil
+            arcSelectedWindowIndex = nil
+        }
         phase = .hovering(next)
         inputOwnsSelection = true
         inputSelectionGeneration &+= 1
@@ -353,13 +357,13 @@ public final class HaloState: ObservableObject {
     /// while the wheel or Action Arc is open).
     public func reconcileSelectionAndArcAfterSlotUpdate() {
         if let arc = activeArc {
-            let visibleCount = min(slotCount, slots.count)
-            let stillInPlace = (0..<visibleCount).contains(arc.slotIndex)
-                && slots[arc.slotIndex].app?.bundleID == arc.bundleID
+            let stillInPlace = (0..<slotCount).contains(arc.slotIndex)
+                && slots.first(where: { $0.id == arc.slotIndex })?.app?.bundleID == arc.bundleID
             if !stillInPlace {
-                if let newIdx = slots.prefix(visibleCount).firstIndex(where: { $0.app?.bundleID == arc.bundleID }) {
+                if let movedSlot = slots.first(where: { (0..<slotCount).contains($0.id) && $0.app?.bundleID == arc.bundleID }) {
+                    let newSlotID = movedSlot.id
                     var updated = ActiveArc(
-                        slotIndex: newIdx,
+                        slotIndex: newSlotID,
                         bundleID: arc.bundleID,
                         appName: arc.appName,
                         chips: arc.chips,
@@ -374,9 +378,9 @@ public final class HaloState: ObservableObject {
                     arcHoverChip = nil
                     switch phase {
                     case .hovering(let idx) where idx == arc.slotIndex:
-                        phase = .hovering(newIdx)
+                        phase = .hovering(newSlotID)
                     case .previewing(let idx) where idx == arc.slotIndex:
-                        phase = .previewing(newIdx)
+                        phase = .previewing(newSlotID)
                     default:
                         break
                     }

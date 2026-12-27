@@ -358,15 +358,33 @@ final class GridModeController {
     /// windows stays on top.
     @discardableResult
     func dismissForExternalAction() -> NSRunningApplication? {
+        dismissWithoutRestoringFront(animated: true, notifyExternalAction: true)
+    }
+
+    /// Dismiss ALL and the hidden wheel immediately during system sleep/lock
+    /// without running a 160ms fade or firing `onDidDismissForExternalAction`
+    /// (which would synchronously scan running apps and spawn background icon
+    /// warmups while sleeping).
+    func dismissForSystemSuspend() {
+        _ = dismissWithoutRestoringFront(animated: false, notifyExternalAction: false)
+    }
+
+    @discardableResult
+    private func dismissWithoutRestoringFront(
+        animated: Bool,
+        notifyExternalAction: Bool
+    ) -> NSRunningApplication? {
         cancelPendingCommit()
         invalidateWheelFade()
         let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
-        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
+        gridWindow.dismiss(animated: animated, restoreHiddenWindows: false)
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
         state.phase = .hidden
         state.gridState.endVisit()
-        onDidDismissForExternalAction?()
+        if notifyExternalAction {
+            onDidDismissForExternalAction?()
+        }
         return fallbackApp
     }
 

@@ -2126,4 +2126,152 @@ final class LauncherInputRoutingTests: XCTestCase {
             2
         )
     }
+
+    // MARK: - LauncherSuspendPolicy
+
+    func test_suspendPolicy_shouldReplayDeferredWorkOnHidden() {
+        XCTAssertTrue(
+            LauncherSuspendPolicy.shouldReplayDeferredWorkOnHidden(isSystemSuspended: false),
+            "deferred post-hidden work must replay normally when the system is awake"
+        )
+        XCTAssertFalse(
+            LauncherSuspendPolicy.shouldReplayDeferredWorkOnHidden(isSystemSuspended: true),
+            "deferred post-hidden work must NOT replay during system suspend/lock"
+        )
+    }
+
+    func test_suspendPolicy_shouldReplayDeferredWorkOnResume_exhaustive16CombinationTruthTable() {
+        let cases: [(hidden: Bool, gridMode: Bool, pendingRefresh: Bool, deferredActivation: Bool, expected: Bool)] = [
+            (false, false, false, false, false),
+            (false, false, false, true,  false),
+            (false, false, true,  false, false),
+            (false, false, true,  true,  false),
+            (false, true,  false, false, false),
+            (false, true,  false, true,  false),
+            (false, true,  true,  false, false),
+            (false, true,  true,  true,  false),
+            (true,  false, false, false, false),
+            (true,  false, false, true,  true),
+            (true,  false, true,  false, true),
+            (true,  false, true,  true,  true),
+            (true,  true,  false, false, false),
+            (true,  true,  false, true,  false),
+            (true,  true,  true,  false, false),
+            (true,  true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.hidden ? 8 : 0)
+                | (c.gridMode ? 4 : 0)
+                | (c.pendingRefresh ? 2 : 0)
+                | (c.deferredActivation ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSuspendPolicy.shouldReplayDeferredWorkOnResume(
+                    isLauncherHidden: c.hidden,
+                    isGridMode: c.gridMode,
+                    hasPendingSlotRefresh: c.pendingRefresh,
+                    hasDeferredActivation: c.deferredActivation
+                ),
+                c.expected,
+                "Mismatch for hidden=\(c.hidden) gridMode=\(c.gridMode) pendingRefresh=\(c.pendingRefresh) deferredActivation=\(c.deferredActivation)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    // MARK: - LauncherSlotLookupPolicy
+
+    func test_slotLookupPolicy_resolvesDenseSlotsAndHandlesEmptyOrMissing() {
+        let denseSlots = [
+            makeTestSlot(id: 0, bundleID: "com.apple.finder"),
+            makeTestSlot(id: 1, bundleID: "com.apple.Safari"),
+            makeTestSlot(id: 2, bundleID: nil),
+        ]
+
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 0, in: denseSlots, slotCount: 3)?.app?.bundleID,
+            "com.apple.finder"
+        )
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 1, in: denseSlots, slotCount: 3)?.app?.bundleID,
+            "com.apple.Safari"
+        )
+        let emptySlot = LauncherSlotLookupPolicy.slot(withID: 2, in: denseSlots, slotCount: 3)
+        XCTAssertEqual(emptySlot?.id, 2)
+        XCTAssertNil(emptySlot?.app)
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 0, in: [], slotCount: 4))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 3, in: denseSlots, slotCount: 4))
+    }
+
+    func test_slotLookupPolicy_matchesStableSlotIDNotArrayIndexWhenOutOfOrder() {
+        // Array indices are 0, 1, 2 while stable slot IDs are 5, 1, 3.
+        let outOfOrderSlots = [
+            makeTestSlot(id: 5, bundleID: "com.apple.Terminal"),
+            makeTestSlot(id: 1, bundleID: "com.apple.Safari"),
+            makeTestSlot(id: 3, bundleID: "com.apple.finder"),
+        ]
+
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 5, in: outOfOrderSlots, slotCount: 6)?.app?.bundleID,
+            "com.apple.Terminal",
+            "must match slot.id == 5 rather than array index"
+        )
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 1, in: outOfOrderSlots, slotCount: 6)?.app?.bundleID,
+            "com.apple.Safari"
+        )
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 3, in: outOfOrderSlots, slotCount: 6)?.app?.bundleID,
+            "com.apple.finder"
+        )
+        XCTAssertNil(
+            LauncherSlotLookupPolicy.slot(withID: 0, in: outOfOrderSlots, slotCount: 6),
+            "must NOT return outOfOrderSlots[0] (slot.id == 5) when looking up id == 0"
+        )
+        XCTAssertNil(
+            LauncherSlotLookupPolicy.slot(withID: 2, in: outOfOrderSlots, slotCount: 6),
+            "must NOT return outOfOrderSlots[2] (slot.id == 3) when looking up id == 2"
+        )
+    }
+
+    func test_slotLookupPolicy_resolvesSparseSlotsWithIDAtOrAboveArrayCountWithinSlotCount() {
+        // Only 2 slots stored in the array, with stable IDs >= slots.count (4 and 7) within slotCount (8).
+        let sparseSlots = [
+            makeTestSlot(id: 4, bundleID: "com.apple.Notes"),
+            makeTestSlot(id: 7, bundleID: "com.apple.mail"),
+        ]
+
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 4, in: sparseSlots, slotCount: 8)?.app?.bundleID,
+            "com.apple.Notes"
+        )
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 7, in: sparseSlots, slotCount: 8)?.app?.bundleID,
+            "com.apple.mail"
+        )
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 0, in: sparseSlots, slotCount: 8))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 8, in: sparseSlots, slotCount: 8))
+    }
+
+    func test_slotLookupPolicy_rejectsOutOfBoundsIDsAndNonPositiveSlotCount() {
+        let slots = [
+            makeTestSlot(id: -1, bundleID: "com.example.Negative"),
+            makeTestSlot(id: 0, bundleID: "com.apple.finder"),
+            makeTestSlot(id: 6, bundleID: "com.example.AtUpperBound"),
+            makeTestSlot(id: 9, bundleID: "com.example.BeyondUpperBound"),
+        ]
+
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: -1, in: slots, slotCount: 6))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 6, in: slots, slotCount: 6))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 9, in: slots, slotCount: 6))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 0, in: slots, slotCount: 0))
+        XCTAssertNil(LauncherSlotLookupPolicy.slot(withID: 0, in: slots, slotCount: -4))
+        XCTAssertEqual(
+            LauncherSlotLookupPolicy.slot(withID: 0, in: slots, slotCount: 6)?.app?.bundleID,
+            "com.apple.finder"
+        )
+    }
 }

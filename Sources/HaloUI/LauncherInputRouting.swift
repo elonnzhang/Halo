@@ -215,6 +215,48 @@ public enum LauncherOnboardingTransitionPolicy {
     }
 }
 
+/// Pure deferral/replay policy for launcher background work across system
+/// suspend/lock and wake/unlock transitions.
+///
+/// While the system is suspended or screen-locked (`isSystemSuspended == true`),
+/// dismissing the launcher sets `state.phase = .hidden`, which schedules
+/// `phaseObserver` on the next MainActor turn. Replaying display-topology
+/// checks, deferred activations, or slot refreshes during sleep/lock would scan
+/// running apps and spawn background warmup tasks while sleeping. Those flags
+/// remain queued and replay cleanly on resume/unlock (or next summon) once the
+/// launcher is hidden and outside ALL Launchpad.
+public enum LauncherSuspendPolicy {
+    public static func shouldReplayDeferredWorkOnHidden(isSystemSuspended: Bool) -> Bool {
+        !isSystemSuspended
+    }
+
+    public static func shouldReplayDeferredWorkOnResume(
+        isLauncherHidden: Bool,
+        isGridMode: Bool,
+        hasPendingSlotRefresh: Bool,
+        hasDeferredActivation: Bool
+    ) -> Bool {
+        isLauncherHidden && !isGridMode && (hasPendingSlotRefresh || hasDeferredActivation)
+    }
+}
+
+/// Pure stable-ID slot lookup policy for wheel actions starting from a
+/// hovered/committed slot ID (`currentHoverSlot`).
+///
+/// Looks up the matching `HaloSlot` by its stable `slot.id` within
+/// `0..<slotCount` rather than indexing `slots[id]` positionally, so sparse or
+/// out-of-order slot arrays never resolve the wrong app or index out of bounds.
+public enum LauncherSlotLookupPolicy {
+    public static func slot(
+        withID id: Int,
+        in slots: [HaloSlot],
+        slotCount: Int
+    ) -> HaloSlot? {
+        guard slotCount > 0, (0..<slotCount).contains(id) else { return nil }
+        return slots.first { $0.id == id }
+    }
+}
+
 /// Pure scroll-anchor resolution policy for `AppDelegate.applyFrontmostHighlight()`.
 ///
 /// Prefers the summon-origin bundle ID captured synchronously when the Wheel

@@ -197,11 +197,81 @@ final class ArcWindowKeyboardTests: XCTestCase {
     }
 
     func test_advanceSelection_clearsArcWindowSelection() {
-        let state = makeState(windowCount: 3)
+        let state = makeState(windowCount: 3, slot: 3)
+        state.phase = .hovering(3)
         state.stepArcWindowSelection(by: 1)
         XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertNotNil(state.activeArc)
+
         state.advanceSelection(by: 1)
+
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
         XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.phase, .hovering(4))
+        XCTAssertTrue(state.inputOwnsSelection)
+    }
+
+    func test_advanceSelection_dismissesActiveArcAndClearsHoveredChip() {
+        let state = makeState(windowCount: 1, slot: 3)
+        state.phase = .hovering(3)
+        state.arcHoverChip = 0
+
+        state.advanceSelection(by: -1)
+
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(state.phase, .hovering(2))
+        XCTAssertTrue(state.inputOwnsSelection)
+    }
+
+    func test_advanceSelection_dropsLateArcCallbacks() {
+        let state = makeState(windowCount: 2, slot: 3)
+        state.phase = .hovering(3)
+        state.advanceSelection(by: 1)
+        XCTAssertNil(state.activeArc)
+        XCTAssertEqual(state.phase, .hovering(4))
+
+        // Late fullscreen and window fetches for either the previous or new slot
+        // must be dropped and never resurrect the dismissed arc.
+        state.updateActiveArcFullscreen(true, forBundleID: bundleID, slotIndex: 3)
+        state.updateActiveArcWindows(windows(3), forBundleID: bundleID, slotIndex: 3)
+        state.updateActiveArcFullscreen(true, forBundleID: bundleID, slotIndex: 4)
+        state.updateActiveArcWindows(windows(3), forBundleID: bundleID, slotIndex: 4)
+
+        XCTAssertNil(state.activeArc)
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+    }
+
+    func test_advanceSelection_isNoOpWhenHiddenOrCommitting_preservingActiveArc() {
+        // Hidden: no-op, leaves arc and focus untouched.
+        let hiddenState = makeState(windowCount: 3, slot: 3)
+        hiddenState.stepArcWindowSelection(by: 1)
+        hiddenState.phase = .hidden
+        let hiddenGen = hiddenState.inputSelectionGeneration
+
+        hiddenState.advanceSelection(by: 1)
+
+        XCTAssertEqual(hiddenState.phase, .hidden)
+        XCTAssertEqual(hiddenState.activeArc?.slotIndex, 3)
+        XCTAssertEqual(hiddenState.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(hiddenState.inputSelectionGeneration, hiddenGen)
+
+        // Committing: no-op, leaves arc and chip hover untouched.
+        let committingState = makeState(windowCount: 3, slot: 0)
+        committingState.arcHoverChip = 1
+        committingState.phase = .committing(0)
+        let committingGen = committingState.inputSelectionGeneration
+
+        committingState.advanceSelection(by: 1)
+
+        XCTAssertEqual(committingState.phase, .committing(0))
+        XCTAssertEqual(committingState.activeArc?.slotIndex, 0)
+        XCTAssertEqual(committingState.arcHoverChip, 1)
+        XCTAssertNil(committingState.arcSelectedWindowIndex)
+        XCTAssertEqual(committingState.inputSelectionGeneration, committingGen)
     }
 
     func test_updateWindows_inBoundsKeepsSelection() {

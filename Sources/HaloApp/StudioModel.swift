@@ -336,8 +336,11 @@ final class StudioModel: ObservableObject {
             defer { self.wheel.phase = .idle }
             guard !self.loading, !self.saving else { return }
             guard let index = self.wheel.currentHoverSlot,
-                  self.wheel.slots.indices.contains(index) else { return }
-            let slot = self.wheel.slots[index]
+                  let slot = LauncherSlotLookupPolicy.slot(
+                      withID: index,
+                      in: self.wheel.slots,
+                      slotCount: self.wheel.slotCount
+                  ) else { return }
             self.triggerPulse(color: slot.identityColor)
             if !self.immersive {
                 self.stageFocusReset &+= 1

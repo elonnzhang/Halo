@@ -99,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sceneLaunchTask: Task<Void, Never>?
     private var slotIconWarmupTask: Task<Void, Never>?
     private var inFlightIconWarmups: Set<String> = []
+    private var allWarmupTask: Task<Void, Never>?
+    private var isSystemSuspended = false
     private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
 
@@ -356,14 +358,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // once startup settles, so the first Tab into ALL opens instantaneously
         // without contending with an immediate post-launch summon.
         if prefs.showAllProfile {
-            Task { @MainActor [weak self] in
+            allWarmupTask = Task { @MainActor [weak self] in
+                defer { self?.allWarmupTask = nil }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard let self, self.prefs.showAllProfile, self.state.phase == .hidden else { return }
+                guard !Task.isCancelled,
+                      let self,
+                      !self.isSystemSuspended,
+                      self.prefs.showAllProfile,
+                      self.state.phase == .hidden
+                else { return }
                 let records = self.usageStore.allRecords().filter {
                     !Self.systemBundleBlocklist.contains($0.app.bundleID)
                 }
                 let runningIDs = await Self.regularRunningBundleIDsOffMain()
-                guard self.state.phase == .hidden else { return }
+                guard !Task.isCancelled,
+                      !self.isSystemSuspended,
+                      self.prefs.showAllProfile,
+                      self.state.phase == .hidden
+                else { return }
                 self.state.gridState.warmUpIfNeeded(usageRecords: records, runningBundleIDs: runningIDs)
             }
         }
@@ -386,6 +398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        allWarmupTask?.cancel()
+        allWarmupTask = nil
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         cancelPendingSceneLaunch()
@@ -393,6 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         arc?.cancelPendingWindowRaise()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
+        inFlightIconWarmups.removeAll()
         artworkLoad?.cancel()
         artworkLoad = nil
         prefsObserver?.cancel()
@@ -605,24 +620,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] phase in
                 guard phase == .hidden else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.state.phase == .hidden else { return }
-                    if self.pendingDisplayTopologyCheck {
-                        self.pendingDisplayTopologyCheck = false
-                        self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
-                    }
-                    let deferredActivation = self.pendingPostCommitActivationBundleID
-                    let needsSlotRefresh = self.pendingSlotRefresh
-                    self.pendingPostCommitActivationBundleID = nil
-                    var switchedProfile = false
-                    if let bid = deferredActivation {
-                        switchedProfile = self.applyFrontmostAutoSwitch(for: bid)
-                    }
-                    if !switchedProfile {
-                        self.pendingSlotRefresh = false
-                        if needsSlotRefresh {
-                            self.refreshSlots()
-                        }
-                    }
+                    guard let self,
+                          self.state.phase == .hidden,
+                          LauncherSuspendPolicy.shouldReplayDeferredWorkOnHidden(
+                              isSystemSuspended: self.isSystemSuspended
+                          )
+                    else { return }
+                    self.replayDeferredPostHiddenWork(includeDisplayCheck: true)
                 }
             }
 
@@ -655,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingDisplayTopologyCheck = true
             return
         }
+        pendingDisplayTopologyCheck = false
         guard let targetID = autoSwitcher.targetProfile(
             forDisplayTopology: topology,
             profiles: prefs.profiles,
@@ -1119,9 +1124,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         distributedObservers.append(screenUnlockedToken)
     }
 
+    private func replayDeferredPostHiddenWork(includeDisplayCheck: Bool) {
+        guard state.phase == .hidden, !state.isGridMode else { return }
+        if includeDisplayCheck, pendingDisplayTopologyCheck {
+            pendingDisplayTopologyCheck = false
+            applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
+        }
+        let deferredActivation = pendingPostCommitActivationBundleID
+        let needsSlotRefresh = pendingSlotRefresh
+        pendingPostCommitActivationBundleID = nil
+        var switchedProfile = false
+        if let bid = deferredActivation {
+            switchedProfile = applyFrontmostAutoSwitch(for: bid)
+        }
+        if !switchedProfile {
+            pendingSlotRefresh = false
+            if needsSlotRefresh {
+                refreshSlots()
+            }
+        }
+    }
+
     private func handleSystemSuspendOrLock() {
+        isSystemSuspended = true
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
+        allWarmupTask?.cancel()
+        allWarmupTask = nil
+        slotIconWarmupTask?.cancel()
+        slotIconWarmupTask = nil
+        inFlightIconWarmups.removeAll()
+        if artworkLoad != nil {
+            artworkLoad?.cancel()
+            artworkLoad = nil
+            artworkProfileID = nil
+        }
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         cancelPendingSceneLaunch()
@@ -1134,10 +1171,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.scrollAnchor = nil
             arc?.hideArc()
             if state.isGridMode {
-                // Dismiss ALL without restoring the pre-summon app; also cancel
-                // the panel fade so nothing animates or steals focus during lock/sleep.
-                grid?.dismissForExternalAction()
-                gridWindow?.dismiss(animated: false, restoreHiddenWindows: false)
+                // Defer slot refresh until wake/unlock or next summon, and
+                // dismiss ALL immediately without fade or synchronous refresh
+                // work during sleep/lock.
+                pendingSlotRefresh = true
+                grid?.dismissForSystemSuspend()
             } else {
                 window?.dismiss(animated: false, restorePreviousFront: false)
             }
@@ -1148,10 +1186,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleSystemResumeOrUnlock() {
+        isSystemSuspended = false
         doubleTapMonitor?.resetState()
         hotkey?.resetHoldState()
         input?.syncShiftState()
         scheduleDisplayTopologyCheck()
+        if LauncherSuspendPolicy.shouldReplayDeferredWorkOnResume(
+            isLauncherHidden: state.phase == .hidden,
+            isGridMode: state.isGridMode,
+            hasPendingSlotRefresh: pendingSlotRefresh,
+            hasDeferredActivation: pendingPostCommitActivationBundleID != nil
+        ) {
+            replayDeferredPostHiddenWork(includeDisplayCheck: false)
+        }
+        if artworkProfileID == nil {
+            loadArtwork(for: prefs.activeProfileID)
+        }
     }
 
     private func handleRunningAppsChanged(
@@ -1612,6 +1662,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         HaloLog.summon.debug("summon source=\(source)")
+        isSystemSuspended = false
+        if artworkProfileID == nil {
+            loadArtwork(for: prefs.activeProfileID)
+        }
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
