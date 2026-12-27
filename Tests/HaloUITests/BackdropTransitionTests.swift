@@ -1248,4 +1248,93 @@ final class BackdropTransitionTests: XCTestCase {
         activity.selectProfile(profileA)
         XCTAssertEqual(changeCount, 0, "identical report/selectProfile on active profile must emit zero objectWillChange")
     }
+
+    // MARK: - Batch 179: StudioBackdropPanel.syncGeometry level, frame, and Z-order re-assertion
+
+    @MainActor
+    func test_backdropPanel_syncGeometry_resyncsLevelAndFrameWithoutResettingTransitionState() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let screen = try XCTUnwrap(NSScreen.main)
+        let wheel = makeWheelPanel(on: screen)
+        let backdrop = StudioBackdropPanel()
+        backdrop.reduceMotionOverride = false
+        addTeardownBlock { backdrop.hide(animated: false) }
+
+        let state = HaloState()
+        state.phase = .idle
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        state.artwork = StudioArtwork(theme: pond)
+        backdrop.present(behind: wheel, on: screen, state: state)
+
+        let generation = backdrop.transitionGeneration
+        let dwell = backdrop.model.dwellToken
+        let enterScale = backdrop.model.enterScale
+        let alpha = backdrop.currentAlphaValue
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertEqual(backdrop.panelLevel, NSWindow.Level(rawValue: wheel.level.rawValue - 1))
+
+        // Simulate display topology / level drift while visible: move the backdrop
+        // panel away from `screen.frame` and raise `wheel.level`.
+        let shiftedWheel = NSRect(
+            x: screen.visibleFrame.midX - 310,
+            y: screen.visibleFrame.midY - 290,
+            width: 620,
+            height: 620
+        )
+        wheel.setFrame(shiftedWheel, display: false)
+        let raisedLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 4)
+        wheel.level = raisedLevel
+
+        let staleBackdropFrame = NSRect(
+            x: screen.frame.minX + 60,
+            y: screen.frame.minY + 40,
+            width: max(320, screen.frame.width - 120),
+            height: max(240, screen.frame.height - 80)
+        )
+        backdrop._setPanelFrameForTests(staleBackdropFrame)
+        XCTAssertNotEqual(backdrop.panelFrame, screen.frame)
+        XCTAssertNotEqual(backdrop.panelLevel, NSWindow.Level(rawValue: raisedLevel.rawValue - 1))
+
+        backdrop.syncGeometry(behind: wheel, on: screen)
+
+        XCTAssertEqual(backdrop.panelLevel, NSWindow.Level(rawValue: raisedLevel.rawValue - 1))
+        XCTAssertEqual(backdrop.panelFrame, screen.frame)
+        let expected = StudioBackdropGeometry(
+            wheelFrame: shiftedWheel,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame
+        )
+        XCTAssertEqual(backdrop.model.reserved, expected.reserved)
+        XCTAssertEqual(backdrop.model.center, expected.center)
+        XCTAssertEqual(backdrop.model.frameSize, screen.frame.size)
+        XCTAssertEqual(backdrop.transitionGeneration, generation)
+        XCTAssertEqual(backdrop.model.dwellToken, dwell)
+        XCTAssertEqual(backdrop.model.enterScale, enterScale, accuracy: 0.0001)
+        XCTAssertEqual(backdrop.currentAlphaValue, alpha, accuracy: 0.0001)
+        XCTAssertFalse(backdrop.isHiding)
+        XCTAssertTrue(backdrop.isWindowVisible)
+
+        // While hiding (`isHiding == true`), syncGeometry remains a complete no-op
+        // and must not mutate level, frame, or in-flight transition state.
+        backdrop.hide(animated: true)
+        XCTAssertTrue(backdrop.isHiding)
+        let hidingGen = backdrop.transitionGeneration
+        let hidingDwell = backdrop.model.dwellToken
+        let hidingEnterScale = backdrop.model.enterScale
+        let hidingLevel = backdrop.panelLevel
+        let hidingAlpha = backdrop.currentAlphaValue
+
+        wheel.level = NSWindow.Level(rawValue: raisedLevel.rawValue + 5)
+        backdrop._setPanelFrameForTests(staleBackdropFrame)
+        backdrop.syncGeometry(behind: wheel, on: screen)
+
+        XCTAssertTrue(backdrop.isHiding)
+        XCTAssertEqual(backdrop.panelLevel, hidingLevel)
+        XCTAssertEqual(backdrop.panelFrame, staleBackdropFrame)
+        XCTAssertEqual(backdrop.transitionGeneration, hidingGen)
+        XCTAssertEqual(backdrop.model.dwellToken, hidingDwell)
+        XCTAssertEqual(backdrop.model.enterScale, hidingEnterScale, accuracy: 0.0001)
+        XCTAssertEqual(backdrop.currentAlphaValue, hidingAlpha, accuracy: 0.0001)
+    }
 }

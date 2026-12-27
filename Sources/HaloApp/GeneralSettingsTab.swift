@@ -504,8 +504,12 @@ struct SystemSettings: View {
 
             Section("Diagnostics") {
                 LabeledContent("Config health") {
-                    Button("Config Doctor…") { showingConfigDoctor = true }
-                        .compatGlassButtonStyle()
+                    Button("Config Doctor…") {
+                        guard !showingConfigDoctor,
+                              ProfileTransferUI.canPresentSettingsModal else { return }
+                        showingConfigDoctor = true
+                    }
+                    .compatGlassButtonStyle()
                 }
                 LabeledContent("Diagnostic log") {
                     Button("Export…") { SettingsDiagnostics.export() }
@@ -515,6 +519,9 @@ struct SystemSettings: View {
         }
         .onAppear {
             syncLoginItemState()
+        }
+        .onDisappear {
+            showingConfigDoctor = false
         }
         .compatOnChange(of: controlActiveState) { state in
             if state == .key {

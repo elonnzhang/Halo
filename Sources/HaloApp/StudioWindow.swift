@@ -62,6 +62,9 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     }
 
     private func positionOnCurrentScreen() {
+        guard StudioWindowLifecyclePolicy.shouldRepositionOnShow(
+            isFullScreen: window.styleMask.contains(.fullScreen)
+        ) else { return }
         let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         guard let visible = screen?.visibleFrame else { return }
         let chrome = SecondaryWindowPlacement.chromeSize(for: window.styleMask)
@@ -111,7 +114,12 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     func windowWillExitFullScreen(_ notification: Notification) { model.immersive = false }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { model.immersive = false }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { model.immersive = true }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { !model.saving }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        StudioWindowLifecyclePolicy.canCloseWindow(
+            isSaving: model.saving,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        )
+    }
 
     func windowWillClose(_ notification: Notification) {
         removeScreenObserver()
@@ -329,9 +337,9 @@ private struct StudioEditor: View {
                     Button("Import theme…") { model.importFile(.theme) }
                         .disabled(!model.canImport)
                     Button("Export style only…") { model.exportTheme(includeImages: false) }
-                        .disabled(model.loading || model.saving || model.generating || model.importing)
+                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
                     Button("Export with images…") { model.exportTheme(includeImages: true) }
-                        .disabled(model.loading || model.saving || model.generating || model.importing)
+                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
                 } label: { Label("Theme files", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
                     .fixedSize().help("Theme files")
                 Button { model.history(redo: false) } label: {
@@ -472,19 +480,19 @@ private struct StudioComposer: View {
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .compatGlassButtonStyle()
-                .disabled(model.generating || model.importing)
+                .disabled(model.generating || model.importing || model.isPresentingModalPanel)
                 .help("Local generation tools")
                 if model.generating {
                     Button("Cancel") { model.cancel() }
                         .compatGlassButtonStyle()
                 } else if canRunSelectedTarget {
                     Button("Generate preview") { model.generate() }
-                        .disabled(model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.importing)
+                        .disabled(model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.importing || model.isPresentingModalPanel)
                         .keyboardShortcut(.return, modifiers: .command)
                         .compatGlassProminentButtonStyle()
                 } else {
                     Button("Set up local tools…") { model.toolSheet = true }
-                        .disabled(model.generating || model.importing)
+                        .disabled(model.generating || model.importing || model.isPresentingModalPanel)
                         .compatGlassProminentButtonStyle()
                 }
             }

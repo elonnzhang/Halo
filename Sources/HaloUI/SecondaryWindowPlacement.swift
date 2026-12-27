@@ -329,3 +329,85 @@ public enum SecondaryWindowPlacement {
         }
     }
 }
+
+/// Pure transition policy governing how `SettingsRootView.applyPendingFocus()`
+/// reconciles external tab navigation with the Keyboard Shortcuts sheet and
+/// modal-presentation availability.
+public enum SettingsFocusTransitionPolicy {
+    public struct Decision: Equatable, Sendable {
+        public let shouldDismissShortcuts: Bool
+        public let shouldPresentShortcuts: Bool
+
+        public init(shouldDismissShortcuts: Bool, shouldPresentShortcuts: Bool) {
+            self.shouldDismissShortcuts = shouldDismissShortcuts
+            self.shouldPresentShortcuts = shouldPresentShortcuts
+        }
+    }
+
+    public static func resolve(
+        hasPendingSection: Bool,
+        hasPendingShowShortcuts: Bool,
+        isShowingShortcuts: Bool,
+        canPresentModal: Bool
+    ) -> Decision {
+        if hasPendingSection {
+            return Decision(
+                shouldDismissShortcuts: isShowingShortcuts,
+                shouldPresentShortcuts: false
+            )
+        }
+        if hasPendingShowShortcuts {
+            return Decision(
+                shouldDismissShortcuts: false,
+                shouldPresentShortcuts: !isShowingShortcuts && canPresentModal
+            )
+        }
+        return Decision(shouldDismissShortcuts: false, shouldPresentShortcuts: false)
+    }
+}
+
+/// Pure lifecycle policy helpers for Halo Studio's reusable window, fullscreen
+/// framing, generation cancellation, and modal open/save panels.
+public enum StudioWindowLifecyclePolicy {
+    public static func shouldRepositionOnShow(isFullScreen: Bool) -> Bool {
+        !isFullScreen
+    }
+
+    public static func canCloseWindow(
+        isSaving: Bool = false,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !isSaving && !isPresentingModalPanel
+    }
+
+    public static func canCancelGeneration(isGenerating: Bool) -> Bool {
+        isGenerating
+    }
+
+    public static func canPresentModalPanel(
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        !isPresentingModalPanel && !hasActiveModalWindow
+    }
+}
+
+/// Pure modal-panel and error-alert presentation guards shared by secondary
+/// sheets (`DiagnosticViewerSheet`, `ProfileCardSheet`) to prevent nested
+/// app-modal sessions when an `NSSavePanel` or another `NSApp.modalWindow`
+/// is already active.
+public enum ModalAlertPresentationPolicy {
+    public static func canPresentSavePanel(
+        isPresentingSavePanel: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        !isPresentingSavePanel && !hasActiveModalWindow
+    }
+
+    public static func shouldPresentModalAlert(
+        isPresentingSavePanel: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        !isPresentingSavePanel && !hasActiveModalWindow
+    }
+}

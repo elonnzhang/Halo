@@ -1475,4 +1475,17 @@ final class LauncherInputRoutingTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - LauncherSlotRefreshPolicy
+
+    func test_slotRefreshPolicy_defersOnlyWhileLaunchCommitIsInFlight() {
+        XCTAssertTrue(
+            LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: true),
+            "slot refreshes must defer during an active cold-launch commit dwell"
+        )
+        XCTAssertFalse(
+            LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: false),
+            "slot refreshes must run immediately when no cold-launch commit dwell is in flight"
+        )
+    }
 }

@@ -1081,6 +1081,102 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
     }
 
+    // MARK: - SettingsFocusTransitionPolicy
+
+    func test_settingsFocusTransitionPolicy_fullTruthTable() {
+        for hasPendingSection in [false, true] {
+            for hasPendingShowShortcuts in [false, true] {
+                for isShowingShortcuts in [false, true] {
+                    for canPresentModal in [false, true] {
+                        let decision = SettingsFocusTransitionPolicy.resolve(
+                            hasPendingSection: hasPendingSection,
+                            hasPendingShowShortcuts: hasPendingShowShortcuts,
+                            isShowingShortcuts: isShowingShortcuts,
+                            canPresentModal: canPresentModal
+                        )
+                        if hasPendingSection {
+                            // External section jump always wins and dismisses shortcuts if open.
+                            XCTAssertEqual(decision.shouldDismissShortcuts, isShowingShortcuts)
+                            XCTAssertFalse(decision.shouldPresentShortcuts)
+                        } else if hasPendingShowShortcuts {
+                            XCTAssertFalse(decision.shouldDismissShortcuts)
+                            XCTAssertEqual(decision.shouldPresentShortcuts, !isShowingShortcuts && canPresentModal)
+                        } else {
+                            XCTAssertFalse(decision.shouldDismissShortcuts)
+                            XCTAssertFalse(decision.shouldPresentShortcuts)
+                        }
+                        // Never simultaneously dismiss and present in one transition.
+                        XCTAssertFalse(decision.shouldDismissShortcuts && decision.shouldPresentShortcuts)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - StudioWindowLifecyclePolicy
+
+    func test_studioWindowLifecyclePolicy_allHelpersTruthTables() {
+        // shouldRepositionOnShow
+        XCTAssertTrue(StudioWindowLifecyclePolicy.shouldRepositionOnShow(isFullScreen: false))
+        XCTAssertFalse(StudioWindowLifecyclePolicy.shouldRepositionOnShow(isFullScreen: true))
+
+        // canCloseWindow (default isSaving: false and full 2x2 matrix)
+        XCTAssertTrue(StudioWindowLifecyclePolicy.canCloseWindow(isPresentingModalPanel: false))
+        XCTAssertFalse(StudioWindowLifecyclePolicy.canCloseWindow(isPresentingModalPanel: true))
+        for isSaving in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                XCTAssertEqual(
+                    StudioWindowLifecyclePolicy.canCloseWindow(
+                        isSaving: isSaving,
+                        isPresentingModalPanel: isPresentingModalPanel
+                    ),
+                    !isSaving && !isPresentingModalPanel
+                )
+            }
+        }
+
+        // canCancelGeneration
+        XCTAssertFalse(StudioWindowLifecyclePolicy.canCancelGeneration(isGenerating: false))
+        XCTAssertTrue(StudioWindowLifecyclePolicy.canCancelGeneration(isGenerating: true))
+
+        // canPresentModalPanel (2x2 truth table)
+        for isPresentingModalPanel in [false, true] {
+            for hasActiveModalWindow in [false, true] {
+                XCTAssertEqual(
+                    StudioWindowLifecyclePolicy.canPresentModalPanel(
+                        isPresentingModalPanel: isPresentingModalPanel,
+                        hasActiveModalWindow: hasActiveModalWindow
+                    ),
+                    !isPresentingModalPanel && !hasActiveModalWindow
+                )
+            }
+        }
+    }
+
+    // MARK: - ModalAlertPresentationPolicy
+
+    func test_modalAlertPresentationPolicy_allCombinations() {
+        for isPresentingSavePanel in [false, true] {
+            for hasActiveModalWindow in [false, true] {
+                let expected = !isPresentingSavePanel && !hasActiveModalWindow
+                XCTAssertEqual(
+                    ModalAlertPresentationPolicy.canPresentSavePanel(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        hasActiveModalWindow: hasActiveModalWindow
+                    ),
+                    expected
+                )
+                XCTAssertEqual(
+                    ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        hasActiveModalWindow: hasActiveModalWindow
+                    ),
+                    expected
+                )
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

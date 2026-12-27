@@ -216,6 +216,7 @@ struct StudioToolSettings: View {
                             choose { tools.detect(tools.provider, custom: $0) }
                         }
                         .compatGlassButtonStyle()
+                        .disabled(model.isPresentingModalPanel)
                         if StudioCLI.trimmedNonEmpty(tools.customPath(for: tools.provider)) != nil {
                             Button("Clear") { tools.detect(tools.provider, custom: "") }
                                 .compatGlassButtonStyle()
@@ -229,7 +230,7 @@ struct StudioToolSettings: View {
                             .onSubmit { modelFieldFocused = false }
                         Button("Test generation") { model.generate(test: true) }
                             .compatGlassButtonStyle()
-                            .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing)
+                            .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing || model.isPresentingModalPanel)
                     }
                 } header: {
                     Text("Theme agent")
@@ -251,6 +252,7 @@ struct StudioToolSettings: View {
                             Button("Choose…") { choose { tools.imageTool = $0 } }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
+                                .disabled(model.isPresentingModalPanel)
                         }
                     }
                     LabeledContent("Model file") {
@@ -267,6 +269,7 @@ struct StudioToolSettings: View {
                             Button("Choose…") { choose { tools.modelFile = $0 } }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
+                                .disabled(model.isPresentingModalPanel)
                         }
                     }
                 } header: {
@@ -332,10 +335,19 @@ struct StudioToolSettings: View {
     }
 
     private func choose(_ action: (String) -> Void) {
+        guard StudioWindowLifecyclePolicy.canPresentModalPanel(
+            isPresentingModalPanel: model.isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
-        if panel.runModal() == .OK, let file = panel.url { action(file.path) }
+        let response: NSApplication.ModalResponse = {
+            model.isPresentingModalPanel = true
+            defer { model.isPresentingModalPanel = false }
+            return panel.runModal()
+        }()
+        if response == .OK, let file = panel.url { action(file.path) }
     }
 }

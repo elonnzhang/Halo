@@ -153,6 +153,18 @@ final class StudioBackdropPanel {
         panel?.canHide
     }
 
+    internal var panelLevel: NSWindow.Level? {
+        panel?.level
+    }
+
+    internal var panelFrame: NSRect? {
+        panel?.frame
+    }
+
+    internal func _setPanelFrameForTests(_ frame: NSRect) {
+        panel?.setFrame(frame, display: false)
+    }
+
     internal var hostingViewObjectID: ObjectIdentifier? {
         host.map(ObjectIdentifier.init)
     }
@@ -270,13 +282,22 @@ final class StudioBackdropPanel {
         }
     }
 
-    /// Re-aligns the backdrop with a wheel panel whose frame changed during a
-    /// visible session (for example the slot envelope crossing a ring
-    /// boundary). Updates only geometry: no entrance animation, alpha,
-    /// generation, or dwell-timer change. No-op while hidden or fading out.
+    /// Re-aligns the backdrop with a wheel panel whose frame, display, or
+    /// window level changed during a visible session (for example the slot
+    /// envelope crossing a ring boundary or a display topology change).
+    /// Updates only geometry, window level, and Z-order behind the wheel: no
+    /// entrance animation, alpha, generation, or dwell-timer change. No-op
+    /// while hidden or fading out.
     func syncGeometry(behind wheel: NSPanel, on screen: NSScreen) {
         guard let window = panel, window.isVisible, !isHiding, model.state != nil else { return }
+        let targetLevel = NSWindow.Level(rawValue: wheel.level.rawValue - 1)
+        if window.level != targetLevel {
+            window.level = targetLevel
+        }
         applyGeometry(wheelFrame: wheel.frame, screen: screen, to: window)
+        if wheel.isVisible && wheel.windowNumber > 0 {
+            window.order(.below, relativeTo: wheel.windowNumber)
+        }
     }
 
     private func applyGeometry(wheelFrame: CGRect, screen: NSScreen, to window: NSPanel) {
@@ -291,7 +312,7 @@ final class StudioBackdropPanel {
         if model.visibleSize != geometry.visibleSize { model.visibleSize = geometry.visibleSize }
         if model.visibleOffset != geometry.visibleOffset { model.visibleOffset = geometry.visibleOffset }
         if window.frame != screen.frame {
-            window.setFrame(screen.frame, display: false)
+            window.setFrame(screen.frame, display: window.isVisible)
         }
     }
 

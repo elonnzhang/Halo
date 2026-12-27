@@ -559,8 +559,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBar.setPresenterMode(prefs.presenterModeEnabled)
         let slotsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
-        if slotsFingerprint != lastSlotsPrefsFingerprint {
-            refreshSlots()
+        if slotsFingerprint != lastSlotsPrefsFingerprint || pendingSlotRefresh {
+            if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
+                pendingSlotRefresh = true
+            } else {
+                refreshSlots()
+            }
         }
         updateMenuBarFocusState()
     }
@@ -590,13 +594,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let deferredActivation = self.pendingPostCommitActivationBundleID
                     let needsSlotRefresh = self.pendingSlotRefresh
                     self.pendingPostCommitActivationBundleID = nil
-                    self.pendingSlotRefresh = false
                     var switchedProfile = false
                     if let bid = deferredActivation {
                         switchedProfile = self.applyFrontmostAutoSwitch(for: bid)
                     }
-                    if needsSlotRefresh && !switchedProfile {
-                        self.refreshSlots()
+                    if !switchedProfile {
+                        self.pendingSlotRefresh = false
+                        if needsSlotRefresh {
+                            self.refreshSlots()
+                        }
                     }
                 }
             }
@@ -977,7 +983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         launchedBundleID: bid,
                         isLaunchedRegularAlive: isAlive
                     )
-                } else if self.launchCommitTask != nil {
+                } else if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: self.launchCommitTask != nil) {
                     self.pendingSlotRefresh = true
                 } else {
                     self.refreshSlotRunStates()
@@ -1144,7 +1150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        if launchCommitTask != nil {
+        if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
             pendingSlotRefresh = true
             if hasDynamicProfile {
                 NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
@@ -1277,7 +1283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.usageStore.recordActivation(of: ref)
         self.nameCache[bid] = name
         self.lastFrontmostBundleID = bid
-        if launchCommitTask != nil {
+        if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
             pendingPostCommitActivationBundleID = bid
             pendingSlotRefresh = true
             self.updateMenuBarFocusState()
@@ -1317,6 +1323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Refresh the wheel slots after usage history is cleared from Settings
     /// or Diagnostics so auto-filled slots update immediately.
     func refreshSlotsAfterUsageReset() {
+        if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
+            pendingSlotRefresh = true
+            return
+        }
         refreshSlots()
     }
 

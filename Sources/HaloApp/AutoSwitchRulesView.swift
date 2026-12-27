@@ -46,6 +46,8 @@ struct AutoSwitchRulesSection: View {
                     }
                     Spacer(minLength: 10)
                     Button {
+                        guard pickerTarget == nil,
+                              ProfileTransferUI.canPresentSettingsModal else { return }
                         pickerTarget = AutoSwitchPickerTarget(profileID: activeProfileID)
                     } label: {
                         Label("Add app…", systemImage: "plus")

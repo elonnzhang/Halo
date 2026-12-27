@@ -77,6 +77,9 @@ final class SettingsWindowController {
         if wasOpen {
             clampToScreenIfNeeded()
         }
+        if SettingsFocusCoordinator.shared.pendingShowShortcuts {
+            SettingsFocusCoordinator.shared.tick &+= 1
+        }
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -278,7 +281,16 @@ struct SettingsRootView: View {
     }
 
     private func applyPendingFocus() {
-        if let section = focus.pendingSection {
+        let pendingSection = focus.pendingSection
+        let pendingShowShortcuts = focus.pendingShowShortcuts
+        let decision = SettingsFocusTransitionPolicy.resolve(
+            hasPendingSection: pendingSection != nil,
+            hasPendingShowShortcuts: pendingShowShortcuts,
+            isShowingShortcuts: showingShortcuts,
+            canPresentModal: ProfileTransferUI.canPresentSettingsModal
+        )
+
+        if let section = pendingSection {
             selection = section
             focus.pendingSection = nil
         }
@@ -286,11 +298,19 @@ struct SettingsRootView: View {
             pendingActionsBundleID = bid
             focus.pendingActionsBundleID = nil
         }
-        if focus.pendingShowShortcuts {
-            focus.pendingShowShortcuts = false
-            if !showingShortcuts {
-                showingShortcuts = true
+        if pendingShowShortcuts {
+            let settingsVisible = NSApp?.windows.first {
+                $0.contentViewController is NSHostingController<SettingsRootView>
+            }?.isVisible ?? false
+            if pendingSection != nil || decision.shouldPresentShortcuts || settingsVisible {
+                focus.pendingShowShortcuts = false
             }
+        }
+
+        if decision.shouldDismissShortcuts {
+            showingShortcuts = false
+        } else if decision.shouldPresentShortcuts {
+            showingShortcuts = true
         }
     }
 
@@ -507,6 +527,7 @@ struct AppsTab: View {
             }
         }
         .onDisappear {
+            confirmingClearProfileID = nil
             snapshotCache.invalidate()
             lastScannedRunningAppsRevision = nil
         }
@@ -596,10 +617,14 @@ struct AppsTab: View {
                                     .frame(width: 1, height: 11)
                                     .accessibilityHidden(true)
                             }
-                            Button("Clear all") { confirmingClearProfileID = prefs.activeProfileID }
-                                .buttonStyle(.borderless)
-                                .font(HaloFont.captionMedium)
-                                .foregroundStyle(Color.white.opacity(0.68))
+                            Button("Clear all") {
+                                guard confirmingClearProfileID == nil,
+                                      ProfileTransferUI.canPresentSettingsModal else { return }
+                                confirmingClearProfileID = prefs.activeProfileID
+                            }
+                            .buttonStyle(.borderless)
+                            .font(HaloFont.captionMedium)
+                            .foregroundStyle(Color.white.opacity(0.68))
                         }
                     }
                 }

@@ -312,6 +312,7 @@ final class StudioModel: ObservableObject {
         didSet { if immersive != oldValue { wheel.phase = .idle } }
     }
     @Published var toolSheet = false
+    @Published var isPresentingModalPanel: Bool = false
     @Published var showHandles = false
     @Published private(set) var pulse: RippleSignal?
     @Published private(set) var pulseID: UInt64 = 0
@@ -541,6 +542,7 @@ final class StudioModel: ObservableObject {
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
+        toolSheet = false
         immersive = false
         showHandles = false
         clearPulse()
@@ -1008,7 +1010,7 @@ final class StudioModel: ObservableObject {
     }
 
     func apply() {
-        guard !loading, !saving, !generating, !importing else { return }
+        guard !loading, !saving, !generating, !importing, !isPresentingModalPanel else { return }
         cancelInFlightOperations(clearMessage: true)
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
@@ -1116,13 +1118,22 @@ final class StudioModel: ObservableObject {
         return types
     }
 
-    var canImport: Bool { !loading && !saving && !generating && !importing }
+    var canImport: Bool { !loading && !saving && !generating && !importing && !isPresentingModalPanel }
 
     func importFile(_ kind: ImportKind) {
-        guard canImport else { return }
+        guard canImport,
+              StudioWindowLifecyclePolicy.canPresentModalPanel(
+                  isPresentingModalPanel: isPresentingModalPanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = kind == .theme ? Self.allowedThemeImportTypes : [.png, .jpeg, .webP]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let response: NSApplication.ModalResponse = {
+            isPresentingModalPanel = true
+            defer { isPresentingModalPanel = false }
+            return panel.runModal()
+        }()
+        guard response == .OK, let url = panel.url else { return }
         importFromURL(url, kind: kind)
     }
 
@@ -1201,7 +1212,11 @@ final class StudioModel: ObservableObject {
     }
 
     func exportTheme(includeImages: Bool) {
-        guard !loading, !saving, !generating, !importing else { return }
+        guard !loading, !saving, !generating, !importing,
+              StudioWindowLifecyclePolicy.canPresentModalPanel(
+                  isPresentingModalPanel: isPresentingModalPanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
         let exportSource = theme
@@ -1229,7 +1244,12 @@ final class StudioModel: ObservableObject {
         panel.nameFieldStringValue = ProfileTransfer.sanitizedExportBasename(profile.name, fallback: "Halo") + ".halotheme"
         panel.allowedContentTypes = [Self.haloThemeType]
         panel.allowsOtherFileTypes = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let response: NSApplication.ModalResponse = {
+            isPresentingModalPanel = true
+            defer { isPresentingModalPanel = false }
+            return panel.runModal()
+        }()
+        guard response == .OK, let url = panel.url else { return }
 
         handedOffToTask = true
         Task { [weak self, storage, prefs] in
@@ -1250,12 +1270,13 @@ final class StudioModel: ObservableObject {
     }
 
     func cancel() {
+        guard StudioWindowLifecyclePolicy.canCancelGeneration(isGenerating: generating) else { return }
         cancelInFlightOperations(clearMessage: false)
         message = NSLocalizedString("Generation cancelled.", comment: "")
     }
 
     func generate(test: Bool = false) {
-        guard !generating, !loading, !saving, !importing else { return }
+        guard !generating, !loading, !saving, !importing, !isPresentingModalPanel else { return }
         let target: Target = test ? .theme : self.target
         let layer: StudioTheme.Layer = target == .picture ? .background : .wheel
         guard target == .theme || !draft.locks.contains(layer) else {

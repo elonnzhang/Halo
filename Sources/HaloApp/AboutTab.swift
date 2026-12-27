@@ -52,7 +52,8 @@ struct AboutTab: View {
             Section("Shortcuts") {
                 LabeledContent("Keyboard shortcuts") {
                     Button("View shortcuts…") {
-                        guard !showingDiagnostics else { return }
+                        guard !showingDiagnostics,
+                              ProfileTransferUI.canPresentSettingsModal else { return }
                         SettingsFocusCoordinator.shared.requestShowShortcuts()
                     }
                     .compatGlassButtonStyle()
@@ -62,14 +63,21 @@ struct AboutTab: View {
 
             Section("Diagnostics") {
                 LabeledContent("Logs & Insights") {
-                    Button("Inspect Logs & Insights…") { showingDiagnostics = true }
-                        .compatGlassButtonStyle()
+                    Button("Inspect Logs & Insights…") {
+                        guard !showingDiagnostics,
+                              ProfileTransferUI.canPresentSettingsModal else { return }
+                        showingDiagnostics = true
+                    }
+                    .compatGlassButtonStyle()
                 }
                 LabeledContent("Diagnostic log") {
                     Button("Export diagnostic log…") { SettingsDiagnostics.export() }
                         .compatGlassButtonStyle()
                 }
             }
+        }
+        .onDisappear {
+            showingDiagnostics = false
         }
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticViewerSheet(

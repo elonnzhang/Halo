@@ -152,6 +152,12 @@ public final class HoneycombLensModel: ObservableObject {
         [pauseTask, scrollIdleTask, zoomBadgeTask].compactMap { $0 }
     }
 
+    /// Test seam to inject edge-case `zoomTarget` values (such as non-finite or
+    /// out-of-range targets) when verifying empty-sync settling safety.
+    internal func _setZoomTargetForTests(_ target: CGFloat?) {
+        zoomTarget = target
+    }
+
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -215,7 +221,13 @@ public final class HoneycombLensModel: ObservableObject {
         }
 
         guard !ids.isEmpty else {
+            let pendingZoomTarget = zoomTarget
             stop()
+            if let target = pendingZoomTarget, target.isFinite {
+                let settled = min(max(target, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+                zoom = settled
+                rawPinchZoom = settled
+            }
             at = .zero
             isPanOverscrolled = false
             isZoomOverscrolled = false

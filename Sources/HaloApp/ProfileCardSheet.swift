@@ -735,7 +735,11 @@ struct ProfileCardSheet: View {
     }
 
     private func saveCardAsPNG() {
-        guard !isExportBusy else { return }
+        guard !isExportBusy,
+              ModalAlertPresentationPolicy.canPresentSavePanel(
+                  isPresentingSavePanel: isPresentingSavePanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else { return }
         isSaving = true
 
         let panel = NSSavePanel()
@@ -850,7 +854,11 @@ struct ProfileCardSheet: View {
     }
 
     private func presentErrorAlert(title: String, message: String) {
-        guard isSheetVisible, !isPresentingSavePanel else {
+        guard isSheetVisible,
+              ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                  isPresentingSavePanel: isPresentingSavePanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else {
             SettingsToastCenter.shared.show(
                 title.isEmpty ? message : title,
                 systemImage: "exclamationmark.triangle.fill",

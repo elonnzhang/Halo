@@ -113,6 +113,20 @@ public enum LauncherGlobalGridGesturePolicy {
     }
 }
 
+/// Pure deferral policy for wheel slot refreshes while a cold-launch
+/// `.committing` dwell is in flight.
+///
+/// Rebuilding slots (`refreshSlots()`) or recomputing run states during a
+/// cold-launch dwell would overwrite the committing petal's `.launching`
+/// feedback back to `.launchable` before the target app launches. Callers
+/// check this policy and set `pendingSlotRefresh = true` so the refresh
+/// replays once the wheel hides or is re-summoned.
+public enum LauncherSlotRefreshPolicy {
+    public static func shouldDeferRefresh(isLaunchCommitInFlight: Bool) -> Bool {
+        isLaunchCommitInFlight
+    }
+}
+
 private func isValidFiniteRect(_ rect: CGRect) -> Bool {
     !rect.isNull
         && !rect.isInfinite

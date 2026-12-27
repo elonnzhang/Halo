@@ -1498,7 +1498,11 @@ struct DiagnosticViewerSheet: View {
                 HaloLog.settings.error(
                     "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible && !confirmingClearUsage && !isPresentingSavePanel {
+                if isSheetVisible && !confirmingClearUsage
+                    && ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        hasActiveModalWindow: NSApp?.modalWindow != nil
+                    ) {
                     let alert = NSAlert()
                     alert.messageText = NSLocalizedString(
                         "Could not export diagnostic log",
@@ -1530,7 +1534,12 @@ struct DiagnosticViewerSheet: View {
     /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file
     /// without blocking `@MainActor` on JSON encoding or atomic disk I/O.
     private func exportDebugSnapshot() {
-        guard !isExportBusy, !confirmingClearUsage else { return }
+        guard !isExportBusy,
+              !confirmingClearUsage,
+              ModalAlertPresentationPolicy.canPresentSavePanel(
+                  isPresentingSavePanel: isPresentingSavePanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else { return }
         isExportingSnapshot = true
 
         let panel = NSSavePanel()
@@ -1558,16 +1567,17 @@ struct DiagnosticViewerSheet: View {
         let activeProfileID = prefs.activeProfileID
         let actions = prefs.allActionBindings
         let settings = SnapshotSettings(preferences: prefs)
-        let usageRecords = resolvedUsageStore.allRecords().filter {
-            !UsageInsights.systemBundleBlocklist.contains(
-                $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        }
+        let usageStore = resolvedUsageStore
         let now = Date()
 
         Task { @MainActor in
             let exportError: Error? = await Task.detached(priority: .userInitiated) {
                 do {
+                    let usageRecords = usageStore.allRecords().filter {
+                        !UsageInsights.systemBundleBlocklist.contains(
+                            $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
+                    }
                     let snapshot = DebugSessionSnapshot.make(
                         profiles: profiles,
                         activeProfileID: activeProfileID,
@@ -1590,19 +1600,7 @@ struct DiagnosticViewerSheet: View {
                 HaloLog.settings.error(
                     "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible && !confirmingClearUsage && !isPresentingSavePanel {
-                    presentDebugSnapshotError(exportError)
-                } else {
-                    SettingsToastCenter.shared.show(
-                        NSLocalizedString(
-                            "Could not export debug snapshot",
-                            comment: "Alert title shown when debug snapshot export fails"
-                        ),
-                        systemImage: "exclamationmark.triangle.fill",
-                        tone: .warning,
-                        duration: 4.5
-                    )
-                }
+                presentDebugSnapshotError(exportError)
             } else {
                 HaloLog.settings.info("Debug snapshot exported")
                 if isSheetVisible {
@@ -1627,6 +1625,23 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func presentDebugSnapshotError(_ error: Error) {
+        guard isSheetVisible,
+              !confirmingClearUsage,
+              ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                  isPresentingSavePanel: isPresentingSavePanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ) else {
+            SettingsToastCenter.shared.show(
+                NSLocalizedString(
+                    "Could not export debug snapshot",
+                    comment: "Alert title shown when debug snapshot export fails"
+                ),
+                systemImage: "exclamationmark.triangle.fill",
+                tone: .warning,
+                duration: 4.5
+            )
+            return
+        }
         let alert = NSAlert()
         alert.messageText = NSLocalizedString(
             "Could not export debug snapshot",

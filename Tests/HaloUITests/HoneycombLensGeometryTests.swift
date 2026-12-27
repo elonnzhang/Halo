@@ -1943,4 +1943,113 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.isZoomOverscrolled)
         lens.stop()
     }
+
+    // MARK: - Batch 179: Empty sync settles pending zoomTarget cleanly
+
+    func testEmptySyncPreservesPendingResetZoomAndZoomByTargetsAcrossRestore() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // 1. Zoom to 1.5x, settle, then call resetZoom() (pending zoomTarget == 1.0)
+        //    and immediately filter to empty before the spring finishes.
+        lens.zoomBy(factor: 1.5)
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, 1.5, accuracy: 0.005)
+        XCTAssertNil(lens.zoomTarget)
+
+        lens.resetZoom()
+        XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(lens.zoom, 1.4, "spring has not stepped yet")
+
+        lens.sync(ids: [], metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+        XCTAssertNil(lens.zoomTarget)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertFalse(lens.hasActiveAnimation)
+
+        // Restoring non-empty items stays at 1.0 instead of snapping back to 1.5x.
+        lens.sync(ids: ids, metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+
+        // 2. Pending zoomBy(factor:) target before empty sync settles to that target.
+        lens.zoomBy(factor: 1.4)
+        XCTAssertEqual(lens.zoomTarget ?? 0, 1.4, accuracy: 0.0001)
+
+        lens.sync(ids: [], metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.4, accuracy: 0.0001)
+        XCTAssertNil(lens.zoomTarget)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+
+        lens.sync(ids: ids, metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.4, accuracy: 0.0001)
+
+        // 3. Overscrolled magnify with NO zoomTarget still clamps cleanly to [minZoom, maxZoom].
+        lens.magnify(by: 0.9, phase: .began)
+        XCTAssertNil(lens.zoomTarget)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+
+        lens.sync(ids: [], metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        lens.stop()
+    }
+
+    func testEmptySyncSanitizesNonFiniteAndOutOfRangePendingZoomTargets() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+
+        // Non-finite pending zoom targets must be ignored in favor of stop()'s clamped zoom.
+        for badTarget: CGFloat in [.nan, .infinity, -.infinity] {
+            lens.sync(ids: ids, metrics: m)
+            lens.zoomBy(factor: 1.25)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            let expectedClamped = lens.zoom
+
+            lens._setZoomTargetForTests(badTarget)
+            lens.sync(ids: [], metrics: m, animated: true)
+
+            XCTAssertTrue(lens.zoom.isFinite)
+            XCTAssertTrue(lens.rawPinchZoom.isFinite)
+            XCTAssertEqual(lens.zoom, expectedClamped, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, expectedClamped, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            lens.reset()
+        }
+
+        // Out-of-range finite pending zoom targets must clamp to [minZoom, maxZoom].
+        let outOfRangeCases: [(injected: CGFloat, expected: CGFloat)] = [
+            (10.0, HoneycombLensGeometry.maxZoom),
+            (HoneycombLensGeometry.maxZoom + 0.5, HoneycombLensGeometry.maxZoom),
+            (0.05, HoneycombLensGeometry.minZoom),
+            (-2.0, HoneycombLensGeometry.minZoom),
+        ]
+        for c in outOfRangeCases {
+            lens.sync(ids: ids, metrics: m)
+            lens._setZoomTargetForTests(c.injected)
+            lens.sync(ids: [], metrics: m, animated: true)
+
+            XCTAssertEqual(lens.zoom, c.expected, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, c.expected, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+
+            lens.sync(ids: ids, metrics: m, animated: true)
+            XCTAssertEqual(lens.zoom, c.expected, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, c.expected, accuracy: 0.0001)
+            lens.reset()
+        }
+    }
 }
