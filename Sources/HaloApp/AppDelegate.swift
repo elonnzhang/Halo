@@ -70,9 +70,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set when a display change arrives while the wheel or ALL is visible;
     /// `phaseObserver` replays the check once the launcher is hidden again.
     private var pendingDisplayTopologyCheck = false
-    /// Set when an app activates while a cold-launch `.committing` dwell is
-    /// still displaying the wheel; replayed once the wheel hides.
+    /// Set when an app activates while a cold-launch `.committing` dwell or
+    /// visible Wheel / ALL overlay defers profile auto-switching; replayed
+    /// once the launcher is fully hidden.
     private var pendingPostCommitActivationBundleID: String?
+    /// Scoped to `dismissActiveLauncherForExternalClick()` while dismissing
+    /// ALL Launchpad so `grid.onDidDismissForExternalAction` preserves any
+    /// deferred external activation for post-hidden replay.
+    private var preserveDeferredActivationOnGridDismiss = false
     /// Set when slot refresh work arrives during a cold-launch `.committing`
     /// dwell or while ALL Launchpad is open; replayed once the launcher hides
     /// (or on wheel return / re-summon).
@@ -230,15 +235,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switcher: switcher
         )
         grid.onDidDismissForExternalAction = { [weak self] in
-            self?.cancelPendingLaunchCommit()
-            self?.cancelPendingRunningCommit()
-            self?.arc?.cancelPendingWindowRaise()
-            self?.hotkey?.resetHoldState()
-            self?.doubleTapMonitor?.resetState()
-            self?.onboarding.dismiss()
-            self?.input.resetScrollAccumulator()
-            self?.state.scrollAnchor = nil
-            self?.refreshSlots()
+            guard let self else { return }
+            self.cancelPendingLaunchCommit(
+                discardDeferredActivation: LauncherAutoSwitchDeferralPolicy
+                    .shouldDiscardDeferredActivationOnGridExternalDismiss(
+                        preservingForExternalClick: self.preserveDeferredActivationOnGridDismiss
+                    )
+            )
+            self.cancelPendingRunningCommit()
+            self.arc?.cancelPendingWindowRaise()
+            self.hotkey?.resetHoldState()
+            self.doubleTapMonitor?.resetState()
+            self.onboarding.dismiss()
+            self.input.resetScrollAccumulator()
+            self.state.scrollAnchor = nil
+            self.refreshSlots()
         }
         arc = ActionArcController(
             state: state,
@@ -613,15 +624,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
 
         // `@Published` emits in willSet, so defer one main-actor hop until
-        // `state.phase` actually reads `.hidden`. One guard here covers every
-        // exit path (commit, cancel, Action Arc, ALL dismissals).
-        phaseObserver = state.$phase
+        // `state.phase` and `state.isGridMode` reflect the post-mutation state.
+        // Observing both covers every exit path (commit, cancel, Action Arc,
+        // and ALL dismissals even if `phase` was already `.hidden` when
+        // `isGridMode` flips `true -> false`).
+        phaseObserver = Publishers.CombineLatest(state.$phase, state.$isGridMode)
+            .map { phase, isGridMode in
+                LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+                    isPhaseHidden: phase == .hidden,
+                    isGridMode: isGridMode
+                )
+            }
             .removeDuplicates()
-            .sink { [weak self] phase in
-                guard phase == .hidden else { return }
+            .sink { [weak self] isFullyHidden in
+                guard isFullyHidden else { return }
                 Task { @MainActor [weak self] in
                     guard let self,
-                          self.state.phase == .hidden,
+                          LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+                              isPhaseHidden: self.state.phase == .hidden,
+                              isGridMode: self.state.isGridMode
+                          ),
                           LauncherSuspendPolicy.shouldReplayDeferredWorkOnHidden(
                               isSystemSuspended: self.isSystemSuspended
                           )
@@ -655,7 +677,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Don't mutate `autoSwitcher.lastTopology` while the wheel or ALL grid
         // is visible, otherwise a display change during summon would be marked
         // seen and permanently skipped. Defer the check until hidden instead.
-        guard state.phase == .hidden else {
+        guard LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+            isPhaseHidden: state.phase == .hidden,
+            isGridMode: state.isGridMode
+        ) else {
             pendingDisplayTopologyCheck = true
             return
         }
@@ -984,6 +1009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   let bid = app.bundleIdentifier,
+                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let name = app.localizedName
             else { return }
             // Only record real GUI apps the user can switch to.
@@ -1125,7 +1151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func replayDeferredPostHiddenWork(includeDisplayCheck: Bool) {
-        guard state.phase == .hidden, !state.isGridMode else { return }
+        guard LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+            isPhaseHidden: state.phase == .hidden,
+            isGridMode: state.isGridMode
+        ) else { return }
         if includeDisplayCheck, pendingDisplayTopologyCheck {
             pendingDisplayTopologyCheck = false
             applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
@@ -1134,7 +1163,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let needsSlotRefresh = pendingSlotRefresh
         pendingPostCommitActivationBundleID = nil
         var switchedProfile = false
-        if let bid = deferredActivation {
+        if let bid = deferredActivation,
+           LauncherAutoSwitchDeferralPolicy.shouldReplayDeferredActivation(
+               isPhaseHidden: state.phase == .hidden,
+               isGridMode: state.isGridMode,
+               isSystemSuspended: isSystemSuspended,
+               hasDeferredActivation: true
+           ) {
             switchedProfile = applyFrontmostAutoSwitch(for: bid)
         }
         if !switchedProfile {
@@ -1405,8 +1440,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if canAutoSwitch {
+            pendingPostCommitActivationBundleID = nil
             self.applyFrontmostAutoSwitch(for: bid)
         } else {
+            if let deferred = LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: bid,
+                selfBundleID: Bundle.main.bundleIdentifier,
+                canAutoSwitch: canAutoSwitch
+            ) {
+                pendingPostCommitActivationBundleID = deferred
+            }
             self.autoSwitcher.noteFrontmostApp(bid)
         }
         self.refreshSlots()
@@ -1661,6 +1704,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) else {
             return
         }
+        if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isWheelSummon: true) {
+            accessibilityGuide.cancel()
+        }
         HaloLog.summon.debug("summon source=\(source)")
         isSystemSuspended = false
         if artworkProfileID == nil {
@@ -1790,6 +1836,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// or yanks focus back to the pre-summon app.
     @discardableResult
     private func dismissActiveLauncherForLocalWindow() -> NSRunningApplication? {
+        if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isLocalWindowOpen: true) {
+            accessibilityGuide.cancel()
+        }
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
@@ -1826,6 +1875,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.scrollAnchor = nil
         arc?.hideArc()
         if state.isGridMode {
+            preserveDeferredActivationOnGridDismiss = true
+            defer { preserveDeferredActivationOnGridDismiss = false }
             grid?.dismissForExternalAction()
             return
         }
@@ -2078,6 +2129,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func openPinPickerForEmptySlot(_ slot: Int) {
         let targetProfile = prefs.activeProfile
         guard targetProfile.canPinEmptySlot(at: slot) else { return }
+        if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isPinPickerOpen: true) {
+            accessibilityGuide.cancel()
+        }
         let targetProfileID = targetProfile.id
         let targetProfileName = prefs.profiles.count > 1 ? targetProfile.name : nil
         if pinPickerController == nil {

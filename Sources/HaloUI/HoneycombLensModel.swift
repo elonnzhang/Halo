@@ -67,8 +67,8 @@ public final class HoneycombLensModel: ObservableObject {
 
     internal private(set) var zoomTarget: CGFloat?
     private var zoomVelocity: CGFloat = 0
-    private var zoomAnchorOffset: CGSize = .zero
-    private var isPinching: Bool = false
+    internal private(set) var zoomAnchorOffset: CGSize = .zero
+    internal private(set) var isPinching: Bool = false
     internal private(set) var rawPinchZoom: CGFloat = 1.0
 
     private var isReflowingCells: Bool = false
@@ -93,7 +93,7 @@ public final class HoneycombLensModel: ObservableObject {
     nonisolated(unsafe) private var pauseTask: Task<Void, Never>?
     nonisolated(unsafe) private var scrollIdleTask: Task<Void, Never>?
     nonisolated(unsafe) private var zoomBadgeTask: Task<Void, Never>?
-    private var isScrollingActive: Bool = false
+    internal private(set) var isScrollingActive: Bool = false
 
     private var dragLast: CGPoint?
     private var dragTravel: CGFloat = 0
@@ -239,6 +239,24 @@ public final class HoneycombLensModel: ObservableObject {
             dragLast = nil
             dragTravel = 0
             dragVelocity = .zero
+            cancelActiveScrollIdle()
+            zoomAnchorOffset = .zero
+            settlePinchIfNeeded()
+            if reduceMotion, let pendingZoom = zoomTarget {
+                let settled: CGFloat
+                if pendingZoom.isFinite {
+                    settled = min(max(pendingZoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+                } else if zoom.isFinite {
+                    settled = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+                } else {
+                    settled = 1.0
+                }
+                zoomTarget = nil
+                zoomVelocity = 0
+                zoom = settled
+                rawPinchZoom = settled
+                noteZoomOverscrollIfNeeded()
+            }
             let targetIndex = state?.selectedBundleID.flatMap { ids.firstIndex(of: $0) } ?? 0
             let targetPoint = nextCells[targetIndex]
             if state?.selectedBundleID != ids[targetIndex] {
@@ -388,9 +406,7 @@ public final class HoneycombLensModel: ObservableObject {
 
     private func glide(to target: CGPoint) {
         guard target.x.isFinite, target.y.isFinite else { return }
-        scrollIdleTask?.cancel()
-        scrollIdleTask = nil
-        isScrollingActive = false
+        cancelActiveScrollIdle()
         if reduceMotion {
             cancelPanMotion()
             at = target
@@ -419,9 +435,9 @@ public final class HoneycombLensModel: ObservableObject {
         let time = now
         guard let last = dragLast else {
             cancelPanMotion()
-            scrollIdleTask?.cancel()
-            scrollIdleTask = nil
-            isScrollingActive = false
+            cancelActiveScrollIdle()
+            zoomAnchorOffset = .zero
+            settlePinchIfNeeded()
             state?.hoveredBundleID = nil
             dragLast = location
             dragTravel = 0
@@ -498,13 +514,14 @@ public final class HoneycombLensModel: ObservableObject {
         momentumPhase: NSEvent.Phase = []
     ) {
         guard !cells.isEmpty, delta.width.isFinite, delta.height.isFinite else { return }
-        if phase == .mayBegin, delta.width == 0, delta.height == 0 {
+        if delta.width == 0, delta.height == 0,
+           phase == .mayBegin || (phase == .cancelled && !isScrollingActive && momentumPhase.isEmpty) {
             return
         }
 
-        panTarget = nil
-        isCoasting = false
-        panVelocity = .zero
+        cancelPanMotion()
+        zoomAnchorOffset = .zero
+        settlePinchIfNeeded()
         if state?.hoveredBundleID != nil {
             state?.hoveredBundleID = nil
         }
@@ -533,9 +550,7 @@ public final class HoneycombLensModel: ObservableObject {
         }
 
         if momentumPhase == .ended || momentumPhase == .cancelled {
-            isScrollingActive = false
-            scrollIdleTask?.cancel()
-            scrollIdleTask = nil
+            cancelActiveScrollIdle()
             snapBackIfOutOfBounds()
             return
         }
@@ -569,9 +584,7 @@ public final class HoneycombLensModel: ObservableObject {
         else { return }
         let isEnding = (phase == .ended || phase == .cancelled)
         if phase == .began || (!isPinching && !isEnding) {
-            scrollIdleTask?.cancel()
-            scrollIdleTask = nil
-            isScrollingActive = false
+            cancelActiveScrollIdle()
             cancelPanMotion()
             isPinching = true
             zoomTarget = nil
@@ -703,8 +716,7 @@ public final class HoneycombLensModel: ObservableObject {
     }
 
     public func stop() {
-        scrollIdleTask?.cancel()
-        scrollIdleTask = nil
+        cancelActiveScrollIdle()
         zoomBadgeTask?.cancel()
         zoomBadgeTask = nil
         pauseTask?.cancel()
@@ -714,7 +726,6 @@ public final class HoneycombLensModel: ObservableObject {
         dragLast = nil
         dragTravel = 0
         dragVelocity = .zero
-        isScrollingActive = false
         isPinching = false
         if isReflowingCells && displayCells.count == cells.count {
             displayCells = cells
@@ -727,6 +738,7 @@ public final class HoneycombLensModel: ObservableObject {
         cancelPanMotion()
         zoomTarget = nil
         zoomVelocity = 0
+        zoomAnchorOffset = .zero
         let clampedZoom = zoom.isFinite
             ? min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
             : 1.0
@@ -827,7 +839,7 @@ public final class HoneycombLensModel: ObservableObject {
                 applyZoom(zTarget, anchorOffset: zoomAnchorOffset)
                 zoomTarget = nil
                 zoomVelocity = 0
-                if !isDragging && panTarget == nil && !isCoasting {
+                if !isDragging && !isScrollingActive && panTarget == nil && !isCoasting {
                     let clamped = HoneycombLensGeometry.clamp(at, to: bounds)
                     if hypot(clamped.x - at.x, clamped.y - at.y) > 0.25 {
                         panTarget = clamped
@@ -1105,10 +1117,48 @@ public final class HoneycombLensModel: ObservableObject {
         panVelocity = .zero
     }
 
-    private func cancelActiveGesturesForKeyboardZoom() {
+    private func cancelActiveScrollIdle() {
         scrollIdleTask?.cancel()
         scrollIdleTask = nil
         isScrollingActive = false
+    }
+
+    private func settlePinchIfNeeded() {
+        guard isPinching else { return }
+        isPinching = false
+        zoomAnchorOffset = .zero
+        let clamped = zoom.isFinite
+            ? min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+            : 1.0
+        rawPinchZoom = clamped
+        if abs(clamped - zoom) > 0.002 {
+            if reduceMotion {
+                zoomTarget = nil
+                zoomVelocity = 0
+                zoom = clamped
+                noteZoomOverscrollIfNeeded()
+                pauseDisplayIfIdle()
+                bumpInput()
+            } else {
+                zoomTarget = clamped
+                zoomVelocity = 0
+                wakeDisplay()
+            }
+        } else if clamped != zoom {
+            zoomTarget = nil
+            zoomVelocity = 0
+            zoom = clamped
+            noteZoomOverscrollIfNeeded()
+            pauseDisplayIfIdle()
+            bumpInput()
+        }
+        if zoomBadgePercent != nil {
+            bumpZoomBadge(target: clamped)
+        }
+    }
+
+    private func cancelActiveGesturesForKeyboardZoom() {
+        cancelActiveScrollIdle()
         isPinching = false
         dragLast = nil
         dragTravel = 0

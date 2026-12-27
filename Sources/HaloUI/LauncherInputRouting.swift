@@ -240,6 +240,79 @@ public enum LauncherSuspendPolicy {
     }
 }
 
+/// Pure deferral, preservation, and replay policy for frontmost-app profile
+/// auto-switching across Wheel and ALL Launchpad lifecycle transitions.
+///
+/// While the Wheel or ALL Launchpad is visible (`canAutoSwitch == false`),
+/// frontmost-app activations (such as clicking an external app or pressing
+/// `⌘Tab`) must be deferred instead of dropped so they replay once the
+/// launcher is fully hidden. When an external click dismisses ALL Launchpad,
+/// `onDidDismissForExternalAction` preserves that deferred activation instead
+/// of wiping it before the post-hidden observer replays it.
+public enum LauncherAutoSwitchDeferralPolicy {
+    public static func shouldDeferActivation(canAutoSwitch: Bool) -> Bool {
+        !canAutoSwitch
+    }
+
+    public static func deferredBundleID(
+        for bundleID: String,
+        selfBundleID: String?,
+        canAutoSwitch: Bool
+    ) -> String? {
+        guard shouldDeferActivation(canAutoSwitch: canAutoSwitch) else { return nil }
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selfID.isEmpty,
+           trimmed == selfID {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func shouldDiscardDeferredActivationOnGridExternalDismiss(
+        preservingForExternalClick: Bool
+    ) -> Bool {
+        !preservingForExternalClick
+    }
+
+    public static func isLauncherFullyHidden(
+        isPhaseHidden: Bool,
+        isGridMode: Bool
+    ) -> Bool {
+        isPhaseHidden && !isGridMode
+    }
+
+    public static func shouldReplayDeferredActivation(
+        isPhaseHidden: Bool,
+        isGridMode: Bool,
+        isSystemSuspended: Bool,
+        hasDeferredActivation: Bool
+    ) -> Bool {
+        isLauncherFullyHidden(isPhaseHidden: isPhaseHidden, isGridMode: isGridMode)
+            && !isSystemSuspended
+            && hasDeferredActivation
+    }
+}
+
+/// Pure cancellation policy for a pending or active `AccessibilityGuide`
+/// (PermissionFlow) across launcher transitions.
+///
+/// `ActionArcController.commitChip` hides the Wheel before scheduling the
+/// 200 ms delayed `AccessibilityGuide` presentation. Re-summoning the Wheel,
+/// opening a local Halo window (Settings, Studio, Practice, Welcome, or a
+/// menu-bar scene), or opening the Pin Picker cancels any pending or active
+/// guide so System Settings / PermissionFlow does not appear over Halo.
+public enum LauncherAccessibilityGuidePolicy {
+    public static func shouldCancelOnLauncherTransition(
+        isWheelSummon: Bool = false,
+        isLocalWindowOpen: Bool = false,
+        isPinPickerOpen: Bool = false
+    ) -> Bool {
+        isWheelSummon || isLocalWindowOpen || isPinPickerOpen
+    }
+}
+
 /// Pure stable-ID slot lookup policy for wheel actions starting from a
 /// hovered/committed slot ID (`currentHoverSlot`).
 ///

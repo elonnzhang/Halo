@@ -2274,4 +2274,204 @@ final class LauncherInputRoutingTests: XCTestCase {
             "com.apple.finder"
         )
     }
+
+    // MARK: - LauncherAutoSwitchDeferralPolicy
+
+    func test_autoSwitchDeferralPolicy_shouldDeferActivation() {
+        XCTAssertTrue(
+            LauncherAutoSwitchDeferralPolicy.shouldDeferActivation(canAutoSwitch: false),
+            "frontmost activations while Wheel or ALL is open must be deferred rather than dropped"
+        )
+        XCTAssertFalse(
+            LauncherAutoSwitchDeferralPolicy.shouldDeferActivation(canAutoSwitch: true),
+            "frontmost activations when launcher can auto-switch must run immediately"
+        )
+    }
+
+    func test_autoSwitchDeferralPolicy_deferredBundleIDHandlesNormalizationSelfAndCanAutoSwitch() {
+        let selfID = "com.halo.launcher"
+
+        // Defers and trims valid third-party bundle IDs when canAutoSwitch == false.
+        XCTAssertEqual(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "com.apple.dt.Xcode",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            ),
+            "com.apple.dt.Xcode"
+        )
+        XCTAssertEqual(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "  com.apple.Safari \n",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            ),
+            "com.apple.Safari"
+        )
+        XCTAssertEqual(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "com.apple.Terminal",
+                selfBundleID: nil,
+                canAutoSwitch: false
+            ),
+            "com.apple.Terminal"
+        )
+
+        // Never defers when canAutoSwitch == true.
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "com.apple.dt.Xcode",
+                selfBundleID: selfID,
+                canAutoSwitch: true
+            )
+        )
+
+        // Rejects Halo itself (including surrounding whitespace) and empty/whitespace bundle IDs.
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: selfID,
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "  \(selfID)  ",
+                selfBundleID: " \(selfID)\n",
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "   \t\n ",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            )
+        )
+    }
+
+    func test_autoSwitchDeferralPolicy_shouldDiscardDeferredActivationOnGridExternalDismiss() {
+        XCTAssertFalse(
+            LauncherAutoSwitchDeferralPolicy.shouldDiscardDeferredActivationOnGridExternalDismiss(
+                preservingForExternalClick: true
+            ),
+            "external-click dismissal of ALL must preserve deferred activation for post-hidden replay"
+        )
+        XCTAssertTrue(
+            LauncherAutoSwitchDeferralPolicy.shouldDiscardDeferredActivationOnGridExternalDismiss(
+                preservingForExternalClick: false
+            ),
+            "non-external-click ALL dismissals (e.g. Reveal in Finder, local window) must discard stale deferred activation"
+        )
+    }
+
+    func test_autoSwitchDeferralPolicy_isLauncherFullyHidden_truthTable() {
+        let cases: [(phaseHidden: Bool, gridMode: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  false),
+            (true,  false, true),
+            (true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.phaseHidden ? 2 : 0) | (c.gridMode ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+                    isPhaseHidden: c.phaseHidden,
+                    isGridMode: c.gridMode
+                ),
+                c.expected,
+                "Mismatch for phaseHidden=\(c.phaseHidden) gridMode=\(c.gridMode)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
+    }
+
+    func test_autoSwitchDeferralPolicy_shouldReplayDeferredActivation_exhaustive16CombinationTruthTable() {
+        let cases: [(phaseHidden: Bool, gridMode: Bool, suspended: Bool, hasDeferred: Bool, expected: Bool)] = [
+            (false, false, false, false, false),
+            (false, false, false, true,  false),
+            (false, false, true,  false, false),
+            (false, false, true,  true,  false),
+            (false, true,  false, false, false),
+            (false, true,  false, true,  false),
+            (false, true,  true,  false, false),
+            (false, true,  true,  true,  false),
+            (true,  false, false, false, false),
+            (true,  false, false, true,  true),
+            (true,  false, true,  false, false),
+            (true,  false, true,  true,  false),
+            (true,  true,  false, false, false),
+            (true,  true,  false, true,  false),
+            (true,  true,  true,  false, false),
+            (true,  true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.phaseHidden ? 8 : 0)
+                | (c.gridMode ? 4 : 0)
+                | (c.suspended ? 2 : 0)
+                | (c.hasDeferred ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherAutoSwitchDeferralPolicy.shouldReplayDeferredActivation(
+                    isPhaseHidden: c.phaseHidden,
+                    isGridMode: c.gridMode,
+                    isSystemSuspended: c.suspended,
+                    hasDeferredActivation: c.hasDeferred
+                ),
+                c.expected,
+                "Mismatch for phaseHidden=\(c.phaseHidden) gridMode=\(c.gridMode) suspended=\(c.suspended) hasDeferred=\(c.hasDeferred)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    // MARK: - LauncherAccessibilityGuidePolicy
+
+    func test_accessibilityGuidePolicy_defaultCallDoesNotCancel() {
+        XCTAssertFalse(LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition())
+    }
+
+    func test_accessibilityGuidePolicy_shouldCancelOnLauncherTransition_exhaustive8CombinationTruthTable() {
+        let cases: [(wheelSummon: Bool, localWindow: Bool, pinPicker: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  true),
+            (false, true,  false, true),
+            (false, true,  true,  true),
+            (true,  false, false, true),
+            (true,  false, true,  true),
+            (true,  true,  false, true),
+            (true,  true,  true,  true),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.wheelSummon ? 4 : 0) | (c.localWindow ? 2 : 0) | (c.pinPicker ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(
+                    isWheelSummon: c.wheelSummon,
+                    isLocalWindowOpen: c.localWindow,
+                    isPinPickerOpen: c.pinPicker
+                ),
+                c.expected,
+                "Mismatch for wheelSummon=\(c.wheelSummon) localWindow=\(c.localWindow) pinPicker=\(c.pinPicker)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
 }

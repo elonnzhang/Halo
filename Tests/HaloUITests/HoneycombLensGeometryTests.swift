@@ -2603,4 +2603,496 @@ final class HoneycombLensGeometryTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Batch 206: Sync, drag, and scroll clear stale zoom anchor, sticky pinch, and scroll idle state
+
+    func testSyncIDsChangedClearsStaleZoomAnchorOffsetSoActiveZoomSpringDoesNotDriftCenteredResults() {
+        let ids = (0..<37).map { "app.\($0)" }
+        let filteredIDs = Array(ids.prefix(12))
+        let anchor = CGSize(width: 240, height: -120)
+
+        // 1. Non-animated idsChanged sync during active anchored zoomBy spring:
+        //    zoomAnchorOffset resets to .zero so zoomTarget converges without drifting `at`.
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        lens.sync(ids: ids, metrics: m)
+
+        lens.zoomBy(factor: 1.5, anchorOffset: anchor)
+        XCTAssertEqual(lens.zoomTarget ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(lens.zoomAnchorOffset, anchor)
+
+        lens.sync(ids: filteredIDs, metrics: m, animated: false)
+        XCTAssertEqual(lens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(lens.zoomTarget ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, lens.cells[0])
+
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, 1.5, accuracy: 0.005)
+        XCTAssertEqual(lens.at.x, lens.cells[0].x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, lens.cells[0].y, accuracy: 0.001)
+        XCTAssertNil(lens.zoomTarget)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+
+        // 2. Animated idsChanged sync after panning off-center while anchored zoomBy is active:
+        //    zoom spring must not fight panTarget or drift newly centered results.
+        let animState = GridState()
+        let animLens = animState.lens
+        animLens.reduceMotionOverride = false
+        animLens.sync(ids: ids, metrics: m)
+        animLens.scroll(by: CGSize(width: -180, height: -90), phase: .changed)
+        animLens.scroll(by: .zero, momentumPhase: .ended)
+        animLens.zoomBy(factor: 1.45, anchorOffset: anchor)
+        XCTAssertEqual(animLens.zoomAnchorOffset, anchor)
+
+        animLens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertEqual(animLens.zoomAnchorOffset, .zero)
+        XCTAssertNotNil(animLens.panTarget)
+        XCTAssertEqual(animLens.zoomTarget ?? 0, 1.45, accuracy: 0.0001)
+
+        for _ in 0..<240 { _ = animLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(animLens.zoom, 1.45, accuracy: 0.005)
+        XCTAssertEqual(animLens.at.x, animLens.cells[0].x, accuracy: 0.01)
+        XCTAssertEqual(animLens.at.y, animLens.cells[0].y, accuracy: 0.01)
+        XCTAssertFalse(animLens.isMoving)
+        animLens.stop()
+
+        // 3. Reduce Motion enabled mid-flight before idsChanged sync settles zoomTarget around .zero synchronously.
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = false
+        rmLens.sync(ids: ids, metrics: m)
+        rmLens.zoomBy(factor: 1.4, anchorOffset: anchor)
+        XCTAssertEqual(rmLens.zoomAnchorOffset, anchor)
+        XCTAssertNotNil(rmLens.zoomTarget)
+
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertEqual(rmLens.zoomAnchorOffset, .zero)
+        XCTAssertNil(rmLens.zoomTarget)
+        XCTAssertEqual(rmLens.zoom, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(rmLens.at, rmLens.cells[0])
+        XCTAssertFalse(rmLens.isMoving)
+        XCTAssertFalse(rmLens.hasActiveAnimation)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        rmLens.stop()
+    }
+
+    func testSyncIDsChangedMidPinchSettlesPinchRestoresHoverAndAutoHidesZoomBadge() async throws {
+        let ids = (0..<37).map { "app.\($0)" }
+        let filteredIDs = Array(ids.prefix(12))
+        let anchor = CGSize(width: 160, height: -80)
+        let expectedMaxPercent = Int((HoneycombLensGeometry.maxZoom * 100).rounded())
+
+        // 1. In-bounds pinch interrupted by non-animated idsChanged sync.
+        let inBoundsState = GridState()
+        let inBoundsLens = inBoundsState.lens
+        inBoundsLens.reduceMotionOverride = false
+        inBoundsLens.sync(ids: ids, metrics: m)
+        inBoundsLens.magnify(by: 0.25, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(inBoundsLens.isPinching)
+        XCTAssertTrue(inBoundsLens.isMoving)
+        XCTAssertEqual(inBoundsLens.zoomBadgePercent, 125)
+        let badgeTasksBeforeSync = inBoundsLens._activeTasksForTests
+        XCTAssertEqual(badgeTasksBeforeSync.count, 1)
+        XCTAssertFalse(badgeTasksBeforeSync[0].isCancelled)
+
+        inBoundsLens.sync(ids: filteredIDs, metrics: m, animated: false)
+        XCTAssertFalse(inBoundsLens.isPinching)
+        XCTAssertEqual(inBoundsLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(inBoundsLens.zoom, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(inBoundsLens.rawPinchZoom, 1.25, accuracy: 0.0001)
+        XCTAssertNil(inBoundsLens.zoomTarget)
+        XCTAssertFalse(inBoundsLens.isMoving, "clearing sticky pinch must restore hover availability")
+        XCTAssertEqual(inBoundsLens.zoomBadgePercent, 125)
+        XCTAssertTrue(badgeTasksBeforeSync[0].isCancelled, "settlePinchIfNeeded must cancel prior zoomBadgeTask")
+        let badgeTasksAfterSync = inBoundsLens._activeTasksForTests
+        XCTAssertEqual(badgeTasksAfterSync.count, 1)
+        XCTAssertFalse(badgeTasksAfterSync[0].isCancelled, "settlePinchIfNeeded must arm a fresh zoomBadgeTask")
+
+        let inBoundsBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { inBoundsLens.zoomBadgePercent == nil }
+        XCTAssertTrue(inBoundsBadgeHid, "zoom badge must auto-hide after idsChanged sync interrupts pinch")
+        inBoundsLens.stop()
+
+        // 2. Rubber-banded pinch (over maxZoom) interrupted by animated idsChanged sync.
+        let rubberState = GridState()
+        let rubberLens = rubberState.lens
+        rubberLens.reduceMotionOverride = false
+        rubberLens.sync(ids: ids, metrics: m)
+        rubberLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rubberLens.isPinching)
+        XCTAssertTrue(rubberLens.isZoomOverscrolled)
+        XCTAssertGreaterThan(rubberLens.zoom, HoneycombLensGeometry.maxZoom)
+
+        rubberLens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertFalse(rubberLens.isPinching)
+        XCTAssertEqual(rubberLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rubberLens.zoomTarget ?? 0, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.zoomBadgePercent, expectedMaxPercent)
+        XCTAssertTrue(rubberLens.needsDisplayTick)
+
+        for _ in 0..<240 { _ = rubberLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(rubberLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.005)
+        XCTAssertEqual(rubberLens.at.x, rubberLens.cells[0].x, accuracy: 0.01)
+        XCTAssertEqual(rubberLens.at.y, rubberLens.cells[0].y, accuracy: 0.01)
+        XCTAssertFalse(rubberLens.isZoomOverscrolled)
+        XCTAssertFalse(rubberLens.isMoving)
+
+        let rubberBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { rubberLens.zoomBadgePercent == nil }
+        XCTAssertTrue(rubberBadgeHid, "zoom badge must auto-hide after rubber-band pinch settles via sync")
+        rubberLens.stop()
+
+        // 3. Rubber-banded pinch interrupted by idsChanged sync under Reduce Motion snaps synchronously.
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: ids, metrics: m)
+        rmLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rmLens.isPinching)
+        XCTAssertTrue(rmLens.isZoomOverscrolled)
+
+        rmLens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertFalse(rmLens.isPinching)
+        XCTAssertEqual(rmLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rmLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rmLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertNil(rmLens.zoomTarget)
+        XCTAssertFalse(rmLens.isZoomOverscrolled)
+        XCTAssertFalse(rmLens.isMoving)
+        XCTAssertFalse(rmLens.hasActiveAnimation)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        XCTAssertEqual(rmLens.zoomBadgePercent, expectedMaxPercent)
+
+        let rmBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { rmLens.zoomBadgePercent == nil }
+        XCTAssertTrue(rmBadgeHid, "zoom badge must auto-hide under Reduce Motion after sync interrupts pinch")
+        rmLens.stop()
+    }
+
+    func testSyncIDsChangedNonAnimatedAndReduceMotionMidScrollCancelsScrollIdleTaskAndClearsIsMoving() async throws {
+        let ids = (0..<19).map { "app.\($0)" }
+        let filteredIDs = Array(ids.prefix(8))
+
+        // 1. Non-animated idsChanged sync mid-scroll (reduceMotionOverride = false).
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        lens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        lens.scroll(by: .zero, phase: .ended)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+        XCTAssertTrue(lens.isScrollingActive)
+        XCTAssertTrue(lens.isMoving)
+
+        lens.sync(ids: filteredIDs, metrics: m, animated: false)
+        XCTAssertFalse(lens.isScrollingActive)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertEqual(lens.at, lens.cells[0])
+        XCTAssertNil(lens.panTarget)
+
+        // Wait well past the 55–140ms scrollIdleTask grace window and confirm no stale callback fires.
+        try await Task.sleep(for: .milliseconds(175))
+        XCTAssertFalse(lens.isScrollingActive)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertEqual(lens.at, lens.cells[0])
+        lens.stop()
+
+        // 2. Animated idsChanged sync mid-scroll under Reduce Motion.
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: ids, metrics: m)
+
+        rmLens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        XCTAssertTrue(rmLens.isScrollingActive)
+        XCTAssertTrue(rmLens.isMoving)
+
+        rmLens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertFalse(rmLens.isScrollingActive)
+        XCTAssertFalse(rmLens.isMoving)
+        XCTAssertFalse(rmLens.isPanOverscrolled)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        XCTAssertEqual(rmLens.at, rmLens.cells[0])
+
+        try await Task.sleep(for: .milliseconds(175))
+        XCTAssertFalse(rmLens.isScrollingActive)
+        XCTAssertFalse(rmLens.isMoving)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        XCTAssertEqual(rmLens.at, rmLens.cells[0])
+        rmLens.stop()
+    }
+
+    func testDragInitialPressClearsStaleZoomAnchorOffsetAndSettlesStickyPinch() async throws {
+        let ids = (0..<37).map { "app.\($0)" }
+        let anchor = CGSize(width: 240, height: -120)
+        let expectedMaxPercent = Int((HoneycombLensGeometry.maxZoom * 100).rounded())
+
+        // 1. Active anchored zoomBy spring interrupted by drag:
+        //    zoomAnchorOffset resets to .zero while zoomTarget continues smoothly around .zero.
+        let zoomState = GridState()
+        let zoomLens = zoomState.lens
+        zoomLens.reduceMotionOverride = false
+        zoomLens.sync(ids: ids, metrics: m)
+
+        zoomLens.zoomBy(factor: 1.5, anchorOffset: anchor)
+        XCTAssertEqual(zoomLens.zoomAnchorOffset, anchor)
+        XCTAssertEqual(zoomLens.zoomTarget ?? 0, 1.5, accuracy: 0.0001)
+
+        zoomLens.drag(to: CGPoint(x: 500, y: 400))
+        XCTAssertEqual(zoomLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(zoomLens.zoomTarget ?? 0, 1.5, accuracy: 0.0001, "drag must keep in-bounds zoom spring alive around .zero")
+
+        zoomLens.drag(to: CGPoint(x: 460, y: 380))
+        let atDuringDrag = zoomLens.at
+        for _ in 0..<30 { _ = zoomLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(zoomLens.at.x, atDuringDrag.x, accuracy: 0.001, "zoom spring must not fight live drag pan")
+        XCTAssertEqual(zoomLens.at.y, atDuringDrag.y, accuracy: 0.001)
+        XCTAssertGreaterThan(zoomLens.zoom, 1.05)
+
+        // Wait past drag velocity staleness so endDrag() does not coast, then let zoom finish.
+        try await Task.sleep(for: .milliseconds(95))
+        _ = zoomLens.endDrag()
+        for _ in 0..<240 { _ = zoomLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(zoomLens.zoom, 1.5, accuracy: 0.005)
+        XCTAssertEqual(zoomLens.at.x, atDuringDrag.x, accuracy: 0.001)
+        XCTAssertEqual(zoomLens.at.y, atDuringDrag.y, accuracy: 0.001)
+        XCTAssertFalse(zoomLens.isMoving)
+        zoomLens.stop()
+
+        // 2. Sticky in-bounds pinch (dropped .ended) settled by drag initial press.
+        let pinchState = GridState()
+        let pinchLens = pinchState.lens
+        pinchLens.reduceMotionOverride = false
+        pinchLens.sync(ids: ids, metrics: m)
+
+        pinchLens.magnify(by: 0.25, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(pinchLens.isPinching)
+        let badgeTasksBeforeDrag = pinchLens._activeTasksForTests
+        XCTAssertEqual(badgeTasksBeforeDrag.count, 1)
+        XCTAssertFalse(badgeTasksBeforeDrag[0].isCancelled)
+
+        pinchLens.drag(to: CGPoint(x: 500, y: 400))
+        XCTAssertFalse(pinchLens.isPinching)
+        XCTAssertEqual(pinchLens.zoomAnchorOffset, .zero)
+        XCTAssertTrue(pinchLens.isDragging)
+        XCTAssertTrue(badgeTasksBeforeDrag[0].isCancelled, "drag settling sticky pinch must cancel prior zoomBadgeTask")
+        let badgeTasksAfterDrag = pinchLens._activeTasksForTests
+        XCTAssertEqual(badgeTasksAfterDrag.count, 1)
+        XCTAssertFalse(badgeTasksAfterDrag[0].isCancelled, "drag settling sticky pinch must arm a fresh zoomBadgeTask")
+
+        let wasTap = pinchLens.endDrag()
+        XCTAssertTrue(wasTap)
+        XCTAssertFalse(pinchLens.isMoving)
+
+        let pinchBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { pinchLens.zoomBadgePercent == nil }
+        XCTAssertTrue(pinchBadgeHid, "zoom badge must auto-hide after drag settles sticky pinch")
+        pinchLens.stop()
+
+        // 3. Sticky rubber-banded pinch settled by drag (animated & Reduce Motion).
+        let rubberState = GridState()
+        let rubberLens = rubberState.lens
+        rubberLens.reduceMotionOverride = false
+        rubberLens.sync(ids: ids, metrics: m)
+
+        rubberLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rubberLens.isPinching)
+        XCTAssertTrue(rubberLens.isZoomOverscrolled)
+
+        rubberLens.drag(to: CGPoint(x: 500, y: 400))
+        XCTAssertFalse(rubberLens.isPinching)
+        XCTAssertEqual(rubberLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rubberLens.zoomTarget ?? 0, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.zoomBadgePercent, expectedMaxPercent)
+
+        let atAfterRubberDragPress = rubberLens.at
+        for _ in 0..<240 { _ = rubberLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(rubberLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.005)
+        XCTAssertEqual(rubberLens.at.x, atAfterRubberDragPress.x, accuracy: 0.001)
+        XCTAssertEqual(rubberLens.at.y, atAfterRubberDragPress.y, accuracy: 0.001)
+        XCTAssertFalse(rubberLens.isZoomOverscrolled)
+        _ = rubberLens.endDrag()
+        XCTAssertFalse(rubberLens.isMoving)
+        rubberLens.stop()
+
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: ids, metrics: m)
+
+        rmLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rmLens.isPinching)
+        XCTAssertTrue(rmLens.isZoomOverscrolled)
+
+        rmLens.drag(to: CGPoint(x: 500, y: 400))
+        XCTAssertFalse(rmLens.isPinching)
+        XCTAssertEqual(rmLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rmLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rmLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertNil(rmLens.zoomTarget)
+        XCTAssertFalse(rmLens.isZoomOverscrolled)
+        XCTAssertEqual(rmLens.zoomBadgePercent, expectedMaxPercent)
+        _ = rmLens.endDrag()
+        XCTAssertFalse(rmLens.isMoving)
+        rmLens.stop()
+    }
+
+    func testScrollClearsStaleZoomAnchorOffsetAndSettlesStickyPinchWhileMayBeginZeroDeltaIsNoOp() async throws {
+        let ids = (0..<37).map { "app.\($0)" }
+        let anchor = CGSize(width: 240, height: -120)
+        let expectedMaxPercent = Int((HoneycombLensGeometry.maxZoom * 100).rounded())
+
+        // 1. `.mayBegin` and pre-scroll `.cancelled` with zero delta must NOT spuriously
+        //    clear zoomAnchorOffset or clobber an active pinch started after `.mayBegin`.
+        let guardState = GridState()
+        let guardLens = guardState.lens
+        guardLens.reduceMotionOverride = false
+        guardLens.sync(ids: ids, metrics: m)
+
+        guardLens.zoomBy(factor: 1.4, anchorOffset: anchor)
+        guardLens.scroll(by: .zero, phase: .mayBegin)
+        XCTAssertEqual(guardLens.zoomAnchorOffset, anchor)
+        XCTAssertEqual(guardLens.zoomTarget ?? 0, 1.4, accuracy: 0.0001)
+        guardLens.scroll(by: .zero, phase: .cancelled)
+        XCTAssertEqual(guardLens.zoomAnchorOffset, anchor)
+        XCTAssertEqual(guardLens.zoomTarget ?? 0, 1.4, accuracy: 0.0001)
+        XCTAssertFalse(guardLens.isScrollingActive)
+
+        // AppKit sequence: resting two fingers (`.mayBegin`), transitioning into a pinch
+        // (`magnify(.began)`), then receiving scroll `.cancelled` with zero delta.
+        guardLens.scroll(by: .zero, phase: .mayBegin)
+        guardLens.magnify(by: 0.25, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(guardLens.isPinching)
+        XCTAssertEqual(guardLens.zoomAnchorOffset, anchor)
+        guardLens.scroll(by: .zero, phase: .cancelled)
+        XCTAssertTrue(guardLens.isPinching, "zero-delta scroll .cancelled after .mayBegin must not clobber active pinch")
+        XCTAssertEqual(guardLens.zoomAnchorOffset, anchor, "zero-delta scroll .cancelled must preserve zoomAnchorOffset")
+        XCTAssertFalse(guardLens.isScrollingActive)
+        XCTAssertTrue(guardLens.isMoving)
+        guardLens.stop()
+
+        // 2. Real scroll clears stale zoomAnchorOffset while keeping zoomTarget smoothly zooming around .zero.
+        let zoomState = GridState()
+        let zoomLens = zoomState.lens
+        zoomLens.reduceMotionOverride = false
+        zoomLens.sync(ids: ids, metrics: m)
+
+        zoomLens.zoomBy(factor: 1.4, anchorOffset: anchor)
+        XCTAssertEqual(zoomLens.zoomAnchorOffset, anchor)
+
+        zoomLens.scroll(by: CGSize(width: -40, height: -20), phase: .changed)
+        XCTAssertEqual(zoomLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(zoomLens.zoomTarget ?? 0, 1.4, accuracy: 0.0001)
+        zoomLens.scroll(by: .zero, momentumPhase: .ended)
+        let atAfterScroll = zoomLens.at
+
+        for _ in 0..<240 { _ = zoomLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(zoomLens.zoom, 1.4, accuracy: 0.005)
+        XCTAssertEqual(zoomLens.at.x, atAfterScroll.x, accuracy: 0.001, "zoom spring must not drift scroll pan")
+        XCTAssertEqual(zoomLens.at.y, atAfterScroll.y, accuracy: 0.001)
+        XCTAssertFalse(zoomLens.isMoving)
+        zoomLens.stop()
+
+        // 3. Sticky rubber-banded pinch settled by scroll (animated mode).
+        let rubberState = GridState()
+        let rubberLens = rubberState.lens
+        rubberLens.reduceMotionOverride = false
+        rubberLens.sync(ids: ids, metrics: m)
+
+        rubberLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rubberLens.isPinching)
+        XCTAssertTrue(rubberLens.isZoomOverscrolled)
+
+        rubberLens.scroll(by: CGSize(width: -30, height: -15), phase: .changed)
+        XCTAssertFalse(rubberLens.isPinching)
+        XCTAssertEqual(rubberLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rubberLens.zoomTarget ?? 0, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rubberLens.zoomBadgePercent, expectedMaxPercent)
+
+        rubberLens.scroll(by: .zero, momentumPhase: .ended)
+        let atAfterRubberScroll = rubberLens.at
+        for _ in 0..<240 { _ = rubberLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(rubberLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.005)
+        XCTAssertEqual(rubberLens.at.x, atAfterRubberScroll.x, accuracy: 0.001)
+        XCTAssertEqual(rubberLens.at.y, atAfterRubberScroll.y, accuracy: 0.001)
+        XCTAssertFalse(rubberLens.isZoomOverscrolled)
+        XCTAssertFalse(rubberLens.isMoving)
+
+        let rubberBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { rubberLens.zoomBadgePercent == nil }
+        XCTAssertTrue(rubberBadgeHid, "zoom badge must auto-hide after scroll settles sticky pinch")
+        rubberLens.stop()
+
+        // 4. Sticky rubber-banded pinch settled by scroll under Reduce Motion snaps synchronously.
+        let rmState = GridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        rmLens.sync(ids: ids, metrics: m)
+
+        rmLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(rmLens.isPinching)
+        XCTAssertTrue(rmLens.isZoomOverscrolled)
+
+        rmLens.scroll(by: CGSize(width: -30, height: -15), phase: .changed)
+        XCTAssertFalse(rmLens.isPinching)
+        XCTAssertEqual(rmLens.zoomAnchorOffset, .zero)
+        XCTAssertEqual(rmLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(rmLens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertNil(rmLens.zoomTarget)
+        XCTAssertFalse(rmLens.isZoomOverscrolled)
+        XCTAssertEqual(rmLens.zoomBadgePercent, expectedMaxPercent)
+
+        rmLens.scroll(by: .zero, momentumPhase: .ended)
+        XCTAssertFalse(rmLens.isMoving)
+        XCTAssertFalse(rmLens.hasActiveAnimation)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        rmLens.stop()
+    }
+
+    func testConvergingZoomTargetDoesNotArmPanSnapBackWhileScrollIsActive() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        // Start a zoom spring, then enter an active overscrolling trackpad scroll.
+        lens.zoomBy(factor: 1.35, anchorOffset: CGSize(width: 120, height: -60))
+        lens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        XCTAssertTrue(lens.isScrollingActive)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+        XCTAssertNotNil(lens.zoomTarget)
+        XCTAssertNil(lens.panTarget)
+
+        let overscrolledAt = lens.at
+
+        // Advance until zoomTarget converges while scrolling is still active.
+        for _ in 0..<240 {
+            _ = lens.advance(dt: 1.0 / 60.0)
+            if lens.zoomTarget == nil { break }
+        }
+        XCTAssertNil(lens.zoomTarget)
+        XCTAssertEqual(lens.zoom, 1.35, accuracy: 0.005)
+        XCTAssertTrue(lens.isScrollingActive)
+        XCTAssertNil(lens.panTarget, "zoomTarget completion must not arm panTarget while scroll is active")
+        XCTAssertEqual(lens.at.x, overscrolledAt.x, accuracy: 0.001, "zoomTarget completion must not prematurely pull overscrolled pan back")
+        XCTAssertEqual(lens.at.y, overscrolledAt.y, accuracy: 0.001)
+        XCTAssertTrue(lens.isPanOverscrolled)
+
+        // Ending scroll momentum now snaps `at` cleanly back inside bounds.
+        lens.scroll(by: .zero, momentumPhase: .ended)
+        XCTAssertFalse(lens.isScrollingActive)
+        XCTAssertNotNil(lens.panTarget)
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, bounds.maxX, accuracy: 0.5)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+    }
 }

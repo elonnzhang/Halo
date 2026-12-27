@@ -497,7 +497,7 @@ struct SystemSettings: View {
                     .disabled(!onboardingShown)
                 }
                 LabeledContent("Gesture practice") {
-                    Button("Open Practice…") { PracticeWindowController.shared.show(prefs: prefs) }
+                    Button("Open Practice…") { (NSApp.delegate as? AppDelegate)?.openPractice() }
                         .compatGlassButtonStyle()
                 }
             }
