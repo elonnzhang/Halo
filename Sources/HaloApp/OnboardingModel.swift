@@ -437,7 +437,8 @@ final class OnboardingModel: ObservableObject {
             // hit slot from pulsing during settlement.
             interactive: canInteract,
             pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil,
-            suppressCompactLabels: prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
+            suppressCompactLabels: prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
+            slotSource: prefs.slotSource
         )
     }
 

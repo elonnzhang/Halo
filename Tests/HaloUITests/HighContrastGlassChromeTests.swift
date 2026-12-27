@@ -638,4 +638,144 @@ final class HighContrastGlassChromeTests: XCTestCase {
             IdentityColor.relativeLuminance(srgbR: darkStdRGB.r, srgbG: darkStdRGB.g, srgbB: darkStdRGB.b)
         )
     }
+
+    // MARK: - HoneycombLensView.selectionRingChromeStyle
+
+    func test_honeycombLensView_selectionRingChromeStyle_disabledWhenStandardOrIdle() {
+        let standardCombinations: [(Bool, Bool, Bool)] = [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, false),
+            (true, true, true),
+        ]
+        for (isSelected, isHovered, isCommitting) in standardCombinations {
+            let style = HoneycombLensView.selectionRingChromeStyle(
+                highContrast: false,
+                isSelected: isSelected,
+                isHovered: isHovered,
+                isCommitting: isCommitting
+            )
+            XCTAssertFalse(style.showsRing)
+            XCTAssertEqual(style.outerLineWidth, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(style.outerOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(style.innerLineWidth, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(style.innerOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(style.outset, 0.0, accuracy: 0.0001)
+        }
+
+        let hcIdle = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: true,
+            isSelected: false,
+            isHovered: false,
+            isCommitting: false
+        )
+        XCTAssertFalse(hcIdle.showsRing)
+        XCTAssertEqual(hcIdle.outerLineWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(hcIdle.outerOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(hcIdle.innerLineWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(hcIdle.innerOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(hcIdle.outset, 0.0, accuracy: 0.0001)
+    }
+
+    func test_honeycombLensView_selectionRingChromeStyle_highContrastActiveStates() {
+        let hovered = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: true,
+            isSelected: false,
+            isHovered: true,
+            isCommitting: false
+        )
+        XCTAssertTrue(hovered.showsRing)
+        XCTAssertEqual(hovered.outerLineWidth, 3.5, accuracy: 0.0001)
+        XCTAssertEqual(hovered.outerOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(hovered.innerLineWidth, 1.75, accuracy: 0.0001)
+        XCTAssertEqual(hovered.innerOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertGreaterThan(hovered.outerLineWidth, hovered.innerLineWidth)
+        XCTAssertGreaterThan(hovered.outset, 0.0)
+
+        let selected = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: true,
+            isSelected: true,
+            isHovered: false,
+            isCommitting: false
+        )
+        XCTAssertTrue(selected.showsRing)
+        XCTAssertEqual(selected.outerLineWidth, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(selected.outerOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(selected.innerLineWidth, 2.25, accuracy: 0.0001)
+        XCTAssertEqual(selected.innerOpacity, 0.96, accuracy: 0.0001)
+        XCTAssertGreaterThan(selected.outerLineWidth, selected.innerLineWidth)
+        XCTAssertGreaterThan(selected.innerOpacity, hovered.innerOpacity)
+        XCTAssertGreaterThan(selected.innerLineWidth, hovered.innerLineWidth)
+
+        let committing = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: true,
+            isSelected: true,
+            isHovered: false,
+            isCommitting: true
+        )
+        XCTAssertTrue(committing.showsRing)
+        XCTAssertEqual(committing.outerLineWidth, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(committing.outerOpacity, 0.85, accuracy: 0.0001)
+        XCTAssertEqual(committing.innerLineWidth, 2.25, accuracy: 0.0001)
+        XCTAssertEqual(committing.innerOpacity, 1.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(committing.innerOpacity, selected.innerOpacity)
+    }
+
+    // MARK: - HoneycombLensView.runningDotChromeStyle
+
+    func test_honeycombLensView_runningDotChromeStyle_standardVsHighContrast() {
+        let standard = HoneycombLensView.runningDotChromeStyle(highContrast: false)
+        XCTAssertEqual(standard.sizeScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.0, accuracy: 0.0001)
+
+        let hc = HoneycombLensView.runningDotChromeStyle(highContrast: true)
+        XCTAssertEqual(hc.sizeScale, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderOpacity, 0.88, accuracy: 0.0001)
+        XCTAssertGreaterThan(hc.sizeScale, standard.sizeScale)
+        XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+    }
+
+    // MARK: - StudioWidgets.clockChromeStyle
+
+    func test_studioWidgets_clockChromeStyle_standardVsHighContrast() {
+        let standard = StudioWidgets.clockChromeStyle(highContrast: false)
+        XCTAssertEqual(standard.backingOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(standard.usesMediumWeight)
+        XCTAssertEqual(standard.shadowOpacity, 0.42, accuracy: 0.0001)
+
+        let hc = StudioWidgets.clockChromeStyle(highContrast: true)
+        XCTAssertEqual(hc.backingOpacity, 0.78, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertTrue(hc.usesMediumWeight)
+        XCTAssertEqual(hc.shadowOpacity, 0.65, accuracy: 0.0001)
+
+        XCTAssertGreaterThan(hc.backingOpacity, standard.backingOpacity)
+        XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+        XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(hc.shadowOpacity, standard.shadowOpacity)
+
+        // Verify white clock digits over the HC smoked backing achieve WCAG-AAA (>= 7.0:1)
+        // even against a pure-white background.
+        let worstBgChannel = 1.0 - hc.backingOpacity
+        let worstBgLum = IdentityColor.relativeLuminance(
+            srgbR: worstBgChannel,
+            srgbG: worstBgChannel,
+            srgbB: worstBgChannel
+        )
+        let whiteLum = IdentityColor.relativeLuminance(srgbR: 1.0, srgbG: 1.0, srgbB: 1.0)
+        let contrast = IdentityColor.wcagContrastRatio(whiteLum, worstBgLum)
+        XCTAssertGreaterThanOrEqual(
+            contrast,
+            7.0,
+            "High Contrast Studio Clock digits over worst-case white backdrop must meet WCAG-AAA (got \(contrast))"
+        )
+    }
 }

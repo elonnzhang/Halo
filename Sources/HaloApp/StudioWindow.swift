@@ -13,7 +13,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
 
     init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
-         snapshot: @escaping (BindingProfile) -> WheelSlotSnapshot,
+         snapshot: @escaping (BindingProfile, [String]?) -> WheelSlotSnapshot,
          applied: @escaping (UUID, StudioArtwork) -> Void) {
         model = StudioModel(prefs: prefs, storage: storage, activity: activity, snapshot: snapshot, applied: applied)
         window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.preferredContentSize),

@@ -24,6 +24,8 @@ public struct StudioTheme: Codable, Equatable, Sendable {
 
         public init() {}
 
+        public var isDefault: Bool { self == Self() }
+
         var valid: Bool {
             (color.map(StudioTheme.validColor) ?? true) && (0.84...1.02).contains(length)
                 && (0.74...1.10).contains(iconScale)
@@ -66,6 +68,22 @@ public struct StudioTheme: Codable, Equatable, Sendable {
     public var ripple = true
 
     public init() {}
+
+    /// Writes a non-default petal customization for `bundleID`, or removes the
+    /// key when `petal` is `nil` or equals the all-default `Petal()`.
+    public mutating func setPetal(_ petal: Petal?, for bundleID: String) {
+        if let petal, !petal.isDefault {
+            petals[bundleID] = petal
+        } else {
+            petals.removeValue(forKey: bundleID)
+        }
+    }
+
+    /// True when `bundleID` has a non-default per-app petal customization.
+    public func hasCustomPetal(for bundleID: String) -> Bool {
+        guard let petal = petals[bundleID] else { return false }
+        return !petal.isDefault
+    }
 
     public var needsBackdrop: Bool {
         backdrop != .transparent || clock.visible || agents.visible

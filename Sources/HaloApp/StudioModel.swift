@@ -195,7 +195,7 @@ final class StudioModel: ObservableObject {
     let activity: StudioActivity
     let wheel = HaloState()
     let tools = StudioTools()
-    private let snapshot: (BindingProfile) -> WheelSlotSnapshot
+    private let snapshot: (BindingProfile, [String]?) -> WheelSlotSnapshot
     private let applied: (UUID, StudioArtwork) -> Void
 
     /// Weak registry of live `@MainActor` editor models plus a single-flight
@@ -268,6 +268,9 @@ final class StudioModel: ObservableObject {
     nonisolated(unsafe) private var pulseClearTask: Task<Void, Never>?
     nonisolated(unsafe) private var colorWarmupTask: Task<Void, Never>?
     private var colorWarmupGeneration: UInt64 = 0
+    private var cachedRunningDockBundleIDs: [String]?
+    nonisolated(unsafe) private var runningDockScanTask: Task<Void, Never>?
+    private var runningDockScanGeneration: UInt64 = 0
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
 
@@ -307,7 +310,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var stageFocusReset = 0
 
     init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
-         snapshot: @escaping (BindingProfile) -> WheelSlotSnapshot,
+         snapshot: @escaping (BindingProfile, [String]?) -> WheelSlotSnapshot,
          applied: @escaping (UUID, StudioArtwork) -> Void) {
         self.prefs = prefs
         self.storage = storage
@@ -335,12 +338,19 @@ final class StudioModel: ObservableObject {
         assetTask?.cancel()
         pulseClearTask?.cancel()
         colorWarmupTask?.cancel()
+        runningDockScanTask?.cancel()
     }
 
     private func cancelColorWarmup() {
         colorWarmupTask?.cancel()
         colorWarmupTask = nil
         colorWarmupGeneration &+= 1
+    }
+
+    private func cancelRunningDockScan() {
+        runningDockScanTask?.cancel()
+        runningDockScanTask = nil
+        runningDockScanGeneration &+= 1
     }
 
     private func triggerPulse(color: IdentityColor) {
@@ -506,6 +516,7 @@ final class StudioModel: ObservableObject {
         showHandles = false
         clearPulse()
         cancelColorWarmup()
+        cancelRunningDockScan()
         assetTask?.cancel()
         assetTask = nil
         tools.cancelAllProbes()
@@ -525,6 +536,7 @@ final class StudioModel: ObservableObject {
         guard isWindowOpen else {
             if !liveIDs.contains(profileID) {
                 cancelColorWarmup()
+                cancelRunningDockScan()
                 assetTask?.cancel()
                 assetTask = nil
                 clearPulse()
@@ -546,9 +558,18 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func refreshSlots(_ profile: BindingProfile) {
+    func refreshSlots(_ profile: BindingProfile, triggerDockScan: Bool = true) {
         cancelColorWarmup()
-        let current = snapshot(profile)
+        let current: WheelSlotSnapshot
+        if profile.slotSource == .runningDockApps {
+            current = snapshot(profile, cachedRunningDockBundleIDs ?? [])
+            if triggerDockScan {
+                scheduleRunningDockScan(for: profile)
+            }
+        } else {
+            cancelRunningDockScan()
+            current = snapshot(profile, nil)
+        }
         var seenSlotBundleIDs = Set<String>()
         var distinctSlotBundleIDs: [String] = []
         for slot in current.slots {
@@ -558,7 +579,17 @@ final class StudioModel: ObservableObject {
             }
         }
         let runningBundleIDs: Set<String>
-        if distinctSlotBundleIDs.count <= 12 {
+        if profile.slotSource == .runningDockApps {
+            var active = Set(cachedRunningDockBundleIDs ?? [])
+            for bundleID in distinctSlotBundleIDs where !active.contains(bundleID) {
+                if NSRunningApplication
+                    .runningApplications(withBundleIdentifier: bundleID)
+                    .contains(where: { !$0.isTerminated }) {
+                    active.insert(bundleID)
+                }
+            }
+            runningBundleIDs = active
+        } else if distinctSlotBundleIDs.count <= 12 {
             var active = Set<String>()
             for bundleID in distinctSlotBundleIDs {
                 if NSRunningApplication
@@ -582,7 +613,13 @@ final class StudioModel: ObservableObject {
             } else {
                 runState = .empty
             }
-            return HaloSlot(id: slot.index, app: slot.app, identityColor: slot.identityColor, runState: runState)
+            return HaloSlot(
+                id: slot.index,
+                app: slot.app,
+                identityColor: slot.identityColor,
+                runState: runState,
+                isPinned: slot.isPinned
+            )
         }
         wheel.profileTint = profile.tint
         resizePreview(previewCount, cancelTasks: false)
@@ -634,6 +671,37 @@ final class StudioModel: ObservableObject {
                 profileID: targetProfileID,
                 delegate: liveDelegate
             )
+        }
+    }
+
+    private func scheduleRunningDockScan(for profile: BindingProfile) {
+        cancelRunningDockScan()
+        let generation = runningDockScanGeneration
+        let targetProfileID = profile.id
+        runningDockScanTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                AppDelegate.orderedRunningDockBundleIDs()
+            }
+            let scanned = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningDockScanGeneration == generation,
+                  self.profileID == targetProfileID
+            else { return }
+            self.runningDockScanTask = nil
+            let wasInitialNil = self.cachedRunningDockBundleIDs == nil
+            let previousScanned = self.cachedRunningDockBundleIDs
+            self.cachedRunningDockBundleIDs = scanned
+            guard let latestProfile = self.prefs.profiles.first(where: { $0.id == targetProfileID }),
+                  latestProfile.slotSource == .runningDockApps
+            else { return }
+            if wasInitialNil || scanned != previousScanned {
+                self.refreshSlots(latestProfile, triggerDockScan: false)
+            }
         }
     }
 

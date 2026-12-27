@@ -110,6 +110,77 @@ struct HoneycombLensView: View {
         )
     }
 
+    /// High Contrast focus/selection ring tokens drawn around active icons in
+    /// `HoneycombLensCanvas` so keyboard selection and hover remain unmistakable
+    /// under Increase Contrast + Reduce Motion (where lift, repulsion, and hover
+    /// micro-labels are suppressed) and over bright app icons.
+    internal struct SelectionRingChromeStyle: Equatable, Sendable {
+        let showsRing: Bool
+        let outerLineWidth: CGFloat
+        let outerOpacity: Double
+        let innerLineWidth: CGFloat
+        let innerOpacity: Double
+        let outset: CGFloat
+    }
+
+    /// Resolves outer dark halo and inner bright ring tokens for an active icon
+    /// in `HoneycombLensCanvas`. Returns `showsRing == false` whenever
+    /// `highContrast == false` or the icon is idle so standard rendering stays
+    /// pixel-for-pixel identical.
+    internal static func selectionRingChromeStyle(
+        highContrast: Bool,
+        isSelected: Bool,
+        isHovered: Bool,
+        isCommitting: Bool
+    ) -> SelectionRingChromeStyle {
+        guard highContrast, isSelected || isHovered || isCommitting else {
+            return SelectionRingChromeStyle(
+                showsRing: false,
+                outerLineWidth: 0.0,
+                outerOpacity: 0.0,
+                innerLineWidth: 0.0,
+                innerOpacity: 0.0,
+                outset: 0.0
+            )
+        }
+        let emphasized = isSelected || isCommitting
+        return SelectionRingChromeStyle(
+            showsRing: true,
+            outerLineWidth: emphasized ? 4.0 : 3.5,
+            outerOpacity: 0.85,
+            innerLineWidth: emphasized ? 2.25 : 1.75,
+            innerOpacity: isCommitting ? 1.0 : (isSelected ? 0.96 : 0.85),
+            outset: emphasized ? 4.0 : 3.0
+        )
+    }
+
+    /// High Contrast chrome tokens for the running-app green indicator dot
+    /// drawn beneath icons in `HoneycombLensCanvas`.
+    internal struct RunningDotChromeStyle: Equatable, Sendable {
+        let sizeScale: CGFloat
+        let borderWidth: CGFloat
+        let borderOpacity: Double
+    }
+
+    /// Resolves scale and dark perimeter border tokens for the ALL honeycomb
+    /// running dot. Preserves exact standard sizing and zero border when
+    /// `highContrast == false`, and adds a larger dot with a crisp dark border
+    /// (matching `RadialSectorViews.StatusDot`) when `highContrast == true`.
+    internal static func runningDotChromeStyle(highContrast: Bool) -> RunningDotChromeStyle {
+        if !highContrast {
+            return RunningDotChromeStyle(
+                sizeScale: 1.0,
+                borderWidth: 0.0,
+                borderOpacity: 0.0
+            )
+        }
+        return RunningDotChromeStyle(
+            sizeScale: 1.25,
+            borderWidth: 1.5,
+            borderOpacity: 0.88
+        )
+    }
+
     /// Scale multiplier applied to an icon in the ALL honeycomb canvas on
     /// hover or keyboard selection. Under macOS Reduce Motion this stays fixed
     /// at `1.0` so pointer hover and keyboard focus communicate via ambient
@@ -825,12 +896,45 @@ private struct HoneycombLensCanvas: View {
             )
         }
 
+        // 3b. High Contrast focus/selection ring around active icon
+        let ringStyle = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: highContrast,
+            isSelected: item.isSelected,
+            isHovered: item.isHovered,
+            isCommitting: item.isCommitting
+        )
+        if ringStyle.showsRing {
+            let ringRect = iconRect.insetBy(dx: -ringStyle.outset, dy: -ringStyle.outset)
+            let cornerRadius = min(ringRect.width, ringRect.height) * 0.24
+            let ringPath = Path(roundedRect: ringRect, cornerRadius: cornerRadius, style: .continuous)
+            var ringCtx = context
+            let ringStrength = (item.isSelected || item.isCommitting) ? 1.0 : Double(hoverStrength)
+            ringCtx.opacity = finalAlpha * ringStrength
+            ringCtx.stroke(
+                ringPath,
+                with: .color(Color.black.opacity(ringStyle.outerOpacity)),
+                lineWidth: ringStyle.outerLineWidth
+            )
+            ringCtx.stroke(
+                ringPath,
+                with: .color(Color.white.opacity(ringStyle.innerOpacity)),
+                lineWidth: ringStyle.innerLineWidth
+            )
+        }
+
         // 4. Running status green dot
         let dotAlpha = item.isRunning ? Double(min(max((drawSide - 26) / 22, 0), 1)) : 0
-        let dotSize = max(4, min(6, drawSide * 0.08))
+        let dotStyle = HoneycombLensView.runningDotChromeStyle(highContrast: highContrast)
+        let dotSize = max(4, min(6, drawSide * 0.08)) * dotStyle.sizeScale
         if dotAlpha > 0.02 {
             let dotCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * 0.5 + dotSize * 0.85)
             let glowR = dotSize * 1.4
+            let dotRect = CGRect(
+                x: dotCenter.x - dotSize / 2,
+                y: dotCenter.y - dotSize / 2,
+                width: dotSize,
+                height: dotSize
+            )
             var dotCtx = context
             dotCtx.opacity = finalAlpha * dotAlpha
             dotCtx.fill(
@@ -848,14 +952,17 @@ private struct HoneycombLensCanvas: View {
                 )
             )
             dotCtx.fill(
-                Path(ellipseIn: CGRect(
-                    x: dotCenter.x - dotSize / 2,
-                    y: dotCenter.y - dotSize / 2,
-                    width: dotSize,
-                    height: dotSize
-                )),
+                Path(ellipseIn: dotRect),
                 with: .color(Self.runningDotGreen)
             )
+            if dotStyle.borderWidth > 0 && dotStyle.borderOpacity > 0 {
+                let borderRect = dotRect.insetBy(dx: -dotStyle.borderWidth / 2, dy: -dotStyle.borderWidth / 2)
+                dotCtx.stroke(
+                    Path(ellipseIn: borderRect),
+                    with: .color(Color.black.opacity(dotStyle.borderOpacity)),
+                    lineWidth: dotStyle.borderWidth
+                )
+            }
         }
 
         // 5. Crisp inline micro-label on hover or narrowed search

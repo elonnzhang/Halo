@@ -395,6 +395,8 @@ extension RadialView {
                     .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
                     .modifier(OptionalAccessibilityActivate(action: slotActivate))
             } else {
+                let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
+                let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
                 SlotContent(
                     slot: slot,
                     isActive: isActive,
@@ -402,6 +404,7 @@ extension RadialView {
                     wheelHovered: state.currentHoverSlot != nil,
                     iconSize: effectiveIconSize,
                     highContrast: isHighContrast,
+                    showsPin: showsPin,
                     onActivate: slotActivate
                 )
                     .frame(width: effectiveIconSize,
@@ -588,6 +591,16 @@ extension RadialView {
         }
     }
 
+    /// Resolves the effective `ProfileSlotSource` for the wheel: uses the
+    /// embedded overlay's profile-specific override when present, falling back
+    /// to the global active profile's `slotSource`.
+    internal static func effectiveSlotSource(
+        practice: RadialPracticeOverlay?,
+        fallback: ProfileSlotSource
+    ) -> ProfileSlotSource {
+        practice?.slotSource ?? fallback
+    }
+
     /// Whether the hovered slot's floating label chip should show the live pin
     /// indicator. Only meaningful for `.usageAndPins` profiles where `⌘P`
     /// pins/unpins slots on the wheel.
@@ -598,7 +611,8 @@ extension RadialView {
     private func labelChip(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
         let center = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8, layout: layout)
         let subtitle = statusSubtitle(for: slot.runState)
-        let showsPin = Self.showsPinIndicator(for: slot, slotSource: prefs.slotSource)
+        let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
+        let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
         return VStack(spacing: 1) {
             HStack(spacing: 4) {
                 if showsPin {
@@ -785,6 +799,7 @@ private struct SlotContent: View {
     let wheelHovered: Bool
     let iconSize: CGFloat
     let highContrast: Bool
+    let showsPin: Bool
     var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -819,7 +834,7 @@ private struct SlotContent: View {
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))
-            .accessibilityValue(slot.isPinned ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
+            .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
             .modifier(OptionalAccessibilityActivate(action: onActivate))
     }

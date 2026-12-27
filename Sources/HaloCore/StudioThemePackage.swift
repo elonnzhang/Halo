@@ -74,7 +74,8 @@ public enum StudioThemePackage {
         for (index, rawBundleID) in apps.enumerated() {
             guard let bundleID = rawBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !bundleID.isEmpty,
-                  let petal = valid.petals[bundleID]
+                  let petal = valid.petals[bundleID],
+                  !petal.isDefault
             else { continue }
             exported.petals["slot-\(index)"] = petal
         }
@@ -145,7 +146,8 @@ public enum StudioThemePackage {
 
         var remapped: [String: StudioTheme.Petal] = [:]
         for (idx, petal) in indexedPetals {
-            guard idx < apps.count,
+            guard !petal.isDefault,
+                  idx < apps.count,
                   let bundleID = apps[idx]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !bundleID.isEmpty
             else { continue }

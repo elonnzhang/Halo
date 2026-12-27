@@ -551,7 +551,8 @@ final class PracticeArenaModel: ObservableObject {
             pulsingTargetSlot: (mode == .guided && feedback == nil) ? displayedTarget?.slotIndex : nil,
             feedbackTargetSlot: feedback?.attempt.targetSlot,
             feedbackWrongSlot: wrongSlot,
-            suppressCompactLabels: practicedProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled
+            suppressCompactLabels: practicedProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
+            slotSource: practicedProfile.slotSource
         )
     }
 
@@ -1307,7 +1308,13 @@ final class PracticeArenaModel: ObservableObject {
         let haloSlots = snapshot.slots.map { slot -> HaloSlot in
             if let app = slot.app {
                 let runState: HaloSlot.RunState = isRunning(app.bundleID) ? .running : .launchable
-                return HaloSlot(id: slot.index, app: app, identityColor: slot.identityColor, runState: runState)
+                return HaloSlot(
+                    id: slot.index,
+                    app: app,
+                    identityColor: slot.identityColor,
+                    runState: runState,
+                    isPinned: slot.isPinned
+                )
             }
             return HaloSlot.emptySlot(id: slot.index, fallback: slot.identityColor)
         }

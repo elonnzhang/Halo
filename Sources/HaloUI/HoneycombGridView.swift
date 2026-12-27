@@ -784,20 +784,28 @@ private struct GlassCapsuleSurface: View {
             isActive: emphasized
         )
         if #available(macOS 26.0, *) {
-            let glassTint: Color? = style.glassBackingOpacity > 0 ? nil : tint
+            let shape = Capsule(style: .continuous)
+            // Keep `.glassEffect` tint-free inside `GlassEffectContainer`
+            // (`.regular.tint(...)` breaks macOS 26 AppKit off-screen `cacheDisplay`);
+            // layer any non-nil `tint` cleanly as a sibling fill over the glass.
             ZStack {
-                Capsule(style: .continuous)
+                shape
                     .fill(.clear)
-                    .glassEffect(.regular.tint(glassTint).interactive(interactive), in: Capsule(style: .continuous))
+                    .glassEffect(
+                        interactive ? .regular.interactive() : .regular,
+                        in: shape
+                    )
 
                 if style.glassBackingOpacity > 0 {
-                    Capsule(style: .continuous)
+                    shape
                         .fill(Color.black.opacity(style.glassBackingOpacity))
+                        .allowsHitTesting(false)
+                }
 
-                    if let tint {
-                        Capsule(style: .continuous)
-                            .fill(tint)
-                    }
+                if let tint {
+                    shape
+                        .fill(tint)
+                        .allowsHitTesting(false)
                 }
             }
         } else {
@@ -808,13 +816,16 @@ private struct GlassCapsuleSurface: View {
                     state: .active
                 )
                 .clipShape(Capsule(style: .continuous))
+                .allowsHitTesting(false)
 
                 Capsule(style: .continuous)
                     .fill(Color.black.opacity(style.fallbackBackingOpacity))
+                    .allowsHitTesting(false)
 
                 if let tint {
                     Capsule(style: .continuous)
                         .fill(tint)
+                        .allowsHitTesting(false)
                 }
             }
         }

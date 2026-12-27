@@ -1602,8 +1602,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dismissActiveLauncherForLocalWindow()
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
-                activity: state.studioActivity, snapshot: { [unowned self] profile in
-                    self.wheelSnapshot(profile: profile, cachedColorsOnly: true)
+                activity: state.studioActivity, snapshot: { [unowned self] profile, runningDockBundleIDs in
+                    self.wheelSnapshot(
+                        profile: profile,
+                        runningDockBundleIDs: runningDockBundleIDs,
+                        cachedColorsOnly: true
+                    )
                 }, applied: { [weak self] id, artwork in
                     guard let self, self.prefs.activeProfileID == id else { return }
                     self.artworkLoad?.cancel()

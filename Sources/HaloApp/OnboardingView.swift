@@ -321,7 +321,7 @@ private struct PrimaryPill: View {
                     ZStack {
                         shape
                             .fill(.clear)
-                            .glassEffect(.regular.tint(muted ? nil : tint), in: shape)
+                            .glassEffect(.regular, in: shape)
                             .allowsHitTesting(false)
                         shape
                             .fill(backingFill)
@@ -415,7 +415,7 @@ private struct OnboardingGlassButton<Content: View>: View {
                                 ZStack {
                                     Circle()
                                         .fill(.clear)
-                                        .glassEffect(.regular.tint(tint), in: Circle())
+                                        .glassEffect(.regular, in: Circle())
                                         .allowsHitTesting(false)
                                     Circle()
                                         .fill(hcBacking)
@@ -444,7 +444,7 @@ private struct OnboardingGlassButton<Content: View>: View {
                                 ZStack {
                                     shape
                                         .fill(.clear)
-                                        .glassEffect(.regular.tint(tint), in: shape)
+                                        .glassEffect(.regular, in: shape)
                                         .allowsHitTesting(false)
                                     shape
                                         .fill(hcBacking)

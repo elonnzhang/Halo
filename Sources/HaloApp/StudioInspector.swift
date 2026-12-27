@@ -470,9 +470,9 @@ struct StudioInspector: View {
                     .labelsHidden()
                 }
                 HStack {
-                    Button("Reset this petal") { model.edit { $0.petals[id] = nil } }
+                    Button("Reset this petal") { model.edit { $0.setPetal(nil, for: id) } }
                         .compatGlassButtonStyle()
-                        .disabled(theme.petals[id] == nil)
+                        .disabled(!theme.hasCustomPetal(for: id))
                     Spacer()
                     StudioPetalDoneButton(model: model, escapeEnabled: escapeEnabled)
                 }
@@ -645,7 +645,7 @@ struct StudioPetalDoneButton: View {
 private extension StudioTheme {
     subscript(petal id: String) -> Petal {
         get { petals[id] ?? Petal() }
-        set { petals[id] = newValue }
+        set { setPetal(newValue, for: id) }
     }
 }
 

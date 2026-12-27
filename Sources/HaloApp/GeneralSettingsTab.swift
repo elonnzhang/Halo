@@ -690,10 +690,7 @@ struct KeyCapChip: ViewModifier {
                         ZStack {
                             shape
                                 .fill(.clear)
-                                .glassEffect(
-                                    active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
-                                    in: shape
-                                )
+                                .glassEffect(.regular, in: shape)
                                 .allowsHitTesting(false)
                             shape
                                 .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
@@ -710,12 +707,19 @@ struct KeyCapChip: ViewModifier {
                             .allowsHitTesting(false)
                     )
             } else {
+                // Keep `.glassEffect` tint-free inside `GlassEffectContainer`
+                // (`.regular.tint(...)` breaks macOS 26 AppKit off-screen `cacheDisplay`);
+                // layer the active accent fill between `content` and `.glassEffect`.
                 content
                     .foregroundStyle(.primary)
-                    .glassEffect(
-                        active ? .regular.tint(.accentColor.opacity(0.28)) : .regular,
-                        in: shape
-                    )
+                    .background {
+                        if active {
+                            shape
+                                .fill(Color.accentColor.opacity(0.28))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .glassEffect(.regular, in: shape)
                     .overlay(
                         shape.strokeBorder(borderColor, lineWidth: borderWidth)
                             .allowsHitTesting(false)

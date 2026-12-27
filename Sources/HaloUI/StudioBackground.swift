@@ -474,6 +474,38 @@ public final class StudioActivity: ObservableObject {
 public struct StudioWidgets: View {
     public enum Kind: Hashable { case clock, agents }
 
+    /// High Contrast chrome tokens for `StudioWidgets`'s Clock dwell widget.
+    internal struct ClockChromeStyle: Equatable, Sendable {
+        let backingOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let usesMediumWeight: Bool
+        let shadowOpacity: Double
+    }
+
+    /// Resolves backing plate, rim stroke, digit font weight, and shadow opacity
+    /// for the Studio Clock dwell widget. Preserves unbacked `.light` digits
+    /// when `highContrast == false` and adds a smoked opaque plate, crisp rim
+    /// border, and `.medium` weight when `highContrast == true`.
+    internal static func clockChromeStyle(highContrast: Bool) -> ClockChromeStyle {
+        if !highContrast {
+            return ClockChromeStyle(
+                backingOpacity: 0.0,
+                borderOpacity: 0.0,
+                borderWidth: 0.0,
+                usesMediumWeight: false,
+                shadowOpacity: 0.42
+            )
+        }
+        return ClockChromeStyle(
+            backingOpacity: 0.78,
+            borderOpacity: 0.72,
+            borderWidth: 1.5,
+            usesMediumWeight: true,
+            shadowOpacity: 0.65
+        )
+    }
+
     /// High Contrast chrome tokens for `StudioWidgets.agentPill`.
     internal struct AgentPillChromeStyle: Equatable, Sendable {
         let glassBackingOpacity: Double
@@ -558,12 +590,7 @@ public struct StudioWidgets: View {
                 if let clockFrame {
                     TimelineView(.everyMinute) { context in
                         widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: context.date) {
-                            Text(context.date, style: .time)
-                                .monospacedDigit()
-                                .font(.system(size: 46, weight: .light))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                                .shadow(color: .black.opacity(0.42), radius: 7, y: 2)
+                            StudioClockWidget(date: context.date)
                         }
                     }
                 }
@@ -789,6 +816,46 @@ public struct StudioWidgets: View {
                 focus = kind
             }
             .position(x: frame.midX, y: frame.midY)
+    }
+}
+
+/// Isolated observer view for the Studio clock dwell widget so unrelated
+/// `AppPreferences` writes do not re-evaluate `StudioWidgets`'s `GeometryReader`
+/// or clock `TimelineView`.
+private struct StudioClockWidget: View {
+    let date: Date
+    @ObservedObject private var prefs = AppPreferences.shared
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var effectiveHighContrast: Bool {
+        prefs.highContrastWheel || colorSchemeContrast == .increased
+    }
+
+    var body: some View {
+        let style = StudioWidgets.clockChromeStyle(highContrast: effectiveHighContrast)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Text(date, style: .time)
+            .monospacedDigit()
+            .font(.system(size: 46, weight: style.usesMediumWeight ? .medium : .light))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .shadow(color: .black.opacity(style.shadowOpacity), radius: 7, y: 2)
+            .padding(.horizontal, style.backingOpacity > 0 ? 14 : 0)
+            .padding(.vertical, style.backingOpacity > 0 ? 6 : 0)
+            .background {
+                if style.backingOpacity > 0 {
+                    shape
+                        .fill(.black.opacity(style.backingOpacity))
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if style.borderWidth > 0 && style.borderOpacity > 0 {
+                    shape
+                        .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 

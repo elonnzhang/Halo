@@ -844,4 +844,40 @@ final class StudioThemePackageTests: XCTestCase {
         XCTAssertEqual(parsed.theme.backdrop, .image)
         XCTAssertEqual(parsed.rawImages, ["picture": picBytes, "texture": texBytes])
     }
+
+    func testExportAndImportStripDefaultPetalsWhilePreservingCustomPetals() throws {
+        var theme = StudioTheme()
+        var custom = StudioTheme.Petal()
+        custom.color = "#EFC154"
+        custom.mount = .drop
+        theme.petals["com.apple.Safari"] = custom
+        theme.petals["com.apple.Notes"] = StudioTheme.Petal() // all-default entry
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: ["com.apple.Safari", "com.apple.Notes"],
+            includeImages: false
+        )
+        let root = try jsonObject(exported)
+        let exportedTheme = try XCTUnwrap(root["theme"] as? [String: Any])
+        let exportedPetals = try XCTUnwrap(exportedTheme["petals"] as? [String: Any])
+        XCTAssertEqual(Set(exportedPetals.keys), ["slot-0"])
+
+        // Simulate an older .halotheme file that still contains a pure default petal at slot-1.
+        let legacyWithDefaultPetal = try mutateJSON(exported) { root in
+            var themeObj = root["theme"] as? [String: Any] ?? [:]
+            var petalsObj = themeObj["petals"] as? [String: Any] ?? [:]
+            petalsObj["slot-1"] = ["length": 1.0, "iconScale": 1.0, "mount": "none"]
+            themeObj["petals"] = petalsObj
+            root["theme"] = themeObj
+        }
+
+        let parsed = try StudioThemePackage.parseImportPackage(
+            legacyWithDefaultPetal,
+            apps: ["org.target.Browser", "org.target.Notes"]
+        )
+        XCTAssertEqual(Set(parsed.theme.petals.keys), ["org.target.Browser"])
+        XCTAssertEqual(parsed.theme.petals["org.target.Browser"], custom)
+        XCTAssertNil(parsed.theme.petals["org.target.Notes"])
+    }
 }

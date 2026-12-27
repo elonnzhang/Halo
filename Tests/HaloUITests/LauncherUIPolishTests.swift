@@ -1764,4 +1764,51 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertFalse(RadialView.isSlotIdentityHidden(slotID: 2, practice: colorMemoryActive))
         XCTAssertTrue(RadialView.isSlotIdentityHidden(slotID: 5, practice: colorMemoryActive))
     }
+
+    // MARK: - Batch 144 / Wave-57: Embedded overlay slotSource override & pin indicator parity
+
+    func test_effectiveSlotSource_usesOverlayOverrideOrFallsBackAndDrivesShowsPinIndicator() {
+        let app = AppRef(bundleID: "com.apple.Safari", name: "Safari")
+        let color = IdentityColor(lightness: 0.65, chroma: 0.16, hue: 230)
+        let pinnedSlot = HaloSlot(id: 0, app: app, identityColor: color, runState: .running, isPinned: true)
+        let unpinnedSlot = HaloSlot(id: 1, app: app, identityColor: color, runState: .running, isPinned: false)
+
+        // Live wheel (practice == nil) falls back to global slotSource.
+        XCTAssertEqual(
+            RadialView.effectiveSlotSource(practice: nil, fallback: .usageAndPins),
+            .usageAndPins
+        )
+        XCTAssertEqual(
+            RadialView.effectiveSlotSource(practice: nil, fallback: .runningDockApps),
+            .runningDockApps
+        )
+
+        // Embedded overlay with slotSource == nil also falls back to global slotSource.
+        let defaultOverlay = RadialPracticeOverlay(fitDiameter: 300)
+        XCTAssertNil(defaultOverlay.slotSource)
+        XCTAssertEqual(
+            RadialView.effectiveSlotSource(practice: defaultOverlay, fallback: .usageAndPins),
+            .usageAndPins
+        )
+        XCTAssertEqual(
+            RadialView.effectiveSlotSource(practice: defaultOverlay, fallback: .runningDockApps),
+            .runningDockApps
+        )
+
+        // Embedded overlay previewing an inactive .runningDockApps profile while global is .usageAndPins:
+        // suppresses both visual pin indicator and VoiceOver pin readout even when slot.isPinned == true.
+        let dockOverlay = RadialPracticeOverlay(fitDiameter: 300, slotSource: .runningDockApps)
+        let resolvedDock = RadialView.effectiveSlotSource(practice: dockOverlay, fallback: .usageAndPins)
+        XCTAssertEqual(resolvedDock, .runningDockApps)
+        XCTAssertFalse(RadialView.showsPinIndicator(for: pinnedSlot, slotSource: resolvedDock))
+        XCTAssertFalse(RadialView.showsPinIndicator(for: unpinnedSlot, slotSource: resolvedDock))
+
+        // Embedded overlay previewing an inactive .usageAndPins profile while global is .runningDockApps:
+        // preserves pin indicator for pinned slots and hides it for unpinned slots.
+        let pinsOverlay = RadialPracticeOverlay(fitDiameter: 300, slotSource: .usageAndPins)
+        let resolvedPins = RadialView.effectiveSlotSource(practice: pinsOverlay, fallback: .runningDockApps)
+        XCTAssertEqual(resolvedPins, .usageAndPins)
+        XCTAssertTrue(RadialView.showsPinIndicator(for: pinnedSlot, slotSource: resolvedPins))
+        XCTAssertFalse(RadialView.showsPinIndicator(for: unpinnedSlot, slotSource: resolvedPins))
+    }
 }

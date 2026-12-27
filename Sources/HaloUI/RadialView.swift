@@ -31,6 +31,11 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
     /// Mode outside Presenter Mode), isolating Practice Arena from the global
     /// active profile.
     public var suppressCompactLabels: Bool
+    /// Optional profile slot-source override for the embedded wheel (for
+    /// example, when Practice Arena or Halo Studio previews an inactive
+    /// profile whose `slotSource` differs from the global active profile).
+    /// When `nil`, `RadialView` falls back to `prefs.slotSource`.
+    public var slotSource: ProfileSlotSource?
 
     public init(
         fitDiameter: CGFloat,
@@ -41,7 +46,8 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         pulsingTargetSlot: Int? = nil,
         feedbackTargetSlot: Int? = nil,
         feedbackWrongSlot: Int? = nil,
-        suppressCompactLabels: Bool = false
+        suppressCompactLabels: Bool = false,
+        slotSource: ProfileSlotSource? = nil
     ) {
         self.fitDiameter = fitDiameter
         self.interactive = interactive
@@ -52,6 +58,7 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         self.feedbackTargetSlot = feedbackTargetSlot
         self.feedbackWrongSlot = feedbackWrongSlot
         self.suppressCompactLabels = suppressCompactLabels
+        self.slotSource = slotSource
     }
 }
 

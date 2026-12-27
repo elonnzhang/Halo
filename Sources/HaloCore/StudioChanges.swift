@@ -138,7 +138,7 @@ public struct StudioRequest: Sendable {
                 petal.length = patch.length ?? petal.length
                 petal.iconScale = patch.iconScale ?? petal.iconScale
                 petal.mount = patch.mount ?? petal.mount
-                candidate.petals[id] = petal
+                candidate.setPetal(petal, for: id)
             case "background":
                 scope = .background
                 guard patch.style != .image else { throw StudioError.invalidResponse }

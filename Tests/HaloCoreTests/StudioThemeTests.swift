@@ -377,4 +377,99 @@ final class StudioThemeTests: XCTestCase {
             )
         }
     }
+
+    func testPetalIsDefaultSetPetalAndHasCustomPetalPruneDefaultEntries() {
+        var petal = StudioTheme.Petal()
+        XCTAssertTrue(petal.isDefault)
+
+        petal.color = "#4A90E2"
+        XCTAssertFalse(petal.isDefault)
+        petal.color = nil
+        XCTAssertTrue(petal.isDefault)
+
+        petal.length = 0.92
+        XCTAssertFalse(petal.isDefault)
+        petal.length = 1.0
+        XCTAssertTrue(petal.isDefault)
+
+        petal.iconScale = 0.85
+        XCTAssertFalse(petal.isDefault)
+        petal.iconScale = 1.0
+        XCTAssertTrue(petal.isDefault)
+
+        petal.mount = .tile
+        XCTAssertFalse(petal.isDefault)
+        petal.mount = .none
+        XCTAssertTrue(petal.isDefault)
+
+        var theme = StudioTheme()
+        let id = app.bundleID
+        XCTAssertFalse(theme.hasCustomPetal(for: id))
+
+        // Writing a default petal into an empty map does not insert a key.
+        theme.setPetal(.init(), for: id)
+        XCTAssertNil(theme.petals[id])
+        XCTAssertFalse(theme.hasCustomPetal(for: id))
+
+        // Writing a custom petal inserts it and enables hasCustomPetal.
+        var custom = StudioTheme.Petal()
+        custom.iconScale = 0.90
+        theme.setPetal(custom, for: id)
+        XCTAssertEqual(theme.petals[id], custom)
+        XCTAssertTrue(theme.hasCustomPetal(for: id))
+
+        // Reverting the custom petal back to default removes the dictionary key completely.
+        custom.iconScale = 1.0
+        theme.setPetal(custom, for: id)
+        XCTAssertNil(theme.petals[id])
+        XCTAssertFalse(theme.hasCustomPetal(for: id))
+        XCTAssertEqual(theme, StudioTheme())
+
+        // Setting nil also removes a custom entry.
+        var mounted = StudioTheme.Petal()
+        mounted.mount = .drop
+        theme.setPetal(mounted, for: id)
+        XCTAssertTrue(theme.hasCustomPetal(for: id))
+        theme.setPetal(nil, for: id)
+        XCTAssertNil(theme.petals[id])
+        XCTAssertFalse(theme.hasCustomPetal(for: id))
+
+        // Legacy theme holding an all-default entry still reports hasCustomPetal == false.
+        theme.petals[id] = .init()
+        XCTAssertFalse(theme.hasCustomPetal(for: id))
+    }
+
+    func testAgentNoOpSlotPatchNeitherWritesDefaultPetalNorMarksWheelChanged() throws {
+        let initial = StudioTheme()
+        let request = try StudioRequest(text: "Keep Browser as-is", theme: initial, locked: [], apps: [app])
+
+        let explicitDefaults = Data(
+            #"{"version":1,"changes":[{"layer":"slot","target":"slot-0","length":1.0,"iconScale":1.0,"mount":"none"}]}"#.utf8
+        )
+        let res1 = try request.applying(explicitDefaults)
+        XCTAssertTrue(res1.changed.isEmpty)
+        XCTAssertNil(res1.theme.petals[app.bundleID])
+        XCTAssertEqual(res1.theme, initial)
+
+        let emptySlotPatch = Data(
+            #"{"version":1,"changes":[{"layer":"slot","target":"slot-0"}]}"#.utf8
+        )
+        let res2 = try request.applying(emptySlotPatch)
+        XCTAssertTrue(res2.changed.isEmpty)
+        XCTAssertNil(res2.theme.petals[app.bundleID])
+        XCTAssertEqual(res2.theme, initial)
+
+        // Resetting a customized petal back to defaults prunes the key and records .wheel change.
+        var customized = StudioTheme()
+        var petal = StudioTheme.Petal()
+        petal.mount = .drop
+        customized.setPetal(petal, for: app.bundleID)
+        let resetReq = try StudioRequest(text: "Reset Browser mount", theme: customized, locked: [], apps: [app])
+        let resetRes = try resetReq.applying(Data(
+            #"{"version":1,"changes":[{"layer":"slot","target":"slot-0","mount":"none"}]}"#.utf8
+        ))
+        XCTAssertEqual(resetRes.changed, [.wheel])
+        XCTAssertNil(resetRes.theme.petals[app.bundleID])
+        XCTAssertEqual(resetRes.theme, StudioTheme())
+    }
 }

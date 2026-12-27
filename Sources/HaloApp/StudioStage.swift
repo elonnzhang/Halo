@@ -51,7 +51,8 @@ struct StudioStage: View {
                     state: model.wheel,
                     practice: RadialPracticeOverlay(
                         fitDiameter: fitDiameter,
-                        suppressCompactLabels: suppressCompactLabels
+                        suppressCompactLabels: suppressCompactLabels,
+                        slotSource: editedProfile?.slotSource
                     )
                 )
                     .contentShape(Circle().inset(by: max(0, (fitDiameter - targetDisc) / 2 - 10)))

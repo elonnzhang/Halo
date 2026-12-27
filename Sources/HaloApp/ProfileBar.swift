@@ -864,7 +864,7 @@ private struct ProfileCapsuleSurface: ViewModifier {
                         ZStack {
                             shape
                                 .fill(.clear)
-                                .glassEffect(.regular.tint(glassTint), in: shape)
+                                .glassEffect(.regular, in: shape)
                                 .allowsHitTesting(false)
                             shape
                                 .fill(backingColor.opacity(isDark ? 0.74 : 0.88))
@@ -882,8 +882,18 @@ private struct ProfileCapsuleSurface: ViewModifier {
                     )
                     .contentShape(shape)
             } else {
+                // Keep `.glassEffect` tint-free inside `GlassEffectContainer`
+                // (`.regular.tint(...)` breaks macOS 26 AppKit off-screen `cacheDisplay`);
+                // layer any non-nil `glassTint` between `content` and `.glassEffect`.
                 content
-                    .glassEffect(.regular.tint(glassTint).interactive(true), in: shape)
+                    .background {
+                        if let glassTint {
+                            shape
+                                .fill(glassTint)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .glassEffect(.regular.interactive(), in: shape)
                     .overlay(
                         shape.strokeBorder(borderColor, lineWidth: borderWidth)
                             .allowsHitTesting(false)
