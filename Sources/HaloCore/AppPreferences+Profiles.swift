@@ -863,7 +863,7 @@ extension AppPreferences {
     public func rotateActiveProfilePins(by delta: Int) {
         let current = activeProfile
         guard current.slotSource != .runningDockApps,
-              current.pinnedBundleIDs.contains(where: { $0 != nil })
+              current.pinnedBundleIDs.contains(where: { Self.normalizedBundleID($0) != nil })
         else { return }
         let activeID = activeProfileID
         var rotatedName: String?
@@ -916,13 +916,12 @@ extension AppPreferences {
     /// pinned slot (including any unaligned trailing slot before resize) or
     /// in the overflow list.
     public func isPinnedInActiveProfile(_ bundleID: String) -> Bool {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return false }
         let profile = activeProfile
         return profile.pinnedBundleIDs.contains {
-            $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            Self.normalizedBundleID($0) == trimmed
         } || profile.overflowPinnedBundleIDs.contains {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            Self.normalizedBundleID($0) == trimmed
         }
     }
 
@@ -938,34 +937,31 @@ extension AppPreferences {
         preferredSlot: Int? = nil
     ) -> PinToggleOutcome {
         guard activeProfile.slotSource != .runningDockApps else { return .unsupportedSlotSource }
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .unpinned }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return .unpinned }
         let n = slotCount
         objectWillChange.send()
         var outcome = PinToggleOutcome.unpinned
         updateActiveProfile { profile in
-            if profile.pinnedBundleIDs.count != n {
-                profile = profile.resizing(slotCount: n)
-            }
+            profile = profile.resizing(slotCount: n)
             let wasPinned = profile.pinnedBundleIDs.contains {
-                $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                Self.normalizedBundleID($0) == trimmed
             } || profile.overflowPinnedBundleIDs.contains {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                Self.normalizedBundleID($0) == trimmed
             }
             if wasPinned {
                 profile.pinnedBundleIDs = profile.pinnedBundleIDs.map {
-                    $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed ? nil : $0
+                    Self.normalizedBundleID($0) == trimmed ? nil : $0
                 }
                 profile.overflowPinnedBundleIDs.removeAll {
-                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                    Self.normalizedBundleID($0) == trimmed
                 }
                 outcome = .unpinned
             } else if let preferred = preferredSlot,
                       preferred >= 0 && preferred < profile.pinnedBundleIDs.count,
-                      profile.pinnedBundleIDs[preferred] == nil {
+                      Self.normalizedBundleID(profile.pinnedBundleIDs[preferred]) == nil {
                 profile.pinnedBundleIDs[preferred] = trimmed
                 outcome = .pinned(slotIndex: preferred)
-            } else if let slot = profile.pinnedBundleIDs.firstIndex(where: { $0 == nil }) {
+            } else if let slot = profile.pinnedBundleIDs.firstIndex(where: { Self.normalizedBundleID($0) == nil }) {
                 profile.pinnedBundleIDs[slot] = trimmed
                 outcome = .pinned(slotIndex: slot)
             } else {
@@ -1036,6 +1032,8 @@ extension AppPreferences {
             let clearedPins = Array<String?>(repeating: nil, count: n)
             guard profiles[idx].hasClearableBindings
                 || profiles[idx].pinnedBundleIDs != clearedPins
+                || !profiles[idx].overflowPinnedBundleIDs.isEmpty
+                || !profiles[idx].identityOverrides.isEmpty
             else { return false }
             profiles[idx].pinnedBundleIDs = clearedPins
             profiles[idx].overflowPinnedBundleIDs = []
@@ -1047,5 +1045,11 @@ extension AppPreferences {
         if let name = clearedName {
             HaloLog.settings.info("Cleared bindings in profile '\(name)' (slots: \(clearedSlots))")
         }
+    }
+
+    private static func normalizedBundleID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

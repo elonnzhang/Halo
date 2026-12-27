@@ -92,6 +92,11 @@ final class ActionArcController {
         windowRaiseTask?.cancel()
     }
 
+    private var isCommitting: Bool {
+        if case .committing = state.phase { return true }
+        return false
+    }
+
     // MARK: - Toggle
 
     /// One-shot tap-trigger handler (⇧ press edge or right-click). Three
@@ -101,7 +106,7 @@ final class ActionArcController {
     ///     (user pointed at another app, they want its arc).
     ///   - Arc up, cursor on same slot / empty slot / deadzone → toggle off.
     func toggle() {
-        if case .committing = state.phase { return }
+        if isCommitting { return }
         guard let currentArc = state.activeArc else {
             tryShow()
             return
@@ -246,6 +251,10 @@ final class ActionArcController {
     /// permission start the Accessibility authorization guide instead of
     /// executing. Every other custom kind runs without AX.
     func commitChip(_ chipIdx: Int, arc: ActiveArc) {
+        guard LauncherArcCommitPolicy.canCommit(
+            isCommitting: isCommitting,
+            hasActiveArc: state.activeArc != nil
+        ) else { return }
         guard arc.chips.indices.contains(chipIdx) else { return }
         cancelInFlightWindowRaise()
         let chip = arc.chips[chipIdx]
@@ -263,9 +272,9 @@ final class ActionArcController {
 
         // Empty custom chip → open Settings, pre-target this bundleID.
         if case .emptyCustom = chip {
-            wheel.dismiss(animated: true)
-            openActionEditor(arc.bundleID)
             hideArc()
+            wheel.dismiss(animated: false)
+            openActionEditor(arc.bundleID)
             return
         }
 
@@ -287,7 +296,10 @@ final class ActionArcController {
         let outcome = arcExecutor.execute(chip: chip, forBundleID: arc.bundleID)
         if outcome == .failed {
             HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
-            wheel.restoreFallbackFrontApp(fallbackApp)
+            wheel.restoreFallbackFrontApp(
+                fallbackApp,
+                requireHaloActive: LauncherArcCommitPolicy.shouldRequireHaloActiveForFallbackRestore()
+            )
         }
         hideArc()
         if ArcExecutor.shouldYieldHaloActivation(
@@ -311,7 +323,12 @@ final class ActionArcController {
     /// without restoring the pre-summon app, since the target app becomes
     /// frontmost. Logs never include window titles.
     func selectWindow(_ windowID: Int, bundleID: String) {
-        guard let arc = state.activeArc, arc.bundleID == bundleID else { return }
+        guard LauncherArcCommitPolicy.canCommit(
+            isCommitting: isCommitting,
+            hasActiveArc: state.activeArc != nil
+        ),
+        let arc = state.activeArc,
+        arc.bundleID == bundleID else { return }
         let expectedTitle = arc.windows.first(where: { $0.id == windowID })?.title
         cancelInFlightWindowRaise()
         onBeforeWindowCommit?()
@@ -332,7 +349,10 @@ final class ActionArcController {
             self.windowRaiseTask = nil
             HaloLog.switcher.info("arc window raise bundleID=\(bundleID) → \(ok ? "ok" : "FAILED")")
             if !ok {
-                self.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                self.wheel.restoreFallbackFrontApp(
+                    fallbackApp,
+                    requireHaloActive: LauncherArcCommitPolicy.shouldRequireHaloActiveForFallbackRestore()
+                )
             }
         }
     }

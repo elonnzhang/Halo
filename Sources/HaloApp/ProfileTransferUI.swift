@@ -360,10 +360,25 @@ struct ProfileImportPreviewSheet: View {
     let onImport: (_ skipMissingApps: Bool) -> Void
 
     @State private var skipMissingApps = false
+    @State private var didSubmit = false
     @State private var appNameCache: [String: String] = [:]
     @State private var appIconCache: [String: NSImage] = [:]
 
     private var preview: ProfileImportPreview { pending.preview }
+
+    private var canSubmitImport: Bool {
+        SettingsModalPresentationPolicy.canSubmitSheet(
+            isMatchingSheetActive: true,
+            hasSubmitted: didSubmit,
+            isValid: true
+        )
+    }
+
+    private func submitImport() {
+        guard canSubmitImport else { return }
+        didSubmit = true
+        onImport(skipMissingApps)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -397,11 +412,10 @@ struct ProfileImportPreviewSheet: View {
                     Button("Cancel", action: onCancel)
                         .compatGlassButtonStyle()
                         .keyboardShortcut(.cancelAction)
-                    Button("Import") {
-                        onImport(skipMissingApps)
-                    }
-                    .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
+                    Button("Import", action: submitImport)
+                        .compatGlassProminentButtonStyle()
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canSubmitImport)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }

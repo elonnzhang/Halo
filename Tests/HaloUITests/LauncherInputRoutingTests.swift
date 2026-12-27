@@ -2474,4 +2474,38 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
         XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
+
+    // MARK: - LauncherArcCommitPolicy
+
+    func test_arcCommitPolicy_canCommit_exhaustive4CombinationTruthTable() {
+        let cases: [(isCommitting: Bool, hasActiveArc: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  true),
+            (true,  false, false),
+            (true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isCommitting ? 2 : 0) | (c.hasActiveArc ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherArcCommitPolicy.canCommit(
+                    isCommitting: c.isCommitting,
+                    hasActiveArc: c.hasActiveArc
+                ),
+                c.expected,
+                "Mismatch for isCommitting=\(c.isCommitting) hasActiveArc=\(c.hasActiveArc)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
+    }
+
+    func test_arcCommitPolicy_requiresHaloActiveForFallbackRestore() {
+        XCTAssertTrue(
+            LauncherArcCommitPolicy.shouldRequireHaloActiveForFallbackRestore(),
+            "Failed arc commits must require Halo to remain active before restoring fallback frontmost app"
+        )
+    }
 }

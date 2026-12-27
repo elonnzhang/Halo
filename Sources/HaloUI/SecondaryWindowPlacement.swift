@@ -449,4 +449,15 @@ public enum SettingsModalPresentationPolicy {
             && canPinSlot
             && canPresentSettingsModal
     }
+
+    /// One-shot submission guard for Settings confirmation sheets so rapid
+    /// double-clicks or Return key-repeat bursts cannot fire the sheet's
+    /// mutation twice while the sheet is dismissing.
+    public static func canSubmitSheet(
+        isMatchingSheetActive: Bool,
+        hasSubmitted: Bool,
+        isValid: Bool
+    ) -> Bool {
+        isMatchingSheetActive && !hasSubmitted && isValid
+    }
 }

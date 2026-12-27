@@ -142,9 +142,9 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     /// Whether this profile has any slot pins, hidden overflow pins, or
     /// identity-colour overrides that `AppPreferences.clearAllBindings()` clears.
     public var hasClearableBindings: Bool {
-        pinnedBundleIDs.contains { $0 != nil }
-            || !overflowPinnedBundleIDs.isEmpty
-            || !identityOverrides.isEmpty
+        pinnedBundleIDs.contains { Self.normalizedBundleID($0) != nil }
+            || overflowPinnedBundleIDs.contains { Self.normalizedBundleID($0) != nil }
+            || identityOverrides.keys.contains { Self.normalizedBundleID($0) != nil }
     }
 
     /// Whether an empty live-wheel slot at `slot` can be pinned via the Pin
@@ -166,9 +166,9 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
         var seen: Set<String> = []
         var result: [String] = []
         for raw in pinnedBundleIDs.prefix(limit) {
-            guard let raw else { continue }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            guard let trimmed = Self.normalizedBundleID(raw),
+                  seen.insert(trimmed).inserted
+            else { continue }
             result.append(trimmed)
         }
         return result
@@ -203,29 +203,28 @@ extension BindingProfile {
         let clamped = max(4, min(12, newN))
         var copy = self
         copy.slotCount = clamped
-        guard clamped != pinnedBundleIDs.count else { return copy }
 
-        var pins = pinnedBundleIDs
-        var overflow = overflowPinnedBundleIDs
+        var pins = Self.normalizedUniquePins(pinnedBundleIDs)
+        let overflow: [String]
 
         if clamped < pins.count {
             let remainingPins = Array(pins.prefix(clamped))
             let visibleSet = Set(remainingPins.compactMap { $0 })
-            var cleanedOverflow: [String] = []
-            var overflowSet: Set<String> = []
-            for id in overflow + pins[clamped...].compactMap({ $0 }) {
-                guard !visibleSet.contains(id), overflowSet.insert(id).inserted else { continue }
-                cleanedOverflow.append(id)
-            }
-            overflow = cleanedOverflow
+            overflow = Self.normalizedOverflow(
+                overflowPinnedBundleIDs,
+                spilled: pins[clamped...].compactMap { $0 },
+                excluding: visibleSet
+            )
             pins = remainingPins
-        } else {
+        } else if clamped > pins.count {
             pins.append(contentsOf: Array(repeating: nil, count: clamped - pins.count))
             var visibleSet = Set(pins.compactMap { $0 })
             var remaining: [String] = []
             var remainingSet: Set<String> = []
-            for id in overflow {
-                guard !visibleSet.contains(id) else { continue }
+            for raw in overflowPinnedBundleIDs {
+                guard let id = Self.normalizedBundleID(raw),
+                      !visibleSet.contains(id)
+                else { continue }
                 if let firstEmpty = pins.firstIndex(where: { $0 == nil }) {
                     pins[firstEmpty] = id
                     visibleSet.insert(id)
@@ -234,6 +233,9 @@ extension BindingProfile {
                 }
             }
             overflow = remaining
+        } else {
+            let visibleSet = Set(pins.compactMap { $0 })
+            overflow = Self.normalizedOverflow(overflowPinnedBundleIDs, excluding: visibleSet)
         }
 
         copy.pinnedBundleIDs = pins
@@ -290,27 +292,69 @@ extension BindingProfile {
         return copy
     }
 
-    /// Ensures `pinnedBundleIDs.count == n`. Excess trailing non-nil pins spill
-    /// into `overflowPinnedBundleIDs` rather than being dropped; short arrays
-    /// are padded with `nil` without pulling from `overflowPinnedBundleIDs`.
+    /// Ensures `pinnedBundleIDs.count == n` and normalizes visible and overflow
+    /// bundle IDs (trimming whitespace, coercing blanks to `nil`, deduplicating
+    /// across regions). Excess trailing non-empty pins spill into
+    /// `overflowPinnedBundleIDs` rather than being dropped; short arrays are
+    /// padded with `nil` without pulling from `overflowPinnedBundleIDs`.
     private func normalizingPinnedLength(to n: Int) -> BindingProfile {
-        if pinnedBundleIDs.count == n { return self }
         var copy = self
-        if pinnedBundleIDs.count > n {
-            let remainingPins = Array(pinnedBundleIDs.prefix(n))
-            let visibleSet = Set(remainingPins.compactMap { $0 })
-            var cleanedOverflow: [String] = []
-            var overflowSet: Set<String> = []
-            for id in copy.overflowPinnedBundleIDs + pinnedBundleIDs[n...].compactMap({ $0 }) {
-                guard !visibleSet.contains(id), overflowSet.insert(id).inserted else { continue }
-                cleanedOverflow.append(id)
-            }
-            copy.overflowPinnedBundleIDs = cleanedOverflow
-            copy.pinnedBundleIDs = remainingPins
+        let normalizedPins = Self.normalizedUniquePins(pinnedBundleIDs)
+        let remainingPins: [String?]
+        let spilled: [String]
+        if normalizedPins.count > n {
+            remainingPins = Array(normalizedPins.prefix(n))
+            spilled = normalizedPins[n...].compactMap { $0 }
+        } else if normalizedPins.count < n {
+            remainingPins = normalizedPins + Array(repeating: nil, count: n - normalizedPins.count)
+            spilled = []
         } else {
-            copy.pinnedBundleIDs = pinnedBundleIDs + Array(repeating: nil, count: n - pinnedBundleIDs.count)
+            remainingPins = normalizedPins
+            spilled = []
         }
+        let visibleSet = Set(remainingPins.compactMap { $0 })
+        copy.pinnedBundleIDs = remainingPins
+        copy.overflowPinnedBundleIDs = Self.normalizedOverflow(
+            copy.overflowPinnedBundleIDs,
+            spilled: spilled,
+            excluding: visibleSet
+        )
         return copy
+    }
+
+    private static func normalizedBundleID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedUniquePins(_ rawPins: [String?]) -> [String?] {
+        var seen: Set<String> = []
+        return rawPins.map { raw in
+            guard let id = normalizedBundleID(raw), seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
+
+    private static func normalizedOverflow(
+        _ rawOverflow: [String],
+        spilled: [String] = [],
+        excluding visibleSet: Set<String>
+    ) -> [String] {
+        var cleaned: [String] = []
+        var seen: Set<String> = []
+        for raw in rawOverflow {
+            guard let id = normalizedBundleID(raw),
+                  !visibleSet.contains(id),
+                  seen.insert(id).inserted
+            else { continue }
+            cleaned.append(id)
+        }
+        for id in spilled {
+            guard !visibleSet.contains(id), seen.insert(id).inserted else { continue }
+            cleaned.append(id)
+        }
+        return cleaned
     }
 }
 

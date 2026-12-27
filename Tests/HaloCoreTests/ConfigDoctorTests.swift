@@ -111,14 +111,14 @@ final class ConfigDoctorTests: XCTestCase {
         prefs.setPinnedBundleID("com.missing.App", at: 1)
         prefs.setPinnedBundleID("com.apple.Terminal", at: 4)
         prefs.setPinnedBundleID("com.apple.Notes", at: 5)
-        // Inject a corrupt duplicate pin directly (simulating a legacy/hand-edited plist),
-        // since `setPinnedBundleID` moves an already-pinned app cleanly without duplicating it.
+        // Shrink to 5 so Notes spills into valid overflow, then inject a corrupt duplicate pin
+        // directly (simulating a legacy/hand-edited plist) since `setPinnedBundleID` and
+        // `resizing(slotCount:)` self-heal visible duplicates.
+        prefs.slotCount = 5
         prefs.mutateProfiles { profiles in
             profiles[0].pinnedBundleIDs[3] = "com.apple.Safari"
             return true
         }
-        // Shrink to 5 so Notes spills into valid overflow, then also inject stale overflow via import.
-        prefs.slotCount = 5
         prefs.setIdentityOverride(overrideColor, for: "com.apple.Safari")
 
         // Second profile with stale overflow (missing + already-pinned) + missing pin,

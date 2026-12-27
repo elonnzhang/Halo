@@ -1911,4 +1911,77 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(reloaded.profiles, prefs.profiles)
         XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
     }
+
+    // MARK: - Batch 207 / Wave-89: Whitespace-only slot handling in live pin toggle & rotation
+
+    func test_togglePinInActiveProfile_usesWhitespaceOnlyPreferredAndFirstBlankSlotInsteadOfOverflow() {
+        let prefs = pinnablePrefs()
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = ["  com.apple.Notes ", "   ", "com.apple.Mail", "\t\n"]
+            profiles[0].overflowPinnedBundleIDs = ["  "]
+            return true
+        }
+
+        // preferredSlot = 3 holds whitespace only -> pins in place at slot 3 and cleans blank placeholders.
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari", preferredSlot: 3),
+            .pinned(slotIndex: 3)
+        )
+        XCTAssertEqual(prefs.pinnedBundleIDs, ["com.apple.Notes", nil, "com.apple.Mail", "com.apple.Safari"])
+        XCTAssertTrue(prefs.overflowPinnedBundleIDs.isEmpty)
+
+        // Seed another whitespace-only slot at index 1 and pin without a free preferredSlot -> fills slot 1, not overflow.
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs[1] = "  \n "
+            return true
+        }
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Terminal", preferredSlot: 0),
+            .pinned(slotIndex: 1)
+        )
+        XCTAssertEqual(
+            prefs.pinnedBundleIDs,
+            ["com.apple.Notes", "com.apple.Terminal", "com.apple.Mail", "com.apple.Safari"]
+        )
+        XCTAssertTrue(prefs.overflowPinnedBundleIDs.isEmpty)
+
+        // Now all 4 slots hold real bundle IDs -> next pin goes to overflow.
+        XCTAssertEqual(
+            prefs.togglePinInActiveProfile(bundleID: "com.apple.Finder"),
+            .pinnedToOverflow
+        )
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.apple.Finder"])
+    }
+
+    func test_rotateActiveProfilePins_ignoresWhitespaceOnlySlotsWithoutNotifying_andNormalizesPaddedPins() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = ["", "   ", "\t\n", nil]
+            return true
+        }
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        prefs.rotateActiveProfilePins(by: 1)
+        prefs.rotateActiveProfilePins(by: -1)
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+
+        // With a padded real pin alongside whitespace placeholders, rotation trims and cleans blanks.
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = ["  com.apple.Safari \n", "   ", nil, "\t"]
+            return true
+        }
+        changes = 0
+        prefs.rotateActiveProfilePins(by: 1)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs, [nil, "com.apple.Safari", nil, nil])
+    }
 }

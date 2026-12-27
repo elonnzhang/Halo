@@ -164,7 +164,9 @@ public enum StudioThemePackage {
                 else {
                     throw StudioError.invalidImage
                 }
-                decodedImages[key] = raw
+                if key != "picture" || draft.backdrop == .image {
+                    decodedImages[key] = raw
+                }
             }
         }
 
@@ -181,7 +183,7 @@ public enum StudioThemePackage {
         textureID: UUID?
     ) throws -> StudioTheme {
         var resolved = draft
-        resolved.picture = pictureID
+        resolved.picture = resolved.backdrop == .image ? pictureID : nil
         resolved.texture = textureID
         return try resolved.validated()
     }

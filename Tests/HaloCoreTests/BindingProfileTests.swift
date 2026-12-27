@@ -630,4 +630,155 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertFalse(huge.canPinEmptySlot(at: -1))
         XCTAssertFalse(huge.canPinEmptySlot(at: 12))
     }
+
+    // MARK: - Batch 207 / Wave-89: Whitespace/blank bundleID normalization
+
+    @MainActor
+    func test_hasClearableBindings_ignoresWhitespaceOnlyEntries_andClearAllBindingsStillClearsDirtyWhitespace() {
+        let color = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210)
+
+        let whitespacePinsOnly = BindingProfile(
+            name: "BlankPins",
+            pinnedBundleIDs: ["", "   ", "\t\n", nil],
+            slotCount: 4
+        )
+        XCTAssertFalse(whitespacePinsOnly.hasClearableBindings)
+
+        let whitespaceOverflowOnly = BindingProfile(
+            name: "BlankOverflow",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            overflowPinnedBundleIDs: ["", "  \n\t "],
+            slotCount: 4
+        )
+        XCTAssertFalse(whitespaceOverflowOnly.hasClearableBindings)
+
+        let whitespaceOverridesOnly = BindingProfile(
+            name: "BlankOverrides",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            identityOverrides: ["": color, "   \t": color],
+            slotCount: 4
+        )
+        XCTAssertFalse(whitespaceOverridesOnly.hasClearableBindings)
+
+        let allWhitespace = BindingProfile(
+            name: "AllBlank",
+            pinnedBundleIDs: [" ", "\n", nil, "\t"],
+            overflowPinnedBundleIDs: ["  ", ""],
+            identityOverrides: ["   ": color],
+            slotCount: 4
+        )
+        XCTAssertFalse(allWhitespace.hasClearableBindings)
+
+        // Any single non-empty trimmed entry across pins, overflow, or overrides reports true.
+        var paddedPin = allWhitespace
+        paddedPin.pinnedBundleIDs[1] = "  com.apple.Safari \n"
+        XCTAssertTrue(paddedPin.hasClearableBindings)
+
+        var paddedOverflow = allWhitespace
+        paddedOverflow.overflowPinnedBundleIDs.append("\tcom.apple.Notes ")
+        XCTAssertTrue(paddedOverflow.hasClearableBindings)
+
+        var paddedOverride = allWhitespace
+        paddedOverride.identityOverrides[" com.apple.Terminal "] = color
+        XCTAssertTrue(paddedOverride.hasClearableBindings)
+
+        // clearAllBindings() still clears dirty whitespace-only overflow/overrides unconditionally.
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = [nil, nil, nil, nil]
+            profiles[0].overflowPinnedBundleIDs = ["   ", "\t"]
+            profiles[0].identityOverrides = ["  ": color]
+            return true
+        }
+        XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
+        prefs.clearAllBindings()
+        XCTAssertEqual(prefs.activeProfile.pinnedBundleIDs, [nil, nil, nil, nil])
+        XCTAssertTrue(prefs.activeProfile.overflowPinnedBundleIDs.isEmpty)
+        XCTAssertTrue(prefs.activeProfile.identityOverrides.isEmpty)
+    }
+
+    func test_resizing_normalizesWhitespaceBlanksAndDuplicatesAcrossSameShrinkAndGrow() {
+        // Same-length resize normalizes dirty pins & overflow without pulling overflow into nil slots.
+        let dirtySame = BindingProfile(
+            name: "DirtySame",
+            pinnedBundleIDs: [" com.a ", "   ", "com.a", "\tcom.b\n"],
+            overflowPinnedBundleIDs: [" com.b ", "  ", "\tcom.c ", "com.c", ""],
+            slotCount: 4
+        )
+        let normalizedSame = dirtySame.resizing(slotCount: 4)
+        XCTAssertEqual(normalizedSame.slotCount, 4)
+        XCTAssertEqual(normalizedSame.pinnedBundleIDs, ["com.a", nil, nil, "com.b"])
+        XCTAssertEqual(normalizedSame.overflowPinnedBundleIDs, ["com.c"])
+
+        // Shrink drops blank tail entries, trims padded IDs, deduplicates against visible & existing overflow,
+        // and preserves existing overflow before spilled tail pins.
+        let dirtyShrink = BindingProfile(
+            name: "DirtyShrink",
+            pinnedBundleIDs: [
+                " com.a ",
+                "   ",
+                "com.a",
+                " com.b\t",
+                "   ",
+                " com.b ",
+                " com.e ",
+                "\ncom.f ",
+                "com.e",
+            ],
+            overflowPinnedBundleIDs: ["  ", " com.f ", "com.a", " com.g ", "com.g"],
+            slotCount: 8
+        )
+        let shrunk = dirtyShrink.resizing(slotCount: 4)
+        XCTAssertEqual(shrunk.slotCount, 4)
+        XCTAssertEqual(shrunk.pinnedBundleIDs, ["com.a", nil, nil, "com.b"])
+        XCTAssertEqual(shrunk.overflowPinnedBundleIDs, ["com.f", "com.g", "com.e"])
+
+        // Grow converts blank/duplicate slots to nil so they backfill cleanly from normalized overflow.
+        let dirtyGrow = BindingProfile(
+            name: "DirtyGrow",
+            pinnedBundleIDs: [" com.a ", "   ", "com.a", "\t\n"],
+            overflowPinnedBundleIDs: ["", " com.a ", " com.d ", "com.d", " com.e ", "com.f", "com.g", " com.h "],
+            slotCount: 4
+        )
+        let grown = dirtyGrow.resizing(slotCount: 6)
+        XCTAssertEqual(grown.slotCount, 6)
+        XCTAssertEqual(grown.pinnedBundleIDs, ["com.a", "com.d", "com.e", "com.f", "com.g", "com.h"])
+        XCTAssertTrue(grown.overflowPinnedBundleIDs.isEmpty)
+    }
+
+    func test_rotatingPins_andSwappingSlots_normalizeWhitespaceBlanksAndIgnoreWhitespaceOnlySlots() {
+        // Whitespace-only slots are treated as empty -> rotatingPins is a no-op.
+        let blanksOnly = BindingProfile(
+            name: "BlanksOnly",
+            pinnedBundleIDs: ["", "   ", "\t\n", nil],
+            slotCount: 4
+        )
+        XCTAssertEqual(blanksOnly.rotatingPins(by: 1), blanksOnly)
+        XCTAssertEqual(blanksOnly.rotatingPins(by: -1), blanksOnly)
+
+        // Swapping two effectively-empty slots (whitespace vs nil) is a no-op.
+        let swapBlanks = BindingProfile(
+            name: "SwapBlanks",
+            pinnedBundleIDs: ["com.a", "   ", nil, "com.d"],
+            slotCount: 4
+        )
+        XCTAssertEqual(swapBlanks.swappingSlots(1, 2), swapBlanks)
+
+        // Rotating and swapping oversized dirty profiles normalize visible + overflow and never spill blanks.
+        let dirtyOversized = BindingProfile(
+            name: "DirtyOversized",
+            pinnedBundleIDs: [" com.a ", "   ", "com.a", " com.d\t", "   ", " com.e ", "com.a", "com.e"],
+            overflowPinnedBundleIDs: ["  ", "com.d", " com.z ", "com.z"],
+            slotCount: 4
+        )
+        let rotated = dirtyOversized.rotatingPins(by: 1)
+        XCTAssertEqual(rotated.pinnedBundleIDs, ["com.d", "com.a", nil, nil])
+        XCTAssertEqual(rotated.overflowPinnedBundleIDs, ["com.z", "com.e"])
+
+        let swapped = dirtyOversized.swappingSlots(0, 1)
+        XCTAssertEqual(swapped.pinnedBundleIDs, [nil, "com.a", nil, "com.d"])
+        XCTAssertEqual(swapped.overflowPinnedBundleIDs, ["com.z", "com.e"])
+    }
 }

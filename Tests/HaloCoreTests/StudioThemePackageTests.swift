@@ -998,4 +998,88 @@ final class StudioThemePackageTests: XCTestCase {
             "absurdly large base64 string rejected pre-decode"
         )
     }
+
+    // MARK: - Batch 207 / Wave-89: Ignore extraneous picture on non-.image imports
+
+    func testImportNonImageBackdropStripsExtraneousPictureWhileStillValidatingBase64AndKeepingTexture() throws {
+        let picBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04])
+        let texBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x05, 0x06, 0x07, 0x08])
+
+        for backdrop in StudioTheme.Backdrop.allCases where backdrop != .image {
+            var theme = StudioTheme()
+            theme.backdrop = backdrop
+            let basePkg = try StudioThemePackage.encodeExportPackage(
+                theme: theme,
+                apps: [],
+                includeImages: false
+            )
+
+            // Valid extraneous "picture" alongside "texture": strips "picture", keeps "texture".
+            let withPictureAndTexture = try mutateJSON(basePkg) { root in
+                root["images"] = [
+                    "picture": picBytes.base64EncodedString(),
+                    "texture": texBytes.base64EncodedString(),
+                ]
+            }
+            let parsedWithTex = try StudioThemePackage.parseImportPackage(withPictureAndTexture, apps: [])
+            XCTAssertEqual(parsedWithTex.theme.backdrop, backdrop)
+            XCTAssertNil(parsedWithTex.theme.picture)
+            XCTAssertEqual(parsedWithTex.rawImages, ["texture": texBytes], "backdrop \(backdrop.rawValue)")
+
+            // Valid extraneous "picture" alone: rawImages becomes empty.
+            let withPictureOnly = try mutateJSON(basePkg) { root in
+                root["images"] = ["picture": picBytes.base64EncodedString()]
+            }
+            let parsedPicOnly = try StudioThemePackage.parseImportPackage(withPictureOnly, apps: [])
+            XCTAssertTrue(parsedPicOnly.rawImages.isEmpty, "backdrop \(backdrop.rawValue)")
+
+            // Malformed or empty "picture" Base64 still fails validation with .invalidImage.
+            let badPic = try mutateJSON(basePkg) { root in
+                root["images"] = ["picture": "!!!not-valid-base64!!!"]
+            }
+            assertThrowsStudioError(
+                .invalidImage,
+                try StudioThemePackage.parseImportPackage(badPic, apps: []),
+                "malformed picture on \(backdrop.rawValue)"
+            )
+
+            let emptyPic = try mutateJSON(basePkg) { root in
+                root["images"] = ["picture": ""]
+            }
+            assertThrowsStudioError(
+                .invalidImage,
+                try StudioThemePackage.parseImportPackage(emptyPic, apps: []),
+                "empty picture on \(backdrop.rawValue)"
+            )
+        }
+    }
+
+    func testFinalizeImportedThemeDropsPictureIDForNonImageBackdropAndPreservesForImageBackdrop() throws {
+        let picID = UUID()
+        let texID = UUID()
+
+        for backdrop in StudioTheme.Backdrop.allCases where backdrop != .image {
+            var draft = StudioTheme()
+            draft.backdrop = backdrop
+            let finalized = try StudioThemePackage.finalizeImportedTheme(
+                draft,
+                pictureID: picID,
+                textureID: texID
+            )
+            XCTAssertEqual(finalized.backdrop, backdrop)
+            XCTAssertNil(finalized.picture, "non-.image backdrop \(backdrop.rawValue) must drop pictureID")
+            XCTAssertEqual(finalized.texture, texID)
+        }
+
+        var imageDraft = StudioTheme()
+        imageDraft.backdrop = .image
+        let finalizedImage = try StudioThemePackage.finalizeImportedTheme(
+            imageDraft,
+            pictureID: picID,
+            textureID: texID
+        )
+        XCTAssertEqual(finalizedImage.backdrop, .image)
+        XCTAssertEqual(finalizedImage.picture, picID)
+        XCTAssertEqual(finalizedImage.texture, texID)
+    }
 }

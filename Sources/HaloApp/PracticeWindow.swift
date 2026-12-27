@@ -916,12 +916,13 @@ final class PracticeArenaModel: ObservableObject {
         if profileName != updated.name {
             profileName = updated.name
         }
-        let previous = lastAppliedProfile
-        lastAppliedProfile = updated
-        let structureChanged = previous.map {
+        let structureChanged = lastAppliedProfile.map {
             WheelStructureSignature($0) != WheelStructureSignature(updated)
         } ?? true
-        guard structureChanged else { return }
+        guard structureChanged else {
+            lastAppliedProfile = updated
+            return
+        }
         if PracticeSession.canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,

@@ -313,6 +313,26 @@ public enum LauncherAccessibilityGuidePolicy {
     }
 }
 
+/// Pure commit re-entrancy and failure-fallback focus policy for the Layer-2
+/// Action Arc (`ActionArcController`).
+///
+/// Prevents duplicate chip/window commits once `state.phase` enters
+/// `.committing` or after the arc closes, and requires Halo to remain active
+/// before restoring the pre-summon fallback app on a failed chip execution so
+/// a failed chip never hijacks focus from another foreground application.
+public enum LauncherArcCommitPolicy {
+    public static func canCommit(
+        isCommitting: Bool,
+        hasActiveArc: Bool
+    ) -> Bool {
+        !isCommitting && hasActiveArc
+    }
+
+    public static func shouldRequireHaloActiveForFallbackRestore() -> Bool {
+        true
+    }
+}
+
 /// Pure stable-ID slot lookup policy for wheel actions starting from a
 /// hovered/committed slot ID (`currentHoverSlot`).
 ///

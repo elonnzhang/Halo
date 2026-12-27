@@ -1514,6 +1514,36 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(casesChecked, 64)
     }
 
+    func test_settingsModalPresentationPolicy_canSubmitSheet_exhaustive8CombinationTruthTable() {
+        let cases: [(matching: Bool, submitted: Bool, valid: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  true),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.matching ? 4 : 0) | (c.submitted ? 2 : 0) | (c.valid ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                SettingsModalPresentationPolicy.canSubmitSheet(
+                    isMatchingSheetActive: c.matching,
+                    hasSubmitted: c.submitted,
+                    isValid: c.valid
+                ),
+                c.expected,
+                "Mismatch for isMatchingSheetActive=\(c.matching) hasSubmitted=\(c.submitted) isValid=\(c.valid)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

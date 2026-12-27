@@ -158,8 +158,10 @@ struct ProfileBar<Page: View>: View {
         ) {
             Button("Cancel", role: .cancel) { deletingID = nil }
             Button("Delete", role: .destructive) {
-                if let id = deletingID { prefs.deleteProfile(id) }
+                let targetID = deletingID
                 deletingID = nil
+                guard let targetID else { return }
+                prefs.deleteProfile(targetID)
             }
         } message: {
             Text("This profile's pins and identity colours will be removed. Global settings are unaffected.")
@@ -750,11 +752,22 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func handleImport(_ pending: PendingProfileImport, skipMissing: Bool) {
+        let isMatchingSheetActive: Bool
+        if case .importPreview(let active) = activeSheet, active.id == pending.id {
+            isMatchingSheetActive = true
+        } else {
+            isMatchingSheetActive = false
+        }
+        guard SettingsModalPresentationPolicy.canSubmitSheet(
+            isMatchingSheetActive: isMatchingSheetActive,
+            hasSubmitted: false,
+            isValid: true
+        ) else { return }
+        activeSheet = nil
         let imported = prefs.importProfiles(
             from: pending.preview.document,
             skipMissingApps: skipMissing ? { pending.isAppInstalled($0) } : nil
         )
-        activeSheet = nil
         if !imported.isEmpty {
             (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         }
@@ -820,19 +833,30 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func createIfValid() {
-        guard !trimmedNewName.isEmpty else { return }
+        let isMatchingSheetActive: Bool
+        if case .newProfile = activeSheet {
+            isMatchingSheetActive = true
+        } else {
+            isMatchingSheetActive = false
+        }
+        let name = trimmedNewName
+        guard SettingsModalPresentationPolicy.canSubmitSheet(
+            isMatchingSheetActive: isMatchingSheetActive,
+            hasSubmitted: false,
+            isValid: !name.isEmpty
+        ) else { return }
+        activeSheet = nil
         let created: BindingProfile
         switch newStart {
         case .openApps:
-            created = prefs.addProfile(name: trimmedNewName, slotSource: .runningDockApps)
+            created = prefs.addProfile(name: name, slotSource: .runningDockApps)
         case .blank:
-            created = prefs.addProfile(name: trimmedNewName, cloning: nil, slotSource: .usageAndPins)
+            created = prefs.addProfile(name: name, cloning: nil, slotSource: .usageAndPins)
         case .cloneActive:
-            created = prefs.addProfile(name: trimmedNewName, cloning: prefs.activeProfileID)
+            created = prefs.addProfile(name: name, cloning: prefs.activeProfileID)
         }
         (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(created.id)
-        activeSheet = nil
     }
 
     private func defaultNewProfileName() -> String {
@@ -861,6 +885,22 @@ private struct NewProfileSheet: View {
 
     @FocusState private var nameFieldFocused: Bool
     @State private var didSelectInitialName = false
+    @State private var didSubmit = false
+
+    private var canSubmitNow: Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SettingsModalPresentationPolicy.canSubmitSheet(
+            isMatchingSheetActive: true,
+            hasSubmitted: didSubmit,
+            isValid: canCreate && !trimmed.isEmpty
+        )
+    }
+
+    private func submitIfAllowed() {
+        guard canSubmitNow else { return }
+        didSubmit = true
+        onCreate()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -884,7 +924,7 @@ private struct NewProfileSheet: View {
                         }
                     }
                     .onSubmit {
-                        if canCreate { onCreate() }
+                        submitIfAllowed()
                     }
 
                 Picker("Start from", selection: $start) {
@@ -905,10 +945,10 @@ private struct NewProfileSheet: View {
                     Button("Cancel", action: onCancel)
                         .compatGlassButtonStyle()
                         .keyboardShortcut(nameFieldFocused ? nil : .cancelAction)
-                    Button("Create", action: onCreate)
+                    Button("Create", action: submitIfAllowed)
                         .compatGlassProminentButtonStyle()
                         .keyboardShortcut(nameFieldFocused ? nil : .defaultAction)
-                        .disabled(!canCreate)
+                        .disabled(!canSubmitNow)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
