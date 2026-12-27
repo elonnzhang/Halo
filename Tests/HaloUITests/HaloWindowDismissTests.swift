@@ -520,4 +520,126 @@ final class HaloWindowDismissTests: XCTestCase {
         XCTAssertEqual(bounds.size.width, 400, accuracy: 0.001)
         XCTAssertEqual(bounds.size.height, 400, accuracy: 0.001)
     }
+
+    // MARK: - macOS 13 summon window filter (F3)
+
+    private final class StubSheetWindow: NSWindow {
+        var stubSheetParent: NSWindow?
+        override var sheetParent: NSWindow? { stubSheetParent }
+    }
+
+    func test_windowsToHideForSummon_includesOnlyVisibleNormalTitledTopLevelWindows() {
+        ensureHeadlessAppKit()
+        let offscreen = NSRect(x: -10000, y: -10000, width: 220, height: 140)
+
+        let normalWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let secondNormalWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hiddenWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let panelWindow = NSPanel(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let statusBarWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        statusBarWindow.level = .statusBar
+
+        let borderlessNormalWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let floatingWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        floatingWindow.level = .floating
+
+        let childWindow = NSWindow(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let sheetWindow = StubSheetWindow(
+            contentRect: offscreen,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        sheetWindow.stubSheetParent = normalWindow
+
+        let allWindows: [NSWindow] = [
+            normalWindow,
+            hiddenWindow,
+            panelWindow,
+            statusBarWindow,
+            borderlessNormalWindow,
+            floatingWindow,
+            childWindow,
+            sheetWindow,
+            secondNormalWindow
+        ]
+        for win in allWindows {
+            win.isReleasedWhenClosed = false
+        }
+        defer {
+            normalWindow.removeChildWindow(childWindow)
+            sheetWindow.stubSheetParent = nil
+            for win in allWindows {
+                win.orderOut(nil)
+                win.close()
+            }
+        }
+
+        normalWindow.orderBack(nil)
+        secondNormalWindow.orderBack(nil)
+        panelWindow.orderBack(nil)
+        statusBarWindow.orderBack(nil)
+        borderlessNormalWindow.orderBack(nil)
+        floatingWindow.orderBack(nil)
+        normalWindow.addChildWindow(childWindow, ordered: .above)
+        childWindow.orderBack(nil)
+        sheetWindow.orderBack(nil)
+
+        XCTAssertTrue(normalWindow.isVisible)
+        XCTAssertTrue(secondNormalWindow.isVisible)
+        XCTAssertFalse(hiddenWindow.isVisible)
+        XCTAssertTrue(panelWindow.isVisible)
+        XCTAssertTrue(statusBarWindow.isVisible)
+        XCTAssertTrue(borderlessNormalWindow.isVisible)
+        XCTAssertTrue(floatingWindow.isVisible)
+        XCTAssertTrue(childWindow.isVisible)
+        XCTAssertTrue(childWindow.parent === normalWindow)
+        XCTAssertTrue(sheetWindow.isVisible)
+        XCTAssertTrue(sheetWindow.sheetParent === normalWindow)
+
+        let filtered = HaloWindow.windowsToHideForSummon(from: allWindows)
+        XCTAssertEqual(filtered.count, 2)
+        XCTAssertTrue(filtered[0] === normalWindow)
+        XCTAssertTrue(filtered[1] === secondNormalWindow)
+    }
 }

@@ -309,6 +309,42 @@ final class KeyboardLayoutResolverTests: XCTestCase {
             )
         )
 
+        // Dvorak - QWERTY ⌘: pressing ⌘[ sends characters "[" while
+        // charactersIgnoringModifiers reflects Dvorak "/" on keyCode 33 — must NOT open shortcuts.
+        XCTAssertFalse(
+            KeyboardLayoutResolver.isShortcutsSheetCommand(
+                characters: "[",
+                charactersIgnoringModifiers: "/",
+                keyCode: 33,
+                isPlainCommand: true,
+                isCommandShift: false
+            )
+        )
+
+        // Dvorak - QWERTY ⌘: pressing ⌘/ sends characters "/" while
+        // charactersIgnoringModifiers reflects Dvorak "z" on keyCode 44 — must open shortcuts.
+        XCTAssertTrue(
+            KeyboardLayoutResolver.isShortcutsSheetCommand(
+                characters: "/",
+                charactersIgnoringModifiers: "z",
+                keyCode: 44,
+                isPlainCommand: true,
+                isCommandShift: false
+            )
+        )
+
+        // Empty `characters` with plain ⌘ still falls back to `charactersIgnoringModifiers`
+        // (using keyCode 33 so the non-ASCII keyCode 44 fallback cannot mask a regression).
+        XCTAssertTrue(
+            KeyboardLayoutResolver.isShortcutsSheetCommand(
+                characters: "",
+                charactersIgnoringModifiers: "/",
+                keyCode: 33,
+                isPlainCommand: true,
+                isCommandShift: false
+            )
+        )
+
         // Non-command and ⌘⌥/ must return false.
         XCTAssertFalse(
             KeyboardLayoutResolver.isShortcutsSheetCommand(

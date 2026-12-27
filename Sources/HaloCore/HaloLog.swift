@@ -166,20 +166,24 @@ final class LogFile: @unchecked Sendable {
         return path
     }
 
-    private static func openExistingDirectoryNoFollow(_ directory: URL) -> Int32 {
+    private static func openExistingDirectoryNoFollow(_ directory: URL) -> (fd: Int32, err: Int32) {
         let path = normalizedNoFollowPath(directory)
-        let dirfd = path.withCString { cPath in
-            Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let (dirfd, openErr): (Int32, Int32) = path.withCString { cPath in
+            let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            return (opened, opened < 0 ? errno : 0)
         }
-        guard dirfd >= 0 else { return -1 }
+        guard dirfd >= 0 else { return (-1, openErr) }
         var st = stat()
-        guard Darwin.fstat(dirfd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFDIR
-        else {
+        if Darwin.fstat(dirfd, &st) != 0 {
+            let statErr = errno
             _ = Darwin.close(dirfd)
-            return -1
+            return (-1, statErr)
         }
-        return dirfd
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            _ = Darwin.close(dirfd)
+            return (-1, ENOTDIR)
+        }
+        return (dirfd, 0)
     }
 
     private func openForAppend() -> Int32 {
@@ -188,45 +192,46 @@ final class LogFile: @unchecked Sendable {
 
         let parentURL = url.deletingLastPathComponent()
 
-        func openLogFile(in dirfd: Int32) -> Int32 {
+        func openLogFile(in dirfd: Int32) -> (fd: Int32, err: Int32) {
             filename.withCString { cName in
-                Darwin.openat(
+                let opened = Darwin.openat(
                     dirfd,
                     cName,
                     O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
                     mode_t(0o600)
                 )
+                return (opened, opened < 0 ? errno : 0)
             }
         }
 
-        var dirfd = Self.openExistingDirectoryNoFollow(parentURL)
+        var (dirfd, dirErr) = Self.openExistingDirectoryNoFollow(parentURL)
         if dirfd < 0 {
-            guard errno == ENOENT else { return -1 }
+            guard dirErr == ENOENT else { return -1 }
             // Self-heal if ~/Library/Logs/Halo/ was removed mid-session,
             // recreating it with 0700 permissions without following symlinks.
             guard (try? StudioAssetCleaner.ensurePrivateDirectory(parentURL)) != nil else {
                 return -1
             }
-            dirfd = Self.openExistingDirectoryNoFollow(parentURL)
+            (dirfd, _) = Self.openExistingDirectoryNoFollow(parentURL)
             guard dirfd >= 0 else { return -1 }
         }
         defer { _ = Darwin.close(dirfd) }
 
-        let fd = openLogFile(in: dirfd)
+        let (fd, openErr) = openLogFile(in: dirfd)
         if fd >= 0 {
             return fd
         }
-        guard errno == ENOENT else { return -1 }
+        guard openErr == ENOENT else { return -1 }
 
         // Parent directory could have been unlinked between open and openat;
         // recreate once with 0700 permissions and retry.
         guard (try? StudioAssetCleaner.ensurePrivateDirectory(parentURL)) != nil else {
             return -1
         }
-        let retryDirFD = Self.openExistingDirectoryNoFollow(parentURL)
+        let (retryDirFD, _) = Self.openExistingDirectoryNoFollow(parentURL)
         guard retryDirFD >= 0 else { return -1 }
         defer { _ = Darwin.close(retryDirFD) }
-        return openLogFile(in: retryDirFD)
+        return openLogFile(in: retryDirFD).fd
     }
 
     private func writeAtomicAppend(_ data: Data) {
@@ -251,8 +256,12 @@ final class LogFile: @unchecked Sendable {
                 let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
                 if written > 0 {
                     offset += written
-                } else if written < 0, errno == EINTR {
-                    continue
+                } else if written < 0 {
+                    let writeErr = errno
+                    if writeErr == EINTR {
+                        continue
+                    }
+                    break
                 } else {
                     break
                 }
@@ -265,7 +274,7 @@ final class LogFile: @unchecked Sendable {
         let rotatedName = rotatedURL.lastPathComponent
         guard Self.isValidFilename(filename), Self.isValidFilename(rotatedName) else { return }
 
-        let dirfd = Self.openExistingDirectoryNoFollow(url.deletingLastPathComponent())
+        let (dirfd, _) = Self.openExistingDirectoryNoFollow(url.deletingLastPathComponent())
         guard dirfd >= 0 else { return }
         defer { _ = Darwin.close(dirfd) }
 
@@ -280,12 +289,13 @@ final class LogFile: @unchecked Sendable {
         else { return }
 
         var rotatedStat = stat()
-        let rotatedResult = rotatedName.withCString { cName in
-            Darwin.fstatat(dirfd, cName, &rotatedStat, AT_SYMLINK_NOFOLLOW)
+        let (rotatedResult, rotatedErr): (Int32, Int32) = rotatedName.withCString { cName in
+            let rc = Darwin.fstatat(dirfd, cName, &rotatedStat, AT_SYMLINK_NOFOLLOW)
+            return (rc, rc < 0 ? errno : 0)
         }
         if rotatedResult == 0 {
             guard (rotatedStat.st_mode & S_IFMT) == S_IFREG else { return }
-        } else if errno != ENOENT {
+        } else if rotatedErr != ENOENT {
             return
         }
 

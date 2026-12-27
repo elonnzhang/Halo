@@ -760,15 +760,16 @@ public enum DiagnosticLogParser {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while data.count < maxBytes {
             let want = min(buffer.count, maxBytes - data.count)
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, want)
+            let (count, readErr): (ssize_t, Int32) = buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
                 data.append(buffer, count: count)
             } else if count == 0 {
                 break
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
                 return nil

@@ -1614,4 +1614,87 @@ final class AppPreferencesProfileTests: XCTestCase {
             ["Review"]
         )
     }
+
+    // MARK: - Batch 160 / Wave-65: setPinnedBundleID no-op guard & isPinnedInActiveProfile parity
+
+    func test_setPinnedBundleID_noOpEmitsZeroNotificationsAndWritesNothing() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let activeID = prefs.activeProfileID
+
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: activeID)
+
+        var changeCount = 0
+        let token = prefs.objectWillChange.sink {
+            changeCount += 1
+        }
+        defer { token.cancel() }
+
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        // Clearing an already-empty slot (nil or blank whitespace) is a strict no-op.
+        prefs.setPinnedBundleID(nil, at: 1, for: activeID)
+        prefs.setPinnedBundleID("   \n ", at: 2, for: activeID)
+
+        // Re-setting the exact same bundle ID (canonical or whitespace-padded) is a strict no-op.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: activeID)
+        prefs.setPinnedBundleID("  com.apple.Safari \t", at: 0, for: activeID)
+
+        XCTAssertEqual(changeCount, 0)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+
+        // Real changes still notify once per mutation.
+        prefs.setPinnedBundleID("com.apple.Notes", at: 0, for: activeID)
+        XCTAssertEqual(changeCount, 1)
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.apple.Notes")
+
+        prefs.setPinnedBundleID(nil, at: 0, for: activeID)
+        XCTAssertEqual(changeCount, 2)
+        XCTAssertNil(prefs.pinnedBundleIDs[0])
+    }
+
+    func test_isPinnedInActiveProfile_matchesTogglePinForUnalignedAndWhitespacePaddedPins() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+
+        // Seed an unaligned profile whose pinnedBundleIDs has entries beyond slotCount (4)
+        // plus whitespace-padded entries in both pinnedBundleIDs and overflowPinnedBundleIDs.
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = [
+                "  com.apple.Safari ",
+                nil,
+                nil,
+                nil,
+                "com.apple.Terminal",
+                "  com.apple.Mail\t"
+            ]
+            profiles[0].overflowPinnedBundleIDs = ["  com.apple.Notes\n"]
+            return true
+        }
+
+        // Unaligned trailing slot beyond slotCount (index 4) must report pinned and unpin cleanly.
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Terminal"))
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Terminal"), .unpinned)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Terminal"))
+
+        // Whitespace-padded visible pin (index 0) must report pinned and unpin cleanly.
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Safari"), .unpinned)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Safari"))
+
+        // Whitespace-padded trailing pin (now moved into overflow after resize) must report pinned and unpin cleanly.
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Mail"))
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Mail"), .unpinned)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Mail"))
+
+        // Whitespace-padded overflow pin must report pinned and unpin cleanly.
+        XCTAssertTrue(prefs.isPinnedInActiveProfile("com.apple.Notes"))
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Notes"), .unpinned)
+        XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Notes"))
+    }
 }

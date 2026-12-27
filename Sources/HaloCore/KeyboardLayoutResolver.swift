@@ -38,8 +38,11 @@ public enum KeyboardLayoutResolver {
     /// Match `⌘/` (Show Keyboard Shortcuts) across US and ISO layouts without
     /// hijacking US `⌘?` (`⌘⇧/`).
     ///
-    /// - Plain `⌘`: matches `/` from `characters` / `charactersIgnoringModifiers`,
-    ///   or physical keyCode `44` when the active layout produces non-ASCII/empty characters.
+    /// - Plain `⌘`: matches `/` from `characters` (falling back to
+    ///   `charactersIgnoringModifiers` only when `characters` is nil or empty,
+    ///   so `Dvorak - QWERTY ⌘` `⌘[` with `characters == "["` and
+    ///   `charactersIgnoringModifiers == "/"` is not misread as `⌘/`), or
+    ///   physical keyCode `44` when the active layout produces non-ASCII/empty characters.
     /// - `⌘⇧`: matches when `charactersIgnoringModifiers == "/"` (e.g. German /
     ///   Swedish / Spanish `⌘⇧7` and French `⌘⇧:`), whereas US `⌘?` yields `"?"`.
     public static func isShortcutsSheetCommand(
@@ -52,7 +55,7 @@ public enum KeyboardLayoutResolver {
         if isPlainCommand {
             let primary = characters
             let chars = (primary?.isEmpty == false) ? primary : charactersIgnoringModifiers
-            if chars == "/" || charactersIgnoringModifiers == "/" {
+            if chars == "/" {
                 return true
             }
             let isASCII = chars.map { !$0.isEmpty && $0.allSatisfy(\.isASCII) } ?? false

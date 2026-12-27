@@ -86,6 +86,23 @@ public final class HaloWindow {
         restoreToFront ? .orderFront : .orderBack
     }
 
+    /// Filters `NSApp.windows` down to visible top-level standard windows
+    /// (e.g. Settings, Studio, Practice) that should be ordered out around
+    /// macOS 13 activation. Excludes panels, `NSStatusBarWindow` (borderless,
+    /// `.statusBar` level), sheets, child windows, popovers, and non-normal
+    /// level windows.
+    @MainActor
+    internal static func windowsToHideForSummon(from windows: [NSWindow]) -> [NSWindow] {
+        windows.filter {
+            !($0 is NSPanel)
+                && $0.isVisible
+                && $0.sheetParent == nil
+                && $0.parent == nil
+                && $0.styleMask.contains(.titled)
+                && $0.level == .normal
+        }
+    }
+
     /// Restore Halo windows that were ordered-out on macOS 13 summon so they
     /// remain reachable in Mission Control and `⌘\`` instead of staying orphaned
     /// (`isVisible == false`) after commit.
@@ -414,9 +431,7 @@ public final class HaloWindow {
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
-            let newlyHidden = NSApp.windows.filter {
-                !($0 is NSPanel) && $0.isVisible
-            }
+            let newlyHidden = Self.windowsToHideForSummon(from: NSApp.windows)
             mergeHiddenForSummon(newlyHidden)
             for win in newlyHidden {
                 win.orderOut(nil)

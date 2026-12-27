@@ -1094,9 +1094,12 @@ public enum StudioCLI {
         maxBytes: Int,
         invalidFileError: StudioCLIError
     ) throws -> BoundedFileResult {
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let (fd, openErr): (Int32, Int32) = url.path.withCString { cPath in
+            let opened = Darwin.open(cPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            return (opened, opened < 0 ? errno : 0)
+        }
         if fd < 0 {
-            if errno == ENOENT { return .missing }
+            if openErr == ENOENT { return .missing }
             throw invalidFileError
         }
         defer { _ = Darwin.close(fd) }
@@ -1122,16 +1125,17 @@ public enum StudioCLI {
             let remainingWithSentinel = (safeLimit + 1) - result.count
             guard remainingWithSentinel > 0 else { throw StudioCLIError.outputLimitExceeded }
             let want = min(scratch.count, remainingWithSentinel)
-            let count = scratch.withUnsafeMutableBytes { buf -> Int in
-                guard let base = buf.baseAddress else { return -1 }
-                return Darwin.read(fd, base, want)
+            let (count, readErr): (Int, Int32) = scratch.withUnsafeMutableBytes { buf in
+                guard let base = buf.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
                 result.append(contentsOf: scratch[0..<count])
                 if result.count > safeLimit { throw StudioCLIError.outputLimitExceeded }
             } else if count == 0 {
                 return .data(result)
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
                 throw invalidFileError
@@ -1294,6 +1298,70 @@ public enum StudioCLI {
     private static func decodeWaitStatus(_ status: Int32) -> Int32 {
         let sig = status & 0x7f
         return sig == 0 ? ((status >> 8) & 0xff) : (128 + sig)
+    }
+
+    private static let orphanReapQueue = DispatchQueue(
+        label: "com.halo.studio.cli.orphan-reap",
+        qos: .utility
+    )
+
+    private final class OrphanReapState: @unchecked Sendable {
+        private var reaped = false
+        private let source: DispatchSourceProcess
+
+        init(source: DispatchSourceProcess) {
+            self.source = source
+        }
+
+        func tryReap(pid: pid_t, blocking: Bool) {
+            guard !reaped else { return }
+            let options: Int32 = blocking ? 0 : WNOHANG
+            var status: Int32 = 0
+            while true {
+                let rc = Darwin.waitpid(pid, &status, options)
+                if rc == pid {
+                    markReaped()
+                    return
+                }
+                if rc < 0 {
+                    let waitErr = errno
+                    if waitErr == EINTR { continue }
+                    if waitErr == ECHILD {
+                        markReaped()
+                        return
+                    }
+                    return
+                }
+                return
+            }
+        }
+
+        private func markReaped() {
+            reaped = true
+            source.setEventHandler {}
+            source.cancel()
+        }
+    }
+
+    /// Reaps a still-unexited child process asynchronously after an abort hard-cap
+    /// so `ProcessSession` and its I/O buffers can be released immediately while
+    /// guaranteeing zero zombie leaks once the kernel child terminates.
+    internal static func reapOrphanChildInBackground(pid: pid_t) {
+        guard pid > 0 else { return }
+        let source = DispatchSource.makeProcessSource(
+            identifier: pid,
+            eventMask: .exit,
+            queue: orphanReapQueue
+        )
+        let state = OrphanReapState(source: source)
+        source.setEventHandler {
+            state.tryReap(pid: pid, blocking: true)
+        }
+        source.resume()
+        // Close the registration race if the child exited before `source.resume()`.
+        orphanReapQueue.async {
+            state.tryReap(pid: pid, blocking: false)
+        }
     }
 
     private static func signalIsolatedProcessGroup(pid: pid_t, signal: Int32) {
@@ -1501,15 +1569,16 @@ public enum StudioCLI {
 
         private func writeStdinChunkOnQueue(fd: Int32) {
             while stdinOffset < stdinData.count {
-                let written = stdinData.withUnsafeBytes { raw -> Int in
-                    guard let base = raw.baseAddress else { return -1 }
-                    return Darwin.write(fd, base.advanced(by: stdinOffset), stdinData.count - stdinOffset)
+                let (written, writeErr): (Int, Int32) = stdinData.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                    let n = Darwin.write(fd, base.advanced(by: stdinOffset), stdinData.count - stdinOffset)
+                    return (n, n < 0 ? errno : 0)
                 }
                 if written > 0 {
                     stdinOffset += written
-                } else if written < 0, errno == EINTR {
+                } else if written < 0, writeErr == EINTR {
                     continue
-                } else if written < 0, (errno == EAGAIN || errno == EWOULDBLOCK) {
+                } else if written < 0, (writeErr == EAGAIN || writeErr == EWOULDBLOCK) {
                     return
                 } else {
                     cancelStdinOnQueue()
@@ -1537,9 +1606,10 @@ public enum StudioCLI {
             var scratch = [UInt8](repeating: 0, count: 16 * 1024)
 
             while true {
-                let count = scratch.withUnsafeMutableBytes { buf -> Int in
-                    guard let base = buf.baseAddress else { return -1 }
-                    return Darwin.read(fd, base, buf.count)
+                let (count, readErr): (Int, Int32) = scratch.withUnsafeMutableBytes { buf in
+                    guard let base = buf.baseAddress else { return (-1, EINVAL) }
+                    let n = Darwin.read(fd, base, buf.count)
+                    return (n, n < 0 ? errno : 0)
                 }
                 if count > 0 {
                     let currentCount = isStdout ? stdoutData.count : stderrData.count
@@ -1556,9 +1626,9 @@ public enum StudioCLI {
                     closeReadSourceOnQueue(isStdout: isStdout)
                     tryCompleteNormalOnQueue()
                     return
-                } else if errno == EINTR {
+                } else if readErr == EINTR {
                     continue
-                } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                } else if readErr == EAGAIN || readErr == EWOULDBLOCK {
                     return
                 } else {
                     closeReadSourceOnQueue(isStdout: isStdout)
@@ -1621,16 +1691,23 @@ public enum StudioCLI {
                 let rc = Darwin.waitpid(childPid, &status, options)
                 if rc == childPid {
                     exitCode = StudioCLI.decodeWaitStatus(status)
+                    processSource?.setEventHandler {}
                     processSource?.cancel()
                     processSource = nil
                     return
-                } else if rc < 0, errno == EINTR {
-                    continue
-                } else if rc < 0, errno == ECHILD {
-                    exitCode = -1
-                    processSource?.cancel()
-                    processSource = nil
-                    return
+                } else if rc < 0 {
+                    let waitErr = errno
+                    if waitErr == EINTR {
+                        continue
+                    } else if waitErr == ECHILD {
+                        exitCode = -1
+                        processSource?.setEventHandler {}
+                        processSource?.cancel()
+                        processSource = nil
+                        return
+                    } else {
+                        return
+                    }
                 } else {
                     return
                 }
@@ -1721,6 +1798,11 @@ public enum StudioCLI {
             escalationTimer?.cancel(); escalationTimer = nil
             hardCapTimer?.cancel(); hardCapTimer = nil
             postExitTimer?.cancel(); postExitTimer = nil
+            if exitCode == nil, childPid > 0 {
+                StudioCLI.reapOrphanChildInBackground(pid: childPid)
+            }
+            childPid = 0
+            processSource?.setEventHandler {}
             processSource?.cancel(); processSource = nil
             cancelAllIOOnQueue()
 

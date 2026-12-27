@@ -835,6 +835,7 @@ extension AppPreferences {
             }
         }
         profile.pinnedBundleIDs[slot] = normalized
+        guard profile != _profiles[idx] else { return }
         objectWillChange.send()
         _profiles[idx] = profile
         writeProfiles(_profiles, activeID: _activeProfileID)
@@ -910,11 +911,17 @@ extension AppPreferences {
     // MARK: - Live curation (⌘P / ALL context menu)
 
     /// True when `bundleID` is pinned in the active profile, either in a
-    /// visible slot or in the overflow list.
+    /// pinned slot (including any unaligned trailing slot before resize) or
+    /// in the overflow list.
     public func isPinnedInActiveProfile(_ bundleID: String) -> Bool {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return pinnedBundleIDs.contains(trimmed) || overflowPinnedBundleIDs.contains(trimmed)
+        let profile = activeProfile
+        return profile.pinnedBundleIDs.contains {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        } || profile.overflowPinnedBundleIDs.contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }
     }
 
     /// Pin `bundleID` into the active profile, or unpin it if it is
@@ -938,11 +945,18 @@ extension AppPreferences {
             if profile.pinnedBundleIDs.count != n {
                 profile = profile.resizing(slotCount: n)
             }
-            let wasPinned = profile.pinnedBundleIDs.contains(trimmed)
-                || profile.overflowPinnedBundleIDs.contains(trimmed)
+            let wasPinned = profile.pinnedBundleIDs.contains {
+                $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            } || profile.overflowPinnedBundleIDs.contains {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            }
             if wasPinned {
-                profile.pinnedBundleIDs = profile.pinnedBundleIDs.map { $0 == trimmed ? nil : $0 }
-                profile.overflowPinnedBundleIDs.removeAll { $0 == trimmed }
+                profile.pinnedBundleIDs = profile.pinnedBundleIDs.map {
+                    $0?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed ? nil : $0
+                }
+                profile.overflowPinnedBundleIDs.removeAll {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                }
                 outcome = .unpinned
             } else if let preferred = preferredSlot,
                       preferred >= 0 && preferred < profile.pinnedBundleIDs.count,

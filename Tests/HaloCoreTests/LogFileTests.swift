@@ -994,4 +994,46 @@ final class LogFileTests: XCTestCase {
             XCTAssertEqual(st.st_mode & 0o777, 0o600)
         }
     }
+
+    // MARK: - Batch 159 / Wave-65: Captured errno reporting & non-directory parent safety
+
+    func test_export_missingDestinationReportsENOENT_andLogFileFailsClosedOnRegularFileParent() throws {
+        let logDir = dir.appendingPathComponent("logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let currentURL = logDir.appendingPathComponent("halo.log")
+        let missingRotated = logDir.appendingPathComponent("halo.log.1")
+        try "2026-06-15T08:05:00.000Z [INFO ] [test] errno capture entry\n".write(
+            to: currentURL, atomically: true, encoding: .utf8
+        )
+
+        let missingDest = dir.appendingPathComponent("does-not-exist", isDirectory: true)
+        let expectedENOENT = String(cString: strerror(ENOENT))
+        XCTAssertThrowsError(
+            try DiagnosticLog.export(
+                currentLogURL: currentURL,
+                rotatedLogURL: missingRotated,
+                destinationDirectory: missingDest,
+                flush: {}
+            )
+        ) { error in
+            guard case DiagnosticLog.ExportError.writeFailed(let message) = error else {
+                XCTFail("Expected ExportError.writeFailed, got \(error)")
+                return
+            }
+            XCTAssertEqual(message, expectedENOENT)
+        }
+
+        // When parent path is an existing regular file (`ENOTDIR`, not `ENOENT`),
+        // LogFile must fail closed without clobbering the file.
+        let fileAsParent = dir.appendingPathComponent("not-a-directory")
+        try "KEEP_ME\n".write(to: fileAsParent, atomically: true, encoding: .utf8)
+        let badLogFile = LogFile(
+            url: fileAsParent.appendingPathComponent("halo.log"),
+            maxBytes: 1_000_000
+        )
+        badLogFile.append(level: "INFO", category: "test", message: "must fail closed")
+        badLogFile.flush()
+
+        XCTAssertEqual(try String(contentsOf: fileAsParent, encoding: .utf8), "KEEP_ME\n")
+    }
 }

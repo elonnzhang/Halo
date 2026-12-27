@@ -139,15 +139,16 @@ public enum DiagnosticLog {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while data.count < limit {
             let want = min(buffer.count, limit - data.count)
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, want)
+            let (count, readErr): (ssize_t, Int32) = buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
                 data.append(buffer, count: count)
             } else if count == 0 {
                 break
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
                 return nil
@@ -281,33 +282,36 @@ public enum DiagnosticLog {
             throw ExportError.writeFailed("Invalid destination directory path")
         }
 
-        let dirfd = dirPath.withCString { cDir in
-            Darwin.open(cDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let (dirfd, dirOpenErr): (Int32, Int32) = dirPath.withCString { cDir in
+            let opened = Darwin.open(cDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            return (opened, opened < 0 ? errno : 0)
         }
         guard dirfd >= 0 else {
-            throw ExportError.writeFailed(String(cString: strerror(errno)))
+            throw ExportError.writeFailed(String(cString: strerror(dirOpenErr)))
         }
         defer { _ = Darwin.close(dirfd) }
 
         var dirStat = stat()
-        guard Darwin.fstat(dirfd, &dirStat) == 0 else {
-            throw ExportError.writeFailed(String(cString: strerror(errno)))
+        if Darwin.fstat(dirfd, &dirStat) != 0 {
+            let statErr = errno
+            throw ExportError.writeFailed(String(cString: strerror(statErr)))
         }
         guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
             throw ExportError.writeFailed(String(cString: strerror(ENOTDIR)))
         }
 
         let tempName = ".\(baseName).\(UUID().uuidString).tmp"
-        let fd = tempName.withCString { cTemp in
-            Darwin.openat(
+        let (fd, openErr): (Int32, Int32) = tempName.withCString { cTemp in
+            let opened = Darwin.openat(
                 dirfd,
                 cTemp,
                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                 mode_t(0o600)
             )
+            return (opened, opened < 0 ? errno : 0)
         }
         guard fd >= 0 else {
-            throw ExportError.writeFailed(String(cString: strerror(errno)))
+            throw ExportError.writeFailed(String(cString: strerror(openErr)))
         }
         var tempMoved = false
         defer {
@@ -329,10 +333,15 @@ public enum DiagnosticLog {
                     let written = Darwin.write(fd, base.advanced(by: offset), total - offset)
                     if written > 0 {
                         offset += written
-                    } else if written < 0, errno == EINTR {
-                        continue
+                    } else if written < 0 {
+                        let err = errno
+                        if err == EINTR {
+                            continue
+                        }
+                        writeErr = err == 0 ? EIO : err
+                        return
                     } else {
-                        writeErr = (written == 0 || errno == 0) ? EIO : errno
+                        writeErr = EIO
                         return
                     }
                 }
@@ -353,9 +362,10 @@ public enum DiagnosticLog {
             let candidateName = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
 
             if !hardLinksUnsupported {
-                let linkResult = tempName.withCString { cTemp in
+                let (linkResult, linkErr): (Int32, Int32) = tempName.withCString { cTemp in
                     candidateName.withCString { cCandidate in
-                        Darwin.linkat(dirfd, cTemp, dirfd, cCandidate, 0)
+                        let rc = Darwin.linkat(dirfd, cTemp, dirfd, cCandidate, 0)
+                        return (rc, rc < 0 ? errno : 0)
                     }
                 }
                 if linkResult == 0 {
@@ -363,7 +373,6 @@ public enum DiagnosticLog {
                     tempMoved = true
                     return directory.appendingPathComponent(candidateName)
                 }
-                let linkErr = errno
                 if linkErr == EEXIST {
                     continue
                 }
@@ -381,16 +390,16 @@ public enum DiagnosticLog {
             }
 
             if !renameExclUnsupported {
-                let renameExclResult = tempName.withCString { cTemp in
+                let (renameExclResult, renameExclErr): (Int32, Int32) = tempName.withCString { cTemp in
                     candidateName.withCString { cCandidate in
-                        Darwin.renameatx_np(dirfd, cTemp, dirfd, cCandidate, UInt32(RENAME_EXCL))
+                        let rc = Darwin.renameatx_np(dirfd, cTemp, dirfd, cCandidate, UInt32(RENAME_EXCL))
+                        return (rc, rc < 0 ? errno : 0)
                     }
                 }
                 if renameExclResult == 0 {
                     tempMoved = true
                     return directory.appendingPathComponent(candidateName)
                 }
-                let renameExclErr = errno
                 if renameExclErr == EEXIST {
                     continue
                 }
@@ -402,25 +411,27 @@ public enum DiagnosticLog {
             }
 
             var st = stat()
-            let statResult = candidateName.withCString { cCandidate in
-                Darwin.fstatat(dirfd, cCandidate, &st, AT_SYMLINK_NOFOLLOW)
+            let (statResult, statErr): (Int32, Int32) = candidateName.withCString { cCandidate in
+                let rc = Darwin.fstatat(dirfd, cCandidate, &st, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
             }
             if statResult == 0 {
                 continue
             }
-            if errno != ENOENT {
-                throw ExportError.writeFailed(String(cString: strerror(errno)))
+            if statErr != ENOENT {
+                throw ExportError.writeFailed(String(cString: strerror(statErr)))
             }
-            let renameResult = tempName.withCString { cTemp in
+            let (renameResult, renameErr): (Int32, Int32) = tempName.withCString { cTemp in
                 candidateName.withCString { cCandidate in
-                    Darwin.renameat(dirfd, cTemp, dirfd, cCandidate)
+                    let rc = Darwin.renameat(dirfd, cTemp, dirfd, cCandidate)
+                    return (rc, rc < 0 ? errno : 0)
                 }
             }
             if renameResult == 0 {
                 tempMoved = true
                 return directory.appendingPathComponent(candidateName)
             }
-            throw ExportError.writeFailed(String(cString: strerror(errno)))
+            throw ExportError.writeFailed(String(cString: strerror(renameErr)))
         }
 
         throw ExportError.writeFailed("Too many existing diagnostic exports for \(baseName).\(ext)")

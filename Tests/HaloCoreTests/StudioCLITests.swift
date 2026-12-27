@@ -1615,4 +1615,81 @@ final class StudioCLITests: XCTestCase {
         XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "/models/sd.gguf"))
         XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "  /usr/local/bin/sd-cli\n", modelFile: "\t/models/sd.gguf  "))
     }
+
+    // MARK: - 10. Background Orphan Child Reaping (Zero Zombie Leaks)
+
+    func test_reapOrphanChildInBackground_reapsRunningAndAlreadyExitedChildrenWithoutZombies() async throws {
+        func spawnDirectChild(executable: String, arguments: [String]) throws -> pid_t {
+            var ptrs: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) }
+            defer { ptrs.forEach { if let p = $0 { free(p) } } }
+            ptrs.append(nil)
+
+            var pid: pid_t = 0
+            let rc = executable.withCString { cExec in
+                posix_spawn(&pid, cExec, nil, nil, ptrs, nil)
+            }
+            guard rc == 0, pid > 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
+            }
+            return pid
+        }
+
+        func waitUntilReaped(_ pid: pid_t, timeoutSeconds: TimeInterval = 1.5) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeoutSeconds
+            // `kill(pid, 0)` returns 0 for both running processes and unreaped zombies
+            // without reaping the child itself, so ESRCH proves the helper reaped it.
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if Darwin.kill(pid, 0) != 0 {
+                    let killErr = errno
+                    if killErr == ESRCH { break }
+                }
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            var status: Int32 = 0
+            let waitRC = Darwin.waitpid(pid, &status, WNOHANG)
+            let waitErr = waitRC < 0 ? errno : 0
+            XCTAssertEqual(waitRC, -1, "Child \(pid) was not reaped by background reaper (waitpid returned \(waitRC))")
+            XCTAssertEqual(waitErr, ECHILD, "Expected ECHILD after background reap, got errno=\(waitErr)")
+        }
+
+        // 1. Running child exits shortly after handoff -> reaped via DispatchSourceProcess `.exit`.
+        let runningPid = try spawnDirectChild(executable: "/bin/sleep", arguments: ["0.15"])
+        defer {
+            if runningPid > 0 {
+                var status: Int32 = 0
+                if Darwin.waitpid(runningPid, &status, WNOHANG) == 0 {
+                    _ = Darwin.kill(runningPid, SIGKILL)
+                    _ = Darwin.waitpid(runningPid, &status, 0)
+                }
+            }
+        }
+        StudioCLI.reapOrphanChildInBackground(pid: runningPid)
+        try await waitUntilReaped(runningPid)
+
+        // 2. Already-exited zombie handed off -> reaped immediately via post-resume async pass.
+        let exitedPid = try spawnDirectChild(executable: "/usr/bin/true", arguments: [])
+        defer {
+            if exitedPid > 0 {
+                var status: Int32 = 0
+                if Darwin.waitpid(exitedPid, &status, WNOHANG) == 0 {
+                    _ = Darwin.kill(exitedPid, SIGKILL)
+                    _ = Darwin.waitpid(exitedPid, &status, 0)
+                }
+            }
+        }
+        // Wait until the child is confirmed exited (still unreaped via WNOWAIT).
+        let exitDeadline = ProcessInfo.processInfo.systemUptime + 1.0
+        var isZombie = false
+        while ProcessInfo.processInfo.systemUptime < exitDeadline {
+            var si = siginfo_t()
+            if Darwin.waitid(P_PID, id_t(exitedPid), &si, WEXITED | WNOHANG | WNOWAIT) == 0, si.si_pid == exitedPid {
+                isZombie = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(isZombie, "Expected short-lived child to become zombie before handoff")
+        StudioCLI.reapOrphanChildInBackground(pid: exitedPid)
+        try await waitUntilReaped(exitedPid)
+    }
 }

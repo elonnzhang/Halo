@@ -179,6 +179,7 @@ struct StudioToolSettings: View {
     @ObservedObject var tools: StudioTools
     @ObservedObject var model: StudioModel
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var modelFieldFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -224,6 +225,7 @@ struct StudioToolSettings: View {
                     .compatGlassEffectContainer(spacing: 8)
                     if tools.provider == .codex {
                         TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
+                            .focused($modelFieldFocused)
                         Button("Test generation") { model.generate(test: true) }
                             .compatGlassButtonStyle()
                             .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing)
@@ -292,7 +294,7 @@ struct StudioToolSettings: View {
                 Color.clear.frame(width: 1, height: 1)
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
+            .keyboardShortcut(modelFieldFocused ? nil : .cancelAction)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -301,12 +303,24 @@ struct StudioToolSettings: View {
                 tools.detectIfNeeded(tool)
             }
         }
+        .compatOnChange(of: model.generating) { generating in
+            if generating {
+                modelFieldFocused = false
+            }
+        }
+        .compatOnChange(of: tools.provider) { provider in
+            if provider != .codex {
+                modelFieldFocused = false
+            }
+        }
         .onExitCommand(perform: handleEscape)
     }
 
     private func handleEscape() {
         if model.generating {
             model.cancel()
+        } else if modelFieldFocused {
+            modelFieldFocused = false
         } else {
             dismiss()
         }

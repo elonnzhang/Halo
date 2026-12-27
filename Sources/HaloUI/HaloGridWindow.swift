@@ -206,12 +206,10 @@ public final class HaloGridWindow {
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
-            // Only regular windows (Settings, the pin picker) need hiding.
-            // Restoring panels on dismiss would bring the faded wheel back
-            // after a launch, or a dismissed onboarding chip back for good.
-            let toHide = NSApp.windows.filter {
-                !($0 is NSPanel) && $0.isVisible
-            }
+            // Only visible top-level standard windows (Settings, Studio,
+            // Practice) need hiding; panels, NSStatusBarWindow, sheets, and
+            // child windows stay put.
+            let toHide = HaloWindow.windowsToHideForSummon(from: NSApp.windows)
             mergeHiddenForSummon(toHide)
             for win in toHide { win.orderOut(nil) }
             NSApp.activate(ignoringOtherApps: true)
