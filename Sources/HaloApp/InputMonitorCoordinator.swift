@@ -534,14 +534,26 @@ final class InputMonitorCoordinator {
     /// `.nonactivatingPanel` can leave the previous app active, in which case
     /// gesture events can route outside Halo's local monitor. Pointer/scroll/
     /// gesture global monitors do not require Accessibility permission.
+    ///
+    /// Demand-mounted only while `isGridMode` is true and gated to the ALL
+    /// panel's screen bounds so gestures over another display never pan or
+    /// zoom ALL on the active display.
     private func installGridGestureGlobalMonitor() {
         gridGestureGlobalMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.scrollWheel, .magnify]
         ) { [weak self] event in
             let type = event.type
             let timestamp = event.timestamp
+            let mouse = NSEvent.mouseLocation
             Task { @MainActor in
-                guard let self, self.state.isGridMode, !self.state.gridState.isContextMenuOpen else { return }
+                guard let self,
+                      LauncherGlobalGridGesturePolicy.shouldRoute(
+                          isGridMode: self.state.isGridMode,
+                          isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+                          gridPanelFrame: self.grid.panel.frame,
+                          pointerScreenPoint: mouse
+                      )
+                else { return }
                 switch type {
                 case .scrollWheel:
                     if timestamp > 0 {

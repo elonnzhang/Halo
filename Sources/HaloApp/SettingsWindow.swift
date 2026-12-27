@@ -443,7 +443,7 @@ struct AppsTab: View {
         }
     }
 
-    @State private var confirmingClear = false
+    @State private var confirmingClearProfileID: UUID?
     @State private var runningAppsRevision = 0
     @State private var cachedRunningDockBundleIDs: [String] = []
     @State private var colorCacheRevision: UInt64 = 0
@@ -526,6 +526,11 @@ struct AppsTab: View {
                 lastScannedRunningAppsRevision = nil
             }
         }
+        .compatOnChange(of: prefs.profiles) { newProfiles in
+            if let id = confirmingClearProfileID, !newProfiles.contains(where: { $0.id == id }) {
+                confirmingClearProfileID = nil
+            }
+        }
         .compatOnChange(of: controlActiveState) { state in
             if state == .key {
                 refreshAppsTabCaches()
@@ -534,10 +539,19 @@ struct AppsTab: View {
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             runningAppsRevision &+= 1
         }
-        .alert("Clear all pinned apps?", isPresented: $confirmingClear) {
-            Button("Cancel", role: .cancel) {}
+        .alert(
+            "Clear all pinned apps?",
+            isPresented: Binding(
+                get: { confirmingClearProfileID != nil },
+                set: { if !$0 { confirmingClearProfileID = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) { confirmingClearProfileID = nil }
             Button("Clear", role: .destructive) {
-                prefs.clearAllBindings()
+                if let targetID = confirmingClearProfileID {
+                    prefs.clearAllBindings(for: targetID)
+                }
+                confirmingClearProfileID = nil
             }
         } message: {
             Text("All slot pins and identity-colour overrides will be reset. This cannot be undone.")
@@ -582,7 +596,7 @@ struct AppsTab: View {
                                     .frame(width: 1, height: 11)
                                     .accessibilityHidden(true)
                             }
-                            Button("Clear all") { confirmingClear = true }
+                            Button("Clear all") { confirmingClearProfileID = prefs.activeProfileID }
                                 .buttonStyle(.borderless)
                                 .font(HaloFont.captionMedium)
                                 .foregroundStyle(Color.white.opacity(0.68))

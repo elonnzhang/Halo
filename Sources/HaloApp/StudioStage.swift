@@ -45,12 +45,16 @@ struct StudioStage: View {
                         .allowsHitTesting(false)
                 }
 
+                let wheelInteractive = !model.loading && !model.saving
                 // Studio's buttons describe selection, while the live wheel announces launches.
-                appButtons(layout: layout, scale: scale, editingID: editingID)
+                if wheelInteractive && !model.immersive {
+                    appButtons(layout: layout, scale: scale, editingID: editingID)
+                }
                 RadialView(
                     state: model.wheel,
                     practice: RadialPracticeOverlay(
                         fitDiameter: fitDiameter,
+                        interactive: wheelInteractive,
                         suppressCompactLabels: suppressCompactLabels,
                         slotSource: editedProfile?.slotSource
                     )

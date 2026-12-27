@@ -50,6 +50,17 @@ struct ProfileBar<Page: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    private var hasActiveModal: Bool {
+        showingNewSheet || pendingImport != nil || sharingCardProfile != nil || deletingID != nil
+    }
+
+    private func cancelInFlightImport() {
+        importTask?.cancel()
+        importTask = nil
+        importTaskID = UUID()
+        isImportingProfile = false
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -78,6 +89,10 @@ struct ProfileBar<Page: View>: View {
             if let id = renamingID, !newProfiles.contains(where: { $0.id == id }) {
                 cancelRename()
             }
+            if let id = deletingID,
+               !newProfiles.contains(where: { $0.id == id }) || newProfiles.count <= 1 {
+                deletingID = nil
+            }
             if let id = draggedID, !newProfiles.contains(where: { $0.id == id }) {
                 clearDragState()
             } else if let id = dropTargetID, !newProfiles.contains(where: { $0.id == id }) {
@@ -87,10 +102,7 @@ struct ProfileBar<Page: View>: View {
         .onDisappear {
             commitActiveRenameIfNeeded()
             clearDragState()
-            importTask?.cancel()
-            importTask = nil
-            importTaskID = UUID()
-            isImportingProfile = false
+            cancelInFlightImport()
         }
         .sheet(isPresented: $showingNewSheet) { newProfileSheet }
         .sheet(item: $pendingImport) { pending in
@@ -407,6 +419,8 @@ struct ProfileBar<Page: View>: View {
         }
         Divider()
         Button("Share Profile Card…") {
+            guard !hasActiveModal else { return }
+            cancelInFlightImport()
             commitActiveRenameIfNeeded()
             sharingCardProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         }
@@ -480,6 +494,10 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func requestDelete(_ profile: BindingProfile) {
+        guard !hasActiveModal else { return }
+        guard prefs.profiles.count > 1,
+              prefs.profiles.contains(where: { $0.id == profile.id }) else { return }
+        cancelInFlightImport()
         if renamingID == profile.id {
             cancelRename()
         } else {
@@ -620,8 +638,8 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startImportProfile() {
+        guard !hasActiveModal, !isImportingProfile else { return }
         commitActiveRenameIfNeeded()
-        guard !isImportingProfile else { return }
         importTask?.cancel()
         let currentID = UUID()
         importTaskID = currentID
@@ -633,8 +651,9 @@ struct ProfileBar<Page: View>: View {
                     importTask = nil
                 }
             }
+            guard !Task.isCancelled, importTaskID == currentID, !hasActiveModal else { return }
             let result = await ProfileTransferUI.chooseImportFileAsync(prefs: prefs)
-            guard !Task.isCancelled, importTaskID == currentID else { return }
+            guard !Task.isCancelled, importTaskID == currentID, !hasActiveModal else { return }
             if let result {
                 pendingImport = result
             }
@@ -682,6 +701,8 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startNewProfile() {
+        guard !hasActiveModal else { return }
+        cancelInFlightImport()
         commitActiveRenameIfNeeded()
         newName = defaultNewProfileName()
         newStart = .cloneActive

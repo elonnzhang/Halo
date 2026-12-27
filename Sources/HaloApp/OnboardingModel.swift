@@ -184,10 +184,13 @@ final class OnboardingModel: ObservableObject {
         (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
 
         let monitor = DoubleTapMonitor(trigger: prefs.doubleTapTrigger, gap: prefs.cmdDoubleTapGap)
+        monitor.suppressionGate = { [weak self] in
+            !(self?.canHandleDoubleTapGesture() ?? false)
+        }
         monitor.onTriggered = { [weak self] in self?.gestureHeld() }
         monitor.onReleased = { [weak self] in self?.gestureReleased() }
-        monitor.start()
         tapMonitor = monitor
+        syncDoubleTapMonitorForCurrentStep()
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.shouldHandleKeyEvent(event) else { return event }
@@ -301,11 +304,18 @@ final class OnboardingModel: ObservableObject {
         case .intro, .trigger, .tour:
             break
         }
+        syncDoubleTapMonitorForCurrentStep()
     }
 
     private func leave(_ step: OnboardingStep) {
         switch step {
+        case .summon:
+            tapMonitor?.resetState()
+            if summonPhase == .holding {
+                summonPhase = flow.isCompleted(.summon) ? .done : .waiting
+            }
         case .aim:
+            tapMonitor?.resetState()
             // A cancelled task returns before clearing itself, and a
             // non-nil task makes `choose(slot:)` ignore every click.
             aimResetTask?.cancel()
@@ -324,6 +334,42 @@ final class OnboardingModel: ObservableObject {
         default:
             break
         }
+        syncDoubleTapMonitorForCurrentStep()
+    }
+
+    private func canHandleDoubleTapGesture() -> Bool {
+        guard let hostWindow else {
+            return OnboardingFlow.allowsDoubleTapGesture(
+                step: flow.step,
+                hasHostWindow: false,
+                isKeyWindow: false,
+                hasAttachedSheet: false,
+                hasInteractiveChild: false
+            )
+        }
+        let hasAttachedSheet = hostWindow.attachedSheet != nil || !hostWindow.sheets.isEmpty
+        let hasInteractiveChild = (hostWindow.childWindows ?? []).contains {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
+        }
+        return OnboardingFlow.allowsDoubleTapGesture(
+            step: flow.step,
+            hasHostWindow: true,
+            isKeyWindow: hostWindow.isKeyWindow,
+            hasAttachedSheet: hasAttachedSheet,
+            hasInteractiveChild: hasInteractiveChild
+        )
+    }
+
+    private func syncDoubleTapMonitorForCurrentStep() {
+        guard isRunning, let tapMonitor else {
+            tapMonitor?.stop()
+            return
+        }
+        if flow.step.usesDoubleTapMonitor {
+            tapMonitor.start()
+        } else {
+            tapMonitor.stop()
+        }
     }
 
     // MARK: Trigger choice
@@ -339,6 +385,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Summon detection
 
     private func gestureHeld() {
+        guard canHandleDoubleTapGesture() else { return }
         switch flow.step {
         case .summon:
             withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
@@ -353,10 +400,13 @@ final class OnboardingModel: ObservableObject {
     private func gestureReleased() {
         switch flow.step {
         case .summon where summonPhase == .holding:
+            // Lower `.holding` even if the host window lost focus mid-hold so
+            // summon state never stays stuck in `.holding`.
             withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
                 summonPhase = .done
             }
         case .aim:
+            guard canHandleDoubleTapGesture() else { return }
             // The real gesture: hold, point, release to commit.
             if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
         default:

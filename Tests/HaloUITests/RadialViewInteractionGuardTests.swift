@@ -261,4 +261,181 @@ final class RadialViewInteractionGuardTests: XCTestCase {
         XCTAssertEqual(state.phase, .hovering(2))
         XCTAssertEqual(commitCount, 2)
     }
+
+    func test_embeddedHoverChanged_blocksStationaryAndSubThreshold_reclaimsOnRealMovement() {
+        let state = makeState(slotCount: 8, phase: .idle)
+        var gate = PointerReclaimGate()
+
+        // Keyboard/scroll advances selection so input owns the highlight.
+        state.advanceSelection(by: 1)
+        XCTAssertTrue(state.inputOwnsSelection)
+        let firstKeyboardPhase = state.phase
+
+        // Initial hover callback establishes baseline without stealing selection.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 100, y: 100),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 5 }
+        )
+        XCTAssertEqual(state.phase, firstKeyboardPhase)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Sub-threshold jitter (< 4 pt) must not steal keyboard/scroll selection.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 102, y: 102),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 5 }
+        )
+        XCTAssertEqual(state.phase, firstKeyboardPhase)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Another keyboard step starts a fresh generation baseline so jitter
+        // across steps never accumulates into a false takeover.
+        state.advanceSelection(by: 1)
+        let secondKeyboardPhase = state.phase
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 105, y: 100),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 5 }
+        )
+        XCTAssertEqual(state.phase, secondKeyboardPhase)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Real pointer movement (>= 4 pt from current generation baseline) reclaims selection.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 110, y: 100),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 5 }
+        )
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.phase, .hovering(5))
+
+        // Once reclaimed, pointer drives hover directly (including clearing to .idle).
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 111, y: 100),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 7 }
+        )
+        XCTAssertEqual(state.phase, .hovering(7))
+    }
+
+    func test_embeddedHoverEnded_preservesKeyboardSelectionAndResetsPointerGate() {
+        let state = makeState(slotCount: 8, phase: .idle)
+        var gate = PointerReclaimGate()
+
+        state.advanceSelection(by: 1)
+        let keyboardPhase = state.phase
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Establish a baseline inside the canvas.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 100, y: 100),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 6 }
+        )
+
+        // Leaving the canvas must preserve keyboard/scroll selection and reset the gate.
+        RadialView.handleEmbeddedHoverEnded(
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true
+        )
+        XCTAssertEqual(state.phase, keyboardPhase)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Re-entering far away from the old exit point must establish a new baseline
+        // (proving pointerGate was reset) instead of immediately stealing selection.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 240, y: 240),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 6 }
+        )
+        XCTAssertEqual(state.phase, keyboardPhase)
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        // Real movement after re-entry reclaims selection, and subsequent .ended clears to .idle.
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 246, y: 240),
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true,
+            sectorIndex: { _ in 6 }
+        )
+        XCTAssertEqual(state.phase, .hovering(6))
+        XCTAssertFalse(state.inputOwnsSelection)
+
+        RadialView.handleEmbeddedHoverEnded(
+            pointerGate: &gate,
+            on: state,
+            isInteractive: true
+        )
+        XCTAssertEqual(state.phase, .idle)
+    }
+
+    func test_embeddedHoverHelpers_respectNonInteractiveHiddenAndCommitting() {
+        var gate = PointerReclaimGate()
+        var sectorCalls = 0
+
+        let inactiveState = makeState(slotCount: 8, phase: .hovering(2))
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 100, y: 100),
+            pointerGate: &gate,
+            on: inactiveState,
+            isInteractive: false,
+            sectorIndex: { _ in sectorCalls += 1; return 4 }
+        )
+        RadialView.handleEmbeddedHoverEnded(
+            pointerGate: &gate,
+            on: inactiveState,
+            isInteractive: false
+        )
+        XCTAssertEqual(inactiveState.phase, .hovering(2))
+        XCTAssertEqual(sectorCalls, 0)
+
+        let hiddenState = makeState(slotCount: 8, phase: .hidden)
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 100, y: 100),
+            pointerGate: &gate,
+            on: hiddenState,
+            isInteractive: true,
+            sectorIndex: { _ in sectorCalls += 1; return 4 }
+        )
+        RadialView.handleEmbeddedHoverEnded(
+            pointerGate: &gate,
+            on: hiddenState,
+            isInteractive: true
+        )
+        XCTAssertEqual(hiddenState.phase, .hidden)
+        XCTAssertEqual(sectorCalls, 0)
+
+        let committingState = makeState(slotCount: 8, phase: .committing(3))
+        RadialView.handleEmbeddedHoverChanged(
+            location: CGPoint(x: 100, y: 100),
+            pointerGate: &gate,
+            on: committingState,
+            isInteractive: true,
+            sectorIndex: { _ in sectorCalls += 1; return 4 }
+        )
+        RadialView.handleEmbeddedHoverEnded(
+            pointerGate: &gate,
+            on: committingState,
+            isInteractive: true
+        )
+        XCTAssertEqual(committingState.phase, .committing(3))
+        XCTAssertEqual(sectorCalls, 0)
+    }
 }

@@ -1697,4 +1697,103 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.apple.Notes"), .unpinned)
         XCTAssertFalse(prefs.isPinnedInActiveProfile("com.apple.Notes"))
     }
+
+    // MARK: - Batch 174 / Wave-72: clearAllBindings(for:)
+
+    func test_clearAllBindingsForProfileID_clearsOnlyTargetProfileAfterActiveSwitch() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let profileAID = prefs.activeProfileID
+
+        let blue = IdentityColor(lightness: 0.60, chroma: 0.18, hue: 250)
+        let green = IdentityColor(lightness: 0.64, chroma: 0.16, hue: 140)
+
+        // Seed profile A with visible pins, overflow pins, and identity overrides.
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: profileAID)
+        prefs.setPinnedBundleID("com.apple.Notes", at: 2, for: profileAID)
+        prefs.setIdentityOverride(blue, for: "com.apple.Safari", in: profileAID)
+        prefs.mutateProfiles { profiles in
+            if let idx = profiles.firstIndex(where: { $0.id == profileAID }) {
+                profiles[idx].overflowPinnedBundleIDs = ["com.apple.Mail"]
+                return true
+            }
+            return false
+        }
+
+        // Seed profile B with its own pins, overflow pins, and identity overrides, then switch active to B.
+        let profileB = prefs.addProfile(name: "Work", cloning: nil, slotSource: .usageAndPins)
+        prefs.setSlotCount(6, for: profileB.id)
+        prefs.setPinnedBundleID("com.apple.Terminal", at: 1, for: profileB.id)
+        prefs.setIdentityOverride(green, for: "com.apple.Terminal", in: profileB.id)
+        prefs.mutateProfiles { profiles in
+            if let idx = profiles.firstIndex(where: { $0.id == profileB.id }) {
+                profiles[idx].overflowPinnedBundleIDs = ["com.figma.Desktop"]
+                return true
+            }
+            return false
+        }
+        prefs.switchToProfile(profileB.id)
+        XCTAssertEqual(prefs.activeProfileID, profileB.id)
+
+        var changes = 0
+        var seenAPinsPreChange: [[String?]] = []
+        let token = prefs.objectWillChange.sink {
+            changes += 1
+            seenAPinsPreChange.append(prefs.profiles.first { $0.id == profileAID }?.pinnedBundleIDs ?? [])
+        }
+        defer { token.cancel() }
+
+        // Clear profile A while profile B is active.
+        prefs.clearAllBindings(for: profileAID)
+
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(seenAPinsPreChange, [["com.apple.Safari", nil, "com.apple.Notes", nil]])
+
+        // Profile A is completely cleared; profile B and activeProfileID are untouched.
+        let clearedA = prefs.profiles.first { $0.id == profileAID }
+        XCTAssertEqual(clearedA?.pinnedBundleIDs, [nil, nil, nil, nil])
+        XCTAssertEqual(clearedA?.overflowPinnedBundleIDs, [])
+        XCTAssertEqual(clearedA?.identityOverrides, [:])
+        XCTAssertEqual(clearedA?.hasClearableBindings, false)
+
+        XCTAssertEqual(prefs.activeProfileID, profileB.id)
+        let untouchedB = prefs.profiles.first { $0.id == profileB.id }
+        XCTAssertEqual(untouchedB?.pinnedBundleIDs, [nil, "com.apple.Terminal", nil, nil, nil, nil])
+        XCTAssertEqual(untouchedB?.overflowPinnedBundleIDs, ["com.figma.Desktop"])
+        XCTAssertEqual(untouchedB?.identityOverrides, ["com.apple.Terminal": green])
+    }
+
+    func test_clearAllBindingsForProfileID_unknownAndAlreadyEmptyProfilesAreZeroNotificationNoOps() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        let activeID = prefs.activeProfileID
+        let emptyOther = prefs.addProfile(name: "Empty", cloning: nil, slotSource: .usageAndPins)
+        let deleted = prefs.addProfile(name: "Deleted", cloning: nil, slotSource: .usageAndPins)
+        prefs.setPinnedBundleID("com.apple.Safari", at: 0, for: deleted.id)
+        prefs.deleteProfile(deleted.id)
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink {
+            changes += 1
+        }
+        defer { token.cancel() }
+
+        let beforeProfiles = prefs.profiles
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+
+        // Unknown / deleted profile IDs are strict no-ops.
+        prefs.clearAllBindings(for: UUID())
+        prefs.clearAllBindings(for: deleted.id)
+        // Already-empty active and non-active profiles are strict no-ops.
+        prefs.clearAllBindings(for: activeID)
+        prefs.clearAllBindings(for: emptyOther.id)
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.profiles, beforeProfiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+    }
 }

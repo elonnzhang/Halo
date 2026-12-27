@@ -629,4 +629,50 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 36, isRepeat: true), isAimSettling: false), .swallow)
         XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 125, isRepeat: true), isAimSettling: false), .ignore)
     }
+
+    // MARK: Double-Tap Monitor Step Scoping & Focus Gate
+
+    func testUsesDoubleTapMonitorOnlyOnSummonAndAim() {
+        XCTAssertFalse(OnboardingStep.intro.usesDoubleTapMonitor)
+        XCTAssertFalse(OnboardingStep.trigger.usesDoubleTapMonitor)
+        XCTAssertTrue(OnboardingStep.summon.usesDoubleTapMonitor)
+        XCTAssertTrue(OnboardingStep.aim.usesDoubleTapMonitor)
+        XCTAssertFalse(OnboardingStep.tour.usesDoubleTapMonitor)
+        XCTAssertFalse(OnboardingStep.permission.usesDoubleTapMonitor)
+        XCTAssertFalse(OnboardingStep.finish.usesDoubleTapMonitor)
+
+        let enabledSteps = OnboardingStep.allCases.filter(\.usesDoubleTapMonitor)
+        XCTAssertEqual(enabledSteps, [.summon, .aim])
+    }
+
+    func testAllowsDoubleTapGestureMatrix() {
+        let bools = [false, true]
+        for step in OnboardingStep.allCases {
+            for hasHostWindow in bools {
+                for isKeyWindow in bools {
+                    for hasAttachedSheet in bools {
+                        for hasInteractiveChild in bools {
+                            let expected = (step == .summon || step == .aim)
+                                && hasHostWindow
+                                && isKeyWindow
+                                && !hasAttachedSheet
+                                && !hasInteractiveChild
+                            let actual = OnboardingFlow.allowsDoubleTapGesture(
+                                step: step,
+                                hasHostWindow: hasHostWindow,
+                                isKeyWindow: isKeyWindow,
+                                hasAttachedSheet: hasAttachedSheet,
+                                hasInteractiveChild: hasInteractiveChild
+                            )
+                            XCTAssertEqual(
+                                actual,
+                                expected,
+                                "step=\(step) host=\(hasHostWindow) key=\(isKeyWindow) sheet=\(hasAttachedSheet) child=\(hasInteractiveChild)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

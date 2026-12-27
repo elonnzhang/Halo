@@ -27,6 +27,17 @@ public enum OnboardingStep: Int, CaseIterable, Sendable {
         default:            return false
         }
     }
+
+    /// Steps that listen for the live double-tap summon gesture. Static
+    /// steps keep the 25 Hz polling monitor stopped.
+    public var usesDoubleTapMonitor: Bool {
+        switch self {
+        case .summon, .aim:
+            return true
+        case .intro, .trigger, .tour, .permission, .finish:
+            return false
+        }
+    }
 }
 
 /// Pure snapshot of a key-down event and wheel state needed to decide how
@@ -257,5 +268,22 @@ public struct OnboardingFlow: Equatable, Sendable {
         guard slots.count > 1, let previous else { return slots }
         let filtered = slots.filter { $0 != previous }
         return filtered.isEmpty ? slots : filtered
+    }
+
+    /// Pure focus/window-occlusion gate for onboarding's `DoubleTapMonitor`.
+    /// Returns `true` only on double-tap steps while the host window exists,
+    /// is key, and has no attached sheet or interactive child window covering it.
+    public static func allowsDoubleTapGesture(
+        step: OnboardingStep,
+        hasHostWindow: Bool,
+        isKeyWindow: Bool,
+        hasAttachedSheet: Bool,
+        hasInteractiveChild: Bool
+    ) -> Bool {
+        step.usesDoubleTapMonitor
+            && hasHostWindow
+            && isKeyWindow
+            && !hasAttachedSheet
+            && !hasInteractiveChild
     }
 }

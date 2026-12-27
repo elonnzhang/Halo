@@ -85,22 +85,48 @@ public enum LauncherGlobalClickDismissPolicy {
         }
         return !RadialPanelFrame.containsInclusive(activePanelFrame, point: clickScreenPoint)
     }
+}
 
-    private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
-        !rect.isNull
-            && !rect.isInfinite
-            && !rect.isEmpty
-            && rect.origin.x.isFinite
-            && rect.origin.y.isFinite
-            && rect.size.width.isFinite
-            && rect.size.height.isFinite
-            && rect.size.width > 0
-            && rect.size.height > 0
-            && rect.minX.isFinite
-            && rect.minY.isFinite
-            && rect.maxX.isFinite
-            && rect.maxY.isFinite
+/// Pure routing decision for global trackpad scroll / magnify gestures while
+/// ALL Launchpad is open.
+///
+/// Prevents trackpad gestures performed over another display (Display B) from
+/// panning or zooming the ALL Launchpad grid on the active display (Display A),
+/// and ignores gestures while ALL is inactive, a context menu is open, or the
+/// panel frame / pointer coordinates are degenerate.
+public enum LauncherGlobalGridGesturePolicy {
+    public static func shouldRoute(
+        isGridMode: Bool,
+        isGridContextMenuOpen: Bool,
+        gridPanelFrame: CGRect,
+        pointerScreenPoint: CGPoint
+    ) -> Bool {
+        guard isGridMode,
+              !isGridContextMenuOpen,
+              isValidFiniteRect(gridPanelFrame),
+              pointerScreenPoint.x.isFinite,
+              pointerScreenPoint.y.isFinite
+        else {
+            return false
+        }
+        return RadialPanelFrame.containsInclusive(gridPanelFrame, point: pointerScreenPoint)
     }
+}
+
+private func isValidFiniteRect(_ rect: CGRect) -> Bool {
+    !rect.isNull
+        && !rect.isInfinite
+        && !rect.isEmpty
+        && rect.origin.x.isFinite
+        && rect.origin.y.isFinite
+        && rect.size.width.isFinite
+        && rect.size.height.isFinite
+        && rect.size.width > 0
+        && rect.size.height > 0
+        && rect.minX.isFinite
+        && rect.minY.isFinite
+        && rect.maxX.isFinite
+        && rect.maxY.isFinite
 }
 
 /// Pure keyboard routing policy for the full-screen ALL Launchpad grid.

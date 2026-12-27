@@ -1017,19 +1017,33 @@ extension AppPreferences {
     // MARK: - Bindings
 
     public func clearAllBindings() {
-        let current = activeProfile
-        let n = max(4, min(12, current.slotCount))
-        let clearedPins = Array<String?>(repeating: nil, count: n)
-        guard current.pinnedBundleIDs != clearedPins
-            || !current.overflowPinnedBundleIDs.isEmpty
-            || !current.identityOverrides.isEmpty
-        else { return }
-        objectWillChange.send()
-        updateActiveProfile { profile in
-            profile.pinnedBundleIDs = clearedPins
-            profile.overflowPinnedBundleIDs = []
-            profile.identityOverrides = [:]
+        clearAllBindings(for: activeProfile.id)
+    }
+
+    /// Clear all slot pins, overflow pins, and identity-colour overrides on
+    /// `profileID` without mutating the currently active profile if they differ.
+    /// Strict no-op (zero `objectWillChange` / writes) when `profileID` is not
+    /// found or has no clearable bindings and already matches its clamped slot
+    /// count.
+    public func clearAllBindings(for profileID: UUID) {
+        var clearedName: String?
+        var clearedSlots = 0
+        mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            let n = max(4, min(12, profiles[idx].slotCount))
+            let clearedPins = Array<String?>(repeating: nil, count: n)
+            guard profiles[idx].hasClearableBindings
+                || profiles[idx].pinnedBundleIDs != clearedPins
+            else { return false }
+            profiles[idx].pinnedBundleIDs = clearedPins
+            profiles[idx].overflowPinnedBundleIDs = []
+            profiles[idx].identityOverrides = [:]
+            clearedName = profiles[idx].name
+            clearedSlots = n
+            return true
         }
-        HaloLog.settings.info("Cleared bindings in profile '\(activeProfile.name)' (slots: \(n))")
+        if let name = clearedName {
+            HaloLog.settings.info("Cleared bindings in profile '\(name)' (slots: \(clearedSlots))")
+        }
     }
 }

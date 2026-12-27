@@ -85,6 +85,10 @@ public struct RadialView: View {
     /// Glass system on macOS 26+. Unused on older systems but the @Namespace
     /// is cheap and keeps the codepaths symmetric.
     @Namespace var glassNamespace
+    /// Prevents stationary or sub-threshold `.onContinuousHover` updates on
+    /// embedded wheels (Practice Arena, Studio, Onboarding) from stealing
+    /// keyboard or scroll-wheel selection.
+    @State private var pointerGate = PointerReclaimGate()
 
     public init(state: HaloState, practice: RadialPracticeOverlay? = nil) {
         self.state = state
@@ -273,12 +277,22 @@ public struct RadialView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(accessibilityRootLabel))
         .onContinuousHover { phase in
-            guard let practice, practice.interactive else { return }
+            guard let practice else { return }
             switch phase {
             case .active(let location):
-                state.updateHover(slot: sectorIndex(at: location))
+                Self.handleEmbeddedHoverChanged(
+                    location: location,
+                    pointerGate: &pointerGate,
+                    on: state,
+                    isInteractive: practice.interactive,
+                    sectorIndex: sectorIndex(at:)
+                )
             case .ended:
-                state.updateHover(slot: nil)
+                Self.handleEmbeddedHoverEnded(
+                    pointerGate: &pointerGate,
+                    on: state,
+                    isInteractive: practice.interactive
+                )
             }
         }
         .gesture(hoverGesture)
@@ -436,6 +450,45 @@ public struct RadialView: View {
                     sectorIndex: { sectorIndex(at: value.location) }
                 )
             }
+    }
+
+    /// Handles `.onContinuousHover(.active)` updates on embedded wheels
+    /// (Practice Arena, Studio, Onboarding). Routes pointer coordinates through
+    /// `PointerReclaimGate` so stationary or sub-threshold hover jitter never
+    /// steals keyboard or scroll-wheel selection while real pointer movement
+    /// reclaims it cleanly.
+    @MainActor
+    internal static func handleEmbeddedHoverChanged(
+        location: CGPoint,
+        pointerGate: inout PointerReclaimGate,
+        on state: HaloState,
+        isInteractive: Bool = true,
+        sectorIndex: (CGPoint) -> Int?
+    ) {
+        guard isInteractive, state.phase != .hidden else { return }
+        if case .committing = state.phase { return }
+        let moved = pointerGate.pointerMoved(
+            to: location,
+            inputOwnsSelection: state.inputOwnsSelection,
+            generation: state.inputSelectionGeneration
+        )
+        state.updateHover(slot: moved ? sectorIndex(location) : nil, pointerMoved: moved)
+    }
+
+    /// Handles `.onContinuousHover(.ended)` on embedded wheels. Always resets
+    /// `pointerGate` so a later re-entry starts a fresh baseline, and clears
+    /// hover only when interactive, visible, not committing, and not owned by
+    /// keyboard/scroll selection.
+    @MainActor
+    internal static func handleEmbeddedHoverEnded(
+        pointerGate: inout PointerReclaimGate,
+        on state: HaloState,
+        isInteractive: Bool = true
+    ) {
+        pointerGate = PointerReclaimGate()
+        guard isInteractive, state.phase != .hidden, !state.inputOwnsSelection else { return }
+        if case .committing = state.phase { return }
+        state.updateHover(slot: nil)
     }
 
     /// Handles pointer drag/hover updates on the wheel while ensuring a

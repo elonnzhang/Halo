@@ -417,6 +417,117 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
     }
 
+    // MARK: - LauncherGlobalGridGesturePolicy
+
+    func test_globalGridGesturePolicy_routesInsideAndOnEdgesOfActiveDisplay_blocksSecondDisplay() {
+        let displayAPanel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+
+        for insidePoint in [
+            CGPoint(x: 864, y: 558),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 1728, y: 1117),
+            CGPoint(x: 0, y: 1117),
+            CGPoint(x: 1728, y: 0),
+        ] {
+            XCTAssertTrue(
+                LauncherGlobalGridGesturePolicy.shouldRoute(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: insidePoint
+                ),
+                "Expected gesture at \(insidePoint) on Display A to route to ALL"
+            )
+        }
+
+        for displayBPoint in [
+            CGPoint(x: 2100, y: 500),
+            CGPoint(x: -400, y: 300),
+            CGPoint(x: 500, y: 1300),
+            CGPoint(x: 500, y: -100),
+            CGPoint(x: 1728.5, y: 500),
+        ] {
+            XCTAssertFalse(
+                LauncherGlobalGridGesturePolicy.shouldRoute(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: displayBPoint
+                ),
+                "Expected gesture at \(displayBPoint) on Display B to be ignored by ALL on Display A"
+            )
+        }
+    }
+
+    func test_globalGridGesturePolicy_blocksWhenInactiveOrContextMenuOpen() {
+        let displayAPanel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let center = CGPoint(x: 864, y: 558)
+
+        XCTAssertFalse(
+            LauncherGlobalGridGesturePolicy.shouldRoute(
+                isGridMode: false,
+                isGridContextMenuOpen: false,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalGridGesturePolicy.shouldRoute(
+                isGridMode: true,
+                isGridContextMenuOpen: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherGlobalGridGesturePolicy.shouldRoute(
+                isGridMode: false,
+                isGridContextMenuOpen: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+    }
+
+    func test_globalGridGesturePolicy_rejectsDegenerateFramesAndNonFinitePoints() {
+        let validPoint = CGPoint(x: 500, y: 500)
+        for degenerateFrame in [
+            CGRect.zero,
+            CGRect.null,
+            CGRect.infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 100),
+            CGRect(x: 0, y: 0, width: 100, height: -50),
+            CGRect(x: CGFloat.nan, y: 0, width: 1728, height: 1117),
+        ] {
+            XCTAssertFalse(
+                LauncherGlobalGridGesturePolicy.shouldRoute(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    gridPanelFrame: degenerateFrame,
+                    pointerScreenPoint: validPoint
+                ),
+                "Degenerate frame \(degenerateFrame) must not route global grid gestures"
+            )
+        }
+
+        let validFrame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        for badPoint in [
+            CGPoint(x: CGFloat.nan, y: 500),
+            CGPoint(x: 500, y: CGFloat.infinity),
+            CGPoint(x: -CGFloat.infinity, y: 500),
+        ] {
+            XCTAssertFalse(
+                LauncherGlobalGridGesturePolicy.shouldRoute(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    gridPanelFrame: validFrame,
+                    pointerScreenPoint: badPoint
+                ),
+                "Non-finite pointer point \(badPoint) must not route global grid gestures"
+            )
+        }
+    }
+
     // MARK: - GridKeyRouting
 
     func test_gridKeyRouting_spaceVariantsPreserveIMEAndSystemShortcuts() {

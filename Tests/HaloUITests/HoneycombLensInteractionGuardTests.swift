@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import CoreGraphics
 import Foundation
@@ -263,5 +264,46 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
             onCommit: { commitCount += 1 }
         )
         XCTAssertEqual(commitCount, 1)
+    }
+
+    func test_secondaryClickCatcher_matchesStandaloneControlPolicy() {
+        typealias Catcher = SecondaryClickCatcher.CatcherView
+
+        // Right-mouse events always count as secondary clicks.
+        for type: NSEvent.EventType in [.rightMouseDown, .rightMouseUp, .rightMouseDragged] {
+            XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: []))
+            XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: [.command, .shift]))
+        }
+
+        // Plain ⌃+left-click (including with Caps Lock active) counts as a secondary click.
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: .control))
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control, .capsLock]))
+
+        // Modified ⌃ chords (⌘⌃, ⌥⌃, ⇧⌃, ⌘⌥⌃, ⌘⇧⌃, ⌥⇧⌃, ⌘⌥⇧⌃) must NOT trigger context menus.
+        let rejectedChords: [NSEvent.ModifierFlags] = [
+            [],
+            .command,
+            .option,
+            .shift,
+            [.command, .control],
+            [.option, .control],
+            [.shift, .control],
+            [.command, .option, .control],
+            [.command, .shift, .control],
+            [.option, .shift, .control],
+            [.command, .option, .shift, .control],
+            [.command, .control, .capsLock],
+        ]
+        for flags in rejectedChords {
+            XCTAssertFalse(
+                Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: flags),
+                "leftMouseDown with flags \(flags.rawValue) must not be treated as secondary click"
+            )
+        }
+
+        // Non-click / release events are never secondary clicks even with ⌃ held.
+        for otherType: NSEvent.EventType in [.leftMouseUp, .leftMouseDragged, .mouseMoved, .otherMouseDown] {
+            XCTAssertFalse(Catcher.isSecondaryClick(type: otherType, modifierFlags: .control))
+        }
     }
 }

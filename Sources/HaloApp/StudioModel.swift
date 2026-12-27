@@ -331,12 +331,17 @@ final class StudioModel: ObservableObject {
         wheel.phase = .idle
         wheel.summonProgress = 1
         wheel.onCommit = { [weak self] in
-            guard let self, let index = self.wheel.currentHoverSlot,
+            guard let self else { return }
+            defer { self.wheel.phase = .idle }
+            guard !self.loading, !self.saving else { return }
+            guard let index = self.wheel.currentHoverSlot,
                   self.wheel.slots.indices.contains(index) else { return }
             let slot = self.wheel.slots[index]
             self.triggerPulse(color: slot.identityColor)
-            self.stageFocusReset &+= 1
-            if let app = slot.app { self.selectPetal(app.bundleID) }
+            if !self.immersive {
+                self.stageFocusReset &+= 1
+                if let app = slot.app { self.selectPetal(app.bundleID) }
+            }
         }
     }
 

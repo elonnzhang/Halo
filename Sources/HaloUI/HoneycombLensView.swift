@@ -1136,7 +1136,7 @@ private struct HoneycombLensCanvas: View {
 /// Transparent AppKit overlay that claims only secondary clicks (right
 /// click, two-finger tap, ⌃-click) and lets every other event fall through
 /// to the SwiftUI drag / hover / scroll handling underneath.
-private struct SecondaryClickCatcher: NSViewRepresentable {
+struct SecondaryClickCatcher: NSViewRepresentable {
     /// View point (top-left origin, y-down) and screen point (Cocoa, y-up).
     let onSecondaryClick: (CGPoint, CGPoint) -> Void
 
@@ -1175,15 +1175,23 @@ private struct SecondaryClickCatcher: NSViewRepresentable {
             onSecondaryClick?(viewPoint, screenPoint)
         }
 
-        private static func isSecondaryClick(_ event: NSEvent) -> Bool {
-            switch event.type {
+        internal static func isSecondaryClick(
+            type: NSEvent.EventType,
+            modifierFlags: NSEvent.ModifierFlags
+        ) -> Bool {
+            switch type {
             case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
                 return true
             case .leftMouseDown:
-                return event.modifierFlags.contains(.control)
+                let modifiers = modifierFlags.intersection(.deviceIndependentFlagsMask)
+                return modifiers.contains(.control) && modifiers.isDisjoint(with: [.command, .option, .shift])
             default:
                 return false
             }
+        }
+
+        internal static func isSecondaryClick(_ event: NSEvent) -> Bool {
+            isSecondaryClick(type: event.type, modifierFlags: event.modifierFlags)
         }
     }
 }
