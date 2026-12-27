@@ -349,4 +349,58 @@ final class HaloEngineTests: XCTestCase {
         ])
         XCTAssertEqual(top.map(\.name), ["Safari", "Notes", "Mail"])
     }
+
+    func test_top_excludesZeroAndNegativeActivationsFromMFUMRUAndBackfill() {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let zeroApp = AppRef(bundleID: "com.example.zero", name: "Zero")
+        let negativeApp = AppRef(bundleID: "com.example.negative", name: "Negative")
+        let mixedApp = AppRef(bundleID: "com.example.mixed", name: "Mixed")
+
+        // Give zero/negative records the newest timestamps so MRU and backfill
+        // would pick them if they were not filtered out after canonicalise.
+        let records: [UsageRecord] = [
+            UsageRecord(app: zeroApp, activations: 0, lastUsed: now),
+            UsageRecord(app: negativeApp, activations: -10, lastUsed: now.addingTimeInterval(-10)),
+            UsageRecord(app: negativeApp, activations: -5, lastUsed: now.addingTimeInterval(-20)),
+            UsageRecord(app: safari, activations: 5, lastUsed: now.addingTimeInterval(-3600)),
+            UsageRecord(app: mixedApp, activations: -3, lastUsed: now.addingTimeInterval(-7200)),
+            UsageRecord(app: mixedApp, activations: 2, lastUsed: now.addingTimeInterval(-1800)),
+        ]
+
+        for profile in FrequencyProfile.allCases {
+            let engine = HaloEngine(profile: profile)
+            let result = engine.top(n: 4, from: records)
+            XCTAssertFalse(result.contains(where: { $0.bundleID == zeroApp.bundleID }), "profile=\(profile)")
+            XCTAssertFalse(result.contains(where: { $0.bundleID == negativeApp.bundleID }), "profile=\(profile)")
+            XCTAssertEqual(Set(result.map(\.bundleID)), Set([safari.bundleID, mixedApp.bundleID]), "profile=\(profile)")
+        }
+
+        // Only zero/negative records yields empty result (no backfill).
+        for profile in FrequencyProfile.allCases {
+            let engine = HaloEngine(profile: profile)
+            let result = engine.top(n: 4, from: [
+                UsageRecord(app: zeroApp, activations: 0, lastUsed: now),
+                UsageRecord(app: negativeApp, activations: -1, lastUsed: now),
+            ])
+            XCTAssertTrue(result.isEmpty, "profile=\(profile)")
+        }
+    }
+
+    func test_top_normalizesPinnedAppNamesAndFallsBackToTrimmedBundleID() {
+        let engine = HaloEngine(
+            profile: .balanced,
+            pinned: [
+                AppRef(bundleID: " com.apple.Safari ", name: "  "),
+                AppRef(bundleID: "\tcom.apple.Notes\n", name: ""),
+                AppRef(bundleID: "com.apple.mail", name: " \tMail\n "),
+            ]
+        )
+
+        let result = engine.top(n: 4, from: [])
+        XCTAssertEqual(result, [
+            AppRef(bundleID: "com.apple.Safari", name: "com.apple.Safari"),
+            AppRef(bundleID: "com.apple.Notes", name: "com.apple.Notes"),
+            AppRef(bundleID: "com.apple.mail", name: "Mail"),
+        ])
+    }
 }

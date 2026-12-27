@@ -23,7 +23,11 @@ public struct ParsedImportPackage: Equatable, Sendable {
 public enum StudioThemePackage {
     public static let version = 1
     public static let maxStoredThemeBytes = 1024 * 1024
+    public static let maxImageBytes = 20 * 1024 * 1024
     public static let maxPackageBytes = 60 * 1024 * 1024
+    // Pre-decode UTF-8 length ceiling for a single base64-encoded image:
+    // compact base64 for maxImageBytes plus ~6% margin for line wrapping/padding.
+    private static let maxImageBase64UTF8Bytes = ((maxImageBytes + 2) / 3) * 4 + (maxImageBytes / 16)
 
     public static let themeKeys: Set<String> = [
         "shape", "color", "scale", "opacity", "curve", "shoulder", "petals",
@@ -112,29 +116,17 @@ public enum StudioThemePackage {
         }
         try validateThemeKeys(themeObj, allowAssetRefs: false)
 
-        var decodedImages: [String: Data] = [:]
-        if let rawImages = root["images"] {
-            guard let map = rawImages as? [String: Any], Set(map.keys).isSubset(of: Self.imageKeys) else {
-                throw StudioError.invalidTheme
-            }
-            for key in map.keys.sorted() {
-                guard let b64 = map[key] as? String,
-                      let raw = Data(base64Encoded: b64),
-                      !raw.isEmpty
-                else {
-                    throw StudioError.invalidImage
-                }
-                decodedImages[key] = raw
-            }
-        }
-
+        // Decode and validate the theme payload BEFORE allocating or decoding
+        // any Base64 image blobs.
         var draft = try decodeTheme(themeObj)
         draft.picture = nil
         draft.texture = nil
 
-        guard draft.petals.count <= 512, draft.petals.values.allSatisfy(\.valid) else {
-            throw StudioError.invalidTheme
+        var validationProbe = draft
+        if validationProbe.backdrop == .image {
+            validationProbe.picture = UUID()
         }
+        _ = try validationProbe.validated()
 
         var indexedPetals: [(Int, StudioTheme.Petal)] = []
         indexedPetals.reserveCapacity(draft.petals.count)
@@ -154,6 +146,31 @@ public enum StudioThemePackage {
             remapped[bundleID] = petal
         }
         draft.petals = remapped
+
+        var decodedImages: [String: Data] = [:]
+        if let rawImages = root["images"] {
+            guard let map = rawImages as? [String: Any], Set(map.keys).isSubset(of: Self.imageKeys) else {
+                throw StudioError.invalidTheme
+            }
+            if draft.backdrop == .image, map["picture"] == nil {
+                throw StudioError.invalidTheme
+            }
+            for key in map.keys.sorted() {
+                guard let b64 = map[key] as? String,
+                      !b64.isEmpty,
+                      b64.utf8.count <= Self.maxImageBase64UTF8Bytes,
+                      let raw = Data(base64Encoded: b64),
+                      (1...Self.maxImageBytes).contains(raw.count)
+                else {
+                    throw StudioError.invalidImage
+                }
+                decodedImages[key] = raw
+            }
+        }
+
+        guard draft.backdrop != .image || decodedImages["picture"] != nil else {
+            throw StudioError.invalidTheme
+        }
 
         return ParsedImportPackage(theme: draft, rawImages: decodedImages)
     }

@@ -41,7 +41,7 @@ public struct HaloEngine: Sendable {
                   !seenIDs.contains(id)
             else { continue }
             if result.count == n { break }
-            result.append(AppRef(bundleID: id, name: app.name))
+            result.append(AppRef(bundleID: id, name: Self.normalizedDisplayName(app.name) ?? id))
             seenIDs.insert(id)
         }
         if result.count == n { return result }
@@ -49,13 +49,15 @@ public struct HaloEngine: Sendable {
         // Roll duplicate-bundle-id records up into a single canonical
         // entry: activations sum, lastUsed takes the most recent, and
         // equal-timestamp ties break deterministically by app name.
-        let canonicalRecords = Self.canonicalise(records)
+        // Exclude zero-activation records so never-activated entries never
+        // steal MRU or backfill slots.
+        let activeRecords = Self.canonicalise(records).filter { $0.activations > 0 }
 
         // 2. Split remaining slots per profile.
         let remaining = n - result.count
         let (mfuQuota, mruQuota) = quotas(for: remaining)
 
-        let mfuSorted = canonicalRecords
+        let mfuSorted = activeRecords
             .sorted { lhs, rhs in
                 if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
                 switch Self.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
@@ -66,7 +68,7 @@ public struct HaloEngine: Sendable {
             }
             .map(\.app)
 
-        let mruSorted = canonicalRecords
+        let mruSorted = activeRecords
             .sorted { lhs, rhs in
                 switch Self.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
                 case .orderedAscending: return true

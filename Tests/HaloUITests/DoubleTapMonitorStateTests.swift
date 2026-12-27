@@ -514,6 +514,39 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertFalse(runningTimer.isValid, "deinit must invalidate the polling timer even if stop() was not called")
     }
 
+    func test_start_timerFiresDuringEventTrackingRunLoopMode() throws {
+        // Ensure AppKit has registered `.eventTracking` in the main run loop's
+        // `.common` modes set, matching the running app environment.
+        _ = NSApplication.shared
+
+        let monitor = DoubleTapMonitor(trigger: .command, gap: 0.30)
+        defer { monitor.stop() }
+
+        var tickCount = 0
+        monitor.onTickForTesting = {
+            tickCount += 1
+        }
+
+        monitor.start()
+        let runningTimer = try XCTUnwrap(monitor.activeTimer)
+        XCTAssertTrue(runningTimer.isValid)
+
+        let deadline = Date().addingTimeInterval(1.0)
+        while tickCount == 0 && Date() < deadline {
+            _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.02))
+        }
+
+        XCTAssertGreaterThan(
+            tickCount,
+            0,
+            "Polling timer must be registered in RunLoop.Mode.common so it fires during .eventTracking"
+        )
+
+        monitor.stop()
+        XCTAssertFalse(runningTimer.isValid)
+        XCTAssertNil(monitor.activeTimer)
+    }
+
     func test_startArmedReleaseGuard_initialStateAndTriggerDownDecoding() {
         XCTAssertEqual(DoubleTapMonitor.initialStateForStart(triggerDown: false), .idle)
         XCTAssertEqual(DoubleTapMonitor.initialStateForStart(triggerDown: true), .awaitingRelease)

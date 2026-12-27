@@ -404,6 +404,102 @@ final class AppIdentityColorTests: XCTestCase {
         XCTAssertNotNil(extractor.extract(fromPreRasterizedBitmap: rgbaImage))
     }
 
+    func test_dominantColorExtractor_rejectsNonRGBA8PremultipliedLast32BitLayouts() throws {
+        let extractor = DominantColorExtractor()
+        let srgbSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let side = 16
+
+        // 1. 32-bit BGRA (premultipliedFirst | byteOrder32Little) must return nil instead of swapping R/B.
+        let bgraContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ))
+        bgraContext.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        bgraContext.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let bgraImage = try XCTUnwrap(bgraContext.makeImage())
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: bgraImage))
+
+        // 2. 32-bit ARGB (premultipliedFirst | byteOrder32Big) must return nil.
+        let argbContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ))
+        argbContext.setFillColor(red: 0.1, green: 0.1, blue: 0.9, alpha: 1.0)
+        argbContext.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let argbImage = try XCTUnwrap(argbContext.makeImage())
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: argbImage))
+
+        // 3. 32-bit RGBX (noneSkipLast) must return nil.
+        let rgbxContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        rgbxContext.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        rgbxContext.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let rgbxImage = try XCTUnwrap(rgbxContext.makeImage())
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: rgbxImage))
+
+        // 4. 32-bit RGBA8 with little-endian byte order (ABGR in memory) must return nil.
+        var littleEndianPixels = Data()
+        littleEndianPixels.reserveCapacity(side * side * 4)
+        for _ in 0..<(side * side) {
+            littleEndianPixels.append(contentsOf: [230, 26, 26, 255])
+        }
+        let littleEndianProvider = try XCTUnwrap(CGDataProvider(data: littleEndianPixels as CFData))
+        let littleEndianImage = try XCTUnwrap(CGImage(
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: side * 4,
+            space: srgbSpace,
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ),
+            provider: littleEndianProvider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        XCTAssertNil(extractor.extract(fromPreRasterizedBitmap: littleEndianImage))
+
+        // 5. Standard RGBA8 premultipliedLast (both default and explicit order32Big) extracts accurate hue.
+        let expectedRed = IdentityColor.fromSRGB(r: 0.9, g: 0.1, b: 0.1)
+        let order32BigContext = try XCTUnwrap(CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ))
+        order32BigContext.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        order32BigContext.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let order32BigImage = try XCTUnwrap(order32BigContext.makeImage())
+        let extracted = try XCTUnwrap(extractor.extract(fromPreRasterizedBitmap: order32BigImage))
+        let hueDelta = min(
+            abs(extracted.hue - expectedRed.hue).truncatingRemainder(dividingBy: 360.0),
+            360.0 - abs(extracted.hue - expectedRed.hue).truncatingRemainder(dividingBy: 360.0)
+        )
+        XCTAssertLessThan(hueDelta, 10.0)
+    }
+
     #if canImport(CoreImage)
     func test_dominantColorExtractor_handlesEmptyAndInfiniteCIImageSafely() {
         let extractor = DominantColorExtractor()

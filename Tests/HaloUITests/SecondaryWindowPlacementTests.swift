@@ -559,6 +559,170 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         )
     }
 
+    private final class StubHierarchyWindow: NSWindow {
+        var stubIsVisible: Bool = true
+        weak var stubSheetParent: NSWindow?
+        weak var stubParent: NSWindow?
+
+        override var isVisible: Bool { stubIsVisible }
+        override var sheetParent: NSWindow? { stubSheetParent }
+        override var parent: NSWindow? {
+            get { stubParent }
+            set { stubParent = newValue }
+        }
+    }
+
+    @MainActor
+    func test_hasVisibleSecondaryWindow_excludesNestedMultiLevelChildAndSheetAncestry() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        // 1. Real 2-level child window chain: grandchild -> child -> closing.
+        let closingTitled = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 180),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let child = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: 140),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let grandchild = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 140, height: 100),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let unrelatedSibling = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+
+        defer {
+            child.removeChildWindow(grandchild)
+            closingTitled.removeChildWindow(child)
+            grandchild.orderOut(nil)
+            child.orderOut(nil)
+            closingTitled.orderOut(nil)
+            unrelatedSibling.orderOut(nil)
+        }
+
+        closingTitled.orderFrontRegardless()
+        closingTitled.addChildWindow(child, ordered: .above)
+        child.orderFrontRegardless()
+        child.addChildWindow(grandchild, ordered: .above)
+        grandchild.orderFrontRegardless()
+
+        XCTAssertTrue(child.parent === closingTitled)
+        XCTAssertTrue(grandchild.parent === child)
+        XCTAssertTrue(SecondaryWindowPlacement.isAttached(grandchild, to: closingTitled))
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, child, grandchild]
+            )
+        )
+
+        // An unrelated sibling secondary window still keeps `.regular` alive.
+        unrelatedSibling.orderFrontRegardless()
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, child, grandchild, unrelatedSibling]
+            )
+        )
+        // Passing `excluding: nil` recognizes top-level visible secondary windows.
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: nil,
+                in: [unrelatedSibling]
+            )
+        )
+
+        // 2. Mixed 2-level and 3-level sheetParent/parent chains.
+        let stubRect = NSRect(x: 0, y: 0, width: 160, height: 120)
+        let sheetChild = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        sheetChild.stubSheetParent = closingTitled
+
+        let nestedSheet = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        nestedSheet.stubSheetParent = sheetChild
+
+        let childOfSheet = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        childOfSheet.stubParent = sheetChild
+
+        let sheetOfChild = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        sheetOfChild.stubSheetParent = child
+
+        let greatGrandchild = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        greatGrandchild.stubParent = nestedSheet
+
+        XCTAssertFalse(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, child, grandchild, sheetChild, nestedSheet, childOfSheet, sheetOfChild, greatGrandchild]
+            )
+        )
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, sheetChild, nestedSheet, greatGrandchild, unrelatedSibling]
+            )
+        )
+
+        // 3. Guard against parent/sheetParent cycles without hanging.
+        let cycleA = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let cycleB = StubHierarchyWindow(
+            contentRect: stubRect,
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        cycleA.stubParent = cycleB
+        cycleB.stubSheetParent = cycleA
+        XCTAssertFalse(SecondaryWindowPlacement.isAttached(cycleA, to: closingTitled))
+        XCTAssertTrue(
+            SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: closingTitled,
+                in: [closingTitled, cycleA, cycleB]
+            )
+        )
+    }
+
     // MARK: - clampedContentMinSize
 
     func test_clampedContentMinSize_preservesShrinksRestoresAndGuardsNonFiniteInputs() {

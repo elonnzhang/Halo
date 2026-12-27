@@ -275,10 +275,33 @@ public enum SecondaryWindowPlacement {
         }
     }
 
+    /// Returns `true` when `window` is `ancestor` itself or attached to
+    /// `ancestor` at any nesting depth through `sheetParent` and/or `parent`
+    /// relationships. Uses a visited set to remain safe against any cycles.
+    @MainActor
+    internal static func isAttached(_ window: NSWindow, to ancestor: NSWindow) -> Bool {
+        var stack: [NSWindow] = [window]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(window)]
+        while let current = stack.popLast() {
+            if current === ancestor {
+                return true
+            }
+            if let sheetParent = current.sheetParent,
+               visited.insert(ObjectIdentifier(sheetParent)).inserted {
+                stack.append(sheetParent)
+            }
+            if let parent = current.parent,
+               visited.insert(ObjectIdentifier(parent)).inserted {
+                stack.append(parent)
+            }
+        }
+        return false
+    }
+
     /// Returns `true` when any secondary window other than `closing` (and not
-    /// attached to `closing` as a sheet or child window) is still open
-    /// (visible or miniaturized in the Dock), including borderless
-    /// `.modalPanel` or `secondaryWindowIdentifier` overlays like
+    /// attached to `closing` as a sheet or child window at any nesting depth)
+    /// is still open (visible or miniaturized in the Dock), including
+    /// borderless `.modalPanel` or `secondaryWindowIdentifier` overlays like
     /// `WelcomeOverlayPanel`. Excludes system/utility panels (`NSColorPanel`,
     /// `NSFontPanel`, and `.utilityWindow` `NSPanel`s) so an open color or
     /// font picker never strands Halo in `.regular` Dock activation policy
@@ -290,9 +313,9 @@ public enum SecondaryWindowPlacement {
         in windows: [NSWindow] = NSApp.windows
     ) -> Bool {
         windows.contains { window in
-            guard window !== closing,
-                  window.sheetParent !== closing,
-                  window.parent !== closing else { return false }
+            if let closing, isAttached(window, to: closing) {
+                return false
+            }
             guard window.isVisible || window.isMiniaturized else { return false }
             if window is NSColorPanel || window is NSFontPanel {
                 return false

@@ -28,6 +28,13 @@ public struct HotkeyModifiers: OptionSet, Codable, Sendable, Hashable {
     public static let option:  HotkeyModifiers = .init(rawValue: 1 << 1)
     public static let control: HotkeyModifiers = .init(rawValue: 1 << 2)
     public static let shift:   HotkeyModifiers = .init(rawValue: 1 << 3)
+    public static let allValid: HotkeyModifiers = [.command, .option, .control, .shift]
+
+    /// Strips unknown/high bits and falls back when no supported modifier remains.
+    public func sanitized(fallback: HotkeyModifiers = [.command, .option]) -> HotkeyModifiers {
+        let masked = intersection(.allValid)
+        return masked.isEmpty ? fallback : masked
+    }
 
     /// Translate this set into Carbon's modifier mask.
     public var carbonMask: UInt32 {
@@ -312,25 +319,36 @@ public final class AppPreferences: ObservableObject {
         }
     }
 
+    public static let validHotkeyKeyCodeRange: ClosedRange<UInt32> = 0...127
+
     public var hotkeyKeyCode: UInt32 {
-        get { UInt32(exactly: defaults.integer(forKey: Keys.hotkeyKeyCode)) ?? 49 }
+        get {
+            guard let raw = UInt32(exactly: defaults.integer(forKey: Keys.hotkeyKeyCode)),
+                  Self.validHotkeyKeyCodeRange.contains(raw)
+            else { return 49 }
+            return raw
+        }
         set {
+            let sanitized = Self.validHotkeyKeyCodeRange.contains(newValue) ? newValue : 49
             objectWillChange.send()
             withInternalDefaultsWrite {
-                defaults.set(Int(newValue), forKey: Keys.hotkeyKeyCode)
+                defaults.set(Int(sanitized), forKey: Keys.hotkeyKeyCode)
             }
         }
     }
 
     public var hotkeyModifiers: HotkeyModifiers {
         get {
-            UInt32(exactly: defaults.integer(forKey: Keys.hotkeyMods))
-                .map(HotkeyModifiers.init(rawValue:)) ?? [.command, .option]
+            guard let raw = UInt32(exactly: defaults.integer(forKey: Keys.hotkeyMods)) else {
+                return [.command, .option]
+            }
+            return HotkeyModifiers(rawValue: raw).sanitized()
         }
         set {
+            let sanitized = newValue.sanitized()
             objectWillChange.send()
             withInternalDefaultsWrite {
-                defaults.set(Int(newValue.rawValue), forKey: Keys.hotkeyMods)
+                defaults.set(Int(sanitized.rawValue), forKey: Keys.hotkeyMods)
             }
         }
     }

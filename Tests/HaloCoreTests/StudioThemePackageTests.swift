@@ -880,4 +880,122 @@ final class StudioThemePackageTests: XCTestCase {
         XCTAssertEqual(parsed.theme.petals["org.target.Browser"], custom)
         XCTAssertNil(parsed.theme.petals["org.target.Notes"])
     }
+
+    // MARK: - Pre-Decode Theme Validation, Image Cap & Required Picture
+
+    func testImportValidatesThemeFieldsBeforeDecodingImages() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        // Pair each invalid theme mutation with corrupt Base64 in `images`.
+        // Because theme validation must run BEFORE image decoding, each case
+        // must fail with `.invalidTheme` rather than `.invalidImage`.
+        let mutations: [(label: String, mutate: (inout [String: Any]) -> Void)] = [
+            ("bad wheel color", { $0["color"] = "not-hex" }),
+            ("bad backgroundColor", { $0["backgroundColor"] = "#12345" }),
+            ("out-of-range scale", { $0["scale"] = 2.0 }),
+            ("out-of-range opacity", { $0["opacity"] = 0.05 }),
+            ("out-of-range curve", { $0["curve"] = 1.5 }),
+            ("out-of-range shoulder", { $0["shoulder"] = -0.1 }),
+            ("out-of-range dim", { $0["dim"] = 0.95 }),
+            ("out-of-range cropX", { $0["cropX"] = 1.2 }),
+            ("out-of-range cropY", { $0["cropY"] = -0.2 }),
+            ("invalid clock widget", {
+                var w = $0["clock"] as? [String: Any] ?? [:]
+                w["x"] = 1.5
+                $0["clock"] = w
+            }),
+            ("invalid agents widget", {
+                var w = $0["agents"] as? [String: Any] ?? [:]
+                w["scale"] = 3.0
+                $0["agents"] = w
+            }),
+            ("malformed slot key", {
+                $0["petals"] = ["bad-slot": ["color": "#ABCDEF", "length": 1.0, "iconScale": 1.0, "mount": "none"]]
+            }),
+        ]
+
+        for (label, mutateTheme) in mutations {
+            let pkg = try mutateJSON(basePkg) { root in
+                var theme = root["theme"] as? [String: Any] ?? [:]
+                mutateTheme(&theme)
+                root["theme"] = theme
+                root["images"] = ["texture": "!!!corrupt-base64!!!"]
+            }
+            assertThrowsStudioError(
+                .invalidTheme,
+                try StudioThemePackage.parseImportPackage(pkg, apps: []),
+                "expected .invalidTheme before image decode for \(label)"
+            )
+        }
+    }
+
+    func testImportRejectsImageBackdropMissingPicturePayload() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        // backdrop == .image with no "images" key at all.
+        let missingImagesKey = try mutateJSON(basePkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["backdrop"] = "image"
+            root["theme"] = theme
+            root.removeValue(forKey: "images")
+        }
+        assertThrowsStudioError(
+            .invalidTheme,
+            try StudioThemePackage.parseImportPackage(missingImagesKey, apps: []),
+            "image backdrop without images map"
+        )
+
+        // backdrop == .image with only "texture" present in "images".
+        let textureOnly = try mutateJSON(basePkg) { root in
+            var theme = root["theme"] as? [String: Any] ?? [:]
+            theme["backdrop"] = "image"
+            root["theme"] = theme
+            root["images"] = ["texture": Data([1, 2, 3]).base64EncodedString()]
+        }
+        assertThrowsStudioError(
+            .invalidTheme,
+            try StudioThemePackage.parseImportPackage(textureOnly, apps: []),
+            "image backdrop with texture only"
+        )
+    }
+
+    func testImportRejectsImageExceedingMaxImageBytes() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        // Exact boundary + 1 byte (20 MiB + 1) must fail with .invalidImage.
+        let oversizedRaw = Data(repeating: 0xAB, count: StudioThemePackage.maxImageBytes + 1)
+        let oversizedPkg = try mutateJSON(basePkg) { root in
+            root["images"] = ["texture": oversizedRaw.base64EncodedString()]
+        }
+        XCTAssertLessThanOrEqual(oversizedPkg.count, StudioThemePackage.maxPackageBytes)
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.parseImportPackage(oversizedPkg, apps: []),
+            "decoded image exceeding maxImageBytes"
+        )
+
+        // Absurdly large string (still under maxPackageBytes) fails pre-decode guard with .invalidImage.
+        let hugeBase64 = String(repeating: "A", count: 32 * 1024 * 1024)
+        let hugePkg = try mutateJSON(basePkg) { root in
+            root["images"] = ["texture": hugeBase64]
+        }
+        XCTAssertLessThanOrEqual(hugePkg.count, StudioThemePackage.maxPackageBytes)
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.parseImportPackage(hugePkg, apps: []),
+            "absurdly large base64 string rejected pre-decode"
+        )
+    }
 }

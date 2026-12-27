@@ -66,6 +66,10 @@ public final class DoubleTapMonitor {
     /// invalidation on `deinit` without calling `stop()`.
     internal var activeTimer: Timer? { timer }
 
+    /// Test seam invoked on each polling timer tick so run-loop mode tests
+    /// can observe live timer firing without hardware HID events.
+    internal var onTickForTesting: (() -> Void)?
+
     public init(trigger: DoubleTapTrigger, gap: TimeInterval) {
         self.trigger = trigger
         self.gap = gap
@@ -178,12 +182,14 @@ public final class DoubleTapMonitor {
     public func start() {
         guard timer == nil else { return }
         state = Self.initialStateForStart(triggerDown: isTriggerCurrentlyDown())
-        // This timer runs for the whole session, so it lets the system
-        // coalesce its wake-ups and avoids a `Task` allocation per tick.
-        let timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
+        // Register in `.common` so polling continues during menu/event tracking
+        // and modal loops, while letting the system coalesce wake-ups and
+        // avoiding a `Task` allocation per tick.
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         timer.tolerance = pollInterval * 0.1
+        RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
@@ -201,6 +207,7 @@ public final class DoubleTapMonitor {
     }
 
     private func tick() {
+        onTickForTesting?()
         let now = Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime)
         switch trigger {
         case .leftOption, .rightOption, .command, .control:

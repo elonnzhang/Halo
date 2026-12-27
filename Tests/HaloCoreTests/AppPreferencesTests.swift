@@ -297,6 +297,83 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
     }
 
+    func test_hotkeySanitization_masksInvalidModifiersAndClampsKeyCodeOnReadAndWrite() {
+        // Direct HotkeyModifiers.sanitized() checks.
+        XCTAssertEqual(HotkeyModifiers.allValid, [.command, .option, .control, .shift])
+        XCTAssertEqual(HotkeyModifiers(rawValue: 0).sanitized(), [.command, .option])
+        XCTAssertEqual(HotkeyModifiers(rawValue: 0x10).sanitized(), [.command, .option])
+        XCTAssertEqual(HotkeyModifiers(rawValue: 0x103).sanitized(), [.command, .option])
+        XCTAssertEqual(HotkeyModifiers(rawValue: 0x104).sanitized(), [.control])
+        XCTAssertEqual(HotkeyModifiers(rawValue: 0).sanitized(fallback: [.shift]), [.shift])
+
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Setter sanitization for hotkeyModifiers.
+        prefs.hotkeyModifiers = [.control]
+        XCTAssertEqual(prefs.hotkeyModifiers, [.control])
+
+        prefs.hotkeyModifiers = HotkeyModifiers(rawValue: 0)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyMods), Int(HotkeyModifiers([.command, .option]).rawValue))
+
+        prefs.hotkeyModifiers = [.shift]
+        prefs.hotkeyModifiers = HotkeyModifiers(rawValue: 0x10)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyMods), Int(HotkeyModifiers([.command, .option]).rawValue))
+
+        prefs.hotkeyModifiers = HotkeyModifiers(rawValue: 0x103)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyMods), Int(HotkeyModifiers([.command, .option]).rawValue))
+
+        prefs.hotkeyModifiers = HotkeyModifiers(rawValue: 0x104)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.control])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyMods), Int(HotkeyModifiers([.control]).rawValue))
+
+        // Setter sanitization for hotkeyKeyCode.
+        prefs.hotkeyKeyCode = 0
+        XCTAssertEqual(prefs.hotkeyKeyCode, 0)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 0)
+
+        prefs.hotkeyKeyCode = 127
+        XCTAssertEqual(prefs.hotkeyKeyCode, 127)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 127)
+
+        prefs.hotkeyKeyCode = 128
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 49)
+
+        prefs.hotkeyKeyCode = 36
+        prefs.hotkeyKeyCode = UInt32.max
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 49)
+
+        // Raw corrupted UserDefaults reads.
+        defaults.set(0, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        defaults.set(0x10, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        defaults.set(0x103, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.command, .option])
+
+        defaults.set(0x108, forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.shift])
+
+        defaults.set(128, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+
+        defaults.set(Int(UInt32.max), forKey: AppPreferences.Keys.hotkeyKeyCode)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+
+        defaults.set(0, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 0)
+
+        defaults.set(127, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 127)
+    }
+
     func test_appLanguageOverride_trimsAndClearsWhitespaceToNil() {
         let defaults = freshDefaults()
         let baselineAppleLanguages = defaults.array(forKey: "AppleLanguages") as? [String]

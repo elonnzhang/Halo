@@ -123,6 +123,9 @@ public struct DominantColorExtractor {
         guard cg.bitsPerComponent == 8,
               cg.bitsPerPixel == 32,
               bytesPerPixel == 4,
+              !cg.bitmapInfo.contains(.floatComponents),
+              cg.alphaInfo == .premultipliedLast,
+              cg.byteOrderInfo == .orderDefault || cg.byteOrderInfo == .order32Big,
               let provider = cg.dataProvider,
               let data = provider.data,
               let ptr = CFDataGetBytePtr(data)

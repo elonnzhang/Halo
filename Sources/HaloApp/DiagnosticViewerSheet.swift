@@ -64,6 +64,7 @@ struct DiagnosticViewerSheet: View {
     @State private var cachedRunningDockBundleIDs: [String] = []
     @State private var insightsGeneration: UInt64 = 0
     @State private var insightsTask: Task<Void, Never>?
+    @State private var pendingCacheReset = false
     @State private var constellationNodes: [ConstellationNodeInput] = []
     @State private var constellationExpanded = true
     @State private var selectedConstellationBundleID: String?
@@ -179,6 +180,7 @@ struct DiagnosticViewerSheet: View {
         .onDisappear {
             isSheetVisible = false
             pendingLogSearchFocus = false
+            pendingCacheReset = false
             insightsTask?.cancel()
             insightsTask = nil
             logLoadTask?.cancel()
@@ -1085,48 +1087,71 @@ struct DiagnosticViewerSheet: View {
         insightsTask = nil
         insightsGeneration &+= 1
         let generation = insightsGeneration
+        let shouldReset = resetNameCache || pendingCacheReset
+        if shouldReset {
+            pendingCacheReset = true
+            extractedColorCache.removeAll()
+            probedIconBundleIDs.removeAll()
+        }
 
         let now = Date()
         let rawRecords = resolvedUsageStore.allRecords().filter {
-            !UsageInsights.systemBundleBlocklist.contains($0.app.bundleID)
+            !UsageInsights.systemBundleBlocklist.contains(
+                $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
         }
         let slotSource = prefs.slotSource
         let initialRunningBundleIDs = slotSource == .runningDockApps
             ? cachedRunningDockBundleIDs
             : []
 
-        // Render immediately from cached display names (retained across
-        // explicit refreshes so rows never flash raw bundle IDs), usage record
-        // names, and the last known running Dock snapshot (no synchronous
-        // NSWorkspace queries on @MainActor).
-        report = buildInsightsReport(
-            rawRecords: rawRecords,
-            runningBundleIDs: initialRunningBundleIDs,
-            now: now
-        )
-        refreshConstellation()
-
         var bundleIDs = Set(
             prefs.pinnedBundleIDs
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         )
-        bundleIDs.formUnion(rawRecords.map(\.app.bundleID))
+        bundleIDs.formUnion(
+            rawRecords
+                .map { $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
         bundleIDs.formUnion(
             initialRunningBundleIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         )
-        let knownCachedKeys: Set<String> = resetNameCache ? [] : Set(appNameCache.keys)
-        let knownProbedIconIDs: Set<String> = resetNameCache ? [] : probedIconBundleIDs
+        let knownCachedKeys: Set<String> = shouldReset ? [] : Set(appNameCache.keys)
+        let knownProbedIconIDs: Set<String> = shouldReset ? [] : probedIconBundleIDs
         let uncachedBundleIDs = bundleIDs.filter { !knownCachedKeys.contains($0) }
         let coldIconBundleIDs = bundleIDs.filter {
             !knownProbedIconIDs.contains($0) && AppIconResolver.cachedIcon(for: $0) == nil
         }
         let needsRunningDockFetch = slotSource == .runningDockApps
+        let willRunWorker = needsRunningDockFetch || !uncachedBundleIDs.isEmpty || !coldIconBundleIDs.isEmpty
 
-        guard needsRunningDockFetch || !uncachedBundleIDs.isEmpty || !coldIconBundleIDs.isEmpty else { return }
+        if shouldReset && !willRunWorker {
+            appNameCache.removeAll()
+            pendingCacheReset = false
+            iconCacheVersion &+= 1
+        }
 
+        // Render immediately from cached display names (retained across
+        // explicit refreshes so rows never flash raw bundle IDs), usage record
+        // names, and the last known running Dock snapshot (no synchronous
+        // NSWorkspace queries on @MainActor). When a manual refresh will run
+        // the worker, defer async constellation extraction until after the
+        // worker invalidates AppIconResolver negative caches so stale neutral
+        // colors aren't re-populated prematurely.
+        report = buildInsightsReport(
+            rawRecords: rawRecords,
+            runningBundleIDs: initialRunningBundleIDs,
+            now: now
+        )
+        refreshConstellation(extractMissingAsync: !(shouldReset && willRunWorker))
+
+        guard willRunWorker else { return }
+
+        let invalidateMissing = shouldReset
         insightsTask = Task.detached(priority: .userInitiated) {
             let fetchedRunningBundleIDs: [String]
             if needsRunningDockFetch {
@@ -1148,6 +1173,13 @@ struct DiagnosticViewerSheet: View {
                     if !knownProbedIconIDs.contains(trimmed), AppIconResolver.cachedIcon(for: trimmed) == nil {
                         iconsToPrefetch.insert(trimmed)
                     }
+                }
+            }
+
+            if invalidateMissing {
+                for bundleID in toResolve.union(iconsToPrefetch) {
+                    guard !Task.isCancelled else { return }
+                    AppIconResolver.invalidateMissing(for: bundleID)
                 }
             }
 
@@ -1183,13 +1215,14 @@ struct DiagnosticViewerSheet: View {
 
             let resolvedNames = newlyResolved
             let resolvedProbedIcons = probedIcons
-            let didWarmAnyIcon = warmedAnyIcon
+            let anyNewIconPrefetched = warmedAnyIcon
             await MainActor.run {
                 guard !Task.isCancelled, insightsGeneration == generation else { return }
                 insightsTask = nil
 
                 let previousCache = appNameCache
-                if resetNameCache {
+                if shouldReset {
+                    pendingCacheReset = false
                     appNameCache = resolvedNames
                     probedIconBundleIDs = resolvedProbedIcons
                 } else {
@@ -1199,7 +1232,7 @@ struct DiagnosticViewerSheet: View {
                     probedIconBundleIDs.formUnion(resolvedProbedIcons)
                 }
 
-                if didWarmAnyIcon {
+                if anyNewIconPrefetched || shouldReset {
                     iconCacheVersion &+= 1
                 }
 
@@ -1225,7 +1258,7 @@ struct DiagnosticViewerSheet: View {
                     runningChanged = false
                 }
 
-                guard anyDisplayNameChanged || runningChanged else { return }
+                guard shouldReset || anyDisplayNameChanged || runningChanged || anyNewIconPrefetched else { return }
                 report = buildInsightsReport(
                     rawRecords: rawRecords,
                     runningBundleIDs: needsRunningDockFetch ? fetchedRunningBundleIDs : [],
@@ -1267,8 +1300,9 @@ struct DiagnosticViewerSheet: View {
     /// then runner-ups, capped at `ConstellationGeometry.maxNodes`. Profile
     /// identity overrides and cached colours apply immediately; missing
     /// colours are extracted from app icons off the main thread.
-    private func refreshConstellation() {
+    private func refreshConstellation(extractMissingAsync: Bool = true) {
         constellationColorTask?.cancel()
+        constellationColorTask = nil
         constellationGeneration &+= 1
         guard let report, report.trackedAppCount > 0 else {
             constellationNodes = []
@@ -1318,6 +1352,8 @@ struct DiagnosticViewerSheet: View {
             selectedConstellationBundleID = nil
         }
 
+        guard extractMissingAsync else { return }
+
         let missing = nodes.map(\.id).filter { overrides[$0] == nil && extractedColorCache[$0] == nil }
         let coldIcons = nodes.map(\.id).filter {
             !probedIconBundleIDs.contains($0) && AppIconResolver.cachedIcon(for: $0) == nil
@@ -1356,7 +1392,8 @@ struct DiagnosticViewerSheet: View {
             let resolvedProbed = probed
             let didWarmAnyIcon = warmedAnyIcon
             await MainActor.run {
-                guard constellationGeneration == generation else { return }
+                guard !Task.isCancelled, constellationGeneration == generation else { return }
+                constellationColorTask = nil
                 probedIconBundleIDs.formUnion(resolvedProbed)
                 if didWarmAnyIcon {
                     iconCacheVersion &+= 1
