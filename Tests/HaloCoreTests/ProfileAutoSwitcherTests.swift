@@ -732,6 +732,76 @@ final class ProfileAutoSwitcherTests: XCTestCase {
         XCTAssertNil(switcher.manualOverrideAppBundleID)
     }
 
+    func test_displayTopology_clamshellAndExtraExternalMonitorPreserveManualOverrideAndDoNotRetrigger() {
+        let general = BindingProfile(name: "General", displayTrigger: .any)
+        let mobile = BindingProfile(name: "Mobile", displayTrigger: .builtInOnly)
+        let desk = BindingProfile(name: "Desk", displayTrigger: .externalDisplay)
+        let profiles = [general, mobile, desk]
+
+        let laptopPlusExternal = DisplayTopology(screenCount: 2, hasExternalDisplay: true)
+        let clamshellExternal = DisplayTopology(screenCount: 1, hasExternalDisplay: true)
+        let laptopPlusTwoExternals = DisplayTopology(screenCount: 3, hasExternalDisplay: true)
+        let builtInOnly = DisplayTopology(screenCount: 1, hasExternalDisplay: false)
+
+        // User is on an external display setup, manually switched to General while Xcode is frontmost.
+        var switcher = ProfileAutoSwitcher(lastTopology: laptopPlusExternal)
+        switcher.noteManualSwitch(whileFrontmost: "com.apple.dt.Xcode")
+
+        // Entering clamshell mode (2 -> 1, still hasExternalDisplay: true) updates lastTopology
+        // but must NOT clear the manual override or re-trigger Desk.
+        let clamshellResult = switcher.targetProfile(
+            forDisplayTopology: clamshellExternal,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertNil(clamshellResult)
+        XCTAssertEqual(switcher.lastTopology, clamshellExternal)
+        XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+
+        // Opening lid back up (1 -> 2) and plugging/unplugging a 2nd external display (2 -> 3 -> 2),
+        // all with hasExternalDisplay: true, preserve the manual override and return nil.
+        for topology in [laptopPlusExternal, laptopPlusTwoExternals, laptopPlusExternal] {
+            let result = switcher.targetProfile(
+                forDisplayTopology: topology,
+                profiles: profiles,
+                activeProfileID: general.id,
+                isEnabled: true
+            )
+            XCTAssertNil(result)
+            XCTAssertEqual(switcher.lastTopology, topology)
+            XCTAssertEqual(switcher.manualOverrideAppBundleID, "com.apple.dt.Xcode")
+        }
+
+        // Genuine transition from external display to built-in only DOES clear the manual
+        // override and switches to Mobile.
+        let unpluggedResult = switcher.targetProfile(
+            forDisplayTopology: builtInOnly,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(unpluggedResult, mobile.id)
+        XCTAssertEqual(switcher.lastTopology, builtInOnly)
+        XCTAssertNil(switcher.manualOverrideAppBundleID)
+
+        // First non-zero topology following a zero-screen lastTopology still triggers normally
+        // even when hasExternalDisplay happens to match.
+        var zeroSeeded = ProfileAutoSwitcher(
+            manualOverrideAppBundleID: "com.apple.dt.Xcode",
+            lastTopology: DisplayTopology(screenCount: 0, hasExternalDisplay: true)
+        )
+        let afterZero = zeroSeeded.targetProfile(
+            forDisplayTopology: laptopPlusExternal,
+            profiles: profiles,
+            activeProfileID: general.id,
+            isEnabled: true
+        )
+        XCTAssertEqual(afterZero, desk.id)
+        XCTAssertEqual(zeroSeeded.lastTopology, laptopPlusExternal)
+        XCTAssertNil(zeroSeeded.manualOverrideAppBundleID)
+    }
+
     func test_profileAutoSwitcher_normalizesWhitespaceAndEmptyBundleIDs() {
         let defaultProfile = BindingProfile(name: "Default")
         let codingProfile = BindingProfile(

@@ -312,6 +312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Runs once per completed double-tap (second press), not per poll
         // tick, so recording here can't flood the tracker.
         monitor.suppressionGate = { [weak self] in
+            if LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) {
+                return true
+            }
             guard let self = self else { return false }
             guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                   frontmost != Bundle.main.bundleIdentifier
@@ -766,6 +769,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func editProfileInSettingsFromWheel(profileID: UUID) {
         guard prefs.profiles.contains(where: { $0.id == profileID }) else { return }
+        if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
+            lastFrontmostBundleID = front
+        }
         if prefs.activeProfileID != profileID {
             autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.switchToProfile(profileID)
@@ -877,6 +883,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // re-installed alongside the new listener. Reads the cached
         // `whitelistSet` instead of decoding prefs JSON on every press.
         hotkey.suppressionGate = { [weak self] in
+            if LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) {
+                return true
+            }
             guard let self = self else { return false }
             guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                   frontmost != Bundle.main.bundleIdentifier
@@ -1495,6 +1504,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Shared summon path for the hotkey / double-tap and the menu bar.
     private func summonWheel(at origin: CGPoint?, source: String) {
+        guard !LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) else {
+            return
+        }
         HaloLog.summon.debug("summon source=\(source)")
         cancelPendingLaunchCommit()
         if pendingSlotRefresh {
@@ -1631,6 +1643,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openSettings() {
+        if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
+            lastFrontmostBundleID = front
+        }
         dismissActiveLauncherForLocalWindow()
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(prefs: prefs)
@@ -1940,6 +1955,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prefs.switchToProfile(nextID)
             state.announceProfileSwitch(prefs.activeProfile.name)
         }
+    }
+
+    /// Record an explicit manual profile switch initiated outside `AppDelegate`
+    /// (for example from Settings → Apps' `ProfileBar`) so per-app auto-switch
+    /// stays latched to the user's choice until another app activates.
+    @MainActor
+    func noteManualProfileSwitch() {
+        autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
     }
 
     /// Frontmost non-Halo regular app bundle ID used to latch per-app

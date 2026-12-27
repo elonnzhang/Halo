@@ -285,15 +285,20 @@ final class GridModeController {
         menu.addItem(ClosureMenuItem(title: NSLocalizedString("Reveal in Finder", comment: "ALL context menu: show the app bundle in Finder")) { [weak self] in
             self?.revealInFinder(app)
         })
-        let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
-            ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
-            : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
-        menu.addItem(ClosureMenuItem(title: String(format: suppressFormat, app.name)) { [weak self] in
-            guard let self else { return }
-            let result = MenuBarWhitelist.toggling(app.bundleID, in: self.prefs.whitelistedBundleIDs)
-            self.prefs.whitelistedBundleIDs = result.list
-            HaloLog.settings.info("ALL menu \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(app.bundleID)")
-        })
+        if app.bundleID != Bundle.main.bundleIdentifier {
+            let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
+                ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
+                : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
+            menu.addItem(ClosureMenuItem(title: String(format: suppressFormat, app.name)) { [weak self] in
+                guard let self else { return }
+                let result = MenuBarWhitelist.toggling(app.bundleID, in: self.prefs.whitelistedBundleIDs)
+                self.prefs.whitelistedBundleIDs = result.list
+                if !result.isSuppressed {
+                    SuppressionMonitor.shared.clear(bundleID: app.bundleID)
+                }
+                HaloLog.settings.info("ALL menu \(result.isSuppressed ? "suppressed" : "resumed") Halo in \(app.bundleID)")
+            })
+        }
         let running = Self.quittableRunningApps(forBundleID: app.bundleID)
         if !running.isEmpty {
             menu.addItem(.separator())

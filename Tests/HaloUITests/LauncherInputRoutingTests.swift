@@ -2,6 +2,13 @@ import XCTest
 @testable import HaloUI
 
 final class LauncherInputRoutingTests: XCTestCase {
+    // MARK: - LauncherSummonGate
+
+    func test_summonGate_suppressesOnlyWhenAppModalWindowIsActive() {
+        XCTAssertTrue(LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: true))
+        XCTAssertFalse(LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: false))
+    }
+
     // MARK: - LauncherLocalClickDismissPolicy
 
     func test_localClickDismiss_returnsTrueForSecondaryHaloWindowWhileVisible() {
@@ -630,5 +637,159 @@ final class LauncherInputRoutingTests: XCTestCase {
             )
         }
         XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 modifier combinations")
+    }
+
+    func test_wheelKeyRouting_digitKeyActionSwallowsUnmatchedDigitsWhileArcOpenRegardlessOfNumberKeyCommit() {
+        for numberKeyCommit in [false, true] {
+            // Action Arc open with 4 chips: 1–4 trigger chips; 5–6 and 7–= (indices 4..11) are swallowed.
+            for idx in 0..<4 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 4,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false
+                    ),
+                    .triggerArcChip(idx),
+                    "Expected chip \(idx) to trigger when arc has 4 chips (numberKeyCommit=\(numberKeyCommit))"
+                )
+            }
+            for idx in 4..<12 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 4,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false
+                    ),
+                    .swallow,
+                    "Expected digit index \(idx) to be swallowed while arc is open (numberKeyCommit=\(numberKeyCommit))"
+                )
+            }
+
+            // Action Arc open with full 6 chips: 1–6 trigger chips; 7–= (indices 6..11) are swallowed.
+            for idx in 0..<6 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 6,
+                        wheelSlotCount: 12,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false
+                    ),
+                    .triggerArcChip(idx)
+                )
+            }
+            for idx in 6..<12 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 6,
+                        wheelSlotCount: 12,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false
+                    ),
+                    .swallow,
+                    "Expected 7–= (index \(idx)) to be swallowed while 6-chip arc is open (numberKeyCommit=\(numberKeyCommit))"
+                )
+            }
+        }
+    }
+
+    func test_wheelKeyRouting_digitKeyActionWhenArcClosedHonorsNumberKeyCommitAndSlotCount() {
+        // numberKeyCommit == false: all digits pass through when arc is closed.
+        for idx in 0..<12 {
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: false,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false
+                ),
+                .passThrough
+            )
+        }
+
+        // numberKeyCommit == true: 0..<slotCount commit slot; >= slotCount pass through.
+        for idx in 0..<8 {
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: true,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false
+                ),
+                .commitSlot(idx)
+            )
+        }
+        for idx in 8..<12 {
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: true,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false
+                ),
+                .passThrough
+            )
+        }
+    }
+
+    func test_wheelKeyRouting_digitKeyActionPreservesSystemModifierChordsInAllStates() {
+        let systemChords: [(name: String, cmd: Bool, ctrl: Bool, opt: Bool, shift: Bool, digitIndex: Int)] = [
+            ("⌃1",  false, true,  false, false, 0),
+            ("⌃7",  false, true,  false, false, 6),
+            ("⌥1",  false, false, true,  false, 0),
+            ("⌥8",  false, false, true,  false, 7),
+            ("⌘⇧4", true,  false, false, true,  3),
+            ("⌘⇧7", true,  false, false, true,  6),
+        ]
+
+        for chord in systemChords {
+            for activeArcChipCount: Int? in [nil, 4, 6] {
+                for numberKeyCommit in [false, true] {
+                    XCTAssertEqual(
+                        WheelKeyRouting.digitKeyAction(
+                            digitSlotIndex: chord.digitIndex,
+                            activeArcChipCount: activeArcChipCount,
+                            wheelSlotCount: 12,
+                            numberKeyCommit: numberKeyCommit,
+                            hasCommand: chord.cmd,
+                            hasControl: chord.ctrl,
+                            hasOption: chord.opt,
+                            hasShift: chord.shift
+                        ),
+                        .passThrough,
+                        "\(chord.name) must pass through (arc=\(String(describing: activeArcChipCount)), commit=\(numberKeyCommit))"
+                    )
+                }
+            }
+        }
     }
 }

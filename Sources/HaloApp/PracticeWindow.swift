@@ -383,6 +383,8 @@ final class PracticeArenaModel: ObservableObject {
     /// What the run shown on the summary page changed, captured once when the
     /// final round landed. `nil` outside a finished run (or after a reset).
     @Published private(set) var lastRunDelta: PracticeRecordDelta?
+    @Published private(set) var isAwaitingInitialDockScan = false
+    @Published private(set) var isWarmingUpColors = false
 
     /// Dedicated isolated `HaloState` driving the real `RadialView` inside
     /// Practice Arena — never shares state with live `AppDelegate`.
@@ -507,6 +509,14 @@ final class PracticeArenaModel: ObservableObject {
 
     var unavailableReason: PracticeUnavailableReason? { session.unavailableReason }
 
+    var isDeferringUnavailableBanner: Bool {
+        PracticeSession.shouldDeferUnavailableBanner(
+            reason: unavailableReason,
+            isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+            isWarmingUpColors: isWarmingUpColors
+        )
+    }
+
     var summary: PracticeSummary? {
         if case .completed(let summary) = session.state { return summary }
         return nil
@@ -572,6 +582,7 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
+        isWarmingUpColors = false
         let warmupGeneration = iconWarmupGeneration
         self.mode = mode
         let (name, tint, wheel) = precomputedSnapshot ?? resolveCurrentWheelSnapshot()
@@ -581,6 +592,7 @@ final class PracticeArenaModel: ObservableObject {
             runningDockScanTask?.cancel()
             runningDockScanTask = nil
             runningDockScanGeneration &+= 1
+            isAwaitingInitialDockScan = false
         }
         profileName = name
         let precomputedRunning: Set<String>? = appliedProfile.slotSource == .runningDockApps
@@ -663,6 +675,7 @@ final class PracticeArenaModel: ObservableObject {
 
         resetRoundState()
         let awaitingInitialDockScan = snapshotProvider == nil
+            && precomputedSnapshot == nil
             && appliedProfile.slotSource == .runningDockApps
             && cachedRunningDockBundleIDs == nil
         if shouldAnnounce && !awaitingInitialDockScan {
@@ -673,9 +686,12 @@ final class PracticeArenaModel: ObservableObject {
            precomputedSnapshot == nil,
            appliedProfile.slotSource == .runningDockApps {
             scheduleRunningDockScan(announceIfChanged: shouldAnnounce)
+        } else {
+            isAwaitingInitialDockScan = false
         }
 
         if !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
+            isWarmingUpColors = !missingColorBundleIDs.isEmpty
             iconWarmupTask = Task { @MainActor [weak self] in
                 let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
                     var extracted: [String: IdentityColor?] = [:]
@@ -708,6 +724,7 @@ final class PracticeArenaModel: ObservableObject {
                       self.iconWarmupGeneration == warmupGeneration
                 else { return }
                 self.iconWarmupTask = nil
+                self.isWarmingUpColors = false
                 self.applyWarmedIconsAndColors(
                     extracted: extracted,
                     profileID: targetProfileID,
@@ -925,10 +942,14 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     private func scheduleRunningDockScan(announceIfChanged: Bool) {
-        guard snapshotProvider == nil, practicedProfile.slotSource == .runningDockApps else { return }
+        guard snapshotProvider == nil, practicedProfile.slotSource == .runningDockApps else {
+            isAwaitingInitialDockScan = false
+            return
+        }
         runningDockScanTask?.cancel()
         runningDockScanGeneration &+= 1
         let generation = runningDockScanGeneration
+        isAwaitingInitialDockScan = (cachedRunningDockBundleIDs == nil)
         runningDockScanTask = Task { @MainActor [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
                 AppDelegate.orderedRunningDockBundleIDs()
@@ -945,6 +966,7 @@ final class PracticeArenaModel: ObservableObject {
             self.runningDockScanTask = nil
             let wasInitialNil = self.cachedRunningDockBundleIDs == nil
             self.cachedRunningDockBundleIDs = scanned
+            self.isAwaitingInitialDockScan = false
             guard self.practicedProfile.slotSource == .runningDockApps else { return }
             let freshSnapshot = self.resolveCurrentWheelSnapshot(runningDockBundleIDs: scanned)
             let previousBundleIDs = self.session.slots.map(\.bundleID)
@@ -988,9 +1010,11 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
+        isWarmingUpColors = false
         runningDockScanTask?.cancel()
         runningDockScanTask = nil
         runningDockScanGeneration &+= 1
+        isAwaitingInitialDockScan = false
     }
 
     /// Clear the personal bests for the active mode only.
@@ -1352,9 +1376,11 @@ private struct PracticeArenaView: View {
                             PracticeSummaryView(summary: summary, model: model)
                                 .padding(.vertical, 4)
                         } else if let reason = model.unavailableReason {
-                            PracticeUnavailableBanner(reason: reason, model: model)
+                            if !model.isDeferringUnavailableBanner {
+                                PracticeUnavailableBanner(reason: reason, model: model)
+                            }
                             PracticeWheelStage(model: model, prefs: prefs, interactive: false)
-                                .opacity(0.68)
+                                .opacity(model.isDeferringUnavailableBanner ? 1 : 0.68)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 260)
                             footer
@@ -1383,9 +1409,11 @@ private struct PracticeArenaView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let reason = model.unavailableReason {
-                        PracticeUnavailableBanner(reason: reason, model: model)
+                        if !model.isDeferringUnavailableBanner {
+                            PracticeUnavailableBanner(reason: reason, model: model)
+                        }
                         PracticeWheelStage(model: model, prefs: prefs, interactive: false)
-                            .opacity(0.68)
+                            .opacity(model.isDeferringUnavailableBanner ? 1 : 0.68)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         footer
                     } else {

@@ -617,4 +617,20 @@ public struct PracticeSession: Equatable, Sendable {
             hasFeedback: hasFeedback
         ) && previousBundleIDs != updatedBundleIDs
     }
+
+    /// Whether the unavailable banner should stay hidden while an initial
+    /// `.runningDockApps` scan or Color Memory colour warmup is still in flight
+    /// so Practice Arena does not flash a false-negative unavailable state.
+    public static func shouldDeferUnavailableBanner(
+        reason: PracticeUnavailableReason?,
+        isAwaitingInitialDockScan: Bool,
+        isWarmingUpColors: Bool
+    ) -> Bool {
+        guard let reason else { return false }
+        if isAwaitingInitialDockScan { return true }
+        if case .insufficientColoredApps = reason, isWarmingUpColors {
+            return true
+        }
+        return false
+    }
 }

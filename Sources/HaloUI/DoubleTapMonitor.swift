@@ -5,16 +5,17 @@ import HaloCore
 /// Detects a double-tap on the configured `DoubleTapTrigger` and emits
 /// `onTriggered` on the second press, `onReleased` on the second release.
 ///
-/// Implementation: a 25 Hz `Timer` polls the live keyboard / mouse state.
+/// Implementation: a 25 Hz `Timer` polls the live keyboard / mouse state
+/// through `CGEventSource` (unified across `start()`, `resetState()`,
+/// `trigger.didSet`, and `tick()`):
 ///   - `CGEventSource.flagsState(.combinedSessionState)` for L/R Option
 ///     (including both the NX_DEVICELALTKEYMASK / NX_DEVICERALTKEYMASK bits
-///     that `NSEvent.modifierFlags` strips off and the "other modifier joined"
-///     conflict check in one atomic snapshot).
-///   - `NSEvent.modifierFlags` (one snapshot per tick) for ⌘ and ⌃ and their
-///     "other modifier joined" check that rejects ⌘+key chords as taps.
-///   - `NSEvent.pressedMouseButtons` bitmask for middle mouse.
+///     that `NSEvent.modifierFlags` strips off), ⌘, ⌃, and the "other
+///     modifier joined" conflict check in one atomic snapshot.
+///   - `CGEventSource.buttonState(.combinedSessionState, button: .center)`
+///     for middle mouse.
 ///
-/// All three APIs are passive state queries — no Accessibility permission
+/// Both APIs are passive state queries — no Accessibility permission
 /// needed, no event tap, no entitlement. v1.0's `CommandLongPressMonitor`
 /// used the same idiom (just keyboard-only).
 @MainActor
@@ -33,12 +34,7 @@ public final class DoubleTapMonitor {
     public var trigger: DoubleTapTrigger {
         didSet {
             if oldValue != trigger {
-                switch state {
-                case .idle, .firstReleased:
-                    state = .idle
-                case .firstDown, .secondDown, .awaitingRelease:
-                    state = .awaitingRelease
-                }
+                state = Self.stateAfterReset(currentState: state, triggerDown: isTriggerCurrentlyDown())
             }
         }
     }
@@ -70,10 +66,6 @@ public final class DoubleTapMonitor {
     /// invalidation on `deinit` without calling `stop()`.
     internal var activeTimer: Timer? { timer }
 
-    /// `NSEvent.pressedMouseButtons` bit position for the middle button
-    /// (Mouse 3). Bit 0 = left, 1 = right, 2 = middle.
-    private static let middleMouseMask: Int = 1 << 2
-
     public init(trigger: DoubleTapTrigger, gap: TimeInterval) {
         self.trigger = trigger
         self.gap = gap
@@ -102,6 +94,53 @@ public final class DoubleTapMonitor {
     /// and misfire on the next single tap.
     internal static func initialStateForStart(triggerDown: Bool) -> State {
         triggerDown ? .awaitingRelease : .idle
+    }
+
+    /// Pure post-reset transition shared by `resetState()` and `trigger.didSet`.
+    /// Active holds (`.firstDown`, `.secondDown`, `.awaitingRelease`) always wait
+    /// for release so Esc/commit or a trigger switch never misfires `onReleased`;
+    /// otherwise check the live physical trigger state so a held key on wake,
+    /// unlock, or trigger switch does not immediately arm `.firstDown`.
+    internal static func stateAfterReset(currentState: State, triggerDown: Bool) -> State {
+        switch currentState {
+        case .idle, .firstReleased:
+            return initialStateForStart(triggerDown: triggerDown)
+        case .firstDown, .secondDown, .awaitingRelease:
+            return .awaitingRelease
+        }
+    }
+
+    internal static func keyboardSample(
+        for trigger: DoubleTapTrigger,
+        flags: CGEventFlags
+    ) -> (matchedKeyDown: Bool, otherModifiersPresent: Bool) {
+        let raw = flags.rawValue
+        switch trigger {
+        case .leftOption:
+            let otherNonOption = !flags.intersection(Self.nonOptionModifiersMask).isEmpty
+            return (
+                matchedKeyDown: (raw & Self.leftOptionMask) != 0,
+                otherModifiersPresent: otherNonOption || (raw & Self.rightOptionMask) != 0
+            )
+        case .rightOption:
+            let otherNonOption = !flags.intersection(Self.nonOptionModifiersMask).isEmpty
+            return (
+                matchedKeyDown: (raw & Self.rightOptionMask) != 0,
+                otherModifiersPresent: otherNonOption || (raw & Self.leftOptionMask) != 0
+            )
+        case .command:
+            return (
+                matchedKeyDown: flags.contains(.maskCommand),
+                otherModifiersPresent: Self.otherModifiers(in: flags, excluding: .maskCommand)
+            )
+        case .control:
+            return (
+                matchedKeyDown: flags.contains(.maskControl),
+                otherModifiersPresent: Self.otherModifiers(in: flags, excluding: .maskControl)
+            )
+        case .middleMouse:
+            return (matchedKeyDown: false, otherModifiersPresent: false)
+        }
     }
 
     internal static func isTriggerDown(
@@ -158,44 +197,22 @@ public final class DoubleTapMonitor {
     /// keyboard cancel/commit while the trigger key is still held) without
     /// stopping or restarting the polling timer.
     public func resetState() {
-        switch state {
-        case .idle, .firstReleased:
-            state = .idle
-        case .firstDown, .secondDown, .awaitingRelease:
-            state = .awaitingRelease
-        }
+        state = Self.stateAfterReset(currentState: state, triggerDown: isTriggerCurrentlyDown())
     }
 
     private func tick() {
         let now = Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime)
         switch trigger {
-        case .leftOption:
-            let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
-            let otherNonOption = !CGEventFlags(rawValue: deviceFlags)
-                .intersection(Self.nonOptionModifiersMask).isEmpty
-            tickKeyboard(matchedKeyDown: (deviceFlags & Self.leftOptionMask) != 0,
-                         otherModifiersPresent: otherNonOption || (deviceFlags & Self.rightOptionMask) != 0,
-                         at: now)
-        case .rightOption:
-            let deviceFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
-            let otherNonOption = !CGEventFlags(rawValue: deviceFlags)
-                .intersection(Self.nonOptionModifiersMask).isEmpty
-            tickKeyboard(matchedKeyDown: (deviceFlags & Self.rightOptionMask) != 0,
-                         otherModifiersPresent: otherNonOption || (deviceFlags & Self.leftOptionMask) != 0,
-                         at: now)
-        case .command:
-            // Accept either side of the Command key.
-            let flags = NSEvent.modifierFlags
-            tickKeyboard(matchedKeyDown: flags.contains(.command),
-                         otherModifiersPresent: otherModifiers(in: flags, excluding: .command),
-                         at: now)
-        case .control:
-            let flags = NSEvent.modifierFlags
-            tickKeyboard(matchedKeyDown: flags.contains(.control),
-                         otherModifiersPresent: otherModifiers(in: flags, excluding: .control),
-                         at: now)
+        case .leftOption, .rightOption, .command, .control:
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            let sample = Self.keyboardSample(for: trigger, flags: flags)
+            tickKeyboard(
+                matchedKeyDown: sample.matchedKeyDown,
+                otherModifiersPresent: sample.otherModifiersPresent,
+                at: now
+            )
         case .middleMouse:
-            let pressed = (NSEvent.pressedMouseButtons & Self.middleMouseMask) != 0
+            let pressed = CGEventSource.buttonState(.combinedSessionState, button: .center)
             tickMouse(pressed: pressed, at: now)
         }
     }
@@ -212,10 +229,10 @@ public final class DoubleTapMonitor {
     private static let leftOptionMask:  UInt64 = 0x20  // NX_DEVICELALTKEYMASK
     private static let rightOptionMask: UInt64 = 0x40  // NX_DEVICERALTKEYMASK
     private static let nonOptionModifiersMask: CGEventFlags = [.maskCommand, .maskControl, .maskShift]
+    private static let trackedModifiersMask: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
-    private func otherModifiers(in flags: NSEvent.ModifierFlags, excluding match: NSEvent.ModifierFlags) -> Bool {
-        var others: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-        others.remove(match)
+    private static func otherModifiers(in flags: CGEventFlags, excluding match: CGEventFlags) -> Bool {
+        let others = Self.trackedModifiersMask.subtracting(match)
         return !flags.intersection(others).isEmpty
     }
 
@@ -293,7 +310,7 @@ public final class DoubleTapMonitor {
     // MARK: - Mouse state machine
 
     /// Internal entry for tests; the real Timer feeds the polled
-    /// `NSEvent.pressedMouseButtons` bit mask result.
+    /// `CGEventSource.buttonState(.combinedSessionState, button: .center)` result.
     func tickMouse(pressed: Bool, at now: Date) {
         switch state {
         case .idle:

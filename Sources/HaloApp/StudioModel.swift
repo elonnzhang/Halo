@@ -261,10 +261,18 @@ final class StudioModel: ObservableObject {
     private var pendingReview: [UUID: (tool: String, theme: StudioTheme)] = [:]
     private var appliedByTool: [UUID: (tool: String, theme: StudioTheme)] = [:]
 
+    private struct InFlightAssetRequest: Equatable {
+        let profileID: UUID
+        let picture: UUID?
+        let texture: UUID?
+    }
+
     private var revision = UUID()
     nonisolated(unsafe) private var job: Task<Void, Never>?
     nonisolated(unsafe) private var importTask: Task<Void, Never>?
     nonisolated(unsafe) private var assetTask: Task<Void, Never>?
+    private var inFlightAssetRequest: InFlightAssetRequest?
+    private var assetTaskGeneration: UInt64 = 0
     nonisolated(unsafe) private var pulseClearTask: Task<Void, Never>?
     nonisolated(unsafe) private var colorWarmupTask: Task<Void, Never>?
     private var colorWarmupGeneration: UInt64 = 0
@@ -339,6 +347,13 @@ final class StudioModel: ObservableObject {
         pulseClearTask?.cancel()
         colorWarmupTask?.cancel()
         runningDockScanTask?.cancel()
+    }
+
+    private func cancelAssetTask() {
+        assetTask?.cancel()
+        assetTask = nil
+        inFlightAssetRequest = nil
+        assetTaskGeneration &+= 1
     }
 
     private func cancelColorWarmup() {
@@ -459,6 +474,7 @@ final class StudioModel: ObservableObject {
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
         cancelInFlightOperations(clearMessage: true)
+        cancelAssetTask()
         cancelColorWarmup()
         clearPulse()
         showHandles = false
@@ -479,8 +495,15 @@ final class StudioModel: ObservableObject {
         }
 
         loading = true
-        assetTask?.cancel()
+        cancelAssetTask()
+        let generation = assetTaskGeneration
         assetTask = Task { [weak self, storage] in
+            defer {
+                if let self, self.assetTaskGeneration == generation {
+                    self.assetTask = nil
+                    self.inFlightAssetRequest = nil
+                }
+            }
             let value: StudioTheme
             do {
                 value = try await storage.load(id)
@@ -517,8 +540,7 @@ final class StudioModel: ObservableObject {
         clearPulse()
         cancelColorWarmup()
         cancelRunningDockScan()
-        assetTask?.cancel()
-        assetTask = nil
+        cancelAssetTask()
         tools.cancelAllProbes()
         cancelInFlightOperations(clearMessage: true)
     }
@@ -537,8 +559,7 @@ final class StudioModel: ObservableObject {
             if !liveIDs.contains(profileID) {
                 cancelColorWarmup()
                 cancelRunningDockScan()
-                assetTask?.cancel()
-                assetTask = nil
+                cancelAssetTask()
                 clearPulse()
                 profileID = prefs.activeProfileID
                 draft = Draft(theme: .init())
@@ -883,9 +904,9 @@ final class StudioModel: ObservableObject {
 
     /// Updates preview artwork immediately when image IDs are unchanged without
     /// locking the editor or wiping draft state; resolves changed asset IDs from
-    /// `StudioStorage`'s single bounded cache in the background.
+    /// `StudioStorage`'s single bounded cache in the background without restarting
+    /// an identical in-flight decode during high-frequency slider drags.
     private func hydrateArtwork(for targetProfile: UUID, theme targetTheme: StudioTheme) {
-        assetTask?.cancel()
         let reusePicture = targetTheme.picture != nil && targetTheme.picture == artwork.theme.picture ? artwork.image : nil
         let reuseTexture = targetTheme.texture != nil && targetTheme.texture == artwork.theme.texture ? artwork.texture : nil
         let immediate = StudioArtwork(theme: targetTheme, image: reusePicture, texture: reuseTexture)
@@ -894,24 +915,63 @@ final class StudioModel: ObservableObject {
 
         let needsPicture = targetTheme.picture != nil && reusePicture == nil
         let needsTexture = targetTheme.texture != nil && reuseTexture == nil
-        guard needsPicture || needsTexture else { return }
+        guard needsPicture || needsTexture else {
+            cancelAssetTask()
+            return
+        }
 
+        let request = InFlightAssetRequest(
+            profileID: targetProfile,
+            picture: needsPicture ? targetTheme.picture : nil,
+            texture: needsTexture ? targetTheme.texture : nil
+        )
+        if assetTask != nil, inFlightAssetRequest == request {
+            return
+        }
+
+        cancelAssetTask()
+        inFlightAssetRequest = request
+        let generation = assetTaskGeneration
         assetTask = Task { [weak self, storage] in
-            var pic = reusePicture
-            var tex = reuseTexture
+            defer {
+                if let self, self.assetTaskGeneration == generation {
+                    self.assetTask = nil
+                    self.inFlightAssetRequest = nil
+                }
+            }
+            var pic: CGImage?
+            var tex: CGImage?
             var missingPicture = false
             var missingTexture = false
-            if needsPicture, let id = targetTheme.picture {
+            if let id = request.picture {
                 if let img = try? await storage.image(id) { pic = img } else { missingPicture = true }
             }
-            if needsTexture, let id = targetTheme.texture {
+            if let id = request.texture {
                 if let img = try? await storage.image(id) { tex = img } else { missingTexture = true }
             }
-            guard let self, !Task.isCancelled, self.profileID == targetProfile,
-                  self.theme.picture == targetTheme.picture,
-                  self.theme.texture == targetTheme.texture
+            guard let self, !Task.isCancelled,
+                  self.assetTaskGeneration == generation,
+                  self.profileID == targetProfile,
+                  request.picture == nil || self.theme.picture == request.picture,
+                  request.texture == nil || self.theme.texture == request.texture
             else { return }
-            let hydrated = StudioArtwork(theme: self.theme, image: pic, texture: tex)
+            let resolvedPicture: CGImage?
+            if request.picture != nil {
+                resolvedPicture = pic
+            } else {
+                resolvedPicture = self.theme.picture != nil && self.theme.picture == self.artwork.theme.picture
+                    ? self.artwork.image
+                    : nil
+            }
+            let resolvedTexture: CGImage?
+            if request.texture != nil {
+                resolvedTexture = tex
+            } else {
+                resolvedTexture = self.theme.texture != nil && self.theme.texture == self.artwork.theme.texture
+                    ? self.artwork.texture
+                    : nil
+            }
+            let hydrated = StudioArtwork(theme: self.theme, image: resolvedPicture, texture: resolvedTexture)
             self.artwork = hydrated
             self.wheel.artwork = hydrated
             if missingTexture || (self.theme.backdrop == .image && missingPicture) {
@@ -991,6 +1051,7 @@ final class StudioModel: ObservableObject {
                 let liveProfileIDs = Set(self.prefs.profiles.map(\.id))
                 guard liveProfileIDs.contains(targetProfile) else { return }
                 guard self.profileID == targetProfile else { return }
+                self.cancelAssetTask()
                 self.artwork = freshArtwork
                 self.wheel.artwork = freshArtwork
                 let reviewTool = self.pendingReview[targetProfile].flatMap {
@@ -1057,20 +1118,22 @@ final class StudioModel: ObservableObject {
         importing = true
         let baseTheme = theme
         let ids = profileApps.map { $0?.bundleID }
-        importTask = Task { [weak self, storage] in
+        importTask = Task { [weak self, storage, prefs] in
             var wroteAssets = false
             var committedToDraft = false
             defer {
+                var isCurrentRevision = true
                 if let self {
-                    if self.revision == token {
+                    isCurrentRevision = self.revision == token
+                    if isCurrentRevision {
                         self.importing = false
                         self.importTask = nil
                     }
-                    if wroteAssets && !committedToDraft {
-                        Self.requestAssetPrune(storage: self.storage, prefs: self.prefs)
-                    } else if self.revision == token {
-                        Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
-                    }
+                }
+                if wroteAssets && !committedToDraft {
+                    Self.requestAssetPrune(storage: storage, prefs: prefs)
+                } else if isCurrentRevision {
+                    Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
                 }
             }
             do {
@@ -1105,6 +1168,7 @@ final class StudioModel: ObservableObject {
                 self.drafts[targetProfile] = self.draft
                 committedToDraft = true
                 self.syncHandlesVisibility(for: next.shape)
+                self.cancelAssetTask()
                 self.artwork = importedArtwork
                 self.wheel.artwork = importedArtwork
                 self.syncActivityForCurrentDraft(clearingFailed: true)
@@ -1194,12 +1258,14 @@ final class StudioModel: ObservableObject {
             activity.report(.running, tool: tool, for: targetProfile)
         }
         message = NSLocalizedString("Generating…", comment: "")
-        job = Task { [weak self, draft, profileApps, storage] in
+        job = Task { [weak self, draft, profileApps, storage, prefs] in
             var wroteAssets = false
             var committedToDraft = false
             defer {
+                var isCurrentRevision = true
                 if let self {
-                    if self.revision == requestID, self.generating {
+                    isCurrentRevision = self.revision == requestID
+                    if isCurrentRevision, self.generating {
                         self.generating = false
                         self.generatingIsTest = false
                         self.job = nil
@@ -1207,11 +1273,11 @@ final class StudioModel: ObservableObject {
                             self.syncActivityForCurrentDraft()
                         }
                     }
-                    if wroteAssets && !committedToDraft {
-                        Self.requestAssetPrune(storage: self.storage, prefs: self.prefs)
-                    } else if self.revision == requestID {
-                        Self.drainAssetPruneIfIdle(storage: self.storage, prefs: self.prefs)
-                    }
+                }
+                if wroteAssets && !committedToDraft {
+                    Self.requestAssetPrune(storage: storage, prefs: prefs)
+                } else if isCurrentRevision {
+                    Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
                 }
             }
             do {
@@ -1262,6 +1328,7 @@ final class StudioModel: ObservableObject {
                     committedToDraft = true
                     self.syncHandlesVisibility(for: value.shape)
                     if let generatedArtwork {
+                        self.cancelAssetTask()
                         self.artwork = generatedArtwork
                         self.wheel.artwork = generatedArtwork
                     } else {

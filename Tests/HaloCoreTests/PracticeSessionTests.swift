@@ -903,4 +903,40 @@ final class PracticeSessionTests: XCTestCase {
             )
         )
     }
+
+    func test_shouldDeferUnavailableBanner_coversAllReasonsAndAsyncFlags() {
+        let reasons: [PracticeUnavailableReason?] = [
+            nil,
+            .noSlots,
+            .insufficientApps(required: 2, available: 0),
+            .insufficientApps(required: 2, available: 1),
+            .insufficientColoredApps(required: 2, available: 0),
+            .insufficientColoredApps(required: 2, available: 1),
+        ]
+
+        for reason in reasons {
+            for isAwaitingInitialDockScan in [false, true] {
+                for isWarmingUpColors in [false, true] {
+                    let expected: Bool
+                    switch reason {
+                    case .none:
+                        expected = false
+                    case .some(.noSlots), .some(.insufficientApps):
+                        expected = isAwaitingInitialDockScan
+                    case .some(.insufficientColoredApps):
+                        expected = isAwaitingInitialDockScan || isWarmingUpColors
+                    }
+                    XCTAssertEqual(
+                        PracticeSession.shouldDeferUnavailableBanner(
+                            reason: reason,
+                            isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+                            isWarmingUpColors: isWarmingUpColors
+                        ),
+                        expected,
+                        "reason=\(String(describing: reason)) dockScan=\(isAwaitingInitialDockScan) colorWarmup=\(isWarmingUpColors)"
+                    )
+                }
+            }
+        }
+    }
 }

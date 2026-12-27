@@ -286,42 +286,38 @@ final class InputMonitorCoordinator {
             if keyCode == 124 || keyCode == 125 { state.advanceSelection(by:  1); return nil }
         }
         // Guard digit keys against system modifier chords (⌃1–9 Desktops,
-        // ⌥1–9, ⌘⇧3/4/5 Screenshots) so those pass straight through instead
-        // of triggering an Action Arc chip, switching slots, or being swallowed.
-        if WheelKeyRouting.allowsDigitKey(
-            hasCommand: hasCommand,
-            hasControl: hasControl,
-            hasOption: hasOption,
-            hasShift: hasShift
-        ) {
-            // Action Arc up: digits 1–6 pick the chip at that index directly
-            // (matching the chip badges), independent of the Navigation
-            // setting, and never fall through to a slot switch.
-            if let activeArc = state.activeArc, let chipIdx = Self.arcChipIndex(forKeyCode: keyCode) {
-                guard activeArc.chips.indices.contains(chipIdx) else { return nil }
+        // ⌥1–9, ⌘⇧3/4/5 Screenshots) and route Action Arc chips / Wheel
+        // digit-key commits. While the Action Arc is open, digits 1–6 pick
+        // the chip at that index (independent of `prefs.numberKeyCommit`)
+        // and any unmatched digit key (out-of-range chip or 7–=) is swallowed
+        // regardless of `prefs.numberKeyCommit`.
+        if let digitIndex = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode) {
+            switch WheelKeyRouting.digitKeyAction(
+                digitSlotIndex: digitIndex,
+                activeArcChipCount: state.activeArc?.chips.count,
+                wheelSlotCount: state.slotCount,
+                numberKeyCommit: prefs.numberKeyCommit,
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption,
+                hasShift: hasShift
+            ) {
+            case .triggerArcChip(let chipIdx):
                 state.arcSelectedWindowIndex = nil
                 state.arcHoverChip = chipIdx
                 handlers.commit()
                 return nil
-            }
-            // Digit-key commit gated by Settings → Navigation. KeyCode
-            // table covers `1–9 0 - =` so the layout is stable across
-            // international keyboards (no `characters` lookup).
-            //
-            // While the Action Arc is up, chips were handled above; the
-            // remaining 7–12 keys are swallowed so they never switch apps.
-            if prefs.numberKeyCommit,
-               let target = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode) {
-                if state.activeArc != nil {
-                    return nil
-                } else if target < state.slotCount {
-                    if case .committing(let committingSlot) = state.phase, committingSlot == target {
-                        return nil
-                    }
-                    state.phase = .previewing(target)
-                    handlers.commit()
+            case .commitSlot(let target):
+                if case .committing(let committingSlot) = state.phase, committingSlot == target {
                     return nil
                 }
+                state.phase = .previewing(target)
+                handlers.commit()
+                return nil
+            case .swallow:
+                return nil
+            case .passThrough:
+                return event
             }
         }
         // Return / Space → commit whatever is highlighted (AppDelegate gives
@@ -358,14 +354,6 @@ final class InputMonitorCoordinator {
         }
         LiveCurationFeedback.selectionTick()
         SoundEffectPlayer.shared.play(.slide)
-    }
-
-    /// Layout-stable keyCodes for the top-row digits `1`–`6`.
-    private static func arcChipIndex(forKeyCode keyCode: Int) -> Int? {
-        guard let index = KeyboardLayoutResolver.digitSlotIndex(forKeyCode: keyCode),
-              index < 6
-        else { return nil }
-        return index
     }
 
     // MARK: - Action Arc triggers

@@ -1561,6 +1561,44 @@ final class GridStateTests: XCTestCase {
         )
     }
 
+    func test_scanInstalledApps_excludesMatchingBundleIDAndRetainsSiblingBundles() throws {
+        let root = try makeTempScanRoot()
+
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Halo.app", isDirectory: true),
+            bundleID: "com.halo.launcher",
+            displayName: "Halo"
+        )
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Alpha.app", isDirectory: true),
+            bundleID: "com.test.scan.alpha",
+            displayName: "Alpha"
+        )
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Beta.app", isDirectory: true),
+            bundleID: "com.test.scan.beta",
+            displayName: "Beta"
+        )
+
+        let excludingExact = GridState.scanInstalledApps(in: [root], excludingBundleID: "com.halo.launcher")
+        XCTAssertEqual(excludingExact.map(\.bundleID), ["com.test.scan.alpha", "com.test.scan.beta"])
+
+        let excludingTrimmed = GridState.scanInstalledApps(in: [root], excludingBundleID: "  com.halo.launcher \n")
+        XCTAssertEqual(excludingTrimmed.map(\.bundleID), ["com.test.scan.alpha", "com.test.scan.beta"])
+
+        let excludingNil = GridState.scanInstalledApps(in: [root], excludingBundleID: nil)
+        XCTAssertEqual(
+            excludingNil.map(\.bundleID),
+            ["com.test.scan.alpha", "com.test.scan.beta", "com.halo.launcher"]
+        )
+
+        let excludingBlank = GridState.scanInstalledApps(in: [root], excludingBundleID: "   ")
+        XCTAssertEqual(
+            excludingBlank.map(\.bundleID),
+            ["com.test.scan.alpha", "com.test.scan.beta", "com.halo.launcher"]
+        )
+    }
+
     // MARK: - Termination running-state policy
 
     func test_shouldClearRunningStateImmediately_onlyWhenAcceptedAndZeroUnterminatedRemain() {

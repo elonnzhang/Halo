@@ -882,8 +882,15 @@ public final class GridState: ObservableObject {
         return scanInstalledApps(in: searchPaths)
     }
 
-    nonisolated internal static func scanInstalledApps(in searchPaths: [URL]) -> [GridApp] {
+    nonisolated internal static func scanInstalledApps(
+        in searchPaths: [URL],
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> [GridApp] {
         var seen: Set<String> = []
+        if let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !excluded.isEmpty {
+            seen.insert(excluded)
+        }
         var out: [GridApp] = []
 
         for root in searchPaths {

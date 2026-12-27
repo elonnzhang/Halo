@@ -117,8 +117,11 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
     /// - Returns: The first matching profile's UUID whose `displayTrigger` is
     ///   not `.any`, matches `topology`, and differs from `activeProfileID`;
     ///   otherwise `nil`. Transient zero-screen snapshots (`screenCount == 0`)
-    ///   and duplicate notifications (`topology == lastTopology`) return `nil`
-    ///   without mutating state.
+    ///   return `nil` without mutating state. Screen-count changes that do not
+    ///   change `hasExternalDisplay` (for example entering/leaving clamshell
+    ///   mode or attaching/detaching a second external monitor while already
+    ///   using an external display) update `lastTopology` and return `nil`
+    ///   without clearing `manualOverrideAppBundleID`.
     public mutating func targetProfile(
         forDisplayTopology topology: DisplayTopology,
         profiles: [BindingProfile],
@@ -129,7 +132,10 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
             return nil
         }
 
-        if topology == lastTopology {
+        if let previous = lastTopology,
+           previous.screenCount > 0,
+           previous.hasExternalDisplay == topology.hasExternalDisplay {
+            lastTopology = topology
             return nil
         }
 

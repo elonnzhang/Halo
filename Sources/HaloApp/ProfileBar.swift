@@ -428,6 +428,8 @@ struct ProfileBar<Page: View>: View {
     private func select(_ profile: BindingProfile) {
         clearDragState()
         if let id = renamingID, id != profile.id { commitRename(for: id) }
+        guard profile.id != prefs.activeProfileID else { return }
+        (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(profile.id)
     }
 
@@ -462,6 +464,7 @@ struct ProfileBar<Page: View>: View {
             existingNames: prefs.profiles.map(\.name)
         )
         let copy = prefs.addProfile(name: name, cloning: profile.id)
+        (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(copy.id)
     }
 
@@ -605,6 +608,9 @@ struct ProfileBar<Page: View>: View {
             skipMissingApps: skipMissing ? { pending.isAppInstalled($0) } : nil
         )
         pendingImport = nil
+        if !imported.isEmpty {
+            (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
+        }
         if imported.count == 1 {
             let message = String(
                 format: NSLocalizedString(
@@ -670,6 +676,7 @@ struct ProfileBar<Page: View>: View {
         case .cloneActive:
             created = prefs.addProfile(name: trimmedNewName, cloning: prefs.activeProfileID)
         }
+        (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(created.id)
         showingNewSheet = false
     }

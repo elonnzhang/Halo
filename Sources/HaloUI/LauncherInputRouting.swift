@@ -1,5 +1,16 @@
 import Foundation
 
+/// Pure summon suppression policy evaluated before opening the Wheel.
+///
+/// While Halo is running an app-modal dialog (`NSApp.modalWindow != nil`, e.g.
+/// an open/save panel or modal alert), summoning the Wheel is suppressed
+/// silently without recording a frontmost-app whitelist suppression event.
+public enum LauncherSummonGate {
+    public static func shouldSuppressForModalSession(hasModalWindow: Bool) -> Bool {
+        hasModalWindow
+    }
+}
+
 /// Pure routing decision for local mouse-down events inside Halo's own process.
 ///
 /// AppKit's global event monitors never receive clicks aimed at Halo's own
@@ -164,6 +175,19 @@ public enum WheelKeyRouting {
         !hasControl && !hasOption
     }
 
+    public enum DigitKeyAction: Equatable, Sendable {
+        /// Select and commit an Action Arc chip at the given index (`0..<6`).
+        case triggerArcChip(Int)
+        /// Commit the Wheel slot at the given index (`0..<wheelSlotCount`).
+        case commitSlot(Int)
+        /// Swallow the digit key without triggering an action (e.g. out-of-range
+        /// chip index or keys `7–=` while the Action Arc is open).
+        case swallow
+        /// Let the event pass through untouched (system chords such as
+        /// `⌃1–9`, `⌥1–9`, `⌘⇧3/4/5`, or unrouted digits on the Wheel).
+        case passThrough
+    }
+
     public static func allowsDigitKey(
         hasCommand: Bool,
         hasControl: Bool,
@@ -171,5 +195,46 @@ public enum WheelKeyRouting {
         hasShift: Bool
     ) -> Bool {
         !hasControl && !hasOption && !(hasCommand && hasShift)
+    }
+
+    /// Unified digit-key (`1–9 0 - =`, indices `0..<12`) routing policy for
+    /// the Wheel and Action Arc.
+    ///
+    /// System modifier chords (`⌃1–9`, `⌥1–9`, `⌘⇧3/4/5`) always pass through.
+    /// While the Action Arc is open (`activeArcChipCount != nil`), indices in
+    /// `0..<min(chipCount, 6)` trigger that chip and all remaining digit keys
+    /// are swallowed regardless of `numberKeyCommit`. When the Action Arc is
+    /// closed, `numberKeyCommit` commits in-range Wheel slots and leaves other
+    /// digits untouched.
+    public static func digitKeyAction(
+        digitSlotIndex: Int,
+        activeArcChipCount: Int?,
+        wheelSlotCount: Int,
+        numberKeyCommit: Bool,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> DigitKeyAction {
+        guard allowsDigitKey(
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift
+        ) else {
+            return .passThrough
+        }
+
+        if let chipCount = activeArcChipCount {
+            if digitSlotIndex >= 0, digitSlotIndex < min(chipCount, 6) {
+                return .triggerArcChip(digitSlotIndex)
+            }
+            return .swallow
+        }
+
+        if numberKeyCommit, digitSlotIndex >= 0, digitSlotIndex < wheelSlotCount {
+            return .commitSlot(digitSlotIndex)
+        }
+        return .passThrough
     }
 }

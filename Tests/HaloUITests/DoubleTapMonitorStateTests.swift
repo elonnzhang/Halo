@@ -597,6 +597,124 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertEqual(monitor.state, .idle)
     }
 
+    func test_stateAfterReset_coversAllStatesAndLiveTriggerHold() {
+        let allStates: [DoubleTapMonitor.State] = [
+            .idle,
+            .firstDown(since: t(1.0)),
+            .firstReleased(at: t(1.1)),
+            .secondDown,
+            .awaitingRelease,
+        ]
+
+        // When the trigger is physically held down, EVERY state resets to .awaitingRelease.
+        for current in allStates {
+            XCTAssertEqual(
+                DoubleTapMonitor.stateAfterReset(currentState: current, triggerDown: true),
+                .awaitingRelease,
+                "state=\(current) triggerDown=true"
+            )
+        }
+
+        // When the trigger is physically released:
+        // .idle and .firstReleased go directly to .idle;
+        // active hold states remain in .awaitingRelease until the next tick observes release.
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .idle, triggerDown: false),
+            .idle
+        )
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .firstReleased(at: t(1.1)), triggerDown: false),
+            .idle
+        )
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .firstDown(since: t(1.0)), triggerDown: false),
+            .awaitingRelease
+        )
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .secondDown, triggerDown: false),
+            .awaitingRelease
+        )
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .awaitingRelease, triggerDown: false),
+            .awaitingRelease
+        )
+    }
+
+    func test_triggerSwitchWithNewTriggerHeld_doesNotFalseArmFirstDown() {
+        let (monitor, log) = makeMonitor(trigger: .control, gap: 0.30)
+
+        // Switching from .idle while the newly selected trigger is physically held
+        // must enter .awaitingRelease instead of .idle.
+        monitor.state = DoubleTapMonitor.stateAfterReset(currentState: .idle, triggerDown: true)
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+
+        // Holding the key on subsequent ticks stays in .awaitingRelease, and releasing returns to .idle.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.00))
+        XCTAssertEqual(monitor.state, .awaitingRelease)
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+        XCTAssertEqual(monitor.state, .idle)
+
+        // A single tap after lifting must NOT trigger.
+        monitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.14))
+        monitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.20))
+        XCTAssertEqual(log.value.triggers, 0)
+        XCTAssertEqual(monitor.state, .firstReleased(at: t(0.20)))
+
+        // Switching while the newly selected trigger is released goes straight to .idle.
+        XCTAssertEqual(
+            DoubleTapMonitor.stateAfterReset(currentState: .idle, triggerDown: false),
+            .idle
+        )
+    }
+
+    func test_keyboardSample_unifiedCGEventFlagsMasksAndOtherModifierConflicts() {
+        let leftOpt = CGEventFlags(rawValue: 0x20)
+        let rightOpt = CGEventFlags(rawValue: 0x40)
+
+        // .command
+        let cmdOnly = DoubleTapMonitor.keyboardSample(for: .command, flags: .maskCommand)
+        XCTAssertTrue(cmdOnly.matchedKeyDown)
+        XCTAssertFalse(cmdOnly.otherModifiersPresent)
+
+        for other in [CGEventFlags.maskAlternate, .maskControl, .maskShift] {
+            let chord = DoubleTapMonitor.keyboardSample(for: .command, flags: [.maskCommand, other])
+            XCTAssertTrue(chord.matchedKeyDown)
+            XCTAssertTrue(chord.otherModifiersPresent, "command + \(other) should flag otherModifiersPresent")
+        }
+
+        // .control
+        let ctrlOnly = DoubleTapMonitor.keyboardSample(for: .control, flags: .maskControl)
+        XCTAssertTrue(ctrlOnly.matchedKeyDown)
+        XCTAssertFalse(ctrlOnly.otherModifiersPresent)
+
+        for other in [CGEventFlags.maskCommand, .maskAlternate, .maskShift] {
+            let chord = DoubleTapMonitor.keyboardSample(for: .control, flags: [.maskControl, other])
+            XCTAssertTrue(chord.matchedKeyDown)
+            XCTAssertTrue(chord.otherModifiersPresent, "control + \(other) should flag otherModifiersPresent")
+        }
+
+        // .leftOption / .rightOption
+        let leftOnly = DoubleTapMonitor.keyboardSample(for: .leftOption, flags: leftOpt)
+        XCTAssertTrue(leftOnly.matchedKeyDown)
+        XCTAssertFalse(leftOnly.otherModifiersPresent)
+
+        let bothOpt = DoubleTapMonitor.keyboardSample(for: .leftOption, flags: CGEventFlags(rawValue: 0x20 | 0x40))
+        XCTAssertTrue(bothOpt.matchedKeyDown)
+        XCTAssertTrue(bothOpt.otherModifiersPresent)
+
+        let rightPlusShift = DoubleTapMonitor.keyboardSample(
+            for: .rightOption,
+            flags: CGEventFlags(rawValue: rightOpt.rawValue | CGEventFlags.maskShift.rawValue)
+        )
+        XCTAssertTrue(rightPlusShift.matchedKeyDown)
+        XCTAssertTrue(rightPlusShift.otherModifiersPresent)
+
+        // .middleMouse does not report keyboard flags
+        let mouseSample = DoubleTapMonitor.keyboardSample(for: .middleMouse, flags: .maskCommand)
+        XCTAssertFalse(mouseSample.matchedKeyDown)
+        XCTAssertFalse(mouseSample.otherModifiersPresent)
+    }
+
     // MARK: helpers
 
     private struct CallLog {
