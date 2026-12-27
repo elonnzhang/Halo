@@ -137,6 +137,16 @@ struct ActionsTab: View {
             switch destination {
             case .picker:
                 AppPickerSheet { picked in
+                    let isMatchingSheetActive: Bool
+                    if case .picker = sheet {
+                        isMatchingSheetActive = true
+                    } else {
+                        isMatchingSheetActive = false
+                    }
+                    guard SettingsModalPresentationPolicy.canFinishSheet(
+                        isMatchingSheetActive: isMatchingSheetActive,
+                        hasFinished: false
+                    ) else { return }
                     guard let picked else {
                         pendingEditorBundleID = nil
                         sheet = nil
@@ -150,6 +160,16 @@ struct ActionsTab: View {
                     existingActions: prefs.actions(forBundleID: target.bundleID),
                     appDisplayName: appNameCache[target.bundleID]
                 ) { saved in
+                    let isMatchingSheetActive: Bool
+                    if case .editor(let activeTarget) = sheet, activeTarget.id == target.id {
+                        isMatchingSheetActive = true
+                    } else {
+                        isMatchingSheetActive = false
+                    }
+                    guard SettingsModalPresentationPolicy.canFinishSheet(
+                        isMatchingSheetActive: isMatchingSheetActive,
+                        hasFinished: false
+                    ) else { return }
                     sheet = nil
                     guard let saved else { return }
                     let didSave: Bool
@@ -946,6 +966,7 @@ struct ActionEditorSheet: View {
     @State private var testRunID = UUID()
     @State private var isTesting = false
     @State private var isChoosingFolder = false
+    @State private var didFinish = false
     private enum FocusField: Hashable {
         case label
         case payload
@@ -1105,7 +1126,7 @@ struct ActionEditorSheet: View {
                             Label("Test", systemImage: "play.fill")
                         }
                         .compatGlassButtonStyle()
-                        .disabled(!canTest || isTesting)
+                        .disabled(!canTest || isTesting || didFinish)
 
                         if !isTesting, testFeedback == .needsAccessibility {
                             Button("Grant…") {
@@ -1127,9 +1148,10 @@ struct ActionEditorSheet: View {
                 }
             } trailing: {
                 HStack(spacing: 8) {
-                    Button("Cancel") { onFinish(nil) }
+                    Button("Cancel") { cancelEditor() }
                         .compatGlassButtonStyle()
                         .keyboardShortcut(focusedField == nil ? .cancelAction : nil)
+                        .disabled(!canCancel)
                     Button(target.existing == nil
                            ? LocalizedStringKey("Add")
                            : LocalizedStringKey("Save")) {
@@ -1141,7 +1163,7 @@ struct ActionEditorSheet: View {
                             ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
                             : (focusedField == nil ? .defaultAction : nil)
                     )
-                    .disabled(!isValid)
+                    .disabled(!canSubmit)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
@@ -1158,10 +1180,11 @@ struct ActionEditorSheet: View {
             }
         }
         .onExitCommand {
+            guard !didFinish, !isChoosingFolder else { return }
             if focusedField != nil {
                 focusedField = nil
             } else {
-                onFinish(nil)
+                cancelEditor()
             }
         }
         .task(id: target.bundleID) {
@@ -1253,7 +1276,7 @@ struct ActionEditorSheet: View {
     }
 
     private func runTest() {
-        guard !isTesting else { return }
+        guard !didFinish, !isTesting else { return }
         let draft = buildAction()
         guard ActionExecutor.validate(draft).isValid else {
             showTestFeedback(.failed)
@@ -1430,7 +1453,7 @@ struct ActionEditorSheet: View {
     /// Directory-only picker for Open Folder; stores the path with `~`
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
-        guard !isChoosingFolder, NSApp?.modalWindow == nil else { return }
+        guard !didFinish, !isChoosingFolder, NSApp?.modalWindow == nil else { return }
         isChoosingFolder = true
         defer { isChoosingFolder = false }
 
@@ -1471,7 +1494,7 @@ struct ActionEditorSheet: View {
                         .onSubmit(submitIfValid)
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
-                        .disabled(isChoosingFolder)
+                        .disabled(didFinish || isChoosingFolder)
                 }
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openFolder, payload: payload) != .valid {
                     Text("Enter a folder path starting with ~/ or /.")
@@ -1618,9 +1641,31 @@ struct ActionEditorSheet: View {
         !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canTest
     }
 
+    private var canSubmit: Bool {
+        SettingsModalPresentationPolicy.canSubmitSheet(
+            isMatchingSheetActive: true,
+            hasSubmitted: didFinish,
+            isValid: isValid && !isChoosingFolder
+        )
+    }
+
+    private var canCancel: Bool {
+        SettingsModalPresentationPolicy.canFinishSheet(
+            isMatchingSheetActive: true,
+            hasFinished: didFinish
+        ) && !isChoosingFolder
+    }
+
     private func submitIfValid() {
-        guard isValid else { return }
+        guard canSubmit else { return }
+        didFinish = true
         onFinish(buildAction())
+    }
+
+    private func cancelEditor() {
+        guard canCancel else { return }
+        didFinish = true
+        onFinish(nil)
     }
 
     private func buildAction() -> HaloAction {

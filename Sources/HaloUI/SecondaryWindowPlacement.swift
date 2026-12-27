@@ -460,4 +460,14 @@ public enum SettingsModalPresentationPolicy {
     ) -> Bool {
         isMatchingSheetActive && !hasSubmitted && isValid
     }
+
+    /// One-shot completion/dismissal guard for Settings sheets and pickers so
+    /// rapid double-clicks, key-repeat bursts, or overlapping submit/cancel
+    /// actions cannot fire the sheet's callback more than once while dismissing.
+    public static func canFinishSheet(
+        isMatchingSheetActive: Bool,
+        hasFinished: Bool
+    ) -> Bool {
+        isMatchingSheetActive && !hasFinished
+    }
 }

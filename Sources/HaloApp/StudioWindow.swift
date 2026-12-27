@@ -214,6 +214,13 @@ private struct StudioEditor: View {
                 model.refreshSlots(profile)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
+            guard isWindowOpen() else { return }
+            if let profile = prefs.profiles.first(where: { $0.id == model.profileID }),
+               profile.slotSource == .usageAndPins {
+                model.refreshSlots(profile)
+            }
+        }
         .compatOnChange(of: composerExpanded) { expanded in
             if !expanded { composerFocused = false }
         }

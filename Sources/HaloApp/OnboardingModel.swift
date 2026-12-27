@@ -84,6 +84,7 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var axPoll: Timer?
     nonisolated(unsafe) private var prefsCancellable: AnyCancellable?
     nonisolated(unsafe) private var runningDockObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var usageHistoryObserver: NSObjectProtocol?
     private var burstCounter = 0
     nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
@@ -114,6 +115,7 @@ final class OnboardingModel: ObservableObject {
         let tapMonitor: DoubleTapMonitor?
         let prefsCancellable: AnyCancellable?
         let runningDockObserver: NSObjectProtocol?
+        let usageHistoryObserver: NSObjectProtocol?
     }
 
     deinit {
@@ -126,7 +128,8 @@ final class OnboardingModel: ObservableObject {
             keyMonitor: keyMonitor,
             tapMonitor: tapMonitor,
             prefsCancellable: prefsCancellable,
-            runningDockObserver: runningDockObserver
+            runningDockObserver: runningDockObserver,
+            usageHistoryObserver: usageHistoryObserver
         )
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -135,6 +138,9 @@ final class OnboardingModel: ObservableObject {
             handles.prefsCancellable?.cancel()
             if let runningDockObserver = handles.runningDockObserver {
                 NotificationCenter.default.removeObserver(runningDockObserver)
+            }
+            if let usageHistoryObserver = handles.usageHistoryObserver {
+                NotificationCenter.default.removeObserver(usageHistoryObserver)
             }
         }
         if Thread.isMainThread {
@@ -217,6 +223,23 @@ final class OnboardingModel: ObservableObject {
             }
         }
 
+        usageHistoryObserver = NotificationCenter.default.addObserver(
+            forName: AppDelegate.usageHistoryDidResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning,
+                      self.prefs.activeProfile.slotSource == .usageAndPins
+                else { return }
+                if self.isAimSettling {
+                    self.pendingWheelReload = true
+                } else {
+                    self.loadWheel(triggerDockScan: false, preservePresentation: true)
+                }
+            }
+        }
+
         handlePreferencesDidChange()
         warmMissingIconsIfNeeded()
         if (NSApp?.delegate as? AppDelegate) != nil,
@@ -238,6 +261,10 @@ final class OnboardingModel: ObservableObject {
         if let observer = runningDockObserver {
             NotificationCenter.default.removeObserver(observer)
             runningDockObserver = nil
+        }
+        if let observer = usageHistoryObserver {
+            NotificationCenter.default.removeObserver(observer)
+            usageHistoryObserver = nil
         }
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false

@@ -681,6 +681,25 @@ final class ProfileCardModelTests: XCTestCase {
         }
     }
 
+    func test_shouldRefreshUsageSnapshot_allSlotSourcesAndVisibilityStates() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for isVisible in [false, true] {
+                combinationsChecked += 1
+                let expected = isVisible && slotSource == .usageAndPins
+                XCTAssertEqual(
+                    ProfileCardModel.shouldRefreshUsageSnapshot(
+                        slotSource: slotSource,
+                        isVisible: isVisible
+                    ),
+                    expected,
+                    "slotSource=\(slotSource) isVisible=\(isVisible)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 2)
+    }
+
     func test_buildFromSnapshot_updatesSlotsAndCountsWhenRunningDockAppsChange() {
         let profile = BindingProfile(
             name: "Open Apps",

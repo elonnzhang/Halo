@@ -188,7 +188,11 @@ struct BindingWheelView: View {
         }
         .sheet(item: $pickerTarget) { item in
             AppPickerSheet { picked in
-                defer { pickerTarget = nil }
+                guard SettingsModalPresentationPolicy.canFinishSheet(
+                    isMatchingSheetActive: pickerTarget?.id == item.id,
+                    hasFinished: false
+                ) else { return }
+                pickerTarget = nil
                 guard let bid = picked,
                       let liveProfile = prefs.profiles.first(where: { $0.id == item.profileID }) else {
                     return

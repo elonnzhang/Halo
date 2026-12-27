@@ -971,6 +971,19 @@ final class PracticeArenaModel: ObservableObject {
         scheduleRunningDockScan(announceIfChanged: false)
     }
 
+    /// Auto-refresh a `.usageAndPins` practice wheel when 7-day usage history
+    /// is cleared, without interrupting an active run, feedback animation, or
+    /// summary.
+    func refreshForUsageHistoryReset() {
+        guard PracticeSession.shouldAutoRefreshUsageReset(
+            slotSource: practicedProfile.slotSource,
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: feedback != nil
+        ) else { return }
+        start(mode: mode, announce: false)
+    }
+
     private func scheduleRunningDockScan(announceIfChanged: Bool) {
         guard snapshotProvider == nil, practicedProfile.slotSource == .runningDockApps else {
             isAwaitingInitialDockScan = false
@@ -1473,6 +1486,9 @@ private struct PracticeArenaView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             model.refreshForRunningDockChange()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
+            model.refreshForUsageHistoryReset()
         }
     }
 

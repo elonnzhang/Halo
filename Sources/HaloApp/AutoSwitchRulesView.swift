@@ -140,6 +140,10 @@ struct AutoSwitchRulesSection: View {
         }
         .sheet(item: $pickerTarget) { target in
             AppPickerSheet { picked in
+                guard SettingsModalPresentationPolicy.canFinishSheet(
+                    isMatchingSheetActive: pickerTarget?.id == target.id,
+                    hasFinished: false
+                ) else { return }
                 pickerTarget = nil
                 guard let bundleID = picked else { return }
                 let targetProfileID = target.profileID

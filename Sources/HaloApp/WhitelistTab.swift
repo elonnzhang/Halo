@@ -98,6 +98,10 @@ struct WhitelistTab: View {
         .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .sheet(isPresented: $pickerVisible) {
             AppPickerSheet { picked in
+                guard SettingsModalPresentationPolicy.canFinishSheet(
+                    isMatchingSheetActive: pickerVisible,
+                    hasFinished: false
+                ) else { return }
                 pickerVisible = false
                 guard let bid = picked else { return }
                 var updated = prefs.whitelistedBundleIDs

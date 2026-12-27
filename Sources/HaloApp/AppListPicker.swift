@@ -87,6 +87,7 @@ struct AppListPicker: View {
     @StateObject private var loader = AppCatalogLoader()
     @State private var search = ""
     @State private var showSkeleton = false
+    @State private var didPick = false
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -106,11 +107,12 @@ struct AppListPicker: View {
             loader.cancelTasks()
         }
         .onExitCommand {
+            guard !didPick else { return }
             if !search.isEmpty {
                 search = ""
                 searchFocused = true
             } else {
-                onPick(nil)
+                completePick(nil)
             }
         }
         .task(id: loader.isLoading) {
@@ -254,7 +256,7 @@ struct AppListPicker: View {
             ) {
                 ForEach(apps, id: \.bundleID) { app in
                     let isTopMatch = app.bundleID == topMatchID
-                    Button { onPick(app.bundleID) } label: {
+                    Button { completePick(app.bundleID) } label: {
                         AppGridTile(
                             bundleID: app.bundleID,
                             url: app.url,
@@ -263,6 +265,7 @@ struct AppListPicker: View {
                         )
                     }
                     .buttonStyle(AppGridTileButtonStyle(isTopMatch: isTopMatch))
+                    .disabled(didPick)
                     .accessibilityLabel(
                         Text(isRunning
                             ? "\(app.name), \(NSLocalizedString("Running", comment: "App picker status"))"
@@ -290,7 +293,7 @@ struct AppListPicker: View {
                 // Return commits the top visible match when searching — fast keyboard pin.
                 .onSubmit {
                     if let topMatchID = rankedSearch.topMatchID {
-                        onPick(topMatchID)
+                        completePick(topMatchID)
                     }
                 }
             if !search.isEmpty {
@@ -304,13 +307,23 @@ struct AppListPicker: View {
                 .keyboardShortcut(searchFocused ? nil : .cancelAction)
                 .accessibilityLabel(Text(NSLocalizedString("Clear search", comment: "App picker clear search")))
             }
-            Button("Cancel") { onPick(nil) }
+            Button("Cancel") { completePick(nil) }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
                 .keyboardShortcut(!searchFocused && search.isEmpty ? .cancelAction : nil)
+                .disabled(didPick)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private func completePick(_ bundleID: String?) {
+        guard SettingsModalPresentationPolicy.canFinishSheet(
+            isMatchingSheetActive: true,
+            hasFinished: didPick
+        ) else { return }
+        didPick = true
+        onPick(bundleID)
     }
 
     private var rankedSearch: AppPickerSearch.Result {

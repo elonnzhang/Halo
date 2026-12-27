@@ -714,6 +714,23 @@ public struct PracticeSession: Equatable, Sendable {
         )
     }
 
+    /// Whether Practice Arena should auto-refresh its wheel snapshot when
+    /// 7-day usage history is cleared. Applies only to `.usageAndPins`
+    /// profiles and never disrupts an in-progress run, feedback animation,
+    /// or completed summary.
+    public static func shouldAutoRefreshUsageReset(
+        slotSource: ProfileSlotSource,
+        isMidRound: Bool,
+        showsSummary: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        slotSource == .usageAndPins && canRefreshIdleSession(
+            isMidRound: isMidRound,
+            showsSummary: showsSummary,
+            hasFeedback: hasFeedback
+        )
+    }
+
     /// Whether a completed background Dock-app scan should rebuild the active
     /// Practice session. Requires `shouldAutoRefreshRunningDock(...)` and an
     /// actual change in resolved slot bundle IDs.

@@ -66,6 +66,15 @@ public struct ProfileCardModel: Equatable, Sendable {
         isVisible && slotSource == .runningDockApps
     }
 
+    /// Whether the Share Profile Card sheet should rebuild its cached snapshot
+    /// when 7-day usage history is cleared.
+    public static func shouldRefreshUsageSnapshot(
+        slotSource: ProfileSlotSource,
+        isVisible: Bool
+    ) -> Bool {
+        isVisible && slotSource == .usageAndPins
+    }
+
     public init(
         profileName: String,
         slotCount: Int,

@@ -397,6 +397,7 @@ struct AppsTab: View {
         let spatialMemoryMode: Bool
         let identityOverrides: [String: IdentityColor]
         let runningAppsRevision: Int
+        let usageHistoryRevision: Int
         let cachedRunningDockBundleIDs: [String]
         let colorCacheRevision: UInt64
     }
@@ -456,6 +457,7 @@ struct AppsTab: View {
 
     @State private var confirmingClearProfileID: UUID?
     @State private var runningAppsRevision = 0
+    @State private var usageHistoryRevision = 0
     @State private var cachedRunningDockBundleIDs: [String] = []
     @State private var colorCacheRevision: UInt64 = 0
     @State private var fallbackExtractedColors: [String: IdentityColor?] = [:]
@@ -477,6 +479,7 @@ struct AppsTab: View {
             spatialMemoryMode: prefs.spatialMemoryMode,
             identityOverrides: prefs.activeProfile.identityOverrides,
             runningAppsRevision: runningAppsRevision,
+            usageHistoryRevision: usageHistoryRevision,
             cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
             colorCacheRevision: colorCacheRevision
         )
@@ -550,6 +553,11 @@ struct AppsTab: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             runningAppsRevision &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
+            if prefs.slotSource == .usageAndPins {
+                usageHistoryRevision &+= 1
+            }
         }
         .alert(
             "Clear all pinned apps?",

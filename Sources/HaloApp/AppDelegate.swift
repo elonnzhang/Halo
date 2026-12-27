@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var input: InputMonitorCoordinator!
 
     static let runningDockAppsDidChangeNotification = Notification.Name("halo.runningDockAppsDidChange")
+    static let usageHistoryDidResetNotification = Notification.Name("halo.usageHistoryDidReset")
 
     private var prefsObserver: AnyCancellable?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -1470,6 +1471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Refresh the wheel slots after usage history is cleared from Settings
     /// or Diagnostics so auto-filled slots update immediately.
     func refreshSlotsAfterUsageReset() {
+        NotificationCenter.default.post(name: Self.usageHistoryDidResetNotification, object: nil)
         if LauncherSlotRefreshPolicy.shouldDeferRefresh(
             isLaunchCommitInFlight: launchCommitTask != nil,
             isGridMode: state.isGridMode

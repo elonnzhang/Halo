@@ -194,6 +194,13 @@ struct ProfileCardSheet: View {
             ) else { return }
             runningDockRevision &+= 1
         }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
+            guard ProfileCardModel.shouldRefreshUsageSnapshot(
+                slotSource: currentProfile.slotSource,
+                isVisible: isSheetVisible
+            ) else { return }
+            rebuildCardSnapshot()
+        }
         .onDisappear {
             isSheetVisible = false
             copiedResetTask?.cancel()

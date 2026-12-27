@@ -855,6 +855,34 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
+    func test_shouldAutoRefreshUsageReset_coversAllSlotSourcesAndProtectionStates() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for isMidRound in [false, true] {
+                for showsSummary in [false, true] {
+                    for hasFeedback in [false, true] {
+                        combinationsChecked += 1
+                        let expected = slotSource == .usageAndPins
+                            && !isMidRound
+                            && !showsSummary
+                            && !hasFeedback
+                        XCTAssertEqual(
+                            PracticeSession.shouldAutoRefreshUsageReset(
+                                slotSource: slotSource,
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback
+                            ),
+                            expected,
+                            "slotSource=\(slotSource) isMidRound=\(isMidRound) showsSummary=\(showsSummary) hasFeedback=\(hasFeedback)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 8)
+    }
+
     func test_shouldApplyRunningDockRefresh_coversChangesReorderingSlotCountsAndProtection() {
         let initial: [String?] = ["com.apple.Safari", "com.apple.Finder", nil, nil]
 
