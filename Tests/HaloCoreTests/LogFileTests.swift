@@ -597,6 +597,38 @@ final class LogFileTests: XCTestCase {
         XCTAssertTrue(decodedSingle.allSatisfy { $0 == "测" })
     }
 
+    func test_readBoundedLogChunk_preservesCompleteLinesAtExactNewlineBoundary() throws {
+        // Two-line log where line 2 (including trailing '\n') has exact byte length == maxBytes.
+        let twoLineURL = dir.appendingPathComponent("exact-boundary-two-lines.log")
+        let line1 = "2026-12-27T10:00:00.000Z [INFO ] [test] first line\n"
+        let line2 = "2026-12-27T10:00:01.000Z [INFO ] [test] second complete line\n"
+        try Data((line1 + line2).utf8).write(to: twoLineURL, options: .atomic)
+
+        let line2Bytes = Data(line2.utf8).count
+        let twoLineChunk = try XCTUnwrap(
+            DiagnosticLog.readBoundedLogChunk(at: twoLineURL, maxBytes: line2Bytes)
+        )
+        XCTAssertEqual(String(data: twoLineChunk, encoding: .utf8), line2)
+
+        // Three-line log where lines 2 + 3 have exact byte length == maxBytes.
+        let threeLineURL = dir.appendingPathComponent("exact-boundary-three-lines.log")
+        let line3 = "2026-12-27T10:00:02.000Z [WARN ] [test] third complete line\n"
+        try Data((line1 + line2 + line3).utf8).write(to: threeLineURL, options: .atomic)
+
+        let tailTwoLines = line2 + line3
+        let tailTwoLinesBytes = Data(tailTwoLines.utf8).count
+        let threeLineChunk = try XCTUnwrap(
+            DiagnosticLog.readBoundedLogChunk(at: threeLineURL, maxBytes: tailTwoLinesBytes)
+        )
+        XCTAssertEqual(String(data: threeLineChunk, encoding: .utf8), tailTwoLines)
+
+        // Mid-line truncation (startOffset - 1 is NOT '\n') still drops the partial leading line cleanly.
+        let midLineChunk = try XCTUnwrap(
+            DiagnosticLog.readBoundedLogChunk(at: threeLineURL, maxBytes: tailTwoLinesBytes + 5)
+        )
+        XCTAssertEqual(String(data: midLineChunk, encoding: .utf8), tailTwoLines)
+    }
+
     // MARK: - Wave-14 Track A regressions (0600 permissions)
 
     func test_append_tightensPreexistingLogFilePermissionsTo0600() throws {

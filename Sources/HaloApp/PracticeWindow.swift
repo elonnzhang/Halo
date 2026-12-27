@@ -212,6 +212,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     private static func profileCycleShortcut(for event: NSEvent) -> Int? {
         KeyboardLayoutResolver.profileCycleDelta(
+            characters: event.characters,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             keyCode: Int(event.keyCode)
         )

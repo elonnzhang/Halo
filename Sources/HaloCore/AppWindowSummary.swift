@@ -25,6 +25,13 @@ public struct AppWindowSummary: Identifiable, Equatable, Sendable {
 public protocol WindowRuntime: Sendable {
     func listWindows(bundleID: String, limit: Int) async -> [AppWindowSummary]
     func raiseWindow(id: Int, bundleID: String) async -> Bool
+    func raiseWindow(id: Int, title: String?, bundleID: String) async -> Bool
+}
+
+public extension WindowRuntime {
+    func raiseWindow(id: Int, title: String?, bundleID: String) async -> Bool {
+        await raiseWindow(id: id, bundleID: bundleID)
+    }
 }
 
 /// Decides which windows the Action Arc offers for same-app switching.
@@ -54,6 +61,10 @@ public struct WindowSwitcher: Sendable {
     }
 
     public func raise(windowID: Int, bundleID: String) async -> Bool {
-        await runtime.raiseWindow(id: windowID, bundleID: bundleID)
+        await raise(windowID: windowID, title: nil, bundleID: bundleID)
+    }
+
+    public func raise(windowID: Int, title: String?, bundleID: String) async -> Bool {
+        await runtime.raiseWindow(id: windowID, title: title, bundleID: bundleID)
     }
 }

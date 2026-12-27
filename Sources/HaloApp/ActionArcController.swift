@@ -27,7 +27,11 @@ final class ActionArcController {
     private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
     nonisolated(unsafe) private var fullscreenFetchTask: Task<Void, Never>?
     nonisolated(unsafe) private var windowFetchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var windowRaiseTask: Task<Void, Never>?
+    private var windowRaiseGeneration: UInt = 0
     private var activeArcObserver: AnyCancellable?
+    private var phaseObserver: AnyCancellable?
+    private var gridModeObserver: AnyCancellable?
     /// Commit teardown shared with the slot-commit path (onboarding
     /// dismiss, scroll reset). Runs before a window capsule raises.
     private let onBeforeWindowCommit: (@MainActor () -> Void)?
@@ -60,11 +64,32 @@ final class ActionArcController {
                     self?.cancelInFlightFetches()
                 }
             }
+        self.phaseObserver = state.$phase
+            .dropFirst()
+            .sink { [weak self] phase in
+                switch phase {
+                case .idle, .hovering, .previewing:
+                    MainActor.assumeIsolated {
+                        self?.cancelInFlightWindowRaise()
+                    }
+                case .hidden, .committing:
+                    break
+                }
+            }
+        self.gridModeObserver = state.$isGridMode
+            .dropFirst()
+            .sink { [weak self] isGridMode in
+                guard isGridMode else { return }
+                MainActor.assumeIsolated {
+                    self?.cancelInFlightWindowRaise()
+                }
+            }
     }
 
     deinit {
         fullscreenFetchTask?.cancel()
         windowFetchTask?.cancel()
+        windowRaiseTask?.cancel()
     }
 
     // MARK: - Toggle
@@ -115,6 +140,7 @@ final class ActionArcController {
     /// arrives after the arc closed or re-anchored.
     private func present(_ arc: ActiveArc) {
         cancelInFlightFetches()
+        cancelInFlightWindowRaise()
         state.showArc(arc)
         guard arc.axGranted, state.activeArc != nil else { return }
         let switcher = windowSwitcher
@@ -144,6 +170,12 @@ final class ActionArcController {
         fullscreenFetchTask = nil
         windowFetchTask?.cancel()
         windowFetchTask = nil
+    }
+
+    private func cancelInFlightWindowRaise() {
+        windowRaiseGeneration &+= 1
+        windowRaiseTask?.cancel()
+        windowRaiseTask = nil
     }
 
     /// Picks the live `.regular` process for `bundleID` when available,
@@ -211,6 +243,7 @@ final class ActionArcController {
     /// executing. Every other custom kind runs without AX.
     func commitChip(_ chipIdx: Int, arc: ActiveArc) {
         guard arc.chips.indices.contains(chipIdx) else { return }
+        cancelInFlightWindowRaise()
         let chip = arc.chips[chipIdx]
 
         // AX gate: if the chip needs AX and we don't have it, guide the user
@@ -271,6 +304,8 @@ final class ActionArcController {
     /// frontmost. Logs never include window titles.
     func selectWindow(_ windowID: Int, bundleID: String) {
         guard let arc = state.activeArc, arc.bundleID == bundleID else { return }
+        let expectedTitle = arc.windows.first(where: { $0.id == windowID })?.title
+        cancelInFlightWindowRaise()
         onBeforeWindowCommit?()
         SoundEffectPlayer.shared.play(.commit)
         state.phase = .committing(arc.slotIndex)
@@ -278,11 +313,18 @@ final class ActionArcController {
         let fallbackApp = wheel.dismiss()
         hideArc()
         let switcher = windowSwitcher
-        Task { [weak self] in
-            let ok = await switcher.raise(windowID: windowID, bundleID: bundleID)
+        let generation = windowRaiseGeneration
+        windowRaiseTask = Task { [weak self] in
+            let ok = await switcher.raise(
+                windowID: windowID,
+                title: expectedTitle,
+                bundleID: bundleID
+            )
+            guard !Task.isCancelled, let self, self.windowRaiseGeneration == generation else { return }
+            self.windowRaiseTask = nil
             HaloLog.switcher.info("arc window raise bundleID=\(bundleID) → \(ok ? "ok" : "FAILED")")
             if !ok {
-                self?.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                self.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
             }
         }
     }

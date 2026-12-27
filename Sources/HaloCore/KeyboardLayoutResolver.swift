@@ -97,15 +97,20 @@ public enum KeyboardLayoutResolver {
         }
     }
 
-    /// Resolve `⌘[` / `⌘]` profile cycling to `-1` / `+1`, checking
-    /// `charactersIgnoringModifiers` first and falling back to physical
-    /// US-ANSI `[` (`33`) and `]` (`30`) for European layouts (QWERTZ / AZERTY)
-    /// and non-ASCII input sources.
+    /// Resolve `⌘[` / `⌘]` profile cycling to `-1` / `+1`, preferring non-empty
+    /// `characters` over `charactersIgnoringModifiers` (so `Dvorak - QWERTY ⌘`
+    /// respects its QWERTY Command layer and never hijacks `⌘-` / `⌘=`) and
+    /// falling back to physical US-ANSI `[` (`33`) and `]` (`30`) for European
+    /// layouts (QWERTZ / AZERTY) and non-ASCII input sources.
     public static func profileCycleDelta(
+        characters: String? = nil,
         charactersIgnoringModifiers: String?,
         keyCode: Int
     ) -> Int? {
-        if let chars = charactersIgnoringModifiers {
+        let effective = (characters?.isEmpty == false)
+            ? characters
+            : charactersIgnoringModifiers
+        if let chars = effective {
             switch chars {
             case "[": return -1
             case "]": return 1

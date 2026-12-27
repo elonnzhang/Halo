@@ -50,14 +50,24 @@ public struct AXWindowRuntime: WindowRuntime {
     }
 
     public func raiseWindow(id: Int, bundleID: String) async -> Bool {
+        await raiseWindow(id: id, title: nil, bundleID: bundleID)
+    }
+
+    public func raiseWindow(id: Int, title: String?, bundleID: String) async -> Bool {
         guard id >= 0, AXPermissionGate.isTrusted else { return false }
         let timeout = Self.raiseTimeout
         let preRaiseTimeout = max(0.05, timeout * 0.35)
         return await Self.performRaiseWindow(
             timeout: timeout,
             preRaiseTimeout: preRaiseTimeout,
-            resolve: {
-                Self.resolveWindow(windowIndex: id, bundleID: bundleID, timeout: timeout)
+            resolve: { isCancelled in
+                Self.resolveWindow(
+                    windowIndex: id,
+                    expectedTitle: title,
+                    bundleID: bundleID,
+                    timeout: timeout,
+                    isCancelled: isCancelled
+                )
             },
             preRaise: { handle in
                 Self.raiseHandle(handle, unminimize: true, timeout: preRaiseTimeout)
@@ -78,7 +88,7 @@ public struct AXWindowRuntime: WindowRuntime {
     internal static func performRaiseWindow<Handle: Sendable>(
         timeout: TimeInterval,
         preRaiseTimeout: TimeInterval? = nil,
-        resolve: @escaping @Sendable () -> Handle?,
+        resolve: @escaping @Sendable (_ isCancelled: @escaping @Sendable () -> Bool) -> Handle?,
         preRaise: @escaping @Sendable (Handle) -> Bool,
         activateApp: () async -> Bool,
         postRaise: @escaping @Sendable (Handle) -> Bool
@@ -87,10 +97,10 @@ public struct AXWindowRuntime: WindowRuntime {
         // across `activateApp`. Re-indexing `kAXWindowsAttribute[id]` after
         // the first raise would pick a different window because macOS reorders
         // the window list by Z-order as soon as a window is raised.
-        let handle = await withHardTimeout(timeout, fallback: Optional<Handle>.none) {
-            resolve()
+        let handle = await withHardTimeout(timeout, fallback: Optional<Handle>.none) { isCancelled in
+            resolve(isCancelled)
         }
-        guard let handle else { return false }
+        guard !Task.isCancelled, let handle else { return false }
         // Attempt a best-effort pre-activation unminimize + raise with a
         // separate bounded deadline. Even if `preRaise` fails or times out
         // (e.g. App Nap / hidden Chromium/Electron windows), preserve `handle`
@@ -109,6 +119,87 @@ public struct AXWindowRuntime: WindowRuntime {
         return await withHardTimeout(timeout, fallback: false) {
             postRaise(handle)
         }
+    }
+
+    internal static func performRaiseWindow<Handle: Sendable>(
+        timeout: TimeInterval,
+        preRaiseTimeout: TimeInterval? = nil,
+        resolve: @escaping @Sendable () -> Handle?,
+        preRaise: @escaping @Sendable (Handle) -> Bool,
+        activateApp: () async -> Bool,
+        postRaise: @escaping @Sendable (Handle) -> Bool
+    ) async -> Bool {
+        await performRaiseWindow(
+            timeout: timeout,
+            preRaiseTimeout: preRaiseTimeout,
+            resolve: { _ in resolve() },
+            preRaise: preRaise,
+            activateApp: activateApp,
+            postRaise: postRaise
+        )
+    }
+
+    /// Standard top-level window subrole predicate shared by window listing
+    /// and window raise resolution so sheets/floating panels are rejected.
+    internal static func isStandardWindowSubrole(_ subrole: String) -> Bool {
+        subrole.isEmpty || subrole == (kAXStandardWindowSubrole as String)
+    }
+
+    /// Pure lazy matching helper for resolving a target window index while
+    /// guarding against non-standard subroles, list reordering/closures, and
+    /// mid-scan cancellation. Shared directly by `resolveWindow` and unit tests
+    /// so fast-path single-probe behavior stays locked in one place.
+    internal static func resolveMatchingWindowIndex(
+        count: Int,
+        preferredIndex: Int,
+        expectedTitle: String?,
+        isCancelled: () -> Bool = { false },
+        isStandard: (Int) -> Bool,
+        titleAt: (Int) -> String
+    ) -> Int? {
+        guard count > 0, !isCancelled() else { return nil }
+        let normalizedExpected: String? = {
+            guard let trimmed = expectedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }()
+
+        func matches(_ index: Int) -> Bool {
+            guard !isCancelled(), isStandard(index), !isCancelled() else { return false }
+            guard let normalizedExpected else { return true }
+            let title = titleAt(index).trimmingCharacters(in: .whitespacesAndNewlines)
+            return !isCancelled() && title == normalizedExpected
+        }
+
+        if (0..<count).contains(preferredIndex), matches(preferredIndex) {
+            return preferredIndex
+        }
+
+        guard normalizedExpected != nil else { return nil }
+        for idx in 0..<count where idx != preferredIndex {
+            if isCancelled() { return nil }
+            if matches(idx) {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    /// Convenience overload for pure array-backed unit tests.
+    internal static func resolveMatchingWindowIndex(
+        preferredIndex: Int,
+        expectedTitle: String?,
+        candidates: [(title: String, isStandard: Bool)]
+    ) -> Int? {
+        resolveMatchingWindowIndex(
+            count: candidates.count,
+            preferredIndex: preferredIndex,
+            expectedTitle: expectedTitle,
+            isStandard: { candidates[$0].isStandard },
+            titleAt: { candidates[$0].title }
+        )
     }
 
     /// Resolves a window handle and attempts a pre-activation raise. Even if
@@ -169,9 +260,7 @@ public struct AXWindowRuntime: WindowRuntime {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !title.isEmpty, !isCancelled() else { return nil }
             let subrole = stringAttribute(window, kAXSubroleAttribute) ?? ""
-            guard (subrole.isEmpty || subrole == kAXStandardWindowSubrole as String),
-                  !isCancelled()
-            else { return nil }
+            guard Self.isStandardWindowSubrole(subrole), !isCancelled() else { return nil }
             return AppWindowSummary(
                 id: index,
                 title: title,
@@ -182,14 +271,38 @@ public struct AXWindowRuntime: WindowRuntime {
 
     private static func resolveWindow(
         windowIndex: Int,
+        expectedTitle: String?,
         bundleID: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        isCancelled: () -> Bool = { Task.isCancelled }
     ) -> AXWindowHandle? {
-        guard let app = applicationElement(bundleID: bundleID, timeout: timeout),
-              let windows = windowElements(of: app),
-              windows.indices.contains(windowIndex)
+        guard !isCancelled(), !Task.isCancelled,
+              let app = applicationElement(bundleID: bundleID, timeout: timeout),
+              !isCancelled(), !Task.isCancelled,
+              let windows = windowElements(of: app)
         else { return nil }
-        return AXWindowHandle(element: windows[windowIndex])
+
+        let cancelled: () -> Bool = { isCancelled() || Task.isCancelled }
+        guard let matchedIndex = resolveMatchingWindowIndex(
+            count: windows.count,
+            preferredIndex: windowIndex,
+            expectedTitle: expectedTitle,
+            isCancelled: cancelled,
+            isStandard: { idx in
+                let window = windows[idx]
+                AXUIElementSetMessagingTimeout(window, Float(timeout))
+                let subrole = stringAttribute(window, kAXSubroleAttribute) ?? ""
+                return Self.isStandardWindowSubrole(subrole)
+            },
+            titleAt: { idx in
+                let window = windows[idx]
+                AXUIElementSetMessagingTimeout(window, Float(timeout))
+                return stringAttribute(window, kAXTitleAttribute) ?? ""
+            }
+        ) else {
+            return nil
+        }
+        return AXWindowHandle(element: windows[matchedIndex])
     }
 
     private static func raiseHandle(

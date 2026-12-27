@@ -1596,4 +1596,87 @@ final class ActionArcGeometryTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 197: Stage 3 narrow safe-width clamping
+
+    func test_windowShelf_clampsStage3WidthToNarrowSafeStripAndPreservesDegenerateFallback() {
+        let canvasDiameter: CGFloat = 660
+        let half = canvasDiameter / 2
+        let canvasRect = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
+
+        // 1. Narrow screen-edge strip where visibleBounds.width == 124 intersects the
+        //    right panel edge to leave width 120, yielding safe.width == 100 (< 140).
+        let clippedEdgeBoundsDown = CGRect(x: 210, y: -200, width: 124, height: 400)
+        let clippedEdgeBoundsUp = CGRect(
+            x: clippedEdgeBoundsDown.minX,
+            y: -clippedEdgeBoundsDown.maxY,
+            width: clippedEdgeBoundsDown.width,
+            height: clippedEdgeBoundsDown.height
+        )
+        let expectedSafe100 = canvasRect
+            .intersection(clippedEdgeBoundsUp)
+            .insetBy(dx: ArcWindowShelfLayout.edgeMargin, dy: ArcWindowShelfLayout.edgeMargin)
+        XCTAssertEqual(expectedSafe100.width, 100, accuracy: 0.001)
+
+        let narrowShelf = ArcWindowShelfLayout.resolve(
+            slotAngle: .pi / 2,
+            windowCount: 3,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: clippedEdgeBoundsDown,
+            discRadius: 340
+        )
+        XCTAssertGreaterThan(narrowShelf.size.width, 0)
+        XCTAssertLessThanOrEqual(narrowShelf.size.width, 100)
+        XCTAssertEqual(narrowShelf.size.width, 100, accuracy: 0.001)
+        XCTAssertTrue(
+            expectedSafe100.insetBy(dx: -0.01, dy: -0.01).contains(narrowShelf.frame),
+            "narrow shelf \(narrowShelf.frame) must stay strictly inside safe \(expectedSafe100)"
+        )
+        XCTAssertTrue(
+            clippedEdgeBoundsUp.contains(narrowShelf.frame),
+            "narrow shelf \(narrowShelf.frame) must stay strictly inside visibleBounds \(clippedEdgeBoundsUp)"
+        )
+
+        // 2. Narrow interior strip (visibleBounds.width == 124 -> safe.width == 104 < 140).
+        let interiorStripDown = CGRect(x: -330, y: -200, width: 124, height: 400)
+        let interiorStripUp = CGRect(
+            x: interiorStripDown.minX,
+            y: -interiorStripDown.maxY,
+            width: interiorStripDown.width,
+            height: interiorStripDown.height
+        )
+        let expectedSafe104 = canvasRect
+            .intersection(interiorStripUp)
+            .insetBy(dx: ArcWindowShelfLayout.edgeMargin, dy: ArcWindowShelfLayout.edgeMargin)
+        XCTAssertEqual(expectedSafe104.width, 104, accuracy: 0.001)
+
+        let stripShelf = ArcWindowShelfLayout.resolve(
+            slotAngle: 0,
+            windowCount: 2,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: interiorStripDown,
+            discRadius: 340
+        )
+        XCTAssertGreaterThan(stripShelf.size.width, 0)
+        XCTAssertLessThanOrEqual(stripShelf.size.width, 104)
+        XCTAssertEqual(stripShelf.size.width, 104, accuracy: 0.001)
+        XCTAssertTrue(expectedSafe104.insetBy(dx: -0.01, dy: -0.01).contains(stripShelf.frame))
+        XCTAssertTrue(interiorStripUp.contains(stripShelf.frame))
+
+        // 3. Degenerate visible strip (width <= 2 * edgeMargin -> safe == .zero, safe.width == 0)
+        //    still falls back to the minimum capsule width step (140) with finite positive dimensions.
+        let degenerateBoundsDown = CGRect(x: 314, y: -200, width: 16, height: 400)
+        let degenerateShelf = ArcWindowShelfLayout.resolve(
+            slotAngle: .pi / 2,
+            windowCount: 3,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: degenerateBoundsDown,
+            discRadius: 340
+        )
+        XCTAssertTrue(degenerateShelf.size.width.isFinite)
+        XCTAssertTrue(degenerateShelf.size.height.isFinite)
+        XCTAssertTrue(degenerateShelf.center.x.isFinite && degenerateShelf.center.y.isFinite)
+        XCTAssertEqual(degenerateShelf.size.width, 140, accuracy: 0.001)
+        XCTAssertEqual(degenerateShelf.size.height, ArcWindowShelfLayout.stackHeight(windowCount: 3), accuracy: 0.001)
+    }
 }

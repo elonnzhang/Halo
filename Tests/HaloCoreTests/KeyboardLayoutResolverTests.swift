@@ -472,6 +472,129 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_profileCycleDelta_dvorakQwertyCmdAndCharactersPreference() {
+        // Dvorak - QWERTY ⌘: Command layer switches back to QWERTY `characters` while
+        // `charactersIgnoringModifiers` still reflects Dvorak.
+        // ⌘- (keyCode 27) and ⌘= (keyCode 24) must NOT be hijacked as profile cycle.
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "-",
+                charactersIgnoringModifiers: "[",
+                keyCode: 27
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "=",
+                charactersIgnoringModifiers: "]",
+                keyCode: 24
+            )
+        )
+        // Dvorak - QWERTY ⌘: ⌘[ (keyCode 33) and ⌘] (keyCode 30) resolve to -1 / +1.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "[",
+                charactersIgnoringModifiers: "/",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "]",
+                charactersIgnoringModifiers: "=",
+                keyCode: 30
+            ),
+            1
+        )
+
+        // Standard Dvorak: `[` on keyCode 27 and `]` on keyCode 24.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "[",
+                charactersIgnoringModifiers: "[",
+                keyCode: 27
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "]",
+                charactersIgnoringModifiers: "]",
+                keyCode: 24
+            ),
+            1
+        )
+
+        // Empty `characters` falls back to `charactersIgnoringModifiers`.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "",
+                charactersIgnoringModifiers: "[",
+                keyCode: 27
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "",
+                charactersIgnoringModifiers: "]",
+                keyCode: 24
+            ),
+            1
+        )
+
+        // German QWERTZ, French AZERTY, and non-ASCII layouts still fall back to hardware keyCodes 33 / 30.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "ü",
+                charactersIgnoringModifiers: "ü",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "+",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "^",
+                charactersIgnoringModifiers: "^",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "$",
+                charactersIgnoringModifiers: "$",
+                keyCode: 30
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "х",
+                charactersIgnoringModifiers: "х",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "ъ",
+                charactersIgnoringModifiers: "ъ",
+                keyCode: 30
+            ),
+            1
+        )
+    }
+
     // MARK: - digitSlotIndex
 
     func test_digitSlotIndex_allTwelveSlotsAndInvalidKeyCodes() {

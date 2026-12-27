@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import ApplicationServices
 import XCTest
 import HaloCore
 @testable import HaloUI
@@ -735,6 +736,214 @@ final class AXRuntimeTests: XCTestCase {
         let result = await task.value
         XCTAssertFalse(result)
         XCTAssertEqual(trace.events, ["resolve", "preRaise:window-cancel-activate", "activate-start"])
+    }
+
+    func testPerformRaiseWindowPropagatesCancellationDuringResolve() async {
+        let trace = EventTrace()
+        let resolveObservedCancel = LockedFlag()
+        let resolveDone = DispatchSemaphore(value: 0)
+        let (startedStream, signalStarted) = makeSignalStream()
+
+        let task = Task {
+            await AXWindowRuntime.performRaiseWindow(
+                timeout: 2.0,
+                resolve: { isCancelled in
+                    trace.append("resolve-start")
+                    signalStarted.yield()
+                    signalStarted.finish()
+                    let deadline = Date().addingTimeInterval(1.0)
+                    while !isCancelled() && Date() < deadline {
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    if isCancelled() {
+                        resolveObservedCancel.setTrue()
+                    }
+                    resolveDone.signal()
+                    return "late-window-handle"
+                },
+                preRaise: { handle in
+                    trace.append("preRaise:\(handle)")
+                    return true
+                },
+                activateApp: {
+                    trace.append("activate")
+                    return true
+                },
+                postRaise: { handle in
+                    trace.append("postRaise:\(handle)")
+                    return true
+                }
+            )
+        }
+
+        for await _ in startedStream { break }
+        let start = ContinuousClock.now
+        task.cancel()
+        let result = await task.value
+        let elapsed = start.duration(to: .now)
+
+        XCTAssertFalse(result)
+        XCTAssertLessThan(elapsed, .milliseconds(500))
+        XCTAssertEqual(resolveDone.wait(timeout: .now() + 1.0), .success)
+        XCTAssertTrue(resolveObservedCancel.value)
+        XCTAssertEqual(trace.events, ["resolve-start"])
+    }
+
+    // MARK: - AXWindowRuntime.isStandardWindowSubrole & resolveMatchingWindowIndex
+
+    func testIsStandardWindowSubroleAcceptsStandardAndEmptyAndRejectsNonStandard() {
+        XCTAssertTrue(AXWindowRuntime.isStandardWindowSubrole(""))
+        XCTAssertTrue(AXWindowRuntime.isStandardWindowSubrole(kAXStandardWindowSubrole as String))
+        XCTAssertFalse(AXWindowRuntime.isStandardWindowSubrole(kAXDialogSubrole as String))
+        XCTAssertFalse(AXWindowRuntime.isStandardWindowSubrole("AXSheet"))
+        XCTAssertFalse(AXWindowRuntime.isStandardWindowSubrole("AXFloatingWindow"))
+    }
+
+    func testResolveMatchingWindowIndexCoversFastPathFallbackNonStandardClosedAndBounds() {
+        // 1. Exact match at preferred index (with expected title and with nil/blank title).
+        let standard = [
+            (title: "Alpha", isStandard: true),
+            (title: "Beta", isStandard: true),
+            (title: "Gamma", isStandard: true),
+        ]
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 1,
+                expectedTitle: "Beta",
+                candidates: standard
+            ),
+            1
+        )
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 1,
+                expectedTitle: nil,
+                candidates: standard
+            ),
+            1
+        )
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 1,
+                expectedTitle: "  \n\t ",
+                candidates: standard
+            ),
+            1
+        )
+
+        // 2. Shifted index after sheet insert or sibling window close recovered by title.
+        let shiftedAfterSheet = [
+            (title: "Save Sheet", isStandard: false),
+            (title: "Alpha", isStandard: true),
+            (title: "Beta", isStandard: true),
+        ]
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 1,
+                expectedTitle: "Beta",
+                candidates: shiftedAfterSheet
+            ),
+            2
+        )
+
+        // 3. Non-standard subrole at preferred index is rejected:
+        //    - with expectedTitle: skips preferred even if title matches, falls back to standard window
+        //    - with expectedTitle == nil: returns nil (fail closed)
+        let sheetAtPreferred = [
+            (title: "Beta", isStandard: false),
+            (title: "Alpha", isStandard: true),
+            (title: "Beta", isStandard: true),
+        ]
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: "Beta",
+                candidates: sheetAtPreferred
+            ),
+            2
+        )
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: nil,
+                candidates: sheetAtPreferred
+            )
+        )
+
+        // 4. Closed expected window returns nil (fail closed; never raise wrong window or sheet).
+        let closedTarget = [
+            (title: "Alpha", isStandard: true),
+            (title: "Closed Doc", isStandard: false),
+            (title: "Gamma", isStandard: true),
+        ]
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: "Closed Doc",
+                candidates: closedTarget
+            )
+        )
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 2,
+                expectedTitle: "Gone Forever",
+                candidates: closedTarget
+            )
+        )
+
+        // 5. Whitespace-trimmed title matching (both preferred fast-path and fallback scan).
+        let paddedTitles = [
+            (title: "  Alpha \n", isStandard: true),
+            (title: "\t Beta  ", isStandard: true),
+        ]
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: "\tAlpha  ",
+                candidates: paddedTitles
+            ),
+            0
+        )
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: "  Beta\n",
+                candidates: paddedTitles
+            ),
+            1
+        )
+
+        // 6. Out-of-bounds preferred index recovered by title, nil when expectedTitle is nil.
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 5,
+                expectedTitle: "Gamma",
+                candidates: standard
+            ),
+            2
+        )
+        XCTAssertEqual(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: -1,
+                expectedTitle: "Alpha",
+                candidates: standard
+            ),
+            0
+        )
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 5,
+                expectedTitle: nil,
+                candidates: standard
+            )
+        )
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: -1,
+                expectedTitle: nil,
+                candidates: standard
+            )
+        )
     }
 
     // MARK: - ContinuationTimeoutGate

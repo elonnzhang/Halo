@@ -973,7 +973,10 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
         }
 
         // 3. Nothing clears everything: stay on screen in the best corner.
-        let width = min(maxCapsuleWidth, max(safe.width, capsuleWidthSteps.last ?? maxCapsuleWidth))
+        let minStep = capsuleWidthSteps.last ?? maxCapsuleWidth
+        let width: CGFloat = safe.width > 0
+            ? min(maxCapsuleWidth, safe.width)
+            : minStep
         let fallback = cornerRect(rankedCorners[0], width: width)
         let clamped = CGRect(
             x: safe.width >= width ? min(max(fallback.minX, safe.minX), safe.maxX - width) : safe.midX - width / 2,

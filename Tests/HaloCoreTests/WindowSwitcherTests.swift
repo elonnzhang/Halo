@@ -23,6 +23,30 @@ private actor FakeWindowRuntime: WindowRuntime {
     }
 }
 
+private actor TitleAwareWindowRuntime: WindowRuntime {
+    private let raiseResult: Bool
+    private(set) var legacyRaiseCalls: [(id: Int, bundleID: String)] = []
+    private(set) var titledRaiseCalls: [(id: Int, title: String?, bundleID: String)] = []
+
+    init(raiseResult: Bool = true) {
+        self.raiseResult = raiseResult
+    }
+
+    func listWindows(bundleID: String, limit: Int) async -> [AppWindowSummary] {
+        []
+    }
+
+    func raiseWindow(id: Int, bundleID: String) async -> Bool {
+        legacyRaiseCalls.append((id, bundleID))
+        return raiseResult
+    }
+
+    func raiseWindow(id: Int, title: String?, bundleID: String) async -> Bool {
+        titledRaiseCalls.append((id, title, bundleID))
+        return raiseResult
+    }
+}
+
 private func window(_ id: Int, _ title: String, minimized: Bool = false) -> AppWindowSummary {
     AppWindowSummary(id: id, title: title, isMinimized: minimized)
 }
@@ -80,5 +104,39 @@ final class WindowSwitcherTests: XCTestCase {
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.id, 3)
         XCTAssertEqual(calls.first?.bundleID, "com.test.app")
+    }
+
+    func test_raiseWithTitle_forwardsTitleToTitleAwareRuntime() async {
+        let runtime = TitleAwareWindowRuntime(raiseResult: true)
+        let switcher = WindowSwitcher(runtime: runtime)
+
+        let okTitled = await switcher.raise(windowID: 2, title: "Project Notes", bundleID: "com.test.app")
+        let okUntitled = await switcher.raise(windowID: 4, bundleID: "com.test.app")
+        XCTAssertTrue(okTitled)
+        XCTAssertTrue(okUntitled)
+
+        let titledCalls = await runtime.titledRaiseCalls
+        let legacyCalls = await runtime.legacyRaiseCalls
+        XCTAssertTrue(legacyCalls.isEmpty)
+        XCTAssertEqual(titledCalls.count, 2)
+        XCTAssertEqual(titledCalls[0].id, 2)
+        XCTAssertEqual(titledCalls[0].title, "Project Notes")
+        XCTAssertEqual(titledCalls[0].bundleID, "com.test.app")
+        XCTAssertEqual(titledCalls[1].id, 4)
+        XCTAssertNil(titledCalls[1].title)
+        XCTAssertEqual(titledCalls[1].bundleID, "com.test.app")
+    }
+
+    func test_raiseWithTitle_legacyRuntimeFallsBackViaDefaultExtension() async {
+        let runtime = FakeWindowRuntime(raiseResult: true)
+        let switcher = WindowSwitcher(runtime: runtime)
+
+        let ok = await switcher.raise(windowID: 5, title: "Spec Draft", bundleID: "com.test.legacy")
+        XCTAssertTrue(ok)
+
+        let calls = await runtime.raiseCalls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.id, 5)
+        XCTAssertEqual(calls.first?.bundleID, "com.test.legacy")
     }
 }

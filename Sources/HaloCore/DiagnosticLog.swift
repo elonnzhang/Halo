@@ -129,9 +129,28 @@ public enum DiagnosticLog {
         if limit == 0 { return Data() }
 
         let truncated = st.st_size > Int64(limit)
+        var startsAtLineBoundary = false
         if truncated {
             let startOffset = st.st_size - Int64(limit)
-            guard Darwin.lseek(fd, off_t(startOffset), SEEK_SET) >= 0 else { return nil }
+            guard Darwin.lseek(fd, off_t(startOffset - 1), SEEK_SET) >= 0 else { return nil }
+            var prevByte: UInt8 = 0
+            while true {
+                let (count, readErr): (ssize_t, Int32) = withUnsafeMutableBytes(of: &prevByte) { raw in
+                    guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                    let n = Darwin.read(fd, base, 1)
+                    return (n, n < 0 ? errno : 0)
+                }
+                if count == 1 {
+                    startsAtLineBoundary = (prevByte == 0x0A)
+                    break
+                } else if count == 0 {
+                    return Data()
+                } else if readErr == EINTR {
+                    continue
+                } else {
+                    return nil
+                }
+            }
         }
 
         var data = Data()
@@ -155,7 +174,7 @@ public enum DiagnosticLog {
             }
         }
 
-        if truncated, !data.isEmpty {
+        if truncated, !startsAtLineBoundary, !data.isEmpty {
             // Drop any leading partial line (or orphaned UTF-8 continuation
             // bytes if there is no newline) so strict UTF-8 readers never
             // fail on a mid-codepoint truncation boundary.
