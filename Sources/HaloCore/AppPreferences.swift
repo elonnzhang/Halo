@@ -351,18 +351,16 @@ public final class AppPreferences: ObservableObject {
         }
     }
 
-    public static let validHotkeyKeyCodeRange: ClosedRange<UInt32> = 0...127
-
     public var hotkeyKeyCode: UInt32 {
         get {
             guard let stored = readNumericInt(forKey: Keys.hotkeyKeyCode),
                   let raw = UInt32(exactly: stored),
-                  Self.validHotkeyKeyCodeRange.contains(raw)
+                  KeyboardShortcut.isValidSummonKeyCode(raw)
             else { return 49 }
             return raw
         }
         set {
-            let sanitized = Self.validHotkeyKeyCodeRange.contains(newValue) ? newValue : 49
+            let sanitized = KeyboardShortcut.isValidSummonKeyCode(newValue) ? newValue : 49
             objectWillChange.send()
             withInternalDefaultsWrite {
                 defaults.set(Int(sanitized), forKey: Keys.hotkeyKeyCode)

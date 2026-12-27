@@ -183,16 +183,21 @@ public enum LauncherLocalGestureRoutingPolicy {
 }
 
 /// Pure deferral policy for wheel slot refreshes while a cold-launch
-/// `.committing` dwell is in flight.
+/// `.committing` dwell is in flight or while fullscreen ALL Launchpad is open.
 ///
 /// Rebuilding slots (`refreshSlots()`) or recomputing run states during a
 /// cold-launch dwell would overwrite the committing petal's `.launching`
-/// feedback back to `.launchable` before the target app launches. Callers
-/// check this policy and set `pendingSlotRefresh = true` so the refresh
-/// replays once the wheel hides or is re-summoned.
+/// feedback back to `.launchable` before the target app launches. While ALL
+/// Launchpad (`isGridMode`) is open, the wheel is hidden and slot mutations
+/// (`⌘P` pin/unpin, `⌘Q` quit, background app launches/exits, usage resets)
+/// must defer with `pendingSlotRefresh = true` rather than being dropped, so
+/// they replay on every exit path (including `dismissForExternalAction()`).
 public enum LauncherSlotRefreshPolicy {
-    public static func shouldDeferRefresh(isLaunchCommitInFlight: Bool) -> Bool {
-        isLaunchCommitInFlight
+    public static func shouldDeferRefresh(
+        isLaunchCommitInFlight: Bool,
+        isGridMode: Bool = false
+    ) -> Bool {
+        isLaunchCommitInFlight || isGridMode
     }
 }
 

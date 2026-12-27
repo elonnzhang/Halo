@@ -58,7 +58,11 @@ struct WhitelistTab: View {
                 subtitle: "Halo won't summon while these apps are frontmost."
             ) {
                 Button {
-                    guard !hasActiveModal else { return }
+                    guard SettingsModalPresentationPolicy.canPresentLocalModal(
+                        hasLocalModal: hasActiveModal,
+                        isBusy: false,
+                        canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                    ) else { return }
                     cancelRecommendedScan()
                     pickerVisible = true
                 } label: {
@@ -215,7 +219,11 @@ struct WhitelistTab: View {
 
     private var recommendedButton: some View {
         Button("Apply recommended") {
-            guard !isScanningRecommended, !hasActiveModal else { return }
+            guard SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: hasActiveModal,
+                isBusy: isScanningRecommended,
+                canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+            ) else { return }
             let scanID = UUID()
             recommendedScanID = scanID
             isScanningRecommended = true
@@ -240,8 +248,11 @@ struct WhitelistTab: View {
                 }
                 guard !Task.isCancelled,
                       recommendedScanID == scanID,
-                      !hasActiveModal,
-                      ProfileTransferUI.canPresentSettingsModal else { return }
+                      SettingsModalPresentationPolicy.canPresentLocalModal(
+                          hasLocalModal: hasActiveModal,
+                          isBusy: false,
+                          canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                      ) else { return }
                 guard !recommended.isEmpty else {
                     SettingsToastCenter.shared.show(
                         NSLocalizedString(

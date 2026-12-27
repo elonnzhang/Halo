@@ -1222,6 +1222,87 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(casesChecked, 8)
     }
 
+    func test_settingsModalPresentationPolicy_whitelistTabModalGates() {
+        // Gate 1: "Add app…" button (isBusy: false)
+        // Allowed when no local or external Settings modal is active.
+        XCTAssertTrue(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: true
+            )
+        )
+        // Blocked when another Settings modal (e.g. KeyboardShortcutsSheet / open panel) is active,
+        // even though WhitelistTab has no local modal open.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: false
+            )
+        )
+        // Blocked when a local WhitelistTab modal is already presented.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: true,
+                isBusy: false,
+                canPresentSettingsModal: true
+            )
+        )
+
+        // Gate 2: "Apply recommended" pre-scan start (isBusy: isScanningRecommended)
+        // Allowed only when idle and neither local nor external Settings modal is active.
+        XCTAssertTrue(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: true
+            )
+        )
+        // Blocked during an in-flight scan.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: true,
+                canPresentSettingsModal: true
+            )
+        )
+        // Blocked when an external Settings modal is active, avoiding a wasted detached scan.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: false
+            )
+        )
+
+        // Gate 3: "Apply recommended" post-await confirmation alert (isBusy: false)
+        // Allowed if Settings remained modal-free during the detached scan.
+        XCTAssertTrue(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: true
+            )
+        )
+        // Blocked if an external Settings modal appeared while awaiting the scan.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                isBusy: false,
+                canPresentSettingsModal: false
+            )
+        )
+        // Blocked if a local modal opened while awaiting the scan.
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: true,
+                isBusy: false,
+                canPresentSettingsModal: true
+            )
+        )
+    }
+
     func test_settingsModalPresentationPolicy_canPresentSlotPicker_fullTruthTable() {
         var casesChecked = 0
         for hasActivePicker in [false, true] {

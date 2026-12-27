@@ -339,6 +339,14 @@ public struct KeyboardShortcut: Equatable, Sendable {
         103, 111, 105, 107, 113, 106, 64, 79, 80, 90, // F11–F20
     ]
 
+    /// Returns whether `keyCode` is a valid non-modifier Carbon virtual keycode
+    /// (`0...127`, excluding modifier keycodes `54...63`) for global summon hotkeys.
+    public static func isValidSummonKeyCode(_ keyCode: UInt32) -> Bool {
+        guard let raw = UInt16(exactly: keyCode),
+              validSummonKeyCodeRange.contains(raw) else { return false }
+        return !modifierVirtualKeyCodes.contains(raw)
+    }
+
     /// Returns whether `keyCode` + `modifiers` is safe to bind as a global
     /// Carbon summon hotkey. Rejects out-of-range (`> 127`) and modifier
     /// virtual keycodes (`54...63`), unmodified keys, and Shift-only
@@ -348,9 +356,7 @@ public struct KeyboardShortcut: Equatable, Sendable {
         keyCode: UInt16,
         modifiers: HotkeyModifiers
     ) -> Bool {
-        guard Self.validSummonKeyCodeRange.contains(keyCode),
-              !Self.modifierVirtualKeyCodes.contains(keyCode)
-        else { return false }
+        guard isValidSummonKeyCode(UInt32(keyCode)) else { return false }
         guard !modifiers.isEmpty else { return false }
         if modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control) {
             return true

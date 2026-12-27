@@ -374,6 +374,52 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.hotkeyKeyCode, 127)
     }
 
+    func test_hotkeyKeyCode_rejectsModifierVirtualKeyCodesOnDirectSetAndExternalRead() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Direct programmatic sets of modifier virtual keycodes (54...63) must fall back to 49 (Space).
+        for modifierCode: UInt32 in 54...63 {
+            prefs.hotkeyKeyCode = 36
+            XCTAssertEqual(prefs.hotkeyKeyCode, 36)
+
+            prefs.hotkeyKeyCode = modifierCode
+            XCTAssertEqual(
+                prefs.hotkeyKeyCode,
+                49,
+                "Direct set of modifier keyCode \(modifierCode) must fall back to 49"
+            )
+            XCTAssertEqual(
+                defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode),
+                49,
+                "Direct set of modifier keyCode \(modifierCode) must persist 49"
+            )
+        }
+
+        // External UserDefaults writes of modifier virtual keycodes (including 55 / Command) must fall back to 49.
+        defaults.set(55, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+
+        for modifierCode in 54...63 {
+            defaults.set(modifierCode, forKey: AppPreferences.Keys.hotkeyKeyCode)
+            XCTAssertEqual(
+                prefs.hotkeyKeyCode,
+                49,
+                "External defaults read of modifier keyCode \(modifierCode) must fall back to 49"
+            )
+        }
+
+        // Boundary and ordinary non-modifier keycodes persist cleanly on both write and external read.
+        for validCode: UInt32 in [0, 49, 53, 64, 127] {
+            prefs.hotkeyKeyCode = validCode
+            XCTAssertEqual(prefs.hotkeyKeyCode, validCode)
+            XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), Int(validCode))
+
+            defaults.set(Int(validCode), forKey: AppPreferences.Keys.hotkeyKeyCode)
+            XCTAssertEqual(prefs.hotkeyKeyCode, validCode)
+        }
+    }
+
     func test_appLanguageOverride_trimsAndClearsWhitespaceToNil() {
         let defaults = freshDefaults()
         let baselineAppleLanguages = defaults.array(forKey: "AppleLanguages") as? [String]

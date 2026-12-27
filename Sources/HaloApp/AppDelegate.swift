@@ -74,7 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// still displaying the wheel; replayed once the wheel hides.
     private var pendingPostCommitActivationBundleID: String?
     /// Set when slot refresh work arrives during a cold-launch `.committing`
-    /// dwell; replayed once the wheel hides (or on re-summon).
+    /// dwell or while ALL Launchpad is open; replayed once the launcher hides
+    /// (or on wheel return / re-summon).
     private var pendingSlotRefresh = false
     private var phaseObserver: AnyCancellable?
     private var isLaunchingScene = false
@@ -562,7 +563,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.setPresenterMode(prefs.presenterModeEnabled)
         let slotsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
         if slotsFingerprint != lastSlotsPrefsFingerprint || pendingSlotRefresh {
-            if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
+            if LauncherSlotRefreshPolicy.shouldDeferRefresh(
+                isLaunchCommitInFlight: launchCommitTask != nil,
+                isGridMode: state.isGridMode
+            ) {
                 pendingSlotRefresh = true
             } else {
                 refreshSlots()
@@ -985,7 +989,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         launchedBundleID: bid,
                         isLaunchedRegularAlive: isAlive
                     )
-                } else if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: self.launchCommitTask != nil) {
+                } else if LauncherSlotRefreshPolicy.shouldDeferRefresh(
+                    isLaunchCommitInFlight: self.launchCommitTask != nil,
+                    isGridMode: self.state.isGridMode
+                ) {
                     self.pendingSlotRefresh = true
                 } else {
                     self.refreshSlotRunStates()
@@ -1152,7 +1159,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
+        if LauncherSlotRefreshPolicy.shouldDeferRefresh(
+            isLaunchCommitInFlight: launchCommitTask != nil,
+            isGridMode: state.isGridMode
+        ) {
             pendingSlotRefresh = true
             if hasDynamicProfile {
                 NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
@@ -1325,7 +1335,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Refresh the wheel slots after usage history is cleared from Settings
     /// or Diagnostics so auto-filled slots update immediately.
     func refreshSlotsAfterUsageReset() {
-        if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
+        if LauncherSlotRefreshPolicy.shouldDeferRefresh(
+            isLaunchCommitInFlight: launchCommitTask != nil,
+            isGridMode: state.isGridMode
+        ) {
             pendingSlotRefresh = true
             return
         }
@@ -1399,10 +1412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshSlotsBody() {
-        // Wheel slots aren't visible while the ALL grid is on — skip
+        // Wheel slots aren't visible while the ALL grid is on — defer
         // the work so the activation observer doesn't churn through
-        // identity-color extraction during a grid session.
-        guard !state.isGridMode else { return }
+        // identity-color extraction during a grid session, and replay
+        // once ALL exits.
+        guard !state.isGridMode else {
+            pendingSlotRefresh = true
+            return
+        }
         pendingSlotRefresh = false
         lastSlotsPrefsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
         // Scan running apps once and share the snapshot across the active
@@ -1554,10 +1571,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         HaloLog.summon.debug("summon source=\(source)")
         cancelPendingLaunchCommit()
-        if pendingSlotRefresh {
-            pendingSlotRefresh = false
-            refreshSlots()
-        }
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -1568,7 +1581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if wasGridMode {
             grid.dismissForWheelResummon()
             // Sync slots in case the user pinned/unpinned apps via ⌘P or the
-            // ALL context menu while `refreshSlotsBody` was skipped during grid mode.
+            // ALL context menu while `refreshSlotsBody` was deferred during grid mode.
+            refreshSlots()
+        } else if pendingSlotRefresh {
             refreshSlots()
         }
         suppressNextHoldRelease = false

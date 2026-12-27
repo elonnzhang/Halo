@@ -1852,14 +1852,40 @@ final class LauncherInputRoutingTests: XCTestCase {
     // MARK: - LauncherSlotRefreshPolicy
 
     func test_slotRefreshPolicy_defersOnlyWhileLaunchCommitIsInFlight() {
+        // 1-arg default (`isGridMode: false`) compatibility
         XCTAssertTrue(
             LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: true),
             "slot refreshes must defer during an active cold-launch commit dwell"
         )
         XCTAssertFalse(
             LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: false),
-            "slot refreshes must run immediately when no cold-launch commit dwell is in flight"
+            "slot refreshes must run immediately when no cold-launch commit dwell is in flight and ALL is closed"
         )
+    }
+
+    func test_slotRefreshPolicy_defersDuringLaunchCommitOrGridMode_truthTable() {
+        let cases: [(inFlight: Bool, gridMode: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  true),
+            (true,  false, true),
+            (true,  true,  true),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.inFlight ? 2 : 0) | (c.gridMode ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSlotRefreshPolicy.shouldDeferRefresh(
+                    isLaunchCommitInFlight: c.inFlight,
+                    isGridMode: c.gridMode
+                ),
+                c.expected,
+                "Mismatch for isLaunchCommitInFlight=\(c.inFlight), isGridMode=\(c.gridMode)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
     }
 
     // MARK: - LauncherOnboardingTransitionPolicy

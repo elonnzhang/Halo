@@ -1,9 +1,11 @@
 import Carbon.HIToolbox
+import HaloCore
 import XCTest
 @testable import HaloUI
 
 /// Drives `HaloHotkey`'s press/release state machine directly via its internal
-/// callbacks without registering a global OS hotkey.
+/// callbacks (with a single live Carbon registration/unregistration guard test
+/// that always unregisters in `defer`).
 @MainActor
 final class HaloHotkeyTests: XCTestCase {
 
@@ -386,5 +388,127 @@ final class HaloHotkeyTests: XCTestCase {
         // Subsequent calls short-circuit once installed.
         XCTAssertTrue(HaloHotkey.installHandlerIfNeeded())
         XCTAssertEqual(installAttempts, 2)
+    }
+
+    // MARK: - Registration safety guard
+
+    func test_isAcceptableRegistration_truthTable() {
+        let cmd = UInt32(cmdKey)
+        let opt = UInt32(optionKey)
+        let ctrl = UInt32(controlKey)
+        let shift = UInt32(shiftKey)
+
+        // Lock HaloCore's HotkeyModifiers.carbonMask parity against Carbon HIToolbox constants.
+        XCTAssertEqual(HotkeyModifiers.allValid.carbonMask, cmd | opt | ctrl | shift)
+
+        // Accepted chords.
+        XCTAssertTrue(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: cmd | opt))      // ⌘⌥Space
+        XCTAssertTrue(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: ctrl))           // ⌃Space
+        XCTAssertTrue(HaloHotkey.isAcceptableRegistration(keyCode: 122, carbonModifiers: shift))         // ⇧F1
+        XCTAssertTrue(HaloHotkey.isAcceptableRegistration(keyCode: 0, carbonModifiers: cmd | shift))     // ⌘⇧A
+
+        // Bare keys (carbonModifiers == 0).
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 0, carbonModifiers: 0))
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: 0))
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 122, carbonModifiers: 0))
+
+        // Unsafe Shift-only non-function keys (would hijack uppercase typing / Shift+Space).
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 0, carbonModifiers: shift))          // ⇧A
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: shift))         // ⇧Space
+
+        // Modifier virtual keycodes 54...63.
+        for modifierKeyCode: UInt32 in 54...63 {
+            XCTAssertFalse(
+                HaloHotkey.isAcceptableRegistration(keyCode: modifierKeyCode, carbonModifiers: cmd | opt),
+                "Modifier virtual keyCode \(modifierKeyCode) must be rejected"
+            )
+        }
+
+        // Out-of-range keycodes (> 127 and > UInt16.max).
+        for outOfRange: UInt32 in [128, 200, UInt32(UInt16.max), UInt32(UInt16.max) + 1, UInt32.max] {
+            XCTAssertFalse(
+                HaloHotkey.isAcceptableRegistration(keyCode: outOfRange, carbonModifiers: cmd | opt),
+                "Out-of-range keyCode \(outOfRange) must be rejected"
+            )
+        }
+
+        // Unknown / unsupported Carbon modifier bits (e.g. Caps Lock alphaLock or high bits).
+        let capsLock = UInt32(alphaLock)
+        let highBit: UInt32 = 1 << 20
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: capsLock))
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: cmd | capsLock))
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: highBit))
+        XCTAssertFalse(HaloHotkey.isAcceptableRegistration(keyCode: 49, carbonModifiers: cmd | opt | highBit))
+    }
+
+    func test_register_rejectsUnsafeCombosAndUnregistersPriorValidRegistration() {
+        let hotkey = HaloHotkey()
+        defer { hotkey.unregister() }
+
+        let unsafeCombos: [(String, UInt32, UInt32)] = [
+            ("Shift+A", 0, UInt32(shiftKey)),
+            ("Shift+Space", 49, UInt32(shiftKey)),
+            ("Bare Space", 49, 0),
+            ("Modifier keyCode 55", 55, UInt32(cmdKey | optionKey)),
+            ("Out-of-range keyCode 128", 128, UInt32(cmdKey | optionKey)),
+            ("Unknown Carbon modifier bit", 49, UInt32(cmdKey) | (1 << 20)),
+        ]
+
+        for (label, keyCode, mods) in unsafeCombos {
+            let ok = hotkey.register(keyCode: keyCode, carbonModifiers: mods) { _ in }
+            XCTAssertFalse(ok, "register() must reject \(label)")
+            XCTAssertFalse(hotkey.hasHotKeyRefForTesting, "\(label) must not hold a Carbon handle")
+            XCTAssertNil(hotkey.assignedIDForTesting, "\(label) must not leave an assigned ID")
+            XCTAssertNil(hotkey.listener, "\(label) must leave listener nil")
+            XCTAssertFalse(hotkey.holdEngaged, "\(label) must leave holdEngaged false")
+        }
+
+        // Seed an active registry entry + engaged hold state (simulating an active
+        // hotkey), then re-register with an unsafe combo and verify clean teardown.
+        var priorEvents: [HaloHotkey.Event] = []
+        hotkey.listener = { priorEvents.append($0) }
+        let seededID = hotkey.installInRegistryForTesting()
+        hotkey.handlePress()
+        XCTAssertTrue(HaloHotkey.hasRegistryEntry(for: seededID))
+        XCTAssertTrue(hotkey.holdEngaged)
+        XCTAssertEqual(priorEvents, [.holdEngaged])
+
+        let rejectedAfterSeeded = hotkey.register(
+            keyCode: 0,
+            carbonModifiers: UInt32(shiftKey)
+        ) { _ in }
+        XCTAssertFalse(rejectedAfterSeeded)
+        XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: seededID))
+        XCTAssertFalse(hotkey.hasHotKeyRefForTesting)
+        XCTAssertNil(hotkey.assignedIDForTesting)
+        XCTAssertNil(hotkey.listener)
+        XCTAssertFalse(hotkey.holdEngaged)
+
+        // Also exercise a real Carbon RegisterEventHotKey -> invalid re-registration
+        // path using an obscure unused chord (⌘⌥⌃⇧F19, keyCode 80).
+        let liveRegistered = hotkey.register(
+            keyCode: 80,
+            carbonModifiers: UInt32(cmdKey | optionKey | controlKey | shiftKey)
+        ) { _ in }
+        XCTAssertTrue(liveRegistered)
+        let liveID = hotkey.assignedIDForTesting
+        XCTAssertNotNil(liveID)
+        XCTAssertTrue(hotkey.hasHotKeyRefForTesting)
+        if let liveID {
+            XCTAssertTrue(HaloHotkey.hasRegistryEntry(for: liveID))
+        }
+
+        let rejectedAfterLive = hotkey.register(
+            keyCode: 49,
+            carbonModifiers: UInt32(shiftKey)
+        ) { _ in }
+        XCTAssertFalse(rejectedAfterLive)
+        if let liveID {
+            XCTAssertFalse(HaloHotkey.hasRegistryEntry(for: liveID))
+        }
+        XCTAssertFalse(hotkey.hasHotKeyRefForTesting)
+        XCTAssertNil(hotkey.assignedIDForTesting)
+        XCTAssertNil(hotkey.listener)
+        XCTAssertFalse(hotkey.holdEngaged)
     }
 }

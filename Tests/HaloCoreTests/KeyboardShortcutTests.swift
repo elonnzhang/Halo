@@ -269,7 +269,30 @@ final class KeyboardShortcutTests: XCTestCase {
         }
     }
 
-    // MARK: - isAcceptableSummonHotkey
+    // MARK: - isValidSummonKeyCode & isAcceptableSummonHotkey
+
+    func test_isValidSummonKeyCode_validatesRangeAndRejectsModifierVirtualKeyCodes() {
+        for validCode: UInt32 in [0, 49, 53, 64, 127] {
+            XCTAssertTrue(
+                KeyboardShortcut.isValidSummonKeyCode(validCode),
+                "Expected keyCode \(validCode) to be valid"
+            )
+        }
+
+        for modifierCode: UInt32 in 54...63 {
+            XCTAssertFalse(
+                KeyboardShortcut.isValidSummonKeyCode(modifierCode),
+                "Modifier virtual keyCode \(modifierCode) must be rejected"
+            )
+        }
+
+        for outOfRangeCode: UInt32 in [128, 129, 255, UInt32(UInt16.max), UInt32(UInt16.max) + 1, UInt32.max] {
+            XCTAssertFalse(
+                KeyboardShortcut.isValidSummonKeyCode(outOfRangeCode),
+                "Out-of-range keyCode \(outOfRangeCode) must be rejected"
+            )
+        }
+    }
 
     func test_isAcceptableSummonHotkey_rejectsBareKeys() {
         let sampleKeyCodes: [UInt16] = [

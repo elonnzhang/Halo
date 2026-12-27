@@ -97,14 +97,40 @@ public final class HaloHotkey {
         pruneRegistry()
     }
 
+    /// Validates that a raw Carbon `keyCode` + `carbonModifiers` pair forms a
+    /// safe summon hotkey before passing it to `RegisterEventHotKey`.
+    internal static func isAcceptableRegistration(
+        keyCode: UInt32,
+        carbonModifiers: UInt32
+    ) -> Bool {
+        guard let rawKeyCode = UInt16(exactly: keyCode) else { return false }
+        let allowedCarbonMask = UInt32(cmdKey | optionKey | controlKey | shiftKey)
+        guard (carbonModifiers & ~allowedCarbonMask) == 0 else { return false }
+
+        var mods: HotkeyModifiers = []
+        if carbonModifiers & UInt32(cmdKey) != 0 { mods.insert(.command) }
+        if carbonModifiers & UInt32(optionKey) != 0 { mods.insert(.option) }
+        if carbonModifiers & UInt32(controlKey) != 0 { mods.insert(.control) }
+        if carbonModifiers & UInt32(shiftKey) != 0 { mods.insert(.shift) }
+
+        return KeyboardShortcut.isAcceptableSummonHotkey(keyCode: rawKeyCode, modifiers: mods)
+    }
+
     /// Register a hotkey chord. Returns `false` if registration fails (typically: the
-    /// chord is already claimed by another app).
+    /// chord is already claimed by another app or fails safety validation).
     @discardableResult
     public func register(keyCode: UInt32, carbonModifiers: UInt32,
                          listener: @escaping (Event) -> Void) -> Bool
     {
         // If a previous registration exists, drop it before claiming a new chord.
         if hotKeyRef != nil || assignedID != nil { unregister() }
+
+        guard Self.isAcceptableRegistration(keyCode: keyCode, carbonModifiers: carbonModifiers) else {
+            self.listener = nil
+            self.holdEngaged = false
+            HaloLog.hotkey.error("Refused unsafe hotkey registration keyCode=\(keyCode) mods=\(carbonModifiers)")
+            return false
+        }
 
         guard Self.installHandlerIfNeeded() else {
             self.listener = nil
@@ -278,6 +304,14 @@ public final class HaloHotkey {
         assignedID = id
         Self.registry[id] = WeakHotkey(value: self)
         return id
+    }
+
+    internal var hasHotKeyRefForTesting: Bool {
+        hotKeyRef != nil
+    }
+
+    internal var assignedIDForTesting: UInt32? {
+        assignedID
     }
 
     internal static func hasRegistryEntry(for id: UInt32) -> Bool {
