@@ -1958,9 +1958,22 @@ private enum PracticePalette {
 /// Compact info strip under the mode header: best median, best accuracy and
 /// completed-run count for the active mode, plus a lightweight reset menu.
 private struct PracticeBestStrip: View {
+    private enum ResetScope: Equatable {
+        case currentMode(PracticeMode)
+        case all
+    }
+
     @ObservedObject var model: PracticeArenaModel
-    @State private var confirmResetCurrent = false
-    @State private var confirmResetAll = false
+    @State private var pendingReset: ResetScope?
+
+    private var dialogTitle: Text {
+        switch pendingReset {
+        case .all:
+            Text("Reset all practice records?")
+        case .currentMode, nil:
+            Text("Reset this mode's record?")
+        }
+    }
 
     var body: some View {
         if let record = model.statsRecord {
@@ -1990,25 +2003,38 @@ private struct PracticeBestStrip: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
-            .confirmationDialog(
-                Text("Reset this mode's record?"),
-                isPresented: $confirmResetCurrent,
-                titleVisibility: .visible
-            ) {
-                Button("Reset", role: .destructive) { model.resetCurrentModeRecord() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This clears the personal bests for this mode on this Mac.")
+            .compatOnChange(of: model.mode) { _ in
+                pendingReset = nil
+            }
+            .onDisappear {
+                pendingReset = nil
             }
             .confirmationDialog(
-                Text("Reset all practice records?"),
-                isPresented: $confirmResetAll,
-                titleVisibility: .visible
-            ) {
-                Button("Reset", role: .destructive) { model.resetAllRecords() }
+                dialogTitle,
+                isPresented: Binding(
+                    get: { pendingReset != nil },
+                    set: { if !$0 { pendingReset = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingReset
+            ) { scope in
+                Button("Reset", role: .destructive) {
+                    switch scope {
+                    case .currentMode(let mode):
+                        guard mode == model.mode else { return }
+                        model.resetCurrentModeRecord()
+                    case .all:
+                        model.resetAllRecords()
+                    }
+                }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This clears the personal bests for every practice mode on this Mac.")
+            } message: { scope in
+                switch scope {
+                case .currentMode:
+                    Text("This clears the personal bests for this mode on this Mac.")
+                case .all:
+                    Text("This clears the personal bests for every practice mode on this Mac.")
+                }
             }
         }
     }
@@ -2028,11 +2054,15 @@ private struct PracticeBestStrip: View {
     private var recordOptionsMenu: some View {
         Menu {
             Button("Reset Current Mode Record", role: .destructive) {
-                confirmResetCurrent = true
+                guard pendingReset == nil else { return }
+                pendingReset = .currentMode(model.mode)
             }
+            .disabled(pendingReset != nil)
             Button("Reset All Practice Records", role: .destructive) {
-                confirmResetAll = true
+                guard pendingReset == nil else { return }
+                pendingReset = .all
             }
+            .disabled(pendingReset != nil)
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 13, weight: .medium))

@@ -49,7 +49,10 @@ struct ProfileCardSheet: View {
     @State private var savedResetTask: Task<Void, Never>?
     @State private var isSaving = false
     @State private var saveTaskID = UUID()
+    @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
+
+    private var isExportBusy: Bool { isCopying || isSaving }
 
     private let previewWidth: CGFloat = 672
     private var previewScale: CGFloat {
@@ -146,7 +149,7 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassButtonStyle()
-                    .disabled(isCopying)
+                    .disabled(isExportBusy)
                     .keyboardShortcut("c", modifiers: .command)
                     .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
@@ -163,7 +166,7 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassProminentButtonStyle()
-                    .disabled(isSaving)
+                    .disabled(isExportBusy)
                     .keyboardShortcut(.defaultAction)
                 }
                 .compatGlassEffectContainer(spacing: 8)
@@ -653,7 +656,7 @@ struct ProfileCardSheet: View {
     }
 
     private func copyCardToClipboard() {
-        guard !isCopying else { return }
+        guard !isExportBusy else { return }
         let snapshot = makeExportSnapshot()
         let needsRunningScan = needsRunningDockScan
         let cold = coldBundleIDs(for: snapshot)
@@ -695,19 +698,10 @@ struct ProfileCardSheet: View {
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
-                if isSheetVisible {
-                    presentErrorAlert(
-                        title: NSLocalizedString("Could not export profile card", comment: ""),
-                        message: NSLocalizedString("Could not render the profile card image.", comment: "")
-                    )
-                } else {
-                    SettingsToastCenter.shared.show(
-                        NSLocalizedString("Could not export profile card", comment: ""),
-                        systemImage: "exclamationmark.triangle.fill",
-                        tone: .warning,
-                        duration: 3.5
-                    )
-                }
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
                 return
             }
 
@@ -741,7 +735,7 @@ struct ProfileCardSheet: View {
     }
 
     private func saveCardAsPNG() {
-        guard !isSaving else { return }
+        guard !isExportBusy else { return }
         isSaving = true
 
         let panel = NSSavePanel()
@@ -750,7 +744,12 @@ struct ProfileCardSheet: View {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(sanitizedFilename(currentProfile.name))-halo-card.png"
 
-        guard panel.runModal() == .OK, let url = panel.url else {
+        let modalResponse: NSApplication.ModalResponse = {
+            isPresentingSavePanel = true
+            defer { isPresentingSavePanel = false }
+            return panel.runModal()
+        }()
+        guard modalResponse == .OK, let url = panel.url else {
             isSaving = false
             return
         }
@@ -774,19 +773,10 @@ struct ProfileCardSheet: View {
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
                 HaloLog.settings.error("Failed to render profile card PNG")
-                if isSheetVisible {
-                    presentErrorAlert(
-                        title: NSLocalizedString("Could not export profile card", comment: ""),
-                        message: NSLocalizedString("Could not render the profile card image.", comment: "")
-                    )
-                } else {
-                    SettingsToastCenter.shared.show(
-                        NSLocalizedString("Could not export profile card", comment: ""),
-                        systemImage: "exclamationmark.triangle.fill",
-                        tone: .warning,
-                        duration: 3.5
-                    )
-                }
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
                 return
             }
 
@@ -806,19 +796,10 @@ struct ProfileCardSheet: View {
                 HaloLog.settings.error(
                     "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible {
-                    presentErrorAlert(
-                        title: NSLocalizedString("Could not export profile card", comment: ""),
-                        message: writeError.localizedDescription
-                    )
-                } else {
-                    SettingsToastCenter.shared.show(
-                        NSLocalizedString("Could not export profile card", comment: ""),
-                        systemImage: "exclamationmark.triangle.fill",
-                        tone: .warning,
-                        duration: 3.5
-                    )
-                }
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: writeError.localizedDescription
+                )
             case .success:
                 HaloLog.settings.info("Saved profile card PNG")
                 if isSheetVisible {
@@ -869,6 +850,15 @@ struct ProfileCardSheet: View {
     }
 
     private func presentErrorAlert(title: String, message: String) {
+        guard isSheetVisible, !isPresentingSavePanel else {
+            SettingsToastCenter.shared.show(
+                title.isEmpty ? message : title,
+                systemImage: "exclamationmark.triangle.fill",
+                tone: .warning,
+                duration: 3.5
+            )
+            return
+        }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

@@ -190,9 +190,17 @@ struct AutoSwitchRulesSection: View {
             }
         }
         .compatOnChange(of: prefs.activeProfileID) { _ in
+            pickerTarget = nil
             cancelReassignmentToast()
         }
+        .compatOnChange(of: prefs.profiles) { newProfiles in
+            if let target = pickerTarget,
+               !newProfiles.contains(where: { $0.id == target.profileID }) {
+                pickerTarget = nil
+            }
+        }
         .onDisappear {
+            pickerTarget = nil
             cancelReassignmentToast()
         }
     }

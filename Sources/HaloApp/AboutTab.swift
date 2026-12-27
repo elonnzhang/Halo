@@ -8,7 +8,6 @@ struct AboutTab: View {
 
     @ObservedObject var prefs: AppPreferences
     @State private var showingDiagnostics = false
-    @State private var showingShortcuts = false
 
     var body: some View {
         SettingsForm(section: .about) {
@@ -52,8 +51,12 @@ struct AboutTab: View {
 
             Section("Shortcuts") {
                 LabeledContent("Keyboard shortcuts") {
-                    Button("View shortcuts…") { showingShortcuts = true }
-                        .compatGlassButtonStyle()
+                    Button("View shortcuts…") {
+                        guard !showingDiagnostics else { return }
+                        SettingsFocusCoordinator.shared.requestShowShortcuts()
+                    }
+                    .compatGlassButtonStyle()
+                    .disabled(showingDiagnostics)
                 }
             }
 
@@ -73,9 +76,6 @@ struct AboutTab: View {
                 prefs: prefs,
                 usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore
             )
-        }
-        .sheet(isPresented: $showingShortcuts) {
-            KeyboardShortcutsSheet(prefs: prefs)
         }
     }
 }

@@ -1201,7 +1201,7 @@ final class StudioModel: ObservableObject {
     }
 
     func exportTheme(includeImages: Bool) {
-        guard !loading, !saving else { return }
+        guard !loading, !saving, !generating, !importing else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
         let exportSource = theme

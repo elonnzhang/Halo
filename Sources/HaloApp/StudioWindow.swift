@@ -329,7 +329,9 @@ private struct StudioEditor: View {
                     Button("Import theme…") { model.importFile(.theme) }
                         .disabled(!model.canImport)
                     Button("Export style only…") { model.exportTheme(includeImages: false) }
+                        .disabled(model.loading || model.saving || model.generating || model.importing)
                     Button("Export with images…") { model.exportTheme(includeImages: true) }
+                        .disabled(model.loading || model.saving || model.generating || model.importing)
                 } label: { Label("Theme files", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
                     .fixedSize().help("Theme files")
                 Button { model.history(redo: false) } label: {
@@ -470,6 +472,7 @@ private struct StudioComposer: View {
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .compatGlassButtonStyle()
+                .disabled(model.generating || model.importing)
                 .help("Local generation tools")
                 if model.generating {
                     Button("Cancel") { model.cancel() }
@@ -481,6 +484,7 @@ private struct StudioComposer: View {
                         .compatGlassProminentButtonStyle()
                 } else {
                     Button("Set up local tools…") { model.toolSheet = true }
+                        .disabled(model.generating || model.importing)
                         .compatGlassProminentButtonStyle()
                 }
             }

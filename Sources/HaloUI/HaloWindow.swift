@@ -814,13 +814,64 @@ public final class HaloWindow {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
+    internal static func refitAnchor(
+        currentAnchor: CGPoint,
+        containingScreenExists: Bool,
+        targetVisibleFrame: CGRect
+    ) -> CGPoint {
+        let isValidFrame = !targetVisibleFrame.isNull
+            && !targetVisibleFrame.isInfinite
+            && targetVisibleFrame.origin.x.isFinite
+            && targetVisibleFrame.origin.y.isFinite
+            && targetVisibleFrame.size.width.isFinite
+            && targetVisibleFrame.size.height.isFinite
+            && targetVisibleFrame.size.width > 0
+            && targetVisibleFrame.size.height > 0
+            && targetVisibleFrame.minX.isFinite
+            && targetVisibleFrame.maxX.isFinite
+            && targetVisibleFrame.minY.isFinite
+            && targetVisibleFrame.maxY.isFinite
+            && targetVisibleFrame.midX.isFinite
+            && targetVisibleFrame.midY.isFinite
+
+        guard isValidFrame else {
+            return (currentAnchor.x.isFinite && currentAnchor.y.isFinite) ? currentAnchor : .zero
+        }
+
+        guard containingScreenExists, currentAnchor.x.isFinite, currentAnchor.y.isFinite else {
+            return CGPoint(x: targetVisibleFrame.midX, y: targetVisibleFrame.midY)
+        }
+
+        return CGPoint(
+            x: min(max(currentAnchor.x, targetVisibleFrame.minX), targetVisibleFrame.maxX),
+            y: min(max(currentAnchor.y, targetVisibleFrame.minY), targetVisibleFrame.maxY)
+        )
+    }
+
     internal func refitToCurrentScreen() {
         guard isWheelActivelyPresented, !isDismissing else { return }
-        guard let screen = activeScreen(for: currentAnchorPoint()) else {
+        let anchor = currentAnchorPoint()
+        guard let screen = activeScreen(for: anchor) else {
             hideBackdrop(animated: false)
             return
         }
-        syncVisiblePresentation(on: screen)
+        let containingScreenExists = NSScreen.screens.contains {
+            RadialPanelFrame.containsInclusive($0.frame, point: anchor)
+        }
+        let nextAnchor = Self.refitAnchor(
+            currentAnchor: anchor,
+            containingScreenExists: containingScreenExists,
+            targetVisibleFrame: screen.visibleFrame
+        )
+        summonAnchor = nextAnchor
+        summonEdgeAnchor = nil
+        let placement = applyPanelPlacement(
+            forAnchor: nextAnchor,
+            on: screen,
+            forceFrameUpdate: false
+        )
+        summonEdgeAnchor = placement.edgeAnchor
+        presentBackdrop(on: screen)
     }
 
     private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.5) -> Bool {

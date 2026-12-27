@@ -33,25 +33,37 @@ struct ProfileBar<Page: View>: View {
     @State private var didSelectRenameText = false
     @FocusState private var renameFieldFocused: Bool
 
-    @State private var showingNewSheet = false
+    private enum ActiveSheet: Identifiable {
+        case newProfile
+        case importPreview(PendingProfileImport)
+        case shareCard(BindingProfile)
+
+        var id: String {
+            switch self {
+            case .newProfile: return "newProfile"
+            case .importPreview(let pending): return "import-\(pending.id.uuidString)"
+            case .shareCard(let profile): return "share-\(profile.id.uuidString)"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
     @State private var newName: String = ""
     @State private var newStart: NewProfileStart = .cloneActive
     @State private var deletingID: UUID?
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
-    @State private var pendingImport: PendingProfileImport?
     @State private var isImportingProfile = false
     @State private var isExportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
-    @State private var sharingCardProfile: BindingProfile?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var hasActiveModal: Bool {
-        showingNewSheet || pendingImport != nil || sharingCardProfile != nil || deletingID != nil
+        activeSheet != nil || deletingID != nil
     }
 
     private func cancelInFlightImport() {
@@ -104,18 +116,21 @@ struct ProfileBar<Page: View>: View {
             clearDragState()
             cancelInFlightImport()
         }
-        .sheet(isPresented: $showingNewSheet) { newProfileSheet }
-        .sheet(item: $pendingImport) { pending in
-            ProfileImportPreviewSheet(
-                pending: pending,
-                onCancel: { pendingImport = nil },
-                onImport: { skipMissing in
-                    handleImport(pending, skipMissing: skipMissing)
-                }
-            )
-        }
-        .sheet(item: $sharingCardProfile) { profile in
-            ProfileCardSheet(profile: profile, prefs: prefs)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .newProfile:
+                newProfileSheet
+            case .importPreview(let pending):
+                ProfileImportPreviewSheet(
+                    pending: pending,
+                    onCancel: { activeSheet = nil },
+                    onImport: { skipMissing in
+                        handleImport(pending, skipMissing: skipMissing)
+                    }
+                )
+            case .shareCard(let profile):
+                ProfileCardSheet(profile: profile, prefs: prefs)
+            }
         }
         .alert(
             "Delete profile?",
@@ -422,7 +437,8 @@ struct ProfileBar<Page: View>: View {
             guard !hasActiveModal else { return }
             cancelInFlightImport()
             commitActiveRenameIfNeeded()
-            sharingCardProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+            let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+            activeSheet = .shareCard(liveProfile)
         }
         Button("Export Profile…") {
             commitActiveRenameIfNeeded()
@@ -655,7 +671,7 @@ struct ProfileBar<Page: View>: View {
             let result = await ProfileTransferUI.chooseImportFileAsync(prefs: prefs)
             guard !Task.isCancelled, importTaskID == currentID, !hasActiveModal else { return }
             if let result {
-                pendingImport = result
+                activeSheet = .importPreview(result)
             }
         }
     }
@@ -665,7 +681,7 @@ struct ProfileBar<Page: View>: View {
             from: pending.preview.document,
             skipMissingApps: skipMissing ? { pending.isAppInstalled($0) } : nil
         )
-        pendingImport = nil
+        activeSheet = nil
         if !imported.isEmpty {
             (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         }
@@ -706,7 +722,7 @@ struct ProfileBar<Page: View>: View {
         commitActiveRenameIfNeeded()
         newName = defaultNewProfileName()
         newStart = .cloneActive
-        showingNewSheet = true
+        activeSheet = .newProfile
     }
 
     // MARK: - New profile sheet
@@ -717,7 +733,7 @@ struct ProfileBar<Page: View>: View {
             start: $newStart,
             activeProfileName: prefs.activeProfile.name,
             canCreate: !trimmedNewName.isEmpty,
-            onCancel: { showingNewSheet = false },
+            onCancel: { activeSheet = nil },
             onCreate: createIfValid
         )
     }
@@ -739,7 +755,7 @@ struct ProfileBar<Page: View>: View {
         }
         (NSApp?.delegate as? AppDelegate)?.noteManualProfileSwitch()
         prefs.switchToProfile(created.id)
-        showingNewSheet = false
+        activeSheet = nil
     }
 
     private func defaultNewProfileName() -> String {

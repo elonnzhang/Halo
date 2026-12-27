@@ -92,7 +92,12 @@ struct DiagnosticViewerSheet: View {
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var exportLogTask: Task<Void, Never>?
     @State private var isExportingSnapshot = false
+    @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
+
+    private var isExportBusy: Bool {
+        isExportingSnapshot || exportLogTask != nil
+    }
 
     private static let tailLimit = 500
 
@@ -248,7 +253,7 @@ struct DiagnosticViewerSheet: View {
                             .labelStyle(.iconOnly)
                     }
                     .compatGlassButtonStyle()
-                    .disabled(isExportingSnapshot)
+                    .disabled(isExportBusy || confirmingClearUsage)
                     .help(Text("Export Debug Snapshot…"))
                     .accessibilityLabel(Text("Export Debug Snapshot…"))
 
@@ -357,12 +362,14 @@ struct DiagnosticViewerSheet: View {
 
                 if report.trackedAppCount > 0 {
                     Button {
+                        guard !isExportBusy, !confirmingClearUsage else { return }
                         confirmingClearUsage = true
                     } label: {
                         Image(systemName: "trash")
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.small)
+                    .disabled(isExportBusy || confirmingClearUsage)
                     .help("Clear 7-day usage…")
                     .accessibilityLabel(Text("Clear 7-day usage…"))
                 }
@@ -1023,7 +1030,7 @@ struct DiagnosticViewerSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .disabled(exportLogTask != nil)
+                .disabled(isExportBusy || confirmingClearUsage)
             }
             .compatGlassEffectContainer(spacing: 8)
         }
@@ -1468,7 +1475,7 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func exportFullLog() {
-        guard exportLogTask == nil else { return }
+        guard !isExportBusy, !confirmingClearUsage else { return }
         exportLogTask = SettingsDiagnostics.runExport { result in
             exportLogTask = nil
             switch result {
@@ -1491,7 +1498,7 @@ struct DiagnosticViewerSheet: View {
                 HaloLog.settings.error(
                     "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible {
+                if isSheetVisible && !confirmingClearUsage && !isPresentingSavePanel {
                     let alert = NSAlert()
                     alert.messageText = NSLocalizedString(
                         "Could not export diagnostic log",
@@ -1523,7 +1530,7 @@ struct DiagnosticViewerSheet: View {
     /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file
     /// without blocking `@MainActor` on JSON encoding or atomic disk I/O.
     private func exportDebugSnapshot() {
-        guard !isExportingSnapshot else { return }
+        guard !isExportBusy, !confirmingClearUsage else { return }
         isExportingSnapshot = true
 
         let panel = NSSavePanel()
@@ -1536,7 +1543,13 @@ struct DiagnosticViewerSheet: View {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = DebugSessionSnapshot.defaultFileName
 
-        guard panel.runModal() == .OK, let url = panel.url else {
+        let response: NSApplication.ModalResponse = {
+            isPresentingSavePanel = true
+            defer { isPresentingSavePanel = false }
+            return panel.runModal()
+        }()
+
+        guard response == .OK, let url = panel.url else {
             isExportingSnapshot = false
             return
         }
@@ -1577,7 +1590,7 @@ struct DiagnosticViewerSheet: View {
                 HaloLog.settings.error(
                     "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible {
+                if isSheetVisible && !confirmingClearUsage && !isPresentingSavePanel {
                     presentDebugSnapshotError(exportError)
                 } else {
                     SettingsToastCenter.shared.show(
