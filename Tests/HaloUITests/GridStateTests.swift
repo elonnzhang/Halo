@@ -2749,4 +2749,267 @@ final class GridStateTests: XCTestCase {
         await scanner.resumeScan(at: 0, with: [])
         await waitUntil { !state.isLoading }
     }
+
+    // MARK: - Batch 195: Icon decode queue deduplication, failed-icon skip & urgentInFlight preservation
+
+    func test_iconDecodeQueue_deduplicatesOverlapBetweenUrgentAndPrefetchWithoutWastingBatchSlots() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+        // Load 2 full batches of apps: P0..P5 immediately enter prefetch Batch 0,
+        // leaving P6..P11 pending in prefetchIconQueue.
+        let batchSize = GridState.iconDecodeBatchSize
+        let scannedApps = (0..<(batchSize * 2)).map {
+            app(String(format: "com.test.dedup.%02d", $0), String(format: "App%02d", $0))
+        }
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: scannedApps)
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+
+        // While Batch 0 is suspended, Canvas requests urgent decodes for P6 and P7
+        // which are also at the front of prefetchIconQueue.
+        let overlap0 = scannedApps[batchSize].bundleID
+        let overlap1 = scannedApps[batchSize + 1].bundleID
+        state.requestIconDecode(bundleID: overlap0, url: nil)
+        state.requestIconDecode(bundleID: overlap1, url: nil)
+        XCTAssertEqual(state.pendingUrgentIconCount, 2)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 2)
+        XCTAssertEqual(state.pendingPrefetchIconCount, batchSize)
+
+        // Finish Batch 0; Batch 1 must pull overlap0 & overlap1 from urgent ONCE
+        // and fill the remaining 4 slots with P8..P11 without duplicating or displacing them.
+        await decoder.resumeBatch(at: 0, with: (decoded: batchSize, failed: []))
+        await decoder.waitForBatchCount(2)
+
+        let batches = await decoder.receivedBatches
+        let expectedBatch1 = scannedApps[batchSize..<(batchSize * 2)].map(\.bundleID)
+        XCTAssertEqual(batches[1], expectedBatch1)
+        XCTAssertEqual(Set(batches[1]).count, batchSize, "no bundleID may appear twice in the same decode batch")
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+
+        await decoder.resumeBatch(at: 1, with: (decoded: batchSize, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+    }
+
+    func test_iconDecodeQueue_skipsFailedIconsWhenPrefetchQueueDrains() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+        // Batch 0 takes P0..P5; prefetchIconQueue retains F6, F7, F8.
+        let batchSize = GridState.iconDecodeBatchSize
+        let scannedApps = (0..<(batchSize + 3)).map {
+            app(String(format: "com.test.fail.%02d", $0), String(format: "FailApp%02d", $0))
+        }
+        let failingID = scannedApps[batchSize].bundleID
+        let remainingPrefetchIDs = scannedApps[(batchSize + 1)...].map(\.bundleID)
+
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: scannedApps)
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 3)
+
+        // Fill Batch 1 completely with urgent requests including failingID so
+        // prefetchIconQueue stays untouched until Batch 2.
+        var urgentBatchIDs: [String] = []
+        for i in 0..<(batchSize - 1) {
+            let id = "com.test.urgent.\(i)"
+            urgentBatchIDs.append(id)
+            state.requestIconDecode(bundleID: id, url: nil)
+        }
+        urgentBatchIDs.append(failingID)
+        state.requestIconDecode(bundleID: failingID, url: nil)
+        XCTAssertEqual(state.pendingUrgentIconCount, batchSize)
+
+        // Finish Batch 0 -> Batch 1 decodes the urgent batch.
+        await decoder.resumeBatch(at: 0, with: (decoded: batchSize, failed: []))
+        await decoder.waitForBatchCount(2)
+        let batchesAfter1 = await decoder.receivedBatches
+        XCTAssertEqual(batchesAfter1[1], urgentBatchIDs)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 3)
+
+        // Fail failingID in Batch 1 -> Batch 2 drains prefetchIconQueue and MUST skip failingID.
+        await decoder.resumeBatch(at: 1, with: (decoded: batchSize - 1, failed: [failingID]))
+        await decoder.waitForBatchCount(3)
+
+        let batchesAfter2 = await decoder.receivedBatches
+        XCTAssertEqual(batchesAfter2[2], remainingPrefetchIDs)
+        XCTAssertFalse(batchesAfter2[2].contains(failingID), "failed bundleID must not be re-sent from prefetchIconQueue")
+
+        await decoder.resumeBatch(at: 2, with: (decoded: remainingPrefetchIDs.count, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.failedIconDecodeCount, 1)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+    }
+
+    func test_iconDecodeQueue_prefetchCompletionPreservesQueuedUrgentInFlightAndCleansUpOnDrain() async throws {
+        let batchSize = GridState.iconDecodeBatchSize
+
+        // 1. BundleID mid-prefetch when requested urgently stays in urgentIconInFlight
+        //    after prefetch completes while still queued behind another urgent batch,
+        //    preventing duplicate urgent enqueueing and draining cleanly to 0.
+        do {
+            AppIconResolver._resetCacheForTests()
+            let scanner = ControlledScanner()
+            let decoder = ControlledIconBatchDecoder()
+            defer {
+                Task {
+                    await scanner.resumeAllPending()
+                    await decoder.resumeAllPending()
+                }
+            }
+
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+            state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+            let prefetchApps = (0..<batchSize).map {
+                app(String(format: "com.test.midprefetch.%02d", $0), String(format: "Pref%02d", $0))
+            }
+            let targetID = prefetchApps[0].bundleID
+
+            state.loadApps(force: false)
+            await scanner.waitForScanCount(1)
+            await scanner.resumeScan(at: 0, with: prefetchApps)
+            await waitUntil { !state.isLoading }
+            await decoder.waitForBatchCount(1)
+
+            // Queue a full urgent batch ahead of targetID, then request targetID while
+            // Batch 0 is still prefetching targetID.
+            for i in 0..<batchSize {
+                state.requestIconDecode(bundleID: "com.test.ahead.\(i)", url: nil)
+            }
+            state.requestIconDecode(bundleID: targetID, url: nil)
+            XCTAssertEqual(state.pendingUrgentIconCount, batchSize + 1)
+            XCTAssertEqual(state.inFlightUrgentIconCount, batchSize + 1)
+
+            // Batch 0 (prefetch-only) finishes -> Batch 1 starts decoding com.test.ahead.0..<batchSize.
+            // targetID is still waiting in urgentIconQueue and MUST remain in urgentIconInFlight.
+            await decoder.resumeBatch(at: 0, with: (decoded: batchSize, failed: []))
+            await decoder.waitForBatchCount(2)
+            XCTAssertEqual(state.pendingUrgentIconCount, 1)
+            XCTAssertEqual(state.inFlightUrgentIconCount, batchSize + 1)
+
+            // Next VSync frame re-requests targetID: must coalesce without growing urgentIconQueue.
+            state.requestIconDecode(bundleID: targetID, url: nil)
+            XCTAssertEqual(state.pendingUrgentIconCount, 1, "prefetch completion must not evict still-queued urgentIconInFlight")
+            XCTAssertEqual(state.inFlightUrgentIconCount, batchSize + 1)
+
+            // Finish Batch 1 -> Batch 2 decodes targetID urgently.
+            await decoder.resumeBatch(at: 1, with: (decoded: batchSize, failed: []))
+            await decoder.waitForBatchCount(3)
+            let batches = await decoder.receivedBatches
+            XCTAssertEqual(batches[2], [targetID])
+
+            // Finish Batch 2 -> urgentIconInFlight drains cleanly to 0.
+            await decoder.resumeBatch(at: 2, with: (decoded: 1, failed: []))
+            await waitUntil { !state.isDecodingIcons }
+            XCTAssertEqual(state.pendingUrgentIconCount, 0)
+            XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        }
+
+        // 2. When the mid-prefetch item FAILS in Batch 0, the queued urgent entry is
+        //    skipped on the next drain and cleaned out of urgentIconInFlight without a retry batch.
+        do {
+            AppIconResolver._resetCacheForTests()
+            let scanner = ControlledScanner()
+            let decoder = ControlledIconBatchDecoder()
+            defer {
+                Task {
+                    await scanner.resumeAllPending()
+                    await decoder.resumeAllPending()
+                }
+            }
+
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+            state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+            let targetID = "com.test.midprefetch.fail"
+            state.loadApps(force: false)
+            await scanner.waitForScanCount(1)
+            await scanner.resumeScan(at: 0, with: [app(targetID, "FailTarget")])
+            await waitUntil { !state.isLoading }
+            await decoder.waitForBatchCount(1)
+
+            state.requestIconDecode(bundleID: targetID, url: nil)
+            XCTAssertEqual(state.pendingUrgentIconCount, 1)
+            XCTAssertEqual(state.inFlightUrgentIconCount, 1)
+
+            await decoder.resumeBatch(at: 0, with: (decoded: 0, failed: [targetID]))
+            await waitUntil { !state.isDecodingIcons }
+
+            let batches = await decoder.receivedBatches
+            XCTAssertEqual(batches.count, 1, "failed mid-prefetch icon must not be decoded a second time")
+            XCTAssertEqual(state.pendingUrgentIconCount, 0)
+            XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+            XCTAssertEqual(state.failedIconDecodeCount, 1)
+        }
+
+        // 3. When the mid-prefetch item SUCCEEDS and populates AppIconResolver's cache in Batch 0,
+        //    the queued urgent entry is skipped without a second decode and cleaned out of urgentIconInFlight.
+        do {
+            let finderURL = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.finderID))
+            AppIconResolver._resetCacheForTests()
+            let scanner = ControlledScanner()
+            let decoder = ControlledIconBatchDecoder()
+            defer {
+                Task {
+                    await scanner.resumeAllPending()
+                    await decoder.resumeAllPending()
+                }
+            }
+
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+            state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+            state.loadApps(force: false)
+            await scanner.waitForScanCount(1)
+            await scanner.resumeScan(at: 0, with: [GridState.GridApp(bundleID: Self.finderID, name: "Finder", url: finderURL)])
+            await waitUntil { !state.isLoading }
+            await decoder.waitForBatchCount(1)
+
+            state.requestIconDecode(bundleID: Self.finderID, url: finderURL)
+            XCTAssertEqual(state.pendingUrgentIconCount, 1)
+            XCTAssertEqual(state.inFlightUrgentIconCount, 1)
+
+            // Populate the real icon cache as the prefetch worker would, then complete Batch 0.
+            XCTAssertNotNil(AppIconResolver.cgIcon(for: Self.finderID, url: finderURL))
+            await decoder.resumeBatch(at: 0, with: (decoded: 1, failed: []))
+            await waitUntil { !state.isDecodingIcons }
+
+            let batches = await decoder.receivedBatches
+            XCTAssertEqual(batches.count, 1, "cached mid-prefetch icon must not trigger a duplicate urgent batch")
+            XCTAssertEqual(state.pendingUrgentIconCount, 0)
+            XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        }
+    }
 }

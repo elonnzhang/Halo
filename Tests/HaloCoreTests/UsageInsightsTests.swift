@@ -1126,4 +1126,109 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(running.slots[1].activations7d, 30)
         XCTAssertEqual(running.runnerUps.map(\.bundleID), ["com.example.skew60", "com.example.recent", "com.example.mixed"])
     }
+
+    // MARK: - Batch 196 / Wave-83: DiagnosticLogParser.readTail multi-line boundary handling
+
+    func test_parser_readTail_expandsWindowPastOrphanedMultiLineContinuations() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-multiline-cut-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("multiline-cut.log")
+        let window256K = 256 * 1024
+
+        let earlierPadding = String(repeating: "e", count: 4_000)
+        let earlierBlock = (0..<20).map { idx in
+            "2026-06-15T08:30:00.000Z [INFO ] [usage] earlier-\(idx) \(earlierPadding)"
+        }.joined(separator: "\n") + "\n"
+
+        let contPadding = String(repeating: "c", count: 5_000)
+        let multiTargetHeader = "2026-06-15T08:30:10.000Z [ERROR] [switcher] multi-target\n"
+        let multiTargetContinuations = (1...6).map { idx in
+            "  cont-\(idx) \(contPadding)\n"
+        }
+        let multiTargetBlock = multiTargetHeader + multiTargetContinuations.joined()
+
+        let tailPadding = String(repeating: "t", count: 78_000)
+        let tailBlock = (1...3).map { idx in
+            "2026-06-15T08:30:2\(idx).000Z [INFO ] [summon] tail-\(idx) \(tailPadding)"
+        }.joined(separator: "\n") + "\n"
+
+        let fullContent = earlierBlock + multiTargetBlock + tailBlock
+        let fullData = Data(fullContent.utf8)
+        try fullData.write(to: logURL, options: .atomic)
+
+        // Verify test geometry: the initial 256 KB cutoff must land inside
+        // `cont-1`, leaving 5 orphaned continuation lines (`cont-2`..`cont-6`)
+        // plus 3 structured tail entries (8 raw entries > limit 5).
+        let cutOffset = fullData.count - window256K
+        let cont1Start = earlierBlock.utf8.count + multiTargetHeader.utf8.count
+        let cont1End = cont1Start + multiTargetContinuations[0].utf8.count
+        XCTAssertGreaterThan(fullData.count, window256K)
+        XCTAssertGreaterThan(cutOffset, cont1Start, "256 KB cutoff must land inside multi-target's first continuation line")
+        XCTAssertLessThan(cutOffset, cont1End, "256 KB cutoff must leave 5 orphaned continuation lines after the first newline")
+
+        let tail = DiagnosticLogParser.readTail(from: logURL, limit: 5, flush: false)
+        XCTAssertEqual(tail.count, 5)
+        XCTAssertTrue(tail.allSatisfy { $0.timestamp != nil && $0.level != .unknown })
+        XCTAssertTrue(tail[0].message.hasPrefix("earlier-19 "))
+        XCTAssertEqual(tail[1].level, .error)
+        XCTAssertEqual(tail[1].category, "switcher")
+        XCTAssertTrue(tail[1].message.hasPrefix("multi-target\n  cont-1 "))
+        for idx in 1...6 {
+            XCTAssertTrue(tail[1].message.contains("\n  cont-\(idx) "), "Missing continuation line \(idx)")
+        }
+        XCTAssertTrue(tail[2].message.hasPrefix("tail-1 "))
+        XCTAssertTrue(tail[3].message.hasPrefix("tail-2 "))
+        XCTAssertTrue(tail[4].message.hasPrefix("tail-3 "))
+    }
+
+    func test_parser_readTail_stripsLeadingOrphanedContinuationsAtMaxWindowCap() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-maxwindow-cut-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("maxwindow-cut.log")
+        let maxWindow = 5 * 1024 * 1024
+
+        let beforeCutBlock = "2026-06-15T08:00:00.000Z [INFO ] [lifecycle] before-cut "
+            + String(repeating: "p", count: 200_000) + "\n"
+
+        let cutContPadding = String(repeating: "k", count: 8_000)
+        let cutHeader = "2026-06-15T08:10:00.000Z [ERROR] [switcher] cut-entry\n"
+        let cutContinuations = (1...6).map { idx in
+            "  cut-cont-\(idx) \(cutContPadding)\n"
+        }
+        let cutEntryBlock = cutHeader + cutContinuations.joined()
+
+        let finalPadding = String(repeating: "f", count: 522_000)
+        let finalBlock = (0..<10).map { idx in
+            String(format: "2026-06-15T08:20:%02d.000Z [INFO ] [perf] final-%d %@", idx, idx, finalPadding)
+        }.joined(separator: "\n") + "\n"
+
+        let fullContent = beforeCutBlock + cutEntryBlock + finalBlock
+        let fullData = Data(fullContent.utf8)
+        try fullData.write(to: logURL, options: .atomic)
+
+        // Verify test geometry: file exceeds 5 MB (`maxWindowBytes`), and the
+        // 5 MB cutoff lands inside `cut-entry`'s continuation lines with at
+        // least 2 orphaned continuation lines remaining before `final-0`.
+        let cutOffset = fullData.count - maxWindow
+        let cutContStart = beforeCutBlock.utf8.count + cutHeader.utf8.count
+        let cutLastTwoContStart = beforeCutBlock.utf8.count + cutEntryBlock.utf8.count
+            - cutContinuations[4].utf8.count - cutContinuations[5].utf8.count
+        XCTAssertGreaterThan(fullData.count, maxWindow)
+        XCTAssertGreaterThan(cutOffset, cutContStart, "5 MB cutoff must land after cut-entry's header")
+        XCTAssertLessThan(cutOffset, cutLastTwoContStart, "5 MB cutoff must leave orphaned continuation lines before final-0")
+
+        let tail = DiagnosticLogParser.readTail(from: logURL, limit: 500, flush: false)
+        XCTAssertEqual(tail.count, 10)
+        XCTAssertNotNil(tail.first?.timestamp)
+        XCTAssertTrue(tail.allSatisfy { $0.timestamp != nil && $0.level != .unknown })
+        for idx in 0..<10 {
+            XCTAssertTrue(tail[idx].message.hasPrefix("final-\(idx) "))
+        }
+    }
 }

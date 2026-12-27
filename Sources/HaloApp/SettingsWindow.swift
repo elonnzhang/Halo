@@ -18,6 +18,7 @@ final class SettingsWindowController {
     private let prefs: AppPreferences
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -49,6 +50,9 @@ final class SettingsWindowController {
     }
 
     deinit {
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+        }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
         }
@@ -87,17 +91,7 @@ final class SettingsWindowController {
         }
         installKeyMonitor()
         installScreenObserver()
-        WindowCloseObserver.attach(window: window) { [weak self, weak window] in
-            self?.removeKeyMonitor()
-            self?.removeScreenObserver()
-            SettingsToastCenter.shared.dismiss()
-            if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
-                if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
-                    NSColorPanel.shared.orderOut(nil)
-                }
-                NSApp.setActivationPolicy(.accessory)
-            }
-        }
+        installCloseObserver()
     }
 
     private func installKeyMonitor() {
@@ -204,43 +198,40 @@ final class SettingsWindowController {
         }
     }
 
+    private func installCloseObserver() {
+        guard closeObserver == nil else { return }
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                self?.removeKeyMonitor()
+                self?.removeScreenObserver()
+                self?.removeCloseObserver()
+                SettingsToastCenter.shared.dismiss()
+                if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
+                    if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                        NSColorPanel.shared.orderOut(nil)
+                    }
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        }
+    }
+
+    private func removeCloseObserver() {
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
+        }
+    }
+
     private func clampToScreenIfNeeded() {
         SecondaryWindowPlacement.clampWindowToVisibleScreen(
             window,
             defaultMinContentSize: Self.minContentSize
         )
-    }
-}
-
-/// Watches an NSWindow for its close notification so we can flip activation
-/// policy back to `.accessory` without subclassing the window.
-@MainActor
-private final class WindowCloseObserver {
-    static var observers: [ObjectIdentifier: WindowCloseObserver] = [:]
-    let token: NSObjectProtocol
-    let handler: () -> Void
-
-    static func attach(window: NSWindow, handler: @escaping () -> Void) {
-        guard observers[ObjectIdentifier(window)] == nil else { return }
-        let observer = WindowCloseObserver(window: window, handler: handler)
-        observers[ObjectIdentifier(window)] = observer
-    }
-
-    private init(window: NSWindow, handler: @escaping () -> Void) {
-        self.handler = handler
-        let id = ObjectIdentifier(window)
-        self.token = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: window,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated {
-                let observer = Self.observers[id]
-                observer?.handler()
-                if let observer { NotificationCenter.default.removeObserver(observer.token) }
-                Self.observers.removeValue(forKey: id)
-            }
-        }
     }
 }
 

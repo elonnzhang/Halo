@@ -709,9 +709,10 @@ public enum DiagnosticLogParser {
         let fileSize = UInt64(st.st_size)
 
         // Expand the tail read window backward in chunks until we have enough
-        // complete entries (strictly > `limit` when not at offset 0, so any
-        // truncated leading continuation line cannot crowd out real records)
-        // or reach the start of the file (capped at 5 MB, HaloLog's rotation cap).
+        // complete structured entries (stripping any orphaned leading
+        // continuation lines before the first structured header when reading
+        // from `offset > 0`) or reach the start of the file (capped at 5 MB,
+        // HaloLog's rotation cap).
         let maxWindowBytes: UInt64 = 5 * 1024 * 1024
         let estimatedBytes = UInt64(min(limit, Int(maxWindowBytes / 512))) * 512
         var windowBytes = min(fileSize, max(256 * 1024, estimatedBytes))
@@ -724,24 +725,40 @@ public enum DiagnosticLogParser {
             guard let data = readBoundedBytes(from: fd, maxBytes: readCap) else { return [] }
 
             let slice: Data.SubSequence
+            let alignedToLineBoundary: Bool
             if offset > 0 {
                 if let nl = data.firstIndex(of: 0x0A) {
                     slice = data[data.index(after: nl)...]
+                    alignedToLineBoundary = true
                 } else {
                     var start = data.startIndex
                     while start < data.endIndex, (data[start] & 0xC0) == 0x80 {
                         data.formIndex(after: &start)
                     }
                     slice = data[start...]
+                    alignedToLineBoundary = false
                 }
             } else {
                 slice = data[...]
+                alignedToLineBoundary = true
             }
             let chunk = String(decoding: slice, as: UTF8.self)
             let parsed = parse(chunk)
-            lastParsed = parsed
-            if offset == 0 || parsed.count > limit || windowBytes >= maxWindowBytes {
+            if offset == 0 {
+                lastParsed = parsed
                 break
+            }
+            if alignedToLineBoundary, let firstStructured = parsed.firstIndex(where: { $0.timestamp != nil }) {
+                let clean = firstStructured == 0 ? parsed : Array(parsed[firstStructured...])
+                lastParsed = clean
+                if clean.count >= limit || windowBytes >= maxWindowBytes {
+                    break
+                }
+            } else {
+                lastParsed = parsed
+                if windowBytes >= maxWindowBytes {
+                    break
+                }
             }
             windowBytes = min(fileSize, min(maxWindowBytes, windowBytes * 2))
         }

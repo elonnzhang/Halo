@@ -310,18 +310,34 @@ public final class GridState: ObservableObject {
     var inFlightUrgentIconCount: Int { urgentIconInFlight.count }
     var failedIconDecodeCount: Int { iconDecodeFailed.count }
 
-    private func nextIconBatch() -> [IconRequest] {
+    private func nextIconBatch() -> (requests: [IconRequest], urgentIDs: Set<String>) {
         var batch: [IconRequest] = []
+        var urgentIDs: Set<String> = []
+        var seenInBatch: Set<String> = []
         while batch.count < Self.iconDecodeBatchSize, !urgentIconQueue.isEmpty {
-            batch.append(urgentIconQueue.removeFirst())
+            let request = urgentIconQueue.removeFirst()
+            if AppIconResolver.cachedCGIcon(for: request.bundleID) != nil
+                || iconDecodeFailed.contains(request.bundleID)
+                || !seenInBatch.insert(request.bundleID).inserted
+            {
+                if !urgentIDs.contains(request.bundleID) {
+                    urgentIconInFlight.remove(request.bundleID)
+                }
+                continue
+            }
+            batch.append(request)
+            urgentIDs.insert(request.bundleID)
         }
         while batch.count < Self.iconDecodeBatchSize, !prefetchIconQueue.isEmpty {
             let request = prefetchIconQueue.removeFirst()
-            if AppIconResolver.cachedCGIcon(for: request.bundleID) == nil {
-                batch.append(request)
-            }
+            guard AppIconResolver.cachedCGIcon(for: request.bundleID) == nil,
+                  !iconDecodeFailed.contains(request.bundleID),
+                  !urgentIconInFlight.contains(request.bundleID),
+                  seenInBatch.insert(request.bundleID).inserted
+            else { continue }
+            batch.append(request)
         }
-        return batch
+        return (batch, urgentIDs)
     }
 
     private func startIconDecodeLoopIfNeeded() {
@@ -329,23 +345,24 @@ public final class GridState: ObservableObject {
         let generation = iconDecodeGeneration
         iconDecodeTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let batch: [IconRequest]
+                let batch: (requests: [IconRequest], urgentIDs: Set<String>)
                 let decoder: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
                 do {
                     guard let self, self.iconDecodeGeneration == generation else { return }
                     batch = self.nextIconBatch()
-                    guard !batch.isEmpty else {
+                    guard !batch.requests.isEmpty else {
                         self.iconDecodeTask = nil
                         return
                     }
                     decoder = self.iconBatchDecoderOverride
                 }
+                let requests = batch.requests
                 let worker = Task.detached(priority: .utility) {
                     if let decoder {
-                        return await decoder(batch.map(\.bundleID))
+                        return await decoder(requests.map(\.bundleID))
                     }
                     return PerfSignpost.measure("GridState.decodeIconBatch") {
-                        Self.decodeIcons(batch)
+                        Self.decodeIcons(requests)
                     }
                 }
                 let result = await withTaskCancellationHandler {
@@ -356,8 +373,8 @@ public final class GridState: ObservableObject {
                 guard let self, !Task.isCancelled, self.iconDecodeGeneration == generation else {
                     break
                 }
-                for request in batch {
-                    self.urgentIconInFlight.remove(request.bundleID)
+                for id in batch.urgentIDs {
+                    self.urgentIconInFlight.remove(id)
                 }
                 for failedID in result.failed {
                     self.iconDecodeFailed.insert(failedID)

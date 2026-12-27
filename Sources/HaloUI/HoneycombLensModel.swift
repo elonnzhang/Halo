@@ -609,7 +609,9 @@ public final class HoneycombLensModel: ObservableObject {
                 pauseDisplayIfIdle()
                 bumpInput()
             }
-            snapBackIfOutOfBounds()
+            if zoomTarget == nil {
+                snapBackIfOutOfBounds()
+            }
             bumpZoomBadge(target: clamped)
             return
         }

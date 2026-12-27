@@ -2451,4 +2451,156 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.isMoving)
         lens.stop()
     }
+
+    // MARK: - Batch 195: Overscrolled pinch release defers pan snap-back until zoom settles
+
+    func testOverscrolledPinchReleaseWithAnchorDoesNotArmStalePanTargetAndConvergesToPostZoomBounds() {
+        let ids = (0..<37).map { "app.\($0)" }
+        let gain = HoneycombLensModel.trackpadPanGain
+        let anchor = CGSize(width: 160, height: -80)
+        let pinchCases: [(label: String, delta: CGFloat, expectedZoom: CGFloat)] = [
+            ("overMax", 2.0, HoneycombLensGeometry.maxZoom),
+            ("underMin", -0.85, HoneycombLensGeometry.minZoom),
+        ]
+
+        for endPhase in [NSEvent.Phase.ended, NSEvent.Phase.cancelled] {
+            for pinch in pinchCases {
+                let state = GridState()
+                let lens = state.lens
+                lens.reduceMotionOverride = false
+                lens.sync(ids: ids, metrics: m)
+                let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+                // Push `at` well past `bounds.maxX` so it stays out of bounds throughout the pinch.
+                lens.scroll(by: CGSize(width: -(bounds.maxX + 600) / gain, height: 0), phase: .changed)
+                XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+                XCTAssertTrue(lens.isPanOverscrolled, "\(pinch.label) phase=\(endPhase)")
+
+                lens.magnify(by: pinch.delta, phase: .began, anchorOffset: anchor)
+                XCTAssertTrue(lens.isZoomOverscrolled, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertGreaterThan(
+                    lens.at.x,
+                    bounds.maxX,
+                    "precondition: `at` must remain out of bounds at pinch release (\(pinch.label))"
+                )
+
+                let atAtRelease = lens.at
+                let zoomAtRelease = lens.zoom
+                let expectedPostZoomAt = HoneycombLensGeometry.zoomAnchorPan(
+                    at: atAtRelease,
+                    oldZoom: zoomAtRelease,
+                    newZoom: pinch.expectedZoom,
+                    anchorOffset: anchor
+                )
+                let expectedSettledAt = HoneycombLensGeometry.clamp(expectedPostZoomAt, to: bounds)
+                let stalePreZoomClamped = HoneycombLensGeometry.clamp(atAtRelease, to: bounds)
+                XCTAssertGreaterThan(
+                    hypot(expectedSettledAt.x - stalePreZoomClamped.x, expectedSettledAt.y - stalePreZoomClamped.y),
+                    2.0,
+                    "test precondition: post-zoom clamped `at` must differ from stale pre-zoom clamp (\(pinch.label))"
+                )
+
+                // Release overscrolled pinch: arms zoomTarget only, NOT a stale pre-zoom panTarget.
+                lens.magnify(by: 0, phase: endPhase, anchorOffset: anchor)
+                XCTAssertEqual(lens.zoomTarget ?? 0, pinch.expectedZoom, accuracy: 0.0001, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertNil(lens.panTarget, "must not arm stale pre-zoom panTarget while zoomTarget is active (\(pinch.label) phase=\(endPhase))")
+
+                // Step advance(dt:) to rest and verify clean post-zoom convergence strictly inside bounds.
+                for _ in 0..<360 {
+                    if !lens.advance(dt: 1.0 / 60.0) { break }
+                }
+                XCTAssertEqual(lens.zoom, pinch.expectedZoom, accuracy: 0.001, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertGreaterThanOrEqual(lens.at.x, bounds.minX, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertLessThanOrEqual(lens.at.x, bounds.maxX, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertGreaterThanOrEqual(lens.at.y, bounds.minY, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertLessThanOrEqual(lens.at.y, bounds.maxY, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertEqual(lens.at.x, expectedSettledAt.x, accuracy: 0.5, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertEqual(lens.at.y, expectedSettledAt.y, accuracy: 0.5, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertNil(lens.zoomTarget, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertNil(lens.panTarget, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.isPanOverscrolled, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.isZoomOverscrolled, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.hasActiveAnimation, "\(pinch.label) phase=\(endPhase)")
+                lens.stop()
+            }
+        }
+
+        // Control: when pinch release does NOT arm zoomTarget (in-range zoom), pan snap-back still arms immediately.
+        let controlState = GridState()
+        let controlLens = controlState.lens
+        controlLens.reduceMotionOverride = false
+        controlLens.sync(ids: ids, metrics: m)
+        let controlBounds = HoneycombLensGeometry.bounds(of: controlLens.cells)
+        controlLens.scroll(by: CGSize(width: -(controlBounds.maxX + 600) / gain, height: 0), phase: .changed)
+        controlLens.magnify(by: 0.15, phase: .began, anchorOffset: anchor)
+        XCTAssertFalse(controlLens.isZoomOverscrolled)
+        controlLens.magnify(by: 0, phase: .ended, anchorOffset: anchor)
+        XCTAssertNil(controlLens.zoomTarget)
+        XCTAssertNotNil(controlLens.panTarget, "in-range pinch release with out-of-bounds pan must still arm panTarget immediately")
+        controlLens.stop()
+    }
+
+    func testReduceMotionToggledMidOverscrolledPinchSpringClampsPostZoomAtNotStalePreZoomAt() {
+        let ids = (0..<37).map { "app.\($0)" }
+        let gain = HoneycombLensModel.trackpadPanGain
+        let anchor = CGSize(width: 160, height: -80)
+        let pinchCases: [(label: String, delta: CGFloat, expectedZoom: CGFloat)] = [
+            ("overMax", 2.0, HoneycombLensGeometry.maxZoom),
+            ("underMin", -0.85, HoneycombLensGeometry.minZoom),
+        ]
+
+        for endPhase in [NSEvent.Phase.ended, NSEvent.Phase.cancelled] {
+            for pinch in pinchCases {
+                let state = GridState()
+                let lens = state.lens
+                lens.reduceMotionOverride = false
+                lens.sync(ids: ids, metrics: m)
+                let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+                lens.scroll(by: CGSize(width: -(bounds.maxX + 600) / gain, height: 0), phase: .changed)
+                lens.magnify(by: pinch.delta, phase: .began, anchorOffset: anchor)
+                XCTAssertTrue(lens.isZoomOverscrolled)
+                XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+
+                let atAtRelease = lens.at
+                let zoomAtRelease = lens.zoom
+                let expectedPostZoomAt = HoneycombLensGeometry.zoomAnchorPan(
+                    at: atAtRelease,
+                    oldZoom: zoomAtRelease,
+                    newZoom: pinch.expectedZoom,
+                    anchorOffset: anchor
+                )
+                let expectedSettledAt = HoneycombLensGeometry.clamp(expectedPostZoomAt, to: bounds)
+                let stalePreZoomClamped = HoneycombLensGeometry.clamp(atAtRelease, to: bounds)
+                XCTAssertGreaterThan(
+                    hypot(expectedSettledAt.x - stalePreZoomClamped.x, expectedSettledAt.y - stalePreZoomClamped.y),
+                    2.0
+                )
+
+                lens.magnify(by: 0, phase: endPhase, anchorOffset: anchor)
+                XCTAssertNotNil(lens.zoomTarget)
+                XCTAssertNil(lens.panTarget)
+
+                // Step a few frames so the zoom spring is mid-flight, then enable Reduce Motion.
+                for _ in 0..<3 {
+                    _ = lens.advance(dt: 1.0 / 60.0)
+                }
+                XCTAssertNotNil(lens.zoomTarget, "spring must still be mid-flight before Reduce Motion toggle")
+                XCTAssertNil(lens.panTarget)
+
+                lens.reduceMotionOverride = true
+                XCTAssertFalse(lens.advance(dt: 1.0 / 60.0))
+
+                XCTAssertEqual(lens.zoom, pinch.expectedZoom, accuracy: 0.0001, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertEqual(lens.at.x, expectedSettledAt.x, accuracy: 0.01, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertEqual(lens.at.y, expectedSettledAt.y, accuracy: 0.01, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertNil(lens.zoomTarget, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertNil(lens.panTarget, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.isPanOverscrolled, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.isZoomOverscrolled, "\(pinch.label) phase=\(endPhase)")
+                XCTAssertFalse(lens.hasActiveAnimation, "\(pinch.label) phase=\(endPhase)")
+                lens.stop()
+            }
+        }
+    }
 }
