@@ -24,6 +24,7 @@ struct PendingProfileImport: Identifiable, Sendable {
 @MainActor
 enum ProfileTransferUI {
     private static var isExporting = false
+    private static var isImporting = false
     static var haloProfileType: UTType {
         UTType(filenameExtension: ProfileTransfer.fileExtension, conformingTo: .json) ?? .json
     }
@@ -209,6 +210,10 @@ enum ProfileTransferUI {
     /// thread so file I/O and LaunchServices installation probes never stall
     /// the Settings UI.
     static func chooseImportFileAsync(prefs: AppPreferences) async -> PendingProfileImport? {
+        guard !isImporting else { return nil }
+        isImporting = true
+        defer { isImporting = false }
+
         let panel = NSOpenPanel()
         panel.title = NSLocalizedString("Import Profile", comment: "")
         panel.allowedContentTypes = allowedTransferTypes

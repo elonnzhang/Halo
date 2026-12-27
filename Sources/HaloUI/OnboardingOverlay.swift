@@ -27,6 +27,8 @@ public final class OnboardingOverlay {
     internal var isWindowVisible: Bool { window?.isVisible ?? false }
     internal var windowLevel: NSWindow.Level? { window?.level }
     internal var windowCollectionBehavior: NSWindow.CollectionBehavior? { window?.collectionBehavior }
+    internal var windowHidesOnDeactivate: Bool? { window?.hidesOnDeactivate }
+    internal var windowCanHide: Bool? { window?.canHide }
     internal var isDismissingState: Bool { isDismissing }
     internal var hasActiveDismissDeadlineTask: Bool { dismissDeadlineTask != nil }
     internal var currentGeneration: UInt64 { presentationGeneration }
@@ -195,6 +197,8 @@ public final class OnboardingOverlay {
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
+        w.hidesOnDeactivate = false
+        w.canHide = false
         // Pass clicks through to Halo underneath — the tip is purely
         // informational, not interactive.
         w.ignoresMouseEvents = true

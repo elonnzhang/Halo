@@ -69,7 +69,7 @@ public final class HoneycombLensModel: ObservableObject {
     private var zoomVelocity: CGFloat = 0
     private var zoomAnchorOffset: CGSize = .zero
     private var isPinching: Bool = false
-    private var rawPinchZoom: CGFloat = 1.0
+    internal private(set) var rawPinchZoom: CGFloat = 1.0
 
     private var isReflowingCells: Bool = false
     private var isEntryAnimating: Bool = false
@@ -104,8 +104,8 @@ public final class HoneycombLensModel: ObservableObject {
     /// rubber-band overscroll zone / while the live zoom sits past the soft
     /// min or max limit. `boundaryBump()` fires only on the false → true
     /// edge, so holding at the boundary never buzzes continuously.
-    private var isPanOverscrolled = false
-    private var isZoomOverscrolled = false
+    internal private(set) var isPanOverscrolled = false
+    internal private(set) var isZoomOverscrolled = false
 
     public var isDragging: Bool { dragLast != nil }
 
@@ -678,11 +678,32 @@ public final class HoneycombLensModel: ObservableObject {
         cancelPanMotion()
         zoomTarget = nil
         zoomVelocity = 0
+        let clampedZoom = zoom.isFinite
+            ? min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+            : 1.0
+        let zoomChanged = clampedZoom != zoom
+        if zoomChanged {
+            zoom = clampedZoom
+        }
+        rawPinchZoom = zoom
+        var atChanged = false
+        if !cells.isEmpty {
+            let clampedAt = HoneycombLensGeometry.clamp(at, to: bounds)
+            if clampedAt != at {
+                at = clampedAt
+                atChanged = true
+            }
+        }
+        isPanOverscrolled = false
+        isZoomOverscrolled = false
         if state?.hoveredBundleID != nil { state?.hoveredBundleID = nil }
         hoverBlend = 0
         lastHoveredID = nil
         if zoomBadgePercent != nil { zoomBadgePercent = nil }
         if needsDisplayTick { needsDisplayTick = false }
+        if zoomChanged || atChanged {
+            bumpInput()
+        }
     }
 
     // MARK: - VSync display stepping

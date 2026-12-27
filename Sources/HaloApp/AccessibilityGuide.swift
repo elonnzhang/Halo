@@ -34,6 +34,7 @@ final class AccessibilityGuide {
     func cancel() {
         pendingTask?.cancel()
         pendingTask = nil
+        controller?.closePanel(returnToPreviousApp: false)
     }
 
     private func authorize(from origin: CGPoint, languageOverride: String?) {

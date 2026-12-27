@@ -491,6 +491,7 @@ final class OnboardingModel: ObservableObject {
             stopAXPolling()
             flow.markCompleted(.permission)
             SoundEffectPlayer.shared.play(.commit)
+            (NSApp?.delegate as? AppDelegate)?.cancelAccessibilityRequest()
             onRestoreLevel?()
         }
     }

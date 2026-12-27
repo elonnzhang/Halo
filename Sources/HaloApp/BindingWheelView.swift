@@ -101,6 +101,7 @@ struct BindingWheelView: View {
         let displaySlotCount = prefs.slotSource == .runningDockApps
             ? max(1, liveSlots.count)
             : prefs.slotCount
+        let editingSlotLiveBundleID = editingTarget.flatMap { liveSlots[$0.slot]?.app?.bundleID }
         let layout = ringLayout(for: displaySlotCount)
         ZStack {
             wheelBackground(layout: layout)
@@ -141,6 +142,30 @@ struct BindingWheelView: View {
         // the old profile doesn't carry into the new one.
         .compatOnChange(of: prefs.activeProfileID) { _ in
             resetInteractionState()
+        }
+        // Dismiss the slot editor if pin mutations, Spatial Memory Mode toggles,
+        // or live slot changes (e.g. an open Dock app quitting) leave the edited
+        // slot out of range, on another profile, or empty.
+        .compatOnChange(of: prefs.pinnedBundleIDs) { newPins in
+            dismissEditingIfSlotEmpty(
+                pins: newPins,
+                liveSlots: liveSlots,
+                displaySlotCount: displaySlotCount
+            )
+        }
+        .compatOnChange(of: prefs.spatialMemoryMode) { _ in
+            dismissEditingIfSlotEmpty(
+                pins: prefs.pinnedBundleIDs,
+                liveSlots: liveSlots,
+                displaySlotCount: displaySlotCount
+            )
+        }
+        .compatOnChange(of: editingSlotLiveBundleID) { _ in
+            dismissEditingIfSlotEmpty(
+                pins: prefs.pinnedBundleIDs,
+                liveSlots: liveSlots,
+                displaySlotCount: displaySlotCount
+            )
         }
         .compatOnChange(of: controlActiveState) { state in
             if state == .inactive {
@@ -707,9 +732,10 @@ struct BindingWheelView: View {
 
     private func editingBinding(for slot: Int) -> Binding<Bool> {
         Binding(
-            get: { editingTarget?.slot == slot },
+            get: { editingTarget == WheelSlotID(slot: slot, profileID: prefs.activeProfileID) },
             set: { isOn in
-                if !isOn && editingTarget?.slot == slot { editingTarget = nil }
+                let expected = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
+                if !isOn && editingTarget == expected { editingTarget = nil }
             }
         )
     }
@@ -719,6 +745,25 @@ struct BindingWheelView: View {
         pickerTarget = nil
         draggedSlot = nil
         hoverSlot = nil
+    }
+
+    private func dismissEditingIfSlotEmpty(
+        pins: [String?],
+        liveSlots: [Int: WheelResolvedSlot],
+        displaySlotCount: Int
+    ) {
+        guard let target = editingTarget else { return }
+        guard target.profileID == prefs.activeProfileID,
+              target.slot >= 0,
+              target.slot < displaySlotCount else {
+            editingTarget = nil
+            return
+        }
+        let pinnedID = target.slot < prefs.slotCount ? (pins[safe: target.slot] ?? nil) : nil
+        let autoApp = pinnedID == nil ? liveSlots[target.slot]?.app : nil
+        if pinnedID == nil && autoApp == nil {
+            editingTarget = nil
+        }
     }
 
     private func resolvedPinnedAppName(bundleID: String, resolved: WheelResolvedSlot?) -> String {
@@ -1163,7 +1208,7 @@ private struct SlotEditorPopover: View {
                         Spacer()
                         Button("Change…") { onChangeApp() }
                             .compatGlassButtonStyle()
-                    } else {
+                    } else if isPinned {
                         Button("Change…") { onChangeApp() }
                             .compatGlassButtonStyle()
                         Spacer()
@@ -1172,6 +1217,10 @@ private struct SlotEditorPopover: View {
                             onClose()
                         }
                         .compatGlassButtonStyle()
+                    } else {
+                        Button("Change…") { onChangeApp() }
+                            .compatGlassButtonStyle()
+                        Spacer()
                     }
                 }
                 .disabled(targetProfile == nil)

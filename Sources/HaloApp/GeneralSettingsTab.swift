@@ -595,10 +595,19 @@ final class KeyCaptureView: NSView {
                     (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
                 }
             }
+            // Claim focus only when recording starts. Repeated SwiftUI updates
+            // must not take focus back from the sidebar or another control.
+            if !didFinish, !window.makeFirstResponder(self) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.didFinish, let window = self.window else { return }
+                    guard window.makeFirstResponder(self) else {
+                        self.didFinish = true
+                        self.onCancel?()
+                        return
+                    }
+                }
+            }
         }
-        // Claim focus only when recording starts. Repeated SwiftUI updates
-        // must not take focus back from the sidebar or another control.
-        window?.makeFirstResponder(self)
     }
 
     override func resignFirstResponder() -> Bool {
@@ -626,7 +635,7 @@ final class KeyCaptureView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard !didFinish else { return }
+        guard !didFinish, !event.isARepeat else { return }
         let modifiers = HotkeyModifiers(nsEventFlags: event.modifierFlags)
         if event.keyCode == 53 && modifiers.isEmpty {
             didFinish = true

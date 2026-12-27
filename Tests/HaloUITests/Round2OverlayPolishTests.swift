@@ -84,6 +84,33 @@ final class Round2OverlayPolishTests: XCTestCase {
         XCTAssertTrue(behavior.contains(.ignoresCycle))
     }
 
+    func test_onboardingOverlay_panelDisablesHidesOnDeactivateAndCanHide() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let anchor = NSPanel(
+            contentRect: NSRect(x: 300, y: 300, width: 320, height: 320),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        anchor.level = .popUpMenu
+        addTeardownBlock { anchor.orderOut(nil) }
+
+        let overlay = OnboardingOverlay()
+        overlay.reduceMotionOverride = true
+        addTeardownBlock {
+            overlay.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        }
+
+        overlay.present(over: anchor, trigger: .leftOption)
+
+        XCTAssertEqual(overlay.windowHidesOnDeactivate, false)
+        XCTAssertEqual(overlay.windowCanHide, false)
+    }
+
     func test_onboardingOverlay_exitIsShorterThanEntranceAndRespectsReduceMotion() {
         let normalEnter = OnboardingOverlay.entranceDuration(reduceMotion: false)
         let normalExit = OnboardingOverlay.dismissDuration(reduceMotion: false)

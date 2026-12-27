@@ -1836,4 +1836,111 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.isMoving)
         lens.stop()
     }
+
+    // MARK: - Batch 151: stop() converges overscrolled zoom/pan & resets haptic latches
+
+    func testStopClampsOverscrolledZoomAndPanAndResetsHapticLatches() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        // 1. Overscrolled pan + overscrolled pinch zoom (> maxZoom) interrupted by stop().
+        lens.scroll(by: CGSize(width: -3000, height: -2000), phase: .changed)
+        XCTAssertGreaterThan(lens.at.x, bounds.maxX)
+        XCTAssertGreaterThan(lens.at.y, bounds.maxY)
+        XCTAssertTrue(lens.isPanOverscrolled)
+
+        lens.magnify(by: 0.9, phase: .began)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertGreaterThan(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertTrue(lens.isZoomOverscrolled)
+
+        let revBeforeMaxStop = lens.inputRevision
+        lens.stop()
+
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.x, bounds.maxX, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.y, bounds.maxY, accuracy: 0.0001)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        XCTAssertGreaterThan(lens.inputRevision, revBeforeMaxStop)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.isMoving)
+
+        // Calling stop() again when already clamped must not needlessly bump inputRevision.
+        let revAtRest = lens.inputRevision
+        lens.stop()
+        XCTAssertEqual(lens.inputRevision, revAtRest)
+
+        // 2. Underscrolled pinch zoom (< minZoom) + negative-edge overscrolled pan interrupted by stop().
+        lens.scroll(by: CGSize(width: 6000, height: 4000), phase: .changed)
+        XCTAssertLessThan(lens.at.x, bounds.minX)
+        XCTAssertLessThan(lens.at.y, bounds.minY)
+        XCTAssertTrue(lens.isPanOverscrolled)
+
+        lens.magnify(by: -0.9, phase: .began)
+        XCTAssertLessThan(lens.zoom, HoneycombLensGeometry.minZoom)
+        XCTAssertLessThan(lens.rawPinchZoom, HoneycombLensGeometry.minZoom)
+        XCTAssertTrue(lens.isZoomOverscrolled)
+
+        let revBeforeMinStop = lens.inputRevision
+        lens.stop()
+
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.x, bounds.minX, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.y, bounds.minY, accuracy: 0.0001)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        XCTAssertGreaterThan(lens.inputRevision, revBeforeMinStop)
+    }
+
+    func testEmptySearchSyncClampsOverscrolledZoomSoRestoringItemsStaysInBounds() {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+        let ids = (0..<19).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // 1. Pinch above maxZoom, then clear list via empty search (`sync(ids: [])`).
+        lens.magnify(by: 0.9, phase: .began)
+        XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertGreaterThan(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom)
+        XCTAssertTrue(lens.isZoomOverscrolled)
+
+        lens.sync(ids: [], metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, .zero)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        XCTAssertFalse(lens.isPanOverscrolled)
+
+        // Restoring items must keep zoom cleanly within bounds.
+        lens.sync(ids: ids, metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+
+        // 2. Pinch below minZoom, then empty search, then restore items.
+        lens.magnify(by: -0.9, phase: .began)
+        XCTAssertLessThan(lens.zoom, HoneycombLensGeometry.minZoom)
+        XCTAssertLessThan(lens.rawPinchZoom, HoneycombLensGeometry.minZoom)
+        XCTAssertTrue(lens.isZoomOverscrolled)
+
+        lens.sync(ids: [], metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+
+        lens.sync(ids: ids, metrics: m, animated: true)
+        XCTAssertEqual(lens.zoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+        XCTAssertFalse(lens.isZoomOverscrolled)
+        lens.stop()
+    }
 }
