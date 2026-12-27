@@ -181,6 +181,13 @@ public enum GridKeyRouting {
         !isRepeat
     }
 
+    /// Guards discrete ALL commit keys (`Return`, keypad `Enter`, and empty-search
+    /// `Space`) against OS key-repeat floods when held down. Returning `false`
+    /// lets the caller swallow the repeat without re-running the commit.
+    public static func allowsDiscreteCommit(isRepeat: Bool) -> Bool {
+        !isRepeat
+    }
+
     /// Routing policy for unmatched modifier chords in ALL Launchpad after
     /// dedicated ALL shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`, `⌘+`/`⌘-`/`⌘0`) have
     /// already been evaluated. Pure single-`⌘` stays `.handled` so background
@@ -209,6 +216,15 @@ public enum GridKeyRouting {
 /// keys, bare or `⌘`-held arrow navigation, and bare / `⌘`-held / `⇧`-held
 /// digit keys working.
 public enum WheelKeyRouting {
+    public enum DiscreteKeyAction: Equatable, Sendable {
+        /// Execute the Halo-owned discrete key action.
+        case perform
+        /// Swallow a key-repeat of a Halo-owned discrete key without re-running it.
+        case swallow
+        /// Let the event pass through untouched (system modifier chords or unowned keys).
+        case passThrough
+    }
+
     public static func allowsEscapeKey(
         hasCommand: Bool,
         hasControl: Bool,
@@ -217,12 +233,44 @@ public enum WheelKeyRouting {
         !hasCommand && !hasControl && !hasOption
     }
 
+    public static func escapeKeyAction(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        isRepeat: Bool = false
+    ) -> DiscreteKeyAction {
+        guard allowsEscapeKey(
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption
+        ) else {
+            return .passThrough
+        }
+        return isRepeat ? .swallow : .perform
+    }
+
     public static func allowsProfileCycleTab(
         hasCommand: Bool,
         hasControl: Bool,
         hasOption: Bool
     ) -> Bool {
         !hasCommand && !hasControl && !hasOption
+    }
+
+    public static func profileCycleTabAction(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        isRepeat: Bool = false
+    ) -> DiscreteKeyAction {
+        guard allowsProfileCycleTab(
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption
+        ) else {
+            return .passThrough
+        }
+        return isRepeat ? .swallow : .perform
     }
 
     public static func allowsCommitKey(
@@ -237,6 +285,24 @@ public enum WheelKeyRouting {
         default:
             return false
         }
+    }
+
+    public static func commitKeyAction(
+        keyCode: UInt16,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        isRepeat: Bool = false
+    ) -> DiscreteKeyAction {
+        guard allowsCommitKey(
+            keyCode: keyCode,
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption
+        ) else {
+            return .passThrough
+        }
+        return isRepeat ? .swallow : .perform
     }
 
     /// Guards the Wheel `⌘P` pin toggle against OS key-repeat floods when held
@@ -278,12 +344,13 @@ public enum WheelKeyRouting {
     /// Unified digit-key (`1–9 0 - =`, indices `0..<12`) routing policy for
     /// the Wheel and Action Arc.
     ///
-    /// System modifier chords (`⌃1–9`, `⌥1–9`, `⌘⇧3/4/5`) always pass through.
-    /// While the Action Arc is open (`activeArcChipCount != nil`), indices in
-    /// `0..<min(chipCount, 6)` trigger that chip and all remaining digit keys
-    /// are swallowed regardless of `numberKeyCommit`. When the Action Arc is
-    /// closed, `numberKeyCommit` commits in-range Wheel slots and leaves other
-    /// digits untouched.
+    /// System modifier chords (`⌃1–9`, `⌥1–9`, `⌘⇧3/4/5`) always pass through
+    /// even on key-repeat. While the Action Arc is open (`activeArcChipCount != nil`),
+    /// indices in `0..<min(chipCount, 6)` trigger that chip on initial press
+    /// (swallowing key-repeats) and all remaining digit keys are swallowed
+    /// regardless of `numberKeyCommit`. When the Action Arc is closed,
+    /// `numberKeyCommit` commits in-range Wheel slots on initial press
+    /// (swallowing key-repeats) and leaves other digits untouched even on repeat.
     public static func digitKeyAction(
         digitSlotIndex: Int,
         activeArcChipCount: Int?,
@@ -292,7 +359,8 @@ public enum WheelKeyRouting {
         hasCommand: Bool,
         hasControl: Bool,
         hasOption: Bool,
-        hasShift: Bool
+        hasShift: Bool,
+        isRepeat: Bool = false
     ) -> DigitKeyAction {
         guard allowsDigitKey(
             hasCommand: hasCommand,
@@ -304,14 +372,14 @@ public enum WheelKeyRouting {
         }
 
         if let chipCount = activeArcChipCount {
-            if digitSlotIndex >= 0, digitSlotIndex < min(chipCount, 6) {
+            if !isRepeat, digitSlotIndex >= 0, digitSlotIndex < min(chipCount, 6) {
                 return .triggerArcChip(digitSlotIndex)
             }
             return .swallow
         }
 
         if numberKeyCommit, digitSlotIndex >= 0, digitSlotIndex < wheelSlotCount {
-            return .commitSlot(digitSlotIndex)
+            return isRepeat ? .swallow : .commitSlot(digitSlotIndex)
         }
         return .passThrough
     }

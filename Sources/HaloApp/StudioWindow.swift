@@ -173,7 +173,8 @@ private struct StudioEditor: View {
                 if !model.immersive {
                     StudioInspector(
                         model: model,
-                        escapeEnabled: !composerFocused && !composerExpanded
+                        escapeEnabled: !composerFocused && !composerExpanded,
+                        petalShortcutsEnabled: !composerFocused
                     ).frame(width: 324)
                 }
             }

@@ -53,7 +53,10 @@ struct WhitelistTab: View {
                 .whitelist,
                 subtitle: "Halo won't summon while these apps are frontmost."
             ) {
-                Button { pickerVisible = true } label: {
+                Button {
+                    cancelRecommendedScan()
+                    pickerVisible = true
+                } label: {
                     Label("Add app…", systemImage: "plus")
                 }
                 .compatGlassProminentButtonStyle()
@@ -186,10 +189,7 @@ struct WhitelistTab: View {
             }
         }
         .onDisappear {
-            recommendedScanID = UUID()
-            recommendedScanTask?.cancel()
-            recommendedScanTask = nil
-            isScanningRecommended = false
+            cancelRecommendedScan()
             revealRequestID = UUID()
             revealTask?.cancel()
             revealTask = nil
@@ -197,9 +197,16 @@ struct WhitelistTab: View {
         }
     }
 
+    private func cancelRecommendedScan() {
+        recommendedScanID = UUID()
+        recommendedScanTask?.cancel()
+        recommendedScanTask = nil
+        isScanningRecommended = false
+    }
+
     private var recommendedButton: some View {
         Button("Apply recommended") {
-            guard !isScanningRecommended else { return }
+            guard !isScanningRecommended, !pickerVisible else { return }
             let scanID = UUID()
             recommendedScanID = scanID
             isScanningRecommended = true
@@ -222,7 +229,7 @@ struct WhitelistTab: View {
                 } onCancel: {
                     worker.cancel()
                 }
-                guard !Task.isCancelled, recommendedScanID == scanID else { return }
+                guard !Task.isCancelled, recommendedScanID == scanID, !pickerVisible else { return }
                 guard !recommended.isEmpty else {
                     SettingsToastCenter.shared.show(
                         NSLocalizedString(

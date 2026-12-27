@@ -180,6 +180,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         // Settings may still be open (Practice is launched from there);
         // only drop back to a menu-bar-only app when nothing else is up.
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
+            if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                NSColorPanel.shared.orderOut(nil)
+            }
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -277,7 +280,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
             let keyCode = Int(event.keyCode)
             if keyCode == 53 { // Esc
-                window.performClose(nil)
+                if !event.isARepeat || PracticeSession.allowsKeyRepeat(forKeyCode: event.keyCode) {
+                    window.performClose(nil)
+                }
                 return nil
             }
 
@@ -291,7 +296,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 return event
             }
 
-            return self.model?.handleKey(keyCode: keyCode) == true ? nil : event
+            return self.model?.handleKey(keyCode: keyCode, isRepeat: event.isARepeat) == true ? nil : event
         }
 
         // Scroll wheel slot cycling — shares `SlotScrollAccumulator` with
@@ -1101,9 +1106,14 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     /// Returns true when the key was consumed.
-    func handleKey(keyCode: Int) -> Bool {
+    func handleKey(keyCode: Int, isRepeat: Bool = false) -> Bool {
+        let suppressRepeat = isRepeat
+            && !(UInt16(exactly: keyCode).map(PracticeSession.allowsKeyRepeat(forKeyCode:)) ?? false)
         if showsSummary {
-            if keyCode == 36 || keyCode == 76 { playAgain(); return true }
+            if keyCode == 36 || keyCode == 76 {
+                if !suppressRepeat { playAgain() }
+                return true
+            }
             return false
         }
         if session.isUnavailable {
@@ -1111,14 +1121,18 @@ final class PracticeArenaModel: ObservableObject {
         }
         switch keyCode {
         case 123, 126: // ← ↑, same direction mapping as the live wheel
-            advanceSelection(by: -1); return true
+            if !suppressRepeat { advanceSelection(by: -1) }
+            return true
         case 124, 125: // → ↓
-            advanceSelection(by: 1); return true
+            if !suppressRepeat { advanceSelection(by: 1) }
+            return true
         case 36, 76, 49: // Return, keypad Enter, Space
+            if suppressRepeat { return true }
             if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
             return true
         default:
             if prefs.numberKeyCommit, let slot = Self.digitSlot(forKeyCode: keyCode) {
+                if suppressRepeat { return true }
                 guard PracticeSession.allowsDigitCommit(
                     hasFeedback: feedback != nil,
                     isCompleted: session.isCompleted,

@@ -1657,7 +1657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dismissActiveLauncherForExternalClick() {
         guard state.phase != .hidden || state.isGridMode else { return }
         HaloLog.summon.debug("dismiss launcher for external click")
-        cancelPendingLaunchCommit()
+        cancelPendingLaunchCommit(discardDeferredActivation: false)
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
         onboarding.dismiss()
@@ -1908,12 +1908,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var pinPickerController: PinPickerWindowController?
 
-    private func cancelPendingLaunchCommit() {
+    private func cancelPendingLaunchCommit(discardDeferredActivation: Bool = true) {
         launchCommitGeneration &+= 1
         launchCommitTask?.cancel()
         launchCommitTask = nil
         launchCommitSlot = nil
-        if let deferredBundleID = pendingPostCommitActivationBundleID {
+        if discardDeferredActivation, let deferredBundleID = pendingPostCommitActivationBundleID {
             pendingPostCommitActivationBundleID = nil
             autoSwitcher.noteFrontmostApp(deferredBundleID)
         }

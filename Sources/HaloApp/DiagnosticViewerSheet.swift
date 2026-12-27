@@ -183,10 +183,13 @@ struct DiagnosticViewerSheet: View {
             pendingCacheReset = false
             insightsTask?.cancel()
             insightsTask = nil
+            insightsGeneration &+= 1
             logLoadTask?.cancel()
             logLoadTask = nil
+            logLoadGeneration &+= 1
             constellationColorTask?.cancel()
             constellationColorTask = nil
+            constellationGeneration &+= 1
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
         }
@@ -1045,7 +1048,11 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func toggleSelectedConstellationPin() {
-        guard canToggleSelectedConstellationPin,
+        let isKeyRepeat = NSApp?.currentEvent.map {
+            ($0.type == .keyDown || $0.type == .keyUp) && $0.isARepeat
+        } ?? false
+        guard !isKeyRepeat,
+              canToggleSelectedConstellationPin,
               let bundleID = selectedConstellationBundleID
         else { return }
         prefs.togglePinInActiveProfile(bundleID: bundleID)
@@ -1432,7 +1439,8 @@ struct DiagnosticViewerSheet: View {
             let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard logLoadGeneration == generation else { return }
+                guard !Task.isCancelled, isSheetVisible, logLoadGeneration == generation else { return }
+                logLoadTask = nil
                 logEntries = parsed
                 if !selectedCategory.isEmpty && !categories.contains(selectedCategory) {
                     selectedCategory = ""
@@ -1462,9 +1470,7 @@ struct DiagnosticViewerSheet: View {
     private func exportFullLog() {
         guard exportLogTask == nil else { return }
         exportLogTask = SettingsDiagnostics.runExport { result in
-            if isSheetVisible {
-                exportLogTask = nil
-            }
+            exportLogTask = nil
             switch result {
             case .success(let url):
                 if isSheetVisible {
@@ -1531,9 +1537,7 @@ struct DiagnosticViewerSheet: View {
         panel.nameFieldStringValue = DebugSessionSnapshot.defaultFileName
 
         guard panel.runModal() == .OK, let url = panel.url else {
-            if isSheetVisible {
-                isExportingSnapshot = false
-            }
+            isExportingSnapshot = false
             return
         }
 
@@ -1567,9 +1571,7 @@ struct DiagnosticViewerSheet: View {
                     return error
                 }
             }.value
-            if isSheetVisible {
-                isExportingSnapshot = false
-            }
+            isExportingSnapshot = false
             if let exportError {
                 let nsError = exportError as NSError
                 HaloLog.settings.error(

@@ -420,7 +420,7 @@ final class StudioModel: ObservableObject {
     /// Explicit selection reveals an app outside a shortened preview. Resizing
     /// the preview itself keeps the current selection and the requested size.
     func selectPetal(_ id: String) {
-        guard !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
+        guard !loading, !saving, !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
         endGesture()
         showHandles = false
         selectedAppID = id
@@ -432,6 +432,7 @@ final class StudioModel: ObservableObject {
 
     /// Cycles through the profile's unique apps, wrapping at both ends.
     func stepPetal(forward: Bool) {
+        guard !loading, !saving else { return }
         let apps = profileUniqueApps
         guard apps.count > 1, let selectedID,
               let index = apps.firstIndex(where: { $0.bundleID == selectedID }) else { return }
@@ -873,7 +874,7 @@ final class StudioModel: ObservableObject {
     }
 
     func history(redo: Bool) {
-        guard !loading, !saving else { return }
+        guard !loading, !saving, (redo ? draft.canRedo : draft.canUndo) else { return }
         cancelInFlightOperations(clearMessage: true)
         if redo { draft.redo() } else { draft.undo() }
         drafts[profileID] = draft

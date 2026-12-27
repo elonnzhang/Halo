@@ -214,37 +214,49 @@ final class InputMonitorCoordinator {
         let hasShift = flags.contains(.shift)
         // ESC / ⇧ESC → in ALL with an active search query, clear search first
         // (keeping ALL open); otherwise cancel (works for wheel, Action Arc,
-        // and grid mode). System chords like ⌘⌥Esc (Force Quit) pass through.
+        // and grid mode). System chords like ⌘⌥Esc (Force Quit) pass through
+        // even on key-repeat; Halo-owned repeats are swallowed.
         if keyCode == 53 {
-            guard WheelKeyRouting.allowsEscapeKey(
+            switch WheelKeyRouting.escapeKeyAction(
                 hasCommand: hasCommand,
                 hasControl: hasControl,
-                hasOption: hasOption
-            ) else {
+                hasOption: hasOption,
+                isRepeat: event.isARepeat
+            ) {
+            case .perform:
+                if state.handleGridEscapeIfSearching() {
+                    LiveCurationFeedback.selectionTick()
+                    return nil
+                }
+                handlers.cancel()
+                return nil
+            case .swallow:
+                return nil
+            case .passThrough:
                 return event
             }
-            if state.handleGridEscapeIfSearching() {
-                LiveCurationFeedback.selectionTick()
-                return nil
-            }
-            handlers.cancel()
-            return nil
         }
         // Tab / ⇧Tab → next / previous Profile. Routes through
         // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
         // between the wheel and the grid (ALL profile). Modifier chords
-        // (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched.
+        // (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched even on
+        // key-repeat; Halo-owned repeats are swallowed.
         if keyCode == 48 { // Tab
-            guard WheelKeyRouting.allowsProfileCycleTab(
+            switch WheelKeyRouting.profileCycleTabAction(
                 hasCommand: hasCommand,
                 hasControl: hasControl,
-                hasOption: hasOption
-            ) else {
+                hasOption: hasOption,
+                isRepeat: event.isARepeat
+            ) {
+            case .perform:
+                let delta = hasShift ? -1 : 1
+                handlers.cycleProfile(delta)
+                return nil
+            case .swallow:
+                return nil
+            case .passThrough:
                 return event
             }
-            let delta = hasShift ? -1 : 1
-            handlers.cycleProfile(delta)
-            return nil
         }
         // Grid mode: route keystrokes to search + arrow nav. System chords
         // (⌃Space IME, ⌘Space, ⌃←/⌃→ Spaces, modified Return) pass through.
@@ -252,6 +264,9 @@ final class InputMonitorCoordinator {
         if state.isGridMode {
             switch grid.handleKeyDown(event) {
             case .commitRequested:
+                guard GridKeyRouting.allowsDiscreteCommit(isRepeat: event.isARepeat) else {
+                    return nil
+                }
                 handlers.commit()
                 return nil
             case .handled:
@@ -304,7 +319,8 @@ final class InputMonitorCoordinator {
                 hasCommand: hasCommand,
                 hasControl: hasControl,
                 hasOption: hasOption,
-                hasShift: hasShift
+                hasShift: hasShift,
+                isRepeat: event.isARepeat
             ) {
             case .triggerArcChip(let chipIdx):
                 state.arcSelectedWindowIndex = nil
@@ -327,17 +343,22 @@ final class InputMonitorCoordinator {
         // Return / Space → commit whatever is highlighted (AppDelegate gives
         // keyboard-focused Action Arc window capsules priority #1), while
         // letting system shortcuts (⌃Space IME, ⌘Space, ⌥Space, modified Return)
-        // pass through untouched.
-        if WheelKeyRouting.allowsCommitKey(
+        // pass through untouched even on key-repeat and swallowing Halo-owned repeats.
+        switch WheelKeyRouting.commitKeyAction(
             keyCode: event.keyCode,
             hasCommand: hasCommand,
             hasControl: hasControl,
-            hasOption: hasOption
+            hasOption: hasOption,
+            isRepeat: event.isARepeat
         ) {
+        case .perform:
             handlers.commit()
             return nil
+        case .swallow:
+            return nil
+        case .passThrough:
+            return event
         }
-        return event
     }
 
     private static func isPlainCommand(_ event: NSEvent) -> Bool {

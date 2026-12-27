@@ -635,6 +635,19 @@ public struct PracticeSession: Equatable, Sendable {
 
     // MARK: - Window interaction policies
 
+    /// Whether Practice Arena's keyboard monitor should honour OS key-repeat
+    /// events for `keyCode`. Only arrow navigation (`123...126`) repeats;
+    /// discrete keys (`Esc`, `Return`/`Enter`/`Space`, digit keys `1–=`) return
+    /// `false` so holding a key never submits a ~0 ms ghost attempt or replays runs.
+    public static func allowsKeyRepeat(forKeyCode keyCode: UInt16) -> Bool {
+        switch keyCode {
+        case 123, 124, 125, 126:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Whether Practice Arena's digit-key quick-commit shortcut may highlight
     /// and submit a wheel slot. Blocked while feedback is animating, once the
     /// run is completed, or when the mode is unavailable so digit presses never

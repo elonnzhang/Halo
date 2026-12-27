@@ -51,6 +51,9 @@ final class WelcomeWindowController {
                 window.orderOut(nil)
                 if let app = NSApp,
                    !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window, in: app.windows) {
+                    if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                        NSColorPanel.shared.orderOut(nil)
+                    }
                     app.setActivationPolicy(.accessory)
                 }
             }
@@ -79,10 +82,10 @@ final class WelcomeWindowController {
     }
 
     func showAgain() {
-        present()
+        present(restartIfOpen: true)
     }
 
-    private func present() {
+    private func present(restartIfOpen: Bool = false) {
         cancelDismissDeadline()
         dismissGeneration &+= 1
         let wasDismissing = pendingDismissGeneration != nil
@@ -92,16 +95,18 @@ final class WelcomeWindowController {
         let screen = SecondaryWindowPlacement.screen(containing: NSEvent.mouseLocation)
         let targetFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        if wasDismissing {
-            // Replayed mid-fade: tear down the fading panel and its finished
-            // model synchronously, then fall through to construct a fresh
-            // Step 1 session instead of resurrecting the old model state.
+        if wasDismissing || (restartIfOpen && window != nil) {
+            // Replayed mid-fade or explicitly restarted while open: cancel any
+            // active AccessibilityGuide, tear down the old panel and model
+            // synchronously, and fall through to build a fresh Step 1 session.
+            (NSApp?.delegate as? AppDelegate)?.cancelAccessibilityRequest()
             removeScreenObserver()
+            model?.onRestoreLevel = nil
             model?.stop()
-            if let fading = window {
-                fading.orderOut(nil)
-                fading.alphaValue = 1
-                fading.ignoresMouseEvents = false
+            if let existing = window {
+                existing.orderOut(nil)
+                existing.alphaValue = 1
+                existing.ignoresMouseEvents = false
             }
             window = nil
             model = nil
@@ -224,6 +229,9 @@ final class WelcomeWindowController {
         model = nil
         pendingDismissGeneration = nil
         if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: closing) {
+            if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+                NSColorPanel.shared.orderOut(nil)
+            }
             NSApp.setActivationPolicy(.accessory)
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import HaloCore
 import HaloUI
@@ -61,11 +62,28 @@ final class OnboardingModel: ObservableObject {
     /// interactive child popover covers it.
     weak var hostWindow: NSWindow?
 
+    private struct WheelFingerprint: Equatable {
+        let activeProfileID: UUID
+        let slotCount: Int
+        let slotSource: ProfileSlotSource
+        let pinnedBundleIDs: [String?]
+        let spatialMemoryMode: Bool
+        let identityOverrides: [String: IdentityColor]
+        let frequencyProfile: FrequencyProfile
+        let tint: IdentityColor?
+    }
+
     private var targets: [PracticeTarget] = []
     private var pendingColorBundleIDs: [String] = []
+    private var loadedProfileID: UUID?
+    private var loadedWheelFingerprint: WheelFingerprint?
+    private var pendingWheelReload = false
+    private var pendingWheelReloadNeedsDockScan = false
     nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var axPoll: Timer?
+    nonisolated(unsafe) private var prefsCancellable: AnyCancellable?
+    nonisolated(unsafe) private var runningDockObserver: NSObjectProtocol?
     private var burstCounter = 0
     nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
@@ -94,6 +112,8 @@ final class OnboardingModel: ObservableObject {
         let axPoll: Timer?
         let keyMonitor: Any?
         let tapMonitor: DoubleTapMonitor?
+        let prefsCancellable: AnyCancellable?
+        let runningDockObserver: NSObjectProtocol?
     }
 
     deinit {
@@ -101,11 +121,21 @@ final class OnboardingModel: ObservableObject {
         aimMissHintTask?.cancel()
         iconWarmupTask?.cancel()
         runningDockScanTask?.cancel()
-        let handles = TeardownHandles(axPoll: axPoll, keyMonitor: keyMonitor, tapMonitor: tapMonitor)
+        let handles = TeardownHandles(
+            axPoll: axPoll,
+            keyMonitor: keyMonitor,
+            tapMonitor: tapMonitor,
+            prefsCancellable: prefsCancellable,
+            runningDockObserver: runningDockObserver
+        )
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
             if let keyMonitor = handles.keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             handles.tapMonitor?.stop()
+            handles.prefsCancellable?.cancel()
+            if let runningDockObserver = handles.runningDockObserver {
+                NotificationCenter.default.removeObserver(runningDockObserver)
+            }
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated(cleanup)
@@ -163,6 +193,28 @@ final class OnboardingModel: ObservableObject {
             guard let self, self.shouldHandleKeyEvent(event) else { return event }
             return self.handleKey(event) ? nil : event
         }
+
+        prefsCancellable = prefs.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.handlePreferencesDidChange()
+            }
+        }
+
+        runningDockObserver = NotificationCenter.default.addObserver(
+            forName: AppDelegate.runningDockAppsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning,
+                      self.prefs.activeProfile.slotSource == .runningDockApps
+                else { return }
+                self.scheduleRunningDockScan()
+            }
+        }
+
+        handlePreferencesDidChange()
         warmMissingIconsIfNeeded()
         if (NSApp?.delegate as? AppDelegate) != nil,
            prefs.activeProfile.slotSource == .runningDockApps,
@@ -178,6 +230,14 @@ final class OnboardingModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
         cancelRunningDockScan()
+        prefsCancellable?.cancel()
+        prefsCancellable = nil
+        if let observer = runningDockObserver {
+            NotificationCenter.default.removeObserver(observer)
+            runningDockObserver = nil
+        }
+        pendingWheelReload = false
+        pendingWheelReloadNeedsDockScan = false
         guard isRunning else { return }
         isRunning = false
         tapMonitor?.stop()
@@ -254,6 +314,9 @@ final class OnboardingModel: ObservableObject {
             isAimSettling = false
             clearAimMissHint()
             wheelState.phase = .idle
+            if isRunning {
+                flushPendingWheelReloadIfNeeded()
+            }
         case .permission:
             (NSApp.delegate as? AppDelegate)?.cancelAccessibilityRequest()
             stopAXPolling()
@@ -411,10 +474,13 @@ final class OnboardingModel: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let self, !Task.isCancelled, self.aimResetGeneration == generation else { return }
+            self.aimResetTask = nil
+            self.isAimSettling = false
             withAnimation(self.motion(.easeInOut(duration: 0.2))) {
                 self.wheelState.phase = .idle
                 if pickNext { self.pickTarget() } else { self.aimTarget = nil }
             }
+            self.flushPendingWheelReloadIfNeeded()
         }
     }
 
@@ -654,9 +720,61 @@ final class OnboardingModel: ObservableObject {
                   self.prefs.activeProfile.slotSource == .runningDockApps
             else { return }
             if scanned != (previousScanned ?? []) {
-                self.loadWheel(triggerDockScan: false, preservePresentation: true)
+                if self.isAimSettling {
+                    self.pendingWheelReload = true
+                } else {
+                    self.loadWheel(triggerDockScan: false, preservePresentation: true)
+                }
             }
         }
+    }
+
+    private static func wheelFingerprint(for profile: BindingProfile) -> WheelFingerprint {
+        WheelFingerprint(
+            activeProfileID: profile.id,
+            slotCount: profile.slotCount,
+            slotSource: profile.slotSource,
+            pinnedBundleIDs: profile.pinnedBundleIDs,
+            spatialMemoryMode: profile.spatialMemoryMode,
+            identityOverrides: profile.identityOverrides,
+            frequencyProfile: profile.frequencyProfile,
+            tint: profile.tint
+        )
+    }
+
+    private func handlePreferencesDidChange() {
+        guard isRunning else { return }
+        if let tapMonitor {
+            if tapMonitor.trigger != prefs.doubleTapTrigger {
+                tapMonitor.trigger = prefs.doubleTapTrigger
+            }
+            if tapMonitor.gap != prefs.cmdDoubleTapGap {
+                tapMonitor.gap = prefs.cmdDoubleTapGap
+            }
+        }
+
+        let activeProfile = prefs.activeProfile
+        let nextFingerprint = Self.wheelFingerprint(for: activeProfile)
+        guard nextFingerprint != loadedWheelFingerprint else { return }
+
+        let needsDockScan = activeProfile.slotSource == .runningDockApps
+            && (loadedWheelFingerprint?.slotSource != .runningDockApps
+                || cachedRunningDockBundleIDs == nil
+                || loadedProfileID != activeProfile.id)
+        if isAimSettling {
+            pendingWheelReload = true
+            pendingWheelReloadNeedsDockScan = pendingWheelReloadNeedsDockScan || needsDockScan
+            return
+        }
+        loadWheel(triggerDockScan: needsDockScan, preservePresentation: true)
+    }
+
+    private func flushPendingWheelReloadIfNeeded() {
+        guard pendingWheelReload else { return }
+        let needsDockScan = pendingWheelReloadNeedsDockScan
+        pendingWheelReload = false
+        pendingWheelReloadNeedsDockScan = false
+        loadWheel(triggerDockScan: needsDockScan, preservePresentation: true)
     }
 
     private func loadWheel(triggerDockScan: Bool = true, preservePresentation: Bool = false) {
@@ -665,6 +783,8 @@ final class OnboardingModel: ObservableObject {
         iconWarmupGeneration &+= 1
 
         let activeProfile = prefs.activeProfile
+        loadedProfileID = activeProfile.id
+        loadedWheelFingerprint = Self.wheelFingerprint(for: activeProfile)
         let delegate = NSApp?.delegate as? AppDelegate
         let snapshot: WheelSlotSnapshot
         if let delegate {
@@ -766,11 +886,14 @@ final class OnboardingModel: ObservableObject {
         extractedColors: [String: IdentityColor?],
         delegate: AppDelegate?
     ) {
+        let activeProfile = prefs.activeProfile
+        guard activeProfile.id == loadedProfileID else { return }
         var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
         if let delegate {
             let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
             let refreshedSnapshot = delegate.wheelSnapshot(
-                runningDockBundleIDs: prefs.activeProfile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                profile: activeProfile,
+                runningDockBundleIDs: activeProfile.slotSource == .runningDockApps ? currentBundleIDs : nil,
                 cachedColorsOnly: true
             )
             let byIndex = Dictionary(

@@ -688,6 +688,41 @@ final class PracticeSessionTests: XCTestCase {
 
     // MARK: Window interaction policies
 
+    func test_allowsKeyRepeat_allowsArrowsOnlyAndBlocksDiscreteKeys() {
+        // Arrow keys (←, →, ↓, ↑) remain repeatable.
+        for arrowKeyCode: UInt16 in [123, 124, 125, 126] {
+            XCTAssertTrue(
+                PracticeSession.allowsKeyRepeat(forKeyCode: arrowKeyCode),
+                "Arrow keyCode \(arrowKeyCode) must allow key-repeat"
+            )
+        }
+
+        // Discrete keys (Esc, Return, keypad Enter, Space) block key-repeat.
+        for discreteKeyCode: UInt16 in [53, 36, 76, 49] {
+            XCTAssertFalse(
+                PracticeSession.allowsKeyRepeat(forKeyCode: discreteKeyCode),
+                "Discrete keyCode \(discreteKeyCode) must block key-repeat"
+            )
+        }
+
+        // Digit row keys 1–9, 0, -, = (ANSI keyCodes) block key-repeat.
+        let digitKeyCodes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24]
+        for digitKeyCode in digitKeyCodes {
+            XCTAssertFalse(
+                PracticeSession.allowsKeyRepeat(forKeyCode: digitKeyCode),
+                "Digit keyCode \(digitKeyCode) must block key-repeat"
+            )
+        }
+
+        // Adjacent / boundary keyCodes outside 123...126 also return false.
+        for otherKeyCode: UInt16 in [0, 48, 122, 127, UInt16.max] {
+            XCTAssertFalse(
+                PracticeSession.allowsKeyRepeat(forKeyCode: otherKeyCode),
+                "Non-arrow keyCode \(otherKeyCode) must block key-repeat"
+            )
+        }
+    }
+
     func test_allowsDigitCommit_coversAllStateCombinations() {
         for hasFeedback in [false, true] {
             for isCompleted in [false, true] {

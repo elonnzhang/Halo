@@ -1067,8 +1067,301 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertFalse(GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: true))
     }
 
+    func test_gridKeyRouting_allowsDiscreteCommitBlocksKeyRepeat() {
+        XCTAssertTrue(GridKeyRouting.allowsDiscreteCommit(isRepeat: false))
+        XCTAssertFalse(GridKeyRouting.allowsDiscreteCommit(isRepeat: true))
+    }
+
     func test_wheelKeyRouting_allowsPinToggleShortcutBlocksKeyRepeat() {
         XCTAssertTrue(WheelKeyRouting.allowsPinToggleShortcut(isRepeat: false))
         XCTAssertFalse(WheelKeyRouting.allowsPinToggleShortcut(isRepeat: true))
+    }
+
+    func test_wheelKeyRouting_escapeKeyActionSwallowsRepeatAndPassesThroughSystemChords() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, owned: Bool)] = [
+            // Bare Esc (and ⇧Esc) is Halo-owned.
+            (false, false, false, true),
+            // ⌥Esc, ⌃Esc, ⌘Esc, ⌘⌥Esc (Force Quit), etc. always pass through even on repeat.
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        for c in cases {
+            XCTAssertEqual(
+                WheelKeyRouting.escapeKeyAction(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    isRepeat: false
+                ),
+                c.owned ? .perform : .passThrough,
+                "initial press cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt)"
+            )
+            XCTAssertEqual(
+                WheelKeyRouting.escapeKeyAction(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    isRepeat: true
+                ),
+                c.owned ? .swallow : .passThrough,
+                "repeat cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt)"
+            )
+        }
+    }
+
+    func test_wheelKeyRouting_profileCycleTabActionSwallowsRepeatAndPassesThroughSystemChords() {
+        let cases: [(cmd: Bool, ctrl: Bool, opt: Bool, owned: Bool)] = [
+            // Bare Tab and ⇧Tab are Halo-owned.
+            (false, false, false, true),
+            // ⌥Tab, ⌃Tab, ⌘Tab, and combined chords always pass through even on repeat.
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        for c in cases {
+            XCTAssertEqual(
+                WheelKeyRouting.profileCycleTabAction(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    isRepeat: false
+                ),
+                c.owned ? .perform : .passThrough,
+                "initial press cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt)"
+            )
+            XCTAssertEqual(
+                WheelKeyRouting.profileCycleTabAction(
+                    hasCommand: c.cmd,
+                    hasControl: c.ctrl,
+                    hasOption: c.opt,
+                    isRepeat: true
+                ),
+                c.owned ? .swallow : .passThrough,
+                "repeat cmd=\(c.cmd) ctrl=\(c.ctrl) opt=\(c.opt)"
+            )
+        }
+    }
+
+    func test_wheelKeyRouting_commitKeyActionSwallowsRepeatAndPassesThroughSystemChords() {
+        for keyCode: UInt16 in [36, 49, 76] {
+            // Bare Return / Space / keypad Enter: perform on initial press, swallow on repeat.
+            XCTAssertEqual(
+                WheelKeyRouting.commitKeyAction(
+                    keyCode: keyCode,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    isRepeat: false
+                ),
+                .perform
+            )
+            XCTAssertEqual(
+                WheelKeyRouting.commitKeyAction(
+                    keyCode: keyCode,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    isRepeat: true
+                ),
+                .swallow
+            )
+
+            // System chords (⌃Space IME, ⌘Space, ⌥Space, modified Return) pass through even on repeat.
+            for (cmd, ctrl, opt) in [(true, false, false), (false, true, false), (false, false, true)] {
+                for isRepeat in [false, true] {
+                    XCTAssertEqual(
+                        WheelKeyRouting.commitKeyAction(
+                            keyCode: keyCode,
+                            hasCommand: cmd,
+                            hasControl: ctrl,
+                            hasOption: opt,
+                            isRepeat: isRepeat
+                        ),
+                        .passThrough,
+                        "keyCode=\(keyCode) cmd=\(cmd) ctrl=\(ctrl) opt=\(opt) isRepeat=\(isRepeat)"
+                    )
+                }
+            }
+        }
+
+        // Unrelated keyCodes always pass through, even on repeat.
+        for isRepeat in [false, true] {
+            XCTAssertEqual(
+                WheelKeyRouting.commitKeyAction(
+                    keyCode: 0,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    isRepeat: isRepeat
+                ),
+                .passThrough
+            )
+        }
+    }
+
+    func test_wheelKeyRouting_digitKeyActionRepeatGuardsRespectOwnershipAndSystemChords() {
+        // 1. Action Arc open (4 chips): owned digits trigger on initial press and swallow on repeat;
+        //    unmatched digits swallow on both initial press and repeat, regardless of numberKeyCommit.
+        for numberKeyCommit in [false, true] {
+            for idx in 0..<4 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 4,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false,
+                        isRepeat: false
+                    ),
+                    .triggerArcChip(idx)
+                )
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 4,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false,
+                        isRepeat: true
+                    ),
+                    .swallow
+                )
+            }
+            for idx in 4..<12 {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: 4,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: numberKeyCommit,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false,
+                        isRepeat: true
+                    ),
+                    .swallow
+                )
+            }
+        }
+
+        // 2. Action Arc closed + numberKeyCommit == true:
+        //    in-range slots commit on initial press and swallow on repeat;
+        //    out-of-range slots pass through on both initial press and repeat.
+        for idx in 0..<8 {
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: true,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false,
+                    isRepeat: false
+                ),
+                .commitSlot(idx)
+            )
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: true,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false,
+                    isRepeat: true
+                ),
+                .swallow
+            )
+        }
+        for idx in 8..<12 {
+            XCTAssertEqual(
+                WheelKeyRouting.digitKeyAction(
+                    digitSlotIndex: idx,
+                    activeArcChipCount: nil,
+                    wheelSlotCount: 8,
+                    numberKeyCommit: true,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false,
+                    isRepeat: true
+                ),
+                .passThrough
+            )
+        }
+
+        // 3. Action Arc closed + numberKeyCommit == false:
+        //    Halo does NOT own digit keys → pass through even on repeat!
+        for idx in 0..<12 {
+            for isRepeat in [false, true] {
+                XCTAssertEqual(
+                    WheelKeyRouting.digitKeyAction(
+                        digitSlotIndex: idx,
+                        activeArcChipCount: nil,
+                        wheelSlotCount: 8,
+                        numberKeyCommit: false,
+                        hasCommand: false,
+                        hasControl: false,
+                        hasOption: false,
+                        hasShift: false,
+                        isRepeat: isRepeat
+                    ),
+                    .passThrough,
+                    "digit \(idx) must pass through when arc is closed and numberKeyCommit=false (isRepeat=\(isRepeat))"
+                )
+            }
+        }
+
+        // 4. System chords (⌃1–9, ⌥1–9, ⌘⇧3/4/5) STILL pass through even on repeat across all states.
+        let systemChords: [(cmd: Bool, ctrl: Bool, opt: Bool, shift: Bool, idx: Int)] = [
+            (false, true,  false, false, 0),
+            (false, false, true,  false, 2),
+            (true,  false, false, true,  3),
+            (true,  false, false, true,  4),
+        ]
+        for chord in systemChords {
+            for activeArcChipCount: Int? in [nil, 4, 6] {
+                for numberKeyCommit in [false, true] {
+                    XCTAssertEqual(
+                        WheelKeyRouting.digitKeyAction(
+                            digitSlotIndex: chord.idx,
+                            activeArcChipCount: activeArcChipCount,
+                            wheelSlotCount: 12,
+                            numberKeyCommit: numberKeyCommit,
+                            hasCommand: chord.cmd,
+                            hasControl: chord.ctrl,
+                            hasOption: chord.opt,
+                            hasShift: chord.shift,
+                            isRepeat: true
+                        ),
+                        .passThrough
+                    )
+                }
+            }
+        }
     }
 }

@@ -224,11 +224,8 @@ struct ActionsTab: View {
             duration: 5.0,
             actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
         ) {
-            var current = prefs.actions(forBundleID: id)
-            if !current.contains(where: { $0.id == removedAction.id })
-                && current.count < capacity {
-                current.insert(removedAction, at: min(index, current.count))
-                prefs.setActions(current, forBundleID: id)
+            guard prefs.restoreAction(removedAction, at: index, forBundleID: id, capacity: capacity) else {
+                return
             }
             selectedBundleID = id
             SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)
@@ -253,6 +250,7 @@ struct ActionsTab: View {
             ),
             appName
         )
+        let capacity = max(HaloAction.maxCustomChipsPerApp, removed.count)
         SettingsToastCenter.shared.show(
             message,
             systemImage: "trash",
@@ -260,21 +258,8 @@ struct ActionsTab: View {
             duration: 5.0,
             actionTitle: NSLocalizedString("Undo", comment: "Undo action button title")
         ) {
-            let current = prefs.actions(forBundleID: id)
-            if current.isEmpty {
-                prefs.setActions(removed, forBundleID: id)
-            } else {
-                var existingIDs = Set(current.map(\.id))
-                let capacity = max(HaloAction.maxCustomChipsPerApp, removed.count)
-                var merged = current
-                for action in removed where merged.count < capacity {
-                    if existingIDs.insert(action.id).inserted {
-                        merged.append(action)
-                    }
-                }
-                if merged.count > current.count {
-                    prefs.setActions(merged, forBundleID: id)
-                }
+            guard prefs.restoreActions(removed, forBundleID: id, capacity: capacity) else {
+                return
             }
             selectedBundleID = id
             SettingsFocusCoordinator.shared.requestFocus(.actions, bundleID: id)

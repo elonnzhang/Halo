@@ -677,4 +677,101 @@ final class HaloActionStoreTests: XCTestCase {
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), loaded)
     }
+
+    // MARK: - Atomic Action Restore (Wave-71 Batch 172 F6)
+
+    func test_restoreAction_insertsAtIndexAndClampsOutOfRange() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let a = HaloAction(label: "A", kind: .openURL, payload: "https://a.example")
+        let b = HaloAction(label: "B", kind: .openURL, payload: "https://b.example")
+        let c = HaloAction(label: "C", kind: .openURL, payload: "https://c.example")
+        prefs.setActions([a, c], forBundleID: "com.apple.Finder")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        XCTAssertTrue(prefs.restoreAction(b, at: 1, forBundleID: "com.apple.Finder"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [a, b, c])
+
+        // Clamp negative and oversized indices cleanly.
+        let first = HaloAction(label: "First", kind: .openFolder, payload: "~/Desktop")
+        let last = HaloAction(label: "Last", kind: .openFolder, payload: "~/Downloads")
+        XCTAssertTrue(prefs.restoreAction(first, at: -5, forBundleID: "com.example.clamp"))
+        XCTAssertTrue(prefs.restoreAction(last, at: 99, forBundleID: "com.example.clamp"))
+        XCTAssertEqual(prefs.actions(forBundleID: "com.example.clamp"), [first, last])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Finder"), [a, b, c])
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.example.clamp"), [first, last])
+    }
+
+    func test_restoreAction_fullCapacityAndDuplicateID_areNoOps() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let a = HaloAction(label: "A", kind: .openURL, payload: "https://a.example")
+        let b = HaloAction(label: "B", kind: .openURL, payload: "https://b.example")
+        let c = HaloAction(label: "C", kind: .openURL, payload: "https://c.example")
+        let extra = HaloAction(label: "Extra", kind: .openURL, payload: "https://extra.example")
+        prefs.setActions([a, b], forBundleID: "com.apple.Finder")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Duplicate ID is a no-op with zero notifications.
+        XCTAssertFalse(prefs.restoreAction(a, at: 0, forBundleID: "com.apple.Finder"))
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [a, b])
+
+        // Fill to capacity, then verify full-capacity restore is a no-op.
+        XCTAssertTrue(prefs.restoreAction(c, at: 2, forBundleID: "com.apple.Finder"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertFalse(prefs.restoreAction(extra, at: 0, forBundleID: "com.apple.Finder"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [a, b, c])
+
+        // Blank bundle ID and non-positive capacity are also no-ops.
+        XCTAssertFalse(prefs.restoreAction(extra, at: 0, forBundleID: "   "))
+        XCTAssertFalse(prefs.restoreAction(extra, at: 0, forBundleID: "com.example.zero", capacity: 0))
+        XCTAssertEqual(changes, 1)
+    }
+
+    func test_restoreActions_partialMergeUnderCapacity_andNoOpWhenFullOrDuplicate() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        let a = HaloAction(label: "A", kind: .openURL, payload: "https://a.example")
+        let b = HaloAction(label: "B", kind: .openURL, payload: "https://b.example")
+        let c = HaloAction(label: "C", kind: .openURL, payload: "https://c.example")
+        let d = HaloAction(label: "D", kind: .openURL, payload: "https://d.example")
+        prefs.setActions([a], forBundleID: "com.apple.Safari")
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        // Duplicate-only restore returns false with zero notifications.
+        XCTAssertFalse(prefs.restoreActions([a], forBundleID: "com.apple.Safari"))
+        XCTAssertEqual(changes, 0)
+
+        // Partial merge: skips duplicate `a`, inserts `b` and `c` up to default capacity (3), drops `d`.
+        XCTAssertTrue(prefs.restoreActions([a, b, b, c, d], forBundleID: "com.apple.Safari"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [a, b, c])
+
+        // Full-capacity restore returns false with zero notifications.
+        XCTAssertFalse(prefs.restoreActions([d], forBundleID: "com.apple.Safari"))
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [a, b, c])
+
+        // Custom capacity supports restoring legacy >3 lists when requested.
+        XCTAssertTrue(prefs.restoreActions([d], forBundleID: "com.apple.Safari", capacity: 4))
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [a, b, c, d])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.actions(forBundleID: "com.apple.Safari"), [a, b, c, d])
+    }
 }

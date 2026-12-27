@@ -228,6 +228,55 @@ extension AppPreferences {
         return clone
     }
 
+    /// Re-inserts a previously removed `action` at `index` (clamped into
+    /// `0...current.count`) when `bundleID` is non-empty, `action.id` is not
+    /// already present, and the bundle currently has fewer than `capacity`
+    /// actions. Returns `true` only when the action was inserted; emits zero
+    /// `objectWillChange` notifications or writes on a no-op.
+    @discardableResult
+    public func restoreAction(
+        _ action: HaloAction,
+        at index: Int,
+        forBundleID bundleID: String,
+        capacity: Int = HaloAction.maxCustomChipsPerApp
+    ) -> Bool {
+        guard let key = normalizedBundleID(bundleID), capacity > 0 else { return false }
+        var current = actions(forBundleID: key)
+        guard current.count < capacity,
+              !current.contains(where: { $0.id == action.id })
+        else { return false }
+        let clampedIndex = max(0, min(index, current.count))
+        current.insert(action, at: clampedIndex)
+        setActions(current, forBundleID: key)
+        return true
+    }
+
+    /// Restores one or more previously removed `actions` for `bundleID` up to
+    /// `capacity`, skipping any action whose `id` is already present (or
+    /// repeated in `actions`). Returns `true` only when at least one action was
+    /// inserted; emits zero `objectWillChange` notifications or writes on a
+    /// no-op.
+    @discardableResult
+    public func restoreActions(
+        _ actions: [HaloAction],
+        forBundleID bundleID: String,
+        capacity: Int = HaloAction.maxCustomChipsPerApp
+    ) -> Bool {
+        guard let key = normalizedBundleID(bundleID), !actions.isEmpty, capacity > 0 else { return false }
+        var current = self.actions(forBundleID: key)
+        guard current.count < capacity else { return false }
+        var existingIDs = Set(current.map(\.id))
+        let initialCount = current.count
+        for action in actions where current.count < capacity {
+            if existingIDs.insert(action.id).inserted {
+                current.append(action)
+            }
+        }
+        guard current.count > initialCount else { return false }
+        setActions(current, forBundleID: key)
+        return true
+    }
+
     private func deduplicatedActionIDs(in actions: [HaloAction]) -> (actions: [HaloAction], didDeduplicate: Bool) {
         var seen: Set<UUID> = []
         seen.reserveCapacity(actions.count)
