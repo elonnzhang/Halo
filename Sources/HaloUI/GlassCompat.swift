@@ -48,7 +48,25 @@ public extension View {
             }
             .glassEffect(.regular.interactive(interactive), in: shape)
         } else {
-            background(fallback, in: shape)
+            compatGlassFallbackBackground(fallback, in: shape, tint: tint)
+        }
+    }
+
+    /// macOS 13–25 material fallback for `compatGlassBackground`, preserving
+    /// any non-nil `tint` plate without hit-testing interference.
+    @ViewBuilder
+    internal func compatGlassFallbackBackground<S: Shape>(
+        _ fallback: some ShapeStyle = .regularMaterial,
+        in shape: S,
+        tint: Color? = nil
+    ) -> some View {
+        background {
+            ZStack {
+                shape.fill(fallback).allowsHitTesting(false)
+                if let tint {
+                    shape.fill(tint).allowsHitTesting(false)
+                }
+            }
         }
     }
 

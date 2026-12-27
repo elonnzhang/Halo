@@ -727,8 +727,7 @@ final class PracticeArenaModel: ObservableObject {
                 self.isWarmingUpColors = false
                 self.applyWarmedIconsAndColors(
                     extracted: extracted,
-                    profileID: targetProfileID,
-                    announceIfRebuilt: shouldAnnounce
+                    profileID: targetProfileID
                 )
             }
         }
@@ -736,8 +735,7 @@ final class PracticeArenaModel: ObservableObject {
 
     private func applyWarmedIconsAndColors(
         extracted: [String: IdentityColor?],
-        profileID targetProfileID: UUID,
-        announceIfRebuilt: Bool
+        profileID targetProfileID: UUID
     ) {
         let delegate = NSApp?.delegate as? AppDelegate
         var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
@@ -828,19 +826,13 @@ final class PracticeArenaModel: ObservableObject {
            feedback == nil {
             let hydratedTargets = visuals.map(\.target)
             if hydratedTargets != session.slots {
-                let wasUnavailable = session.isUnavailable
-                let previousTarget = session.currentTarget
-                let rebuilt = PracticeSession(
-                    mode: .colorMemory,
-                    slots: hydratedTargets,
-                    seed: Self.randomSeed()
-                )
-                session = rebuilt
-                didSubmitCurrentRun = false
-                lastRunDelta = nil
-                resetRoundState()
-                onRunStarted?()
-                if (announceIfRebuilt || wasUnavailable) && (wasUnavailable || rebuilt.currentTarget != previousTarget) {
+                let wasUnavailable = session.unavailableReason != nil
+                session = session.hydratingSlots(hydratedTargets, seed: Self.randomSeed())
+                if wasUnavailable && session.unavailableReason == nil {
+                    didSubmitCurrentRun = false
+                    lastRunDelta = nil
+                    resetRoundState()
+                    onRunStarted?()
                     announceCurrentTarget()
                 }
             }

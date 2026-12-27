@@ -9,8 +9,9 @@ struct FlowLayout: Layout {
     var lineSpacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let result = arrange(proposal.width ?? .infinity, subviews)
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? result.size.width
+        let clampedProposalWidth = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        let result = arrange(clampedProposalWidth ?? .infinity, subviews)
+        let width = clampedProposalWidth ?? result.size.width
         return CGSize(width: width, height: result.size.height)
     }
 
@@ -26,9 +27,17 @@ struct FlowLayout: Layout {
     }
 
     private func arrange(_ maxWidth: CGFloat, _ subviews: Subviews) -> FlowGeometry.Result {
-        FlowGeometry.layout(
-            sizes: subviews.map { $0.sizeThatFits(.unspecified) },
-            maxWidth: maxWidth,
+        let clampedWidth: CGFloat? = maxWidth.isFinite ? max(0, maxWidth) : nil
+        let sizes = subviews.map { subview -> CGSize in
+            let ideal = subview.sizeThatFits(.unspecified)
+            if let clampedWidth, ideal.width > clampedWidth {
+                return subview.sizeThatFits(ProposedViewSize(width: clampedWidth, height: nil))
+            }
+            return ideal
+        }
+        return FlowGeometry.layout(
+            sizes: sizes,
+            maxWidth: clampedWidth ?? .infinity,
             spacing: spacing,
             lineSpacing: lineSpacing
         )

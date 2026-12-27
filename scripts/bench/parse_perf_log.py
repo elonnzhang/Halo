@@ -74,7 +74,7 @@ def parse_lines(lines: Iterable[str]) -> tuple[dict[str, list[float]], list[dict
     metrics: dict[str, list[float]] = defaultdict(list)
     smoke_order: list[str] = []
     smoke_by_label: dict[str, dict[str, float | int | str]] = {}
-    smoke_has_raw: set[str] = set()
+    smoke_raw_values: dict[str, list[float]] = defaultdict(list)
 
     for raw_line in lines:
         line = raw_line.rstrip("\r\n")
@@ -96,7 +96,7 @@ def parse_lines(lines: Iterable[str]) -> tuple[dict[str, list[float]], list[dict
             if label not in smoke_by_label:
                 smoke_order.append(label)
             entry = smoke_by_label.get(label, {"label": label})
-            if label not in smoke_has_raw:
+            if label not in smoke_raw_values:
                 entry.update(
                     {
                         "label": label,
@@ -114,16 +114,20 @@ def parse_lines(lines: Iterable[str]) -> tuple[dict[str, list[float]], list[dict
             vals = [float(token) for token in raw_match.group("values").split()]
             if label not in smoke_by_label:
                 smoke_order.append(label)
-            entry = smoke_by_label.get(label, {"label": label})
-            ordered = sorted(vals)
-            entry["label"] = label
-            entry["samples"] = len(ordered)
-            entry["median_ms"] = round(float(statistics.median(ordered)), 4)
-            entry["max_ms"] = round(ordered[-1], 4)
-            entry["min_ms"] = round(ordered[0], 4)
-            entry["p95_ms"] = round(percentile(ordered, 95.0), 4)
-            smoke_by_label[label] = entry
-            smoke_has_raw.add(label)
+            smoke_by_label.setdefault(label, {"label": label})
+            smoke_raw_values[label].extend(vals)
+
+    for label, vals in smoke_raw_values.items():
+        if not vals:
+            continue
+        ordered = sorted(vals)
+        entry = smoke_by_label[label]
+        entry["label"] = label
+        entry["samples"] = len(ordered)
+        entry["min_ms"] = round(ordered[0], 4)
+        entry["median_ms"] = round(float(statistics.median(ordered)), 4)
+        entry["p95_ms"] = round(percentile(ordered, 95.0), 4)
+        entry["max_ms"] = round(ordered[-1], 4)
 
     smoke_rows = [smoke_by_label[label] for label in smoke_order]
     return dict(metrics), smoke_rows
@@ -315,6 +319,31 @@ PASS
     decoded = json.loads(encoded)
     assert len(decoded["metrics"]) == 3
     assert len(decoded["smoke"]) == 3
+
+    # Multi-run / multi-raw-line aggregation must combine samples across runs.
+    multi_run = """
+summon → wheel on screen: median 40 ms, max 68 ms (3 samples)
+  raw summon → wheel on screen: 35.0 40.0 68.0
+  raw Tab → ALL on screen: 50.0 60.0
+summon → wheel on screen: median 50 ms, max 60 ms (3 samples)
+  raw summon → wheel on screen: 44.0 50.0 60.0
+  raw Tab → ALL on screen: 70.0
+Tab → ALL on screen: median 70 ms, max 70 ms (1 sample)
+""".strip().splitlines()
+    _, multi_smoke = parse_lines(multi_run)
+    assert len(multi_smoke) == 2, multi_smoke
+    assert multi_smoke[0]["label"] == "summon → wheel on screen"
+    assert multi_smoke[0]["samples"] == 6
+    assert math.isclose(float(multi_smoke[0]["min_ms"]), 35.0)
+    assert math.isclose(float(multi_smoke[0]["median_ms"]), 47.0)
+    assert math.isclose(float(multi_smoke[0]["p95_ms"]), 66.0)
+    assert math.isclose(float(multi_smoke[0]["max_ms"]), 68.0)
+    assert multi_smoke[1]["label"] == "Tab → ALL on screen"
+    assert multi_smoke[1]["samples"] == 3
+    assert math.isclose(float(multi_smoke[1]["min_ms"]), 50.0)
+    assert math.isclose(float(multi_smoke[1]["median_ms"]), 60.0)
+    assert math.isclose(float(multi_smoke[1]["p95_ms"]), 69.0)
+    assert math.isclose(float(multi_smoke[1]["max_ms"]), 70.0)
 
     # Empty input handled gracefully.
     empty_metrics, empty_smoke = parse_lines(["2026-06-15T08:30:00Z [INFO ] [lifecycle] hello"])

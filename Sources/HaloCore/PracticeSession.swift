@@ -210,7 +210,7 @@ public struct PracticeSession: Equatable, Sendable {
 
     public let mode: PracticeMode
     /// One entry per wheel slot, indexed by `slotIndex`.
-    public let slots: [PracticeTarget]
+    public private(set) var slots: [PracticeTarget]
     public private(set) var seed: UInt64
     public private(set) var targets: [PracticeTarget] = []
     public private(set) var attempts: [PracticeAttempt] = []
@@ -303,6 +303,86 @@ public struct PracticeSession: Equatable, Sendable {
     public mutating func restart(seed newSeed: UInt64? = nil) {
         if let newSeed { seed = newSeed }
         reset()
+    }
+
+    /// Hydrate slot metadata (for example newly warmed identity colours in
+    /// Color Memory) without swapping Round 1's live target mid-aim.
+    ///
+    /// - If the session is `.unavailable`, rebuilds from `updatedSlots` so the
+    ///   run unlocks as soon as warmup yields enough eligible apps.
+    /// - If the session is still on Round 1 (`round == 0`, `attempts.isEmpty`),
+    ///   preserves `targets[0]`'s slot with its refreshed metadata when it
+    ///   remains eligible for `mode` and regenerates `targets[1...]` from the
+    ///   hydrated pool (with `previous = current.slotIndex` so Round 2 never
+    ///   repeats Round 1). If Round 1 is no longer eligible, falls back cleanly
+    ///   to `PracticeSession(mode:slots:seed:)`.
+    /// - If the user has already advanced past Round 1, recorded attempts, or
+    ///   completed the run, returns `self` unchanged.
+    public func hydratingSlots(_ updatedSlots: [PracticeTarget], seed: UInt64) -> PracticeSession {
+        if case .unavailable = state {
+            return PracticeSession(mode: mode, slots: updatedSlots, seed: seed)
+        }
+
+        guard case .inProgress(let round) = state,
+              round == 0,
+              attempts.isEmpty,
+              let current = currentTarget
+        else {
+            return self
+        }
+
+        let normalizedSlots = updatedSlots.enumerated().map { offset, slot in
+            var s = slot
+            s.slotIndex = offset
+            return s
+        }
+
+        guard Self.unavailability(mode: mode, slots: normalizedSlots) == nil,
+              let refreshedCurrent = normalizedSlots.first(where: { $0.slotIndex == current.slotIndex }),
+              refreshedCurrent.bundleID == current.bundleID
+        else {
+            return PracticeSession(mode: mode, slots: normalizedSlots, seed: seed)
+        }
+
+        let remainingCount = max(0, mode.roundCount - 1)
+        var rng = PracticeRandom(seed: seed)
+        let tail: [PracticeTarget]
+        switch mode {
+        case .guided:
+            let guidedIndices = Self.guidedSlotIndices(slotCount: normalizedSlots.count)
+            guard guidedIndices.first == refreshedCurrent.slotIndex else {
+                return PracticeSession(mode: mode, slots: normalizedSlots, seed: seed)
+            }
+            tail = guidedIndices.dropFirst().map { normalizedSlots[$0] }
+        case .speedDrill:
+            let apps = normalizedSlots.filter(\.isApp)
+            guard refreshedCurrent.isApp, apps.count >= 2 else {
+                return PracticeSession(mode: mode, slots: normalizedSlots, seed: seed)
+            }
+            tail = Self.randomSequence(
+                pool: apps,
+                count: remainingCount,
+                initialPrevious: refreshedCurrent.slotIndex,
+                using: &rng
+            )
+        case .colorMemory:
+            let colored = normalizedSlots.filter(\.hasChromaticColor)
+            guard refreshedCurrent.hasChromaticColor, colored.count >= 2 else {
+                return PracticeSession(mode: mode, slots: normalizedSlots, seed: seed)
+            }
+            tail = Self.randomSequence(
+                pool: colored,
+                count: remainingCount,
+                initialPrevious: refreshedCurrent.slotIndex,
+                using: &rng
+            )
+        }
+
+        var copy = self
+        copy.slots = normalizedSlots
+        copy.seed = seed
+        copy.targets = [refreshedCurrent] + tail
+        return copy
     }
 
     // MARK: - Statistics
@@ -417,11 +497,13 @@ public struct PracticeSession: Equatable, Sendable {
     private static func randomSequence(
         pool: [PracticeTarget],
         count: Int,
+        initialPrevious: Int? = nil,
         using rng: inout PracticeRandom
     ) -> [PracticeTarget] {
-        guard !pool.isEmpty else { return [] }
+        guard !pool.isEmpty, count > 0 else { return [] }
         var result: [PracticeTarget] = []
-        var previous: Int?
+        result.reserveCapacity(count)
+        var previous = initialPrevious
         for _ in 0..<count {
             var candidates = pool.filter { $0.slotIndex != previous }
             if candidates.isEmpty { candidates = pool }

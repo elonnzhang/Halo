@@ -350,7 +350,7 @@ import sys
 en_path = pathlib.Path(sys.argv[1])
 text = en_path.read_text(encoding="utf-8")
 
-# Reuse exact .strings key extractor with unclosed-comment guards
+# Reuse exact .strings key extractor with unclosed-comment guards and Unicode escapes
 keys = []
 i, n = 0, len(text)
 def read_quoted(pos):
@@ -360,7 +360,27 @@ def read_quoted(pos):
         ch = text[pos]
         if ch == "\\" and pos + 1 < n:
             nxt = text[pos + 1]
-            out.append({'"': '"', "\\": "\\", "n": "\n", "t": "\t"}.get(nxt, nxt))
+            if nxt in ("U", "u") and pos + 6 <= n:
+                hex_part = text[pos + 2:pos + 6]
+                if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                    code = int(hex_part, 16)
+                    if (
+                        0xD800 <= code <= 0xDBFF
+                        and pos + 12 <= n
+                        and text[pos + 6] == "\\"
+                        and text[pos + 7] in ("U", "u")
+                    ):
+                        low_hex = text[pos + 8:pos + 12]
+                        if all(c in "0123456789abcdefABCDEF" for c in low_hex):
+                            low = int(low_hex, 16)
+                            if 0xDC00 <= low <= 0xDFFF:
+                                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                                pos += 12
+                                continue
+                    out.append(chr(code))
+                    pos += 6
+                    continue
+            out.append({'"': '"', "\\": "\\", "n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
             pos += 2
         elif ch == '"':
             return "".join(out), pos + 1
@@ -387,6 +407,14 @@ while i < n:
         while i < n and text[i] != ";":
             if text[i] == '"':
                 _, i = read_quoted(i)
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end == -1:
+                    raise ValueError(f"{en_path}: unterminated block comment")
+                i = end + 2
+            elif text.startswith("//", i):
+                end = text.find("\n", i + 2)
+                i = n if end == -1 else end + 1
             else:
                 i += 1
         i += 1
@@ -1228,8 +1256,9 @@ def check_file(rel, source):
     avail_block_depths = []      # (brace_depth, (major, minor)) of active `if #available` / `@available` blocks
     guard_avail_depths = []      # (brace_depth, (major, minor)) where a prior `guard #available` succeeded
     pending_if_avail = None      # (major, minor) waiting for `{` at paren_depth == 0
-    pending_attr_avail = None    # (major, minor) on `@available` declaration (may have `{` or single-line `= expr`)
+    pending_attr_avail = None    # (major, minor) on `@available` declaration (may have `{` or `= expr`)
     attr_saw_equals = False
+    attr_saw_init_token = False
     in_guard_cond = False
     pending_guard_avail = None   # (brace_depth, (major, minor))
     in_guard_else = None         # (brace_depth, (major, minor))
@@ -1296,14 +1325,17 @@ def check_file(rel, source):
         ch = cleaned[i]
         if ch == "\n":
             lineno += 1
-            if pending_attr_avail is not None and attr_saw_equals and paren_depth == 0:
+            if pending_attr_avail is not None and attr_saw_equals and attr_saw_init_token and paren_depth == 0:
                 pending_attr_avail = None
                 attr_saw_equals = False
+                attr_saw_init_token = False
             i += 1
             continue
 
         # Multiline string literal
         if cleaned.startswith('"""', i):
+            if pending_attr_avail is not None and attr_saw_equals:
+                attr_saw_init_token = True
             start_line = lineno
             i += 3
             if scan_string_until_end_or_interp(True, start_line, []):
@@ -1312,6 +1344,8 @@ def check_file(rel, source):
 
         # Single-line string literal
         if ch == '"':
+            if pending_attr_avail is not None and attr_saw_equals:
+                attr_saw_init_token = True
             start_line = lineno
             i += 1
             if scan_string_until_end_or_interp(False, start_line, []):
@@ -1319,6 +1353,8 @@ def check_file(rel, source):
             continue
 
         if ch == "(":
+            if pending_attr_avail is not None and attr_saw_equals:
+                attr_saw_init_token = True
             paren_depth += 1
             i += 1
             continue
@@ -1351,8 +1387,12 @@ def check_file(rel, source):
                         prev_ver = pending_guard_avail[1] if pending_guard_avail is not None else (0, 0)
                         pending_guard_avail = (brace_depth, max(prev_ver, ver))
                     elif kind == "@":
-                        pending_attr_avail = max(pending_attr_avail or (0, 0), ver)
+                        if attr_saw_equals:
+                            pending_attr_avail = ver
+                        else:
+                            pending_attr_avail = max(pending_attr_avail or (0, 0), ver)
                         attr_saw_equals = False
+                        attr_saw_init_token = False
                     else:
                         pending_if_avail = max(pending_if_avail or (0, 0), ver)
                 lineno += m.group(0).count("\n")
@@ -1365,6 +1405,15 @@ def check_file(rel, source):
             while j < n and (cleaned[j].isalnum() or cleaned[j] == "_"):
                 j += 1
             word = cleaned[i:j]
+            if pending_attr_avail is not None and attr_saw_equals and paren_depth == 0 and word in (
+                "func", "var", "let", "struct", "class", "enum",
+                "extension", "protocol", "typealias", "actor", "import",
+            ):
+                pending_attr_avail = None
+                attr_saw_equals = False
+                attr_saw_init_token = False
+            elif pending_attr_avail is not None and attr_saw_equals:
+                attr_saw_init_token = True
             if word == "guard":
                 in_guard_cond = True
                 last_kw = word
@@ -1378,7 +1427,11 @@ def check_file(rel, source):
             continue
 
         if ch == "=" and pending_attr_avail is not None and paren_depth == 0:
-            attr_saw_equals = True
+            if not attr_saw_equals:
+                attr_saw_equals = True
+                attr_saw_init_token = False
+            else:
+                attr_saw_init_token = True
             i += 1
             continue
 
@@ -1397,6 +1450,7 @@ def check_file(rel, source):
                     avail_block_depths.append((brace_depth, pending_attr_avail))
                     pending_attr_avail = None
                     attr_saw_equals = False
+                    attr_saw_init_token = False
             i += 1
             continue
 
@@ -1413,6 +1467,7 @@ def check_file(rel, source):
                 pending_if_avail = None
                 pending_attr_avail = None
                 attr_saw_equals = False
+                attr_saw_init_token = False
                 in_guard_cond = False
             i += 1
             continue
@@ -1422,11 +1477,14 @@ def check_file(rel, source):
                 pending_if_avail = None
                 pending_attr_avail = None
                 attr_saw_equals = False
+                attr_saw_init_token = False
                 in_guard_cond = False
                 pending_guard_avail = None
             i += 1
             continue
 
+        if not ch.isspace() and pending_attr_avail is not None and attr_saw_equals:
+            attr_saw_init_token = True
         i += 1
 
     return violations

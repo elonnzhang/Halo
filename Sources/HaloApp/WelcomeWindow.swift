@@ -118,7 +118,11 @@ final class WelcomeWindowController {
                 existing.setFrame(targetFrame, display: true)
             }
             // The permission step may have dropped it to `.normal` for
-            // System Settings; a replay must come back on top.
+            // System Settings; a replay must come back on top and dismiss any
+            // active PermissionFlow panel so it isn't trapped behind `.modalPanel`.
+            if existing.level != .modalPanel {
+                (NSApp?.delegate as? AppDelegate)?.cancelAccessibilityRequest()
+            }
             existing.level = .modalPanel
             existing.makeKeyAndOrderFront(nil)
             activateApp()

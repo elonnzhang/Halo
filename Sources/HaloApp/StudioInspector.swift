@@ -94,6 +94,7 @@ struct StudioInspector: View {
                 Text("Theme presets").font(HaloFont.sectionTitle)
                 Spacer()
                 Button("Restore built-in appearance") {
+                    lastForgedColor = nil
                     lastForgedTheme = nil
                     model.showHandles = false
                     model.set(StudioTheme())
@@ -106,6 +107,7 @@ struct StudioInspector: View {
                 ForEach(StudioPreset.allCases, id: \.self) { preset in
                     let sample = preset.theme
                     tile(preset.name, selected: theme == sample, height: 62, action: {
+                        lastForgedColor = nil
                         lastForgedTheme = nil
                         model.showHandles = false
                         model.set(sample)
@@ -184,6 +186,7 @@ struct StudioInspector: View {
             ? (colorScheme == .dark ? Color.white.opacity(0.75) : Color.black.opacity(0.65))
             : Color.white.opacity(0.32)
         return Button {
+            lastForgedColor = nil
             lastForgedTheme = nil
             model.showHandles = false
             model.set(sample)
@@ -602,7 +605,10 @@ struct StudioInspector: View {
     private func colorPicker(_ label: LocalizedStringKey, hex: Binding<String>) -> some View {
         ColorPicker(label, selection: Binding(get: { Color(studioHex: hex.wrappedValue) }, set: { color in
             guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
-            let bytes = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { Int((max(0, min(1, $0)) * 255).rounded()) }
+            let bytes = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { channel -> Int in
+                let finite = channel.isFinite ? channel : 0
+                return Int((max(0, min(1, finite)) * 255).rounded())
+            }
             let nextHex = String(format: "#%02X%02X%02X", bytes[0], bytes[1], bytes[2])
             guard nextHex.caseInsensitiveCompare(hex.wrappedValue) != .orderedSame else { return }
             hex.wrappedValue = nextHex

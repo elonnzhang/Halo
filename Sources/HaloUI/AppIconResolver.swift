@@ -266,6 +266,11 @@ public enum AppIconResolver {
 
     private static func isMissingCached(_ key: String, now: TimeInterval) -> Bool {
         guard let expiresAt = missingCache.value(forKey: key) else { return false }
+        guard expiresAt.isFinite else {
+            missingCache.removeValue(forKey: key)
+            return false
+        }
+        guard now.isFinite else { return false }
         if now < expiresAt {
             return true
         }
@@ -282,8 +287,9 @@ public enum AppIconResolver {
             return nil
         }
         guard let url = resolver(key) else {
-            if ttl > 0 {
-                missingCache.setValue(now + ttl, forKey: key)
+            let expiresAt = now + ttl
+            if ttl.isFinite, ttl > 0, now.isFinite, expiresAt.isFinite {
+                missingCache.setValue(expiresAt, forKey: key)
             }
             return nil
         }
@@ -420,6 +426,8 @@ public enum AppIconResolver {
     /// matching Apple Silicon Metal's native texture format.
     internal static func rasterize(_ image: NSImage, pixelSide: Int) -> CGImage? {
         guard pixelSide > 0 else { return nil }
+        let (bytesPerRow, overflow) = pixelSide.multipliedReportingOverflow(by: 4)
+        guard !overflow else { return nil }
         let drawRect = CGRect(x: 0, y: 0, width: pixelSide, height: pixelSide)
         // Request the CGImage representation at an aspect-fitted size so
         // vector or drawing-handler NSImages do not stretch into a square.
@@ -433,7 +441,7 @@ public enum AppIconResolver {
                 width: pixelSide,
                 height: pixelSide,
                 bitsPerComponent: 8,
-                bytesPerRow: pixelSide * 4,
+                bytesPerRow: bytesPerRow,
                 space: cs,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                     | CGBitmapInfo.byteOrder32Little.rawValue

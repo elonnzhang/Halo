@@ -69,6 +69,50 @@ final class FlowGeometryTests: XCTestCase {
         XCTAssertEqual(result.size.height, 96)
     }
 
+    func testZeroWidthWithZeroOrNegativeSpacingStacksEachItemOnItsOwnRow() {
+        for spacing: CGFloat in [0, -12] {
+            let result = layout([40, 60, 20], height: 28, maxWidth: 0, spacing: spacing, lineSpacing: 6)
+            XCTAssertEqual(result.frames.map(\.minX), [0, 0, 0])
+            XCTAssertEqual(result.frames.map(\.minY), [0, 34, 68])
+            XCTAssertEqual(result.frames.map(\.width), [0, 0, 0])
+            XCTAssertEqual(result.size, CGSize(width: 0, height: 96))
+            assertAllFiniteAndNonOverlapping(result)
+        }
+    }
+
+    func testPositiveWidthKeepsZeroWidthItemsOnSameRow() {
+        let withSpacing = FlowGeometry.layout(
+            sizes: [
+                CGSize(width: 0, height: 20),
+                CGSize(width: 0, height: 24),
+                CGSize(width: 60, height: 28),
+            ],
+            maxWidth: 200,
+            spacing: 8,
+            lineSpacing: 6
+        )
+        XCTAssertEqual(withSpacing.frames[0], CGRect(x: 0, y: 0, width: 0, height: 20))
+        XCTAssertEqual(withSpacing.frames[1], CGRect(x: 8, y: 0, width: 0, height: 24))
+        XCTAssertEqual(withSpacing.frames[2], CGRect(x: 16, y: 0, width: 60, height: 28))
+        XCTAssertEqual(withSpacing.size, CGSize(width: 76, height: 28))
+        assertAllFiniteAndNonOverlapping(withSpacing)
+
+        let zeroSpacing = FlowGeometry.layout(
+            sizes: [
+                CGSize(width: 0, height: 20),
+                CGSize(width: 0, height: 24),
+                CGSize(width: 60, height: 28),
+            ],
+            maxWidth: 200,
+            spacing: 0,
+            lineSpacing: 6
+        )
+        XCTAssertEqual(zeroSpacing.frames.map(\.minY), [0, 0, 0])
+        XCTAssertEqual(zeroSpacing.frames.map(\.minX), [0, 0, 0])
+        XCTAssertEqual(zeroSpacing.size, CGSize(width: 60, height: 28))
+        assertAllFiniteAndNonOverlapping(zeroSpacing)
+    }
+
     func testFramesNeverOverlapAndStayInsideTheLimit() {
         let widths: [CGFloat] = (0..<40).map { CGFloat(30 + ($0 * 37) % 120) }
         let result = layout(widths, maxWidth: 360)

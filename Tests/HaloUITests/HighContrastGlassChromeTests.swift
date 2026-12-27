@@ -880,4 +880,64 @@ final class HighContrastGlassChromeTests: XCTestCase {
             }
         }
     }
+
+    func test_compatGlassFallbackBackground_hostsAndPreservesTintAcrossAppearances() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let tints: [Color?] = [nil, Color.black.opacity(0.26), Color.accentColor.opacity(0.28)]
+        for tint in tints {
+            for scheme: ColorScheme in [.dark, .light] {
+                let pill = Text("Edited")
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .compatGlassFallbackBackground(
+                        .regularMaterial,
+                        in: Capsule(style: .circular),
+                        tint: tint
+                    )
+                    .environment(\.colorScheme, scheme)
+
+                let hosting = NSHostingView(rootView: pill)
+                hosting.frame = NSRect(x: 0, y: 0, width: 120, height: 40)
+                hosting.layoutSubtreeIfNeeded()
+                XCTAssertGreaterThan(hosting.fittingSize.width, 0)
+                XCTAssertGreaterThan(hosting.fittingSize.height, 0)
+            }
+        }
+
+        // Verify the fallback background visibly renders a non-nil tint layer over fallback.
+        func centerPixelRGBA(tint: Color?) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let view = Color.clear
+                .frame(width: 40, height: 24)
+                .compatGlassFallbackBackground(
+                    Color.white,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous),
+                    tint: tint
+                )
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let cg = try XCTUnwrap(renderer.cgImage)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let ctx = try XCTUnwrap(CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(cg, in: CGRect(x: -20, y: -12, width: 40, height: 24))
+            return (pixel[0], pixel[1], pixel[2], pixel[3])
+        }
+
+        let untinted = try centerPixelRGBA(tint: nil)
+        let tinted = try centerPixelRGBA(tint: Color(red: 0, green: 0, blue: 1).opacity(0.5))
+        XCTAssertGreaterThan(untinted.r, 240, "Untinted white fallback should stay bright white")
+        XCTAssertLessThan(tinted.r, untinted.r - 50, "Non-nil tint must be composited over the fallback fill")
+        XCTAssertGreaterThan(tinted.b, tinted.r + 50, "Blue tint should shift fallback toward blue")
+    }
 }

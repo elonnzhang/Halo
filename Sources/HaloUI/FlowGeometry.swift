@@ -33,16 +33,18 @@ public enum FlowGeometry {
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
         var usedWidth: CGFloat = 0
+        var hasItemInRow = false
 
         for raw in sizes {
             let width = min(sanitized(raw.width), limit)
             let height = sanitized(raw.height)
             let nextRight = x + width
-            let shouldWrap = x > 0 && (!nextRight.isFinite || nextRight > limit + tolerance)
+            let shouldWrap = hasItemInRow && (limit == 0 || !nextRight.isFinite || nextRight > limit + tolerance)
             if shouldWrap {
                 y = saturatingAdd(y, saturatingAdd(rowHeight, verticalSpacing))
                 x = 0
                 rowHeight = 0
+                hasItemInRow = false
             }
             let clampedX = x.isFinite ? x : 0
             let clampedY = y.isFinite ? y : 0
@@ -50,6 +52,7 @@ public enum FlowGeometry {
             usedWidth = max(usedWidth, saturatingAdd(clampedX, width))
             x = saturatingAdd(clampedX, saturatingAdd(width, horizontalSpacing))
             rowHeight = max(rowHeight, height)
+            hasItemInRow = true
         }
 
         let totalHeight = frames.isEmpty ? 0 : saturatingAdd(y, rowHeight)

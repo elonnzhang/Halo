@@ -1043,5 +1043,107 @@ final class AppIconResolverCacheTests: XCTestCase {
             "DominantColorExtractor.extract(from:) must restore NSGraphicsContext.current"
         )
     }
+
+    // MARK: - Negative cache non-finite clock/TTL & rasterize overflow hardening
+
+    func test_negativeCache_nonFiniteNowDoesNotEvictValidEntry() {
+        let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(1000.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { $0.calls += 1 }
+                return nil
+            }
+        )
+
+        let probe = "com.halo.tests.missing.nonFiniteNow.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+
+        // Non-finite clock readings must not evict the valid cached expiration.
+        for badNow: TimeInterval in [.nan, .infinity, -.infinity] {
+            state.withLock { $0.now = badNow }
+            XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+            // Even a lookup while the clock is non-finite must not overwrite/evict the valid entry.
+            XCTAssertNil(AppIconResolver.icon(for: probe))
+        }
+        let callsAfterNonFinite = state.withLock { $0.calls }
+        XCTAssertEqual(callsAfterNonFinite, 4)
+
+        // Once the clock returns to a finite timestamp before expiry, the original entry is still active.
+        state.withLock { $0.now = 1015.0 }
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+        XCTAssertNil(AppIconResolver.icon(for: probe))
+        XCTAssertEqual(
+            state.withLock { $0.calls },
+            callsAfterNonFinite,
+            "Valid negative cache entry must survive transient non-finite clock readings"
+        )
+    }
+
+    func test_negativeCache_nonFiniteOrNonPositiveTTLAndOverflowingExpiryNeverPoisonCache() {
+        for badTTL: TimeInterval in [.infinity, -.infinity, .nan, 0.0, -1.0] {
+            AppIconResolver._resetCacheForTests()
+            let state = OSAllocatedUnfairLock(initialState: (now: TimeInterval(100.0), calls: 0))
+            AppIconResolver._setNegativeCacheForTests(
+                ttl: badTTL,
+                clock: { state.withLock { $0.now } },
+                urlResolver: { _ in
+                    state.withLock { $0.calls += 1 }
+                    return nil
+                }
+            )
+
+            let probe = "com.halo.tests.missing.badTTL.\(UUID().uuidString)"
+            XCTAssertNil(AppIconResolver.icon(for: probe))
+            XCTAssertFalse(
+                AppIconResolver._isMissingCachedForTests(probe),
+                "ttl=\(badTTL) must never insert into missingCache"
+            )
+            XCTAssertNil(AppIconResolver.icon(for: probe))
+            XCTAssertEqual(
+                state.withLock { $0.calls },
+                2,
+                "ttl=\(badTTL) must not suppress subsequent lookups"
+            )
+        }
+
+        // Finite now + finite ttl that overflows Double to .infinity must not poison missingCache.
+        AppIconResolver._resetCacheForTests()
+        let overflowState = OSAllocatedUnfairLock(
+            initialState: (now: TimeInterval.greatestFiniteMagnitude, calls: 0)
+        )
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: TimeInterval.greatestFiniteMagnitude,
+            clock: { overflowState.withLock { $0.now } },
+            urlResolver: { _ in
+                overflowState.withLock { $0.calls += 1 }
+                return nil
+            }
+        )
+        let overflowProbe = "com.halo.tests.missing.overflowTTL.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.icon(for: overflowProbe))
+        overflowState.withLock { $0.now = 100.0 }
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(overflowProbe))
+        XCTAssertNil(AppIconResolver.icon(for: overflowProbe))
+        XCTAssertEqual(overflowState.withLock { $0.calls }, 2)
+    }
+
+    func test_rasterize_overflowingOrNonPositivePixelSideSafelyReturnsNil() {
+        let image = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
+            NSColor.systemBlue.setFill()
+            rect.fill()
+            return true
+        }
+
+        for invalidSide in [Int.min, -1, 0, Int.max / 2, Int.max] {
+            XCTAssertNil(
+                AppIconResolver.rasterize(image, pixelSide: invalidSide),
+                "rasterize must return nil safely for pixelSide=\(invalidSide)"
+            )
+        }
+    }
 }
 

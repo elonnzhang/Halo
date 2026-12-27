@@ -939,4 +939,103 @@ final class PracticeSessionTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Slot hydration
+
+    func test_hydratingSlots_unlocksUnavailableColorMemoryWhenEnoughColorsArrive() {
+        let initialSlots = makeSlots(6, pinned: 6, colored: 1)
+        let unavailable = PracticeSession(mode: .colorMemory, slots: initialSlots, seed: 10)
+        XCTAssertEqual(unavailable.unavailableReason, .insufficientColoredApps(required: 2, available: 1))
+
+        // Still only 1 colored app -> stays unavailable with updated slots.
+        let stillShort = unavailable.hydratingSlots(makeSlots(6, pinned: 6, colored: 1), seed: 11)
+        XCTAssertEqual(stillShort.unavailableReason, .insufficientColoredApps(required: 2, available: 1))
+
+        // Warmup brings 5 colored apps -> unlocks seamlessly into Round 1.
+        let warmedSlots = makeSlots(6, pinned: 6, colored: 5)
+        let unlocked = unavailable.hydratingSlots(warmedSlots, seed: 42)
+        XCTAssertNil(unlocked.unavailableReason)
+        XCTAssertEqual(unlocked.state, .inProgress(round: 0))
+        XCTAssertEqual(unlocked.slots, warmedSlots)
+        XCTAssertEqual(unlocked.targets.count, PracticeMode.colorMemory.roundCount)
+        XCTAssertTrue(unlocked.targets.allSatisfy(\.hasChromaticColor))
+        assertNoConsecutiveRepeats(unlocked.targets)
+    }
+
+    func test_hydratingSlots_roundZeroPreservesTargetAndExpandsRemainingRounds() {
+        // Start with only slots 0 and 1 colored; warmup later colors slots 2..5
+        // and refines slot 0/1 colors (e.g. post conflict-resolution).
+        let initialSlots = makeSlots(6, pinned: 6, colored: 2)
+        let initial = PracticeSession(mode: .colorMemory, slots: initialSlots, seed: 7)
+        guard let round1 = initial.currentTarget else { return XCTFail("expected Round 1 target") }
+        XCTAssertTrue([0, 1].contains(round1.slotIndex))
+
+        var warmedSlots = makeSlots(6, pinned: 6, colored: 6)
+        let refinedColor = IdentityColor(lightness: 0.62, chroma: 0.21, hue: 215)
+        warmedSlots[round1.slotIndex].color = refinedColor
+
+        // Sweep seeds to verify Round 1 is always preserved with its refreshed
+        // color, Round 2 never repeats Round 1, and newly warmed slots (2..5)
+        // participate in Rounds 2..8.
+        var sawNewlyWarmedSlot = false
+        for seed in UInt64(1)...40 {
+            let hydrated = initial.hydratingSlots(warmedSlots, seed: seed)
+            XCTAssertEqual(hydrated.state, .inProgress(round: 0))
+            XCTAssertTrue(hydrated.attempts.isEmpty)
+            XCTAssertEqual(hydrated.slots, warmedSlots)
+            XCTAssertEqual(hydrated.targets.count, PracticeMode.colorMemory.roundCount)
+
+            let preserved = hydrated.targets[0]
+            XCTAssertEqual(preserved.slotIndex, round1.slotIndex)
+            XCTAssertEqual(preserved.appName, round1.appName)
+            XCTAssertEqual(preserved.bundleID, round1.bundleID)
+            XCTAssertEqual(preserved.color, refinedColor)
+
+            XCTAssertNotEqual(hydrated.targets[1].slotIndex, round1.slotIndex)
+            assertNoConsecutiveRepeats(hydrated.targets)
+            XCTAssertTrue(hydrated.targets.allSatisfy(\.hasChromaticColor))
+
+            if hydrated.targets.dropFirst().contains(where: { $0.slotIndex >= 2 }) {
+                sawNewlyWarmedSlot = true
+            }
+        }
+        XCTAssertTrue(sawNewlyWarmedSlot, "newly warmed slots should participate in Rounds 2–8")
+    }
+
+    func test_hydratingSlots_roundZeroFallsBackWhenCurrentTargetBecomesIneligible() {
+        let initialSlots = makeSlots(6, pinned: 6, colored: 3)
+        let initial = PracticeSession(mode: .colorMemory, slots: initialSlots, seed: 5)
+        guard let round1 = initial.currentTarget else { return XCTFail("expected Round 1 target") }
+
+        // Case 1: Round 1's slot loses its chromatic color, >= 2 other colored slots remain.
+        var strippedSlots = initialSlots
+        strippedSlots[round1.slotIndex].color = nil
+        let rebuilt = initial.hydratingSlots(strippedSlots, seed: 99)
+        XCTAssertEqual(rebuilt, PracticeSession(mode: .colorMemory, slots: strippedSlots, seed: 99))
+        XCTAssertEqual(rebuilt.state, .inProgress(round: 0))
+        XCTAssertNotEqual(rebuilt.currentTarget?.slotIndex, round1.slotIndex)
+
+        // Case 2: Warmup leaves < 2 colored apps -> falls back cleanly to `.unavailable`.
+        let oneColored = makeSlots(6, pinned: 6, colored: 1)
+        let nowUnavailable = initial.hydratingSlots(oneColored, seed: 100)
+        XCTAssertEqual(nowUnavailable.unavailableReason, .insufficientColoredApps(required: 2, available: 1))
+    }
+
+    func test_hydratingSlots_midRoundAndCompletedReturnSelfUnchanged() {
+        let initialSlots = makeSlots(6, pinned: 6, colored: 2)
+        let warmedSlots = makeSlots(6, pinned: 6, colored: 6)
+
+        // Mid-round (round > 0, !attempts.isEmpty) must return self unchanged.
+        var midRound = PracticeSession(mode: .colorMemory, slots: initialSlots, seed: 13)
+        guard let first = midRound.currentTarget else { return XCTFail("expected Round 1 target") }
+        midRound.submit(slotIndex: first.slotIndex, elapsedMs: 280)
+        XCTAssertEqual(midRound.currentRound, 1)
+        XCTAssertEqual(midRound.hydratingSlots(warmedSlots, seed: 77), midRound)
+
+        // Completed session must return self unchanged.
+        var completed = PracticeSession(mode: .colorMemory, slots: initialSlots, seed: 13)
+        play(&completed, pattern: Array(repeating: true, count: 8), times: Array(repeating: 250, count: 8))
+        XCTAssertTrue(completed.isCompleted)
+        XCTAssertEqual(completed.hydratingSlots(warmedSlots, seed: 88), completed)
+    }
 }
