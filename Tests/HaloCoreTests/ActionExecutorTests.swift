@@ -585,4 +585,32 @@ final class ActionExecutorTests: XCTestCase {
         )
         XCTAssertEqual(fake.postedToBundleID, "com.apple.Safari")
     }
+
+    func test_openURL_blocksAppleScriptScheme() {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let payloads = [
+            "applescript://com.apple.scripteditor?action=new&script=do%20shell%20script%20%22id%22",
+            "AppleScript://com.apple.scripteditor?action=new&script=beep",
+            "APPLESCRIPT://com.apple.scripteditor?action=new&script=return%201",
+            "  applescript://com.apple.scripteditor?action=new&script=beep \n",
+        ]
+
+        for payload in payloads {
+            XCTAssertTrue(
+                ActionExecutor.hasBlockedURLScheme(payload),
+                "hasBlockedURLScheme should reject \(payload.debugDescription)"
+            )
+            XCTAssertNil(
+                ActionExecutor.linkURL(from: payload),
+                "linkURL should reject \(payload.debugDescription)"
+            )
+            let validation = ActionExecutor.validate(kind: .openURL, payload: payload)
+            XCTAssertEqual(validation, .invalidURL, "validate should reject \(payload.debugDescription)")
+            XCTAssertFalse(validation.isValid)
+            let action = HaloAction(label: "Script URL", kind: .openURL, payload: payload)
+            XCTAssertEqual(exec.execute(action, forBundleID: "com.apple.Safari"), .failed, payload.debugDescription)
+        }
+        XCTAssertNil(fake.openedURL)
+    }
 }

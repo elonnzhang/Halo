@@ -190,7 +190,7 @@ struct StudioToolSettings: View {
                     if !model.generating { dismiss() }
                 }
                 .compatGlassProminentButtonStyle()
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(modelFieldFocused ? nil : .defaultAction)
                 .disabled(model.generating)
             }
             Divider()
@@ -226,6 +226,7 @@ struct StudioToolSettings: View {
                     if tools.provider == .codex {
                         TextField("Ollama model", text: $tools.model, prompt: Text("Installed model name"))
                             .focused($modelFieldFocused)
+                            .onSubmit { modelFieldFocused = false }
                         Button("Test generation") { model.generate(test: true) }
                             .compatGlassButtonStyle()
                             .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing)

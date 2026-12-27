@@ -40,6 +40,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
     public var slotCount: Int
     public var currentHoverSlot: Int?
     public var digitSlot: Int?
+    public var isRepeat: Bool
 
     public init(
         keyCode: Int,
@@ -49,7 +50,8 @@ public struct OnboardingKeyInput: Equatable, Sendable {
         numberKeyCommitEnabled: Bool = false,
         slotCount: Int = 0,
         currentHoverSlot: Int? = nil,
-        digitSlot: Int? = nil
+        digitSlot: Int? = nil,
+        isRepeat: Bool = false
     ) {
         self.keyCode = keyCode
         self.hasCommand = hasCommand
@@ -59,6 +61,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
         self.slotCount = slotCount
         self.currentHoverSlot = currentHoverSlot
         self.digitSlot = digitSlot
+        self.isRepeat = isRepeat
     }
 }
 
@@ -161,6 +164,26 @@ public struct OnboardingFlow: Equatable, Sendable {
         _ input: OnboardingKeyInput,
         hasHighlightedAimSlot: Bool = false,
         isAimSettling: Bool = false
+    ) -> OnboardingKeyAction {
+        let action = routeRawKey(
+            input,
+            hasHighlightedAimSlot: hasHighlightedAimSlot,
+            isAimSettling: isAimSettling
+        )
+        guard input.isRepeat else { return action }
+        switch action {
+        case .ignore, .swallow, .advanceSelection:
+            return action
+        case .next, .back, .skipAll, .chordPressed,
+             .chooseHoveredSlot, .commitHighlighted, .chooseDigitSlot:
+            return .swallow
+        }
+    }
+
+    private func routeRawKey(
+        _ input: OnboardingKeyInput,
+        hasHighlightedAimSlot: Bool,
+        isAimSettling: Bool
     ) -> OnboardingKeyAction {
         // The chord only means something on the summon step; check it first
         // so chords with ⌃/⌥/⇧/⌘ (e.g. ⌃Space, ⌥Space, ⇧⌘…) still complete

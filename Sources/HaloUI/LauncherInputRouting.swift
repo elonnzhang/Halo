@@ -123,6 +123,14 @@ public enum GridKeyRouting {
         return .passThrough
     }
 
+    /// Guards discrete ALL command shortcuts (`⌘L`, `⌘P`, `⌘R`, `⌘Q`) against
+    /// OS key-repeat floods when held down. Returning `false` lets the caller
+    /// swallow the repeat without re-running the action, while keeping zoom
+    /// (`⌘+`/`⌘-`) and arrow navigation repeatable.
+    public static func allowsDiscreteCommandShortcut(isRepeat: Bool) -> Bool {
+        !isRepeat
+    }
+
     /// Routing policy for unmatched modifier chords in ALL Launchpad after
     /// dedicated ALL shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`, `⌘+`/`⌘-`/`⌘0`) have
     /// already been evaluated. Pure single-`⌘` stays `.handled` so background
@@ -179,6 +187,13 @@ public enum WheelKeyRouting {
         default:
             return false
         }
+    }
+
+    /// Guards the Wheel `⌘P` pin toggle against OS key-repeat floods when held
+    /// down. Returning `false` lets the caller swallow the repeat without
+    /// toggling pin state repeatedly.
+    public static func allowsPinToggleShortcut(isRepeat: Bool) -> Bool {
+        !isRepeat
     }
 
     public static func allowsArrowKey(

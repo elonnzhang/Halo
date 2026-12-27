@@ -57,6 +57,7 @@ public struct ActionExecutor: Sendable {
         "vbscript",
         "blob",
         "about",
+        "applescript",
     ]
 
     private let runtime: ActionRuntime
@@ -184,9 +185,9 @@ public struct ActionExecutor: Sendable {
     /// Parses an `openURL` payload. Requires an explicit, non-blocked scheme
     /// and a non-empty remainder, rejects embedded ASCII control characters,
     /// and blocks dangerous schemes (`file`, `javascript`, `data`, `vbscript`,
-    /// `blob`, `about`) so bare hosts (`example.com`), `https://` alone, and
-    /// unsafe schemes are rejected while web links and app deep links remain
-    /// allowed.
+    /// `blob`, `about`, `applescript`) so bare hosts (`example.com`), `https://`
+    /// alone, and unsafe schemes are rejected while web links and app deep links
+    /// remain allowed.
     public static func linkURL(from payload: String) -> URL? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -200,7 +201,7 @@ public struct ActionExecutor: Sendable {
     }
 
     /// Returns `true` when `raw` begins with one of `blockedURLSchemes`
-    /// (`file`, `javascript`, `data`, `vbscript`, `blob`, `about`),
+    /// (`file`, `javascript`, `data`, `vbscript`, `blob`, `about`, `applescript`),
     /// case-insensitively, even if the remainder after `:` contains unescaped
     /// spaces, newlines, or other characters. Empty strings and strings with
     /// non-scheme characters before `:` return `false`.

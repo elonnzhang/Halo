@@ -530,4 +530,103 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [0, 1, 2], avoiding: 9), [0, 1, 2])
         XCTAssertEqual(OnboardingFlow.candidateAimSlots(from: [3, 3], avoiding: 3), [3, 3])
     }
+
+    func testKeyRepeatSwallowsDiscreteActionsPreservesAimArrowsAndPassThrough() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+
+        // 1. Non-.aim steps: Return/Enter/→ (.next), ← (.back), Esc (.skipAll), and summon chord (.chordPressed)
+        //    are swallowed on key repeat, while unowned keys stay `.ignore`.
+        XCTAssertTrue(flow.go(to: .intro))
+        for keyCode in [36, 76, 124, 123, 53] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(keyCode: keyCode, isRepeat: true)),
+                .swallow,
+                "Repeat of keyCode(\(keyCode)) on .intro should swallow"
+            )
+        }
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 0, isRepeat: true)),
+            .ignore,
+            "Unowned key repeat should stay .ignore"
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 36, hasCommand: true, isRepeat: true)),
+            .ignore,
+            "Modified shortcut repeat should stay .ignore"
+        )
+
+        XCTAssertTrue(flow.go(to: .summon))
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, hasCommand: false, hasOtherModifiers: true, matchesSummonChord: true, isRepeat: true)),
+            .swallow,
+            "Repeated summon chord should swallow instead of re-firing .chordPressed"
+        )
+
+        // 2. Active `.aim` step (incomplete, not settling):
+        //    - Arrow keys keep returning `.advanceSelection` so holding rotates around the wheel.
+        //    - Discrete actions (Space, Return/Enter with or without highlight, digit slot, Esc) swallow.
+        //    - Unowned keys (out-of-range digits, disabled digits, letters) stay `.ignore`.
+        XCTAssertTrue(flow.go(to: .aim))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 123, isRepeat: true)), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 126, isRepeat: true)), .advanceSelection(-1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 124, isRepeat: true)), .advanceSelection(1))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 125, isRepeat: true)), .advanceSelection(1))
+
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 49, currentHoverSlot: 2, isRepeat: true)),
+            .swallow,
+            "Repeated Space (.chooseHoveredSlot) should swallow"
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 36, isRepeat: true), hasHighlightedAimSlot: true),
+            .swallow,
+            "Repeated Return (.commitHighlighted) should swallow"
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 76, isRepeat: true), hasHighlightedAimSlot: false),
+            .swallow,
+            "Repeated Enter (.next) should swallow"
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 0, isRepeat: true)
+            ),
+            .swallow,
+            "Repeated valid digit (.chooseDigitSlot) should swallow"
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 53, isRepeat: true)),
+            .swallow,
+            "Repeated Esc (.skipAll) should swallow"
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 18, numberKeyCommitEnabled: false, slotCount: 8, digitSlot: 0, isRepeat: true)
+            ),
+            .ignore,
+            "Disabled digit repeat stays .ignore"
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(keyCode: 25, numberKeyCommitEnabled: true, slotCount: 8, digitSlot: 8, isRepeat: true)
+            ),
+            .ignore,
+            "Out-of-range digit repeat stays .ignore"
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(keyCode: 0, isRepeat: true)),
+            .ignore,
+            "Unowned letter repeat on .aim stays .ignore"
+        )
+
+        // 3. Completed + settled `.aim`: ←/→ become discrete `.back`/`.next`, so repeats swallow.
+        for _ in 0..<OnboardingFlow.aimHitsRequired {
+            flow.recordAimHit()
+        }
+        XCTAssertTrue(flow.isCompleted(.aim))
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 123, isRepeat: true), isAimSettling: false), .swallow)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 124, isRepeat: true), isAimSettling: false), .swallow)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 36, isRepeat: true), isAimSettling: false), .swallow)
+        XCTAssertEqual(flow.routeKey(OnboardingKeyInput(keyCode: 125, isRepeat: true), isAimSettling: false), .ignore)
+    }
 }

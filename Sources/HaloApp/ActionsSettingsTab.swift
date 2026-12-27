@@ -996,6 +996,7 @@ struct ActionEditorSheet: View {
                     TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
                         .labelsHidden()
                         .focused($focusedField, equals: .label)
+                        .onSubmit(submitIfValid)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -1055,13 +1056,13 @@ struct ActionEditorSheet: View {
                     Button(target.existing == nil
                            ? LocalizedStringKey("Add")
                            : LocalizedStringKey("Save")) {
-                        onFinish(buildAction())
+                        submitIfValid()
                     }
                     .compatGlassProminentButtonStyle()
                     .keyboardShortcut(
                         focusedField == .script
                             ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
-                            : .defaultAction
+                            : (focusedField == nil ? .defaultAction : nil)
                     )
                     .disabled(!isValid)
                 }
@@ -1282,6 +1283,7 @@ struct ActionEditorSheet: View {
                 TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
                     .labelsHidden()
                     .focused($focusedField, equals: .symbol)
+                    .onSubmit(submitIfValid)
                 Image(systemName: previewName)
                     .frame(width: 24)
                     .foregroundStyle(invalid ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
@@ -1384,6 +1386,7 @@ struct ActionEditorSheet: View {
                     TextField("Folder path", text: $payload, prompt: Text(verbatim: "~/Downloads"))
                         .labelsHidden()
                         .focused($focusedField, equals: .payload)
+                        .onSubmit(submitIfValid)
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
                 }
@@ -1403,6 +1406,7 @@ struct ActionEditorSheet: View {
                 TextField("URL", text: $payload, prompt: Text(verbatim: "https://…  vscode://…  obsidian://…"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .onSubmit(submitIfValid)
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openURL, payload: payload) != .valid {
                     if ActionExecutor.hasBlockedURLScheme(payload) {
                         Text("This URL scheme isn't allowed for security reasons.")
@@ -1426,6 +1430,7 @@ struct ActionEditorSheet: View {
                 TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .onSubmit(submitIfValid)
                 if !trimmedPayload.isEmpty, let parsed = KeyboardShortcut.parse(payload) {
                     Text("Sends \(parsed.displaySymbols) to the target app. Needs Accessibility permission.")
                         .font(.caption)
@@ -1465,6 +1470,7 @@ struct ActionEditorSheet: View {
                 TextField("Run Shortcut", text: $payload, prompt: Text("Shortcut name (e.g. Daily Plan)"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .onSubmit(submitIfValid)
                 Text("Matches by exact name in the Shortcuts app.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1527,6 +1533,11 @@ struct ActionEditorSheet: View {
 
     private var isValid: Bool {
         !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canTest
+    }
+
+    private func submitIfValid() {
+        guard isValid else { return }
+        onFinish(buildAction())
     }
 
     private func buildAction() -> HaloAction {

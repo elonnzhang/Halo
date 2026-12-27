@@ -559,7 +559,8 @@ final class OnboardingModel: ObservableObject {
             numberKeyCommitEnabled: prefs.numberKeyCommit,
             slotCount: wheelState.slotCount,
             currentHoverSlot: wheelState.currentHoverSlot,
-            digitSlot: PracticeArenaModel.digitSlot(forKeyCode: code)
+            digitSlot: PracticeArenaModel.digitSlot(forKeyCode: code),
+            isRepeat: event.isARepeat
         )
         let hasHighlightedAimSlot = !flow.isCompleted(.aim)
             && wheelState.currentHoverSlot != nil

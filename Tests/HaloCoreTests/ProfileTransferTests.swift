@@ -2326,4 +2326,84 @@ final class ProfileTransferTests: XCTestCase {
         let created = try XCTUnwrap(imported.first)
         XCTAssertEqual(created.triggerBundleIDs, ["com.apple.Safari"])
     }
+
+    // MARK: - Batch 163 / Wave-67: Block applescript:// openURL actions on profile import
+
+    func test_importStripsAppleScriptURLActionsFromProfileAndPreview() throws {
+        let appleScriptURL = "applescript://com.apple.scripteditor?action=new&script=do%20shell%20script%20%22id%22"
+        let mixedCaseURL = "AppleScript://com.apple.scripteditor?action=new&script=beep"
+        let safeURL = "https://example.com/docs"
+
+        let rawMap: [String: [HaloAction]] = [
+            "com.apple.Safari": [
+                HaloAction(label: "Crafted Lowercase", kind: .openURL, payload: appleScriptURL),
+                HaloAction(label: "Crafted Mixed", kind: .openURL, payload: mixedCaseURL),
+                HaloAction(label: "Safe Docs", kind: .openURL, payload: safeURL),
+            ],
+            "com.apple.Finder": [
+                HaloAction(label: "Only Script URL", kind: .openURL, payload: appleScriptURL),
+            ],
+        ]
+
+        let sanitized = try XCTUnwrap(ProfileTransfer.importSafeActions(rawMap))
+        XCTAssertEqual(sanitized["com.apple.Safari"]?.map(\.payload), [safeURL])
+        XCTAssertNil(sanitized["com.apple.Finder"])
+
+        let craftedJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Crafted AppleScript URL",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", "com.apple.Finder", null, null],
+              "customActions": {
+                "com.apple.Safari": [
+                  {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "label": "Crafted Lowercase",
+                    "kind": "openURL",
+                    "payload": "applescript://com.apple.scripteditor?action=new&script=do%20shell%20script%20%22id%22"
+                  },
+                  {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "label": "Crafted Mixed",
+                    "kind": "openURL",
+                    "payload": "AppleScript://com.apple.scripteditor?action=new&script=beep"
+                  },
+                  {
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "label": "Safe Docs",
+                    "kind": "openURL",
+                    "payload": "https://example.com/docs"
+                  }
+                ],
+                "com.apple.Finder": [
+                  {
+                    "id": "44444444-4444-4444-4444-444444444444",
+                    "label": "Only Script URL",
+                    "kind": "openURL",
+                    "payload": "applescript://com.apple.scripteditor?action=new&script=beep"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let decoded = try ProfileTransfer.decode(Data(craftedJSON.utf8))
+        let profile = try XCTUnwrap(decoded.profiles.first)
+        XCTAssertEqual(profile.customActions?["com.apple.Safari"]?.map(\.payload), [safeURL])
+        XCTAssertNil(profile.customActions?["com.apple.Finder"])
+
+        let preview = ProfileTransfer.preview(decoded, isAppInstalled: { _ in true })
+        XCTAssertEqual(preview.profiles.count, 1)
+        XCTAssertEqual(preview.profiles[0].customActionCount, 1)
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 1, skippedExistingCount: 0))
+
+        let restorable = ProfileTransfer.restorableActions(in: decoded, existing: [:])
+        XCTAssertEqual(restorable.keys.sorted(), ["com.apple.Safari"])
+        XCTAssertEqual(restorable["com.apple.Safari"]?.map(\.payload), [safeURL])
+    }
 }

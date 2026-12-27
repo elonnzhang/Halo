@@ -455,18 +455,27 @@ final class GridModeController {
                 switch letter {
                 case "l":
                     // ⌘L → toggle Running-Only filter in ALL.
+                    guard GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: event.isARepeat) else {
+                        return .handled
+                    }
                     state.gridState.toggleRunningOnlyFilter()
                     LiveCurationFeedback.selectionTick()
                     return .handled
                 case "p":
                     // ⌘P → pin / unpin the selected app in the active profile
                     // without leaving ALL.
+                    guard GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: event.isARepeat) else {
+                        return .handled
+                    }
                     if let bundleID = state.gridState.selectedBundleID {
                         togglePin(bundleID, playSound: true)
                     }
                     return .handled
                 case "r":
                     // ⌘R → reveal the selected app bundle in Finder (leaves ALL).
+                    guard GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: event.isARepeat) else {
+                        return .handled
+                    }
                     if let app = selectedGridApp() {
                         revealInFinder(app)
                     }
@@ -474,6 +483,9 @@ final class GridModeController {
                 case "q":
                     // ⌘Q → quit the selected running app while ALL stays up, so
                     // several background apps can be cleaned up in a row.
+                    guard GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: event.isARepeat) else {
+                        return .handled
+                    }
                     if let bundleID = state.gridState.selectedBundleID,
                        terminateRegularApp(bundleID: bundleID) {
                         LiveCurationFeedback.selectionTick()

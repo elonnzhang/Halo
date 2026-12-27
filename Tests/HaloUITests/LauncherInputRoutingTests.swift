@@ -822,4 +822,16 @@ final class LauncherInputRoutingTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Key Repeat Guards
+
+    func test_gridKeyRouting_allowsDiscreteCommandShortcutBlocksKeyRepeat() {
+        XCTAssertTrue(GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: false))
+        XCTAssertFalse(GridKeyRouting.allowsDiscreteCommandShortcut(isRepeat: true))
+    }
+
+    func test_wheelKeyRouting_allowsPinToggleShortcutBlocksKeyRepeat() {
+        XCTAssertTrue(WheelKeyRouting.allowsPinToggleShortcut(isRepeat: false))
+        XCTAssertFalse(WheelKeyRouting.allowsPinToggleShortcut(isRepeat: true))
+    }
 }

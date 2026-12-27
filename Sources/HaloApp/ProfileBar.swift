@@ -729,7 +729,9 @@ private struct NewProfileSheet: View {
                             NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
                         }
                     }
-                    .onSubmit(onCreate)
+                    .onSubmit {
+                        if canCreate { onCreate() }
+                    }
 
                 Picker("Start from", selection: $start) {
                     Text("Open apps").tag(NewProfileStart.openApps)
@@ -748,16 +750,17 @@ private struct NewProfileSheet: View {
                 HStack(spacing: 8) {
                     Button("Cancel", action: onCancel)
                         .compatGlassButtonStyle()
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(nameFieldFocused ? nil : .cancelAction)
                     Button("Create", action: onCreate)
                         .compatGlassProminentButtonStyle()
-                        .keyboardShortcut(.defaultAction)
+                        .keyboardShortcut(nameFieldFocused ? nil : .defaultAction)
                         .disabled(!canCreate)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: 400)
+        .onExitCommand(perform: onCancel)
     }
 }
 

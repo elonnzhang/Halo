@@ -268,6 +268,9 @@ final class InputMonitorCoordinator {
                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                keyCode: keyCode
            ) == "p" {
+            guard WheelKeyRouting.allowsPinToggleShortcut(isRepeat: event.isARepeat) else {
+                return nil
+            }
             togglePinUnderCursor()
             return nil
         }
