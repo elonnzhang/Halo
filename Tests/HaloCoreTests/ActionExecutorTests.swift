@@ -533,7 +533,20 @@ final class ActionExecutorTests: XCTestCase {
 
         HaloLog.flush()
         let allData = try Data(contentsOf: logURL)
-        let slice = allData.count >= beforeOffset ? allData.subdata(in: beforeOffset..<allData.count) : allData
+        let slice: Data
+        if allData.count >= beforeOffset {
+            slice = allData.subdata(in: beforeOffset..<allData.count)
+        } else {
+            // Log rotation occurred mid-test: stitch the pre-rotation tail from
+            // `halo.log.1` with the post-rotation contents of `halo.log`.
+            var combined = Data()
+            if let rotated = try? Data(contentsOf: HaloLog.rotatedLogFileURL),
+               rotated.count >= beforeOffset {
+                combined.append(rotated.subdata(in: beforeOffset..<rotated.count))
+            }
+            combined.append(allData)
+            slice = combined
+        }
         let logged = try XCTUnwrap(String(data: slice, encoding: .utf8))
 
         let forbiddenTokens = [

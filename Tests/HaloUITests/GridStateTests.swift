@@ -2212,4 +2212,343 @@ final class GridStateTests: XCTestCase {
             lens.stop()
         }
     }
+
+    // MARK: - Batch 185: Finder discovery (additionalAppURLs) & localized display names
+
+    func test_scanInstalledApps_additionalAppURLs_discoversSortsDeduplicatesExcludesAndSkipsInvalid() throws {
+        let root = try makeTempScanRoot()
+        let standalone = try makeTempScanRoot()
+
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Alpha.app", isDirectory: true),
+            bundleID: "com.test.add.alpha",
+            displayName: "Alpha"
+        )
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Zeta.app", isDirectory: true),
+            bundleID: "com.test.add.zeta",
+            displayName: "Zeta"
+        )
+
+        // Standalone bundles outside searchPaths.
+        let middleURL = standalone.appendingPathComponent("Middle.app", isDirectory: true)
+        try createFakeAppBundle(at: middleURL, bundleID: "com.test.add.middle", displayName: "Middle")
+
+        let duplicateAlphaURL = standalone.appendingPathComponent("DuplicateAlpha.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: duplicateAlphaURL,
+            bundleID: "com.test.add.alpha",
+            displayName: "Duplicate Alpha"
+        )
+
+        let excludedURL = standalone.appendingPathComponent("Excluded.app", isDirectory: true)
+        try createFakeAppBundle(at: excludedURL, bundleID: "com.test.add.excluded", displayName: "Excluded")
+
+        let symlinkTargetURL = standalone.appendingPathComponent("TargetSolo.app", isDirectory: true)
+        try createFakeAppBundle(at: symlinkTargetURL, bundleID: "com.test.add.linked", displayName: "Linked")
+        let linkedURL = standalone.appendingPathComponent("LinkedSolo.app")
+        try FileManager.default.createSymbolicLink(at: linkedURL, withDestinationURL: symlinkTargetURL)
+
+        let danglingLinkURL = standalone.appendingPathComponent("Dangling.app")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLinkURL,
+            withDestinationURL: standalone.appendingPathComponent("Nowhere.app")
+        )
+
+        // Nonexistent, non-.app, regular-file .app, and Info.plist-less .app entries.
+        let missingURL = standalone.appendingPathComponent("Missing.app", isDirectory: true)
+        let plainFileURL = standalone.appendingPathComponent("Readme.txt")
+        try Data("hello".utf8).write(to: plainFileURL)
+        let plainDirURL = standalone.appendingPathComponent("PlainFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: plainDirURL, withIntermediateDirectories: true)
+        let fakeAppFileURL = standalone.appendingPathComponent("NotABundle.app")
+        try Data("not a dir".utf8).write(to: fakeAppFileURL)
+        let emptyAppDirURL = standalone.appendingPathComponent("NoPlist.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyAppDirURL, withIntermediateDirectories: true)
+
+        let extras = [
+            middleURL,
+            duplicateAlphaURL,
+            excludedURL,
+            linkedURL,
+            danglingLinkURL,
+            missingURL,
+            plainFileURL,
+            plainDirURL,
+            fakeAppFileURL,
+            emptyAppDirURL,
+        ]
+
+        let scannedExcluding = GridState.scanInstalledApps(
+            in: [root],
+            additionalAppURLs: extras,
+            excludingBundleID: "com.test.add.excluded"
+        )
+        XCTAssertEqual(
+            scannedExcluding.map(\.bundleID),
+            ["com.test.add.alpha", "com.test.add.linked", "com.test.add.middle", "com.test.add.zeta"]
+        )
+        XCTAssertEqual(
+            scannedExcluding.first(where: { $0.bundleID == "com.test.add.alpha" })?.name,
+            "Alpha",
+            "searchPaths entry must win deduplication over later additionalAppURLs entry"
+        )
+
+        let scannedAll = GridState.scanInstalledApps(
+            in: [root],
+            additionalAppURLs: extras,
+            excludingBundleID: nil
+        )
+        XCTAssertEqual(
+            scannedAll.map(\.bundleID),
+            [
+                "com.test.add.alpha",
+                "com.test.add.excluded",
+                "com.test.add.linked",
+                "com.test.add.middle",
+                "com.test.add.zeta",
+            ]
+        )
+    }
+
+    func test_scanInstalledApps_includesFinderOnLiveHost() throws {
+        let finderPath = "/System/Library/CoreServices/Finder.app"
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: finderPath),
+            "Finder.app is not present at \(finderPath)"
+        )
+
+        let scanned = GridState.scanInstalledApps()
+        let finder = try XCTUnwrap(
+            scanned.first(where: { $0.bundleID.lowercased() == "com.apple.finder" }),
+            "GridState.scanInstalledApps() must include /System/Library/CoreServices/Finder.app"
+        )
+        XCTAssertEqual(finder.bundleID, "com.apple.finder")
+        XCTAssertFalse(finder.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(finder.url.standardizedFileURL.path, URL(fileURLWithPath: finderPath).standardizedFileURL.path)
+    }
+
+    func test_resolvedAppDisplayName_respectsFiveTierPriorityAndSkipsBlankOrNonStringValues() {
+        let bundleURL = URL(fileURLWithPath: "/Applications/Fallback Stem.app")
+
+        // Tier 1: localized CFBundleDisplayName (trimmed)
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: [
+                    "CFBundleDisplayName": "  访达 \n",
+                    "CFBundleName": "Localized Short",
+                ],
+                info: [
+                    "CFBundleDisplayName": "Info Display",
+                    "CFBundleName": "Info Short",
+                ],
+                bundleURL: bundleURL
+            ),
+            "访达"
+        )
+
+        // Tier 2: localized CFBundleName when localized CFBundleDisplayName is blank or non-String
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: [
+                    "CFBundleDisplayName": "   \t\n ",
+                    "CFBundleName": "  计算器 ",
+                ],
+                info: [
+                    "CFBundleDisplayName": "Calculator Display",
+                    "CFBundleName": "Calculator",
+                ],
+                bundleURL: bundleURL
+            ),
+            "计算器"
+        )
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: [
+                    "CFBundleDisplayName": 42,
+                    "CFBundleName": "Localized Name",
+                ],
+                info: [
+                    "CFBundleDisplayName": "Info Display",
+                ],
+                bundleURL: bundleURL
+            ),
+            "Localized Name"
+        )
+
+        // Tier 3: unlocalized info CFBundleDisplayName when localized entries are missing/blank/non-String
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: [
+                    "CFBundleDisplayName": NSNull(),
+                    "CFBundleName": "   ",
+                ],
+                info: [
+                    "CFBundleDisplayName": "  Info Display Name \n",
+                    "CFBundleName": "Info Short",
+                ],
+                bundleURL: bundleURL
+            ),
+            "Info Display Name"
+        )
+
+        // Tier 4: unlocalized info CFBundleName when CFBundleDisplayName is blank/non-String
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: nil,
+                info: [
+                    "CFBundleDisplayName": 99,
+                    "CFBundleName": "\tInfo Short Name ",
+                ],
+                bundleURL: bundleURL
+            ),
+            "Info Short Name"
+        )
+
+        // Tier 5: trimmed bundle filename stem when all dictionary values are absent/blank/non-String
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: ["CFBundleDisplayName": "", "CFBundleName": false],
+                info: ["CFBundleDisplayName": " \n ", "CFBundleName": ["not", "string"]],
+                bundleURL: bundleURL
+            ),
+            "Fallback Stem"
+        )
+
+        // Tier 5 edge case: whitespace-only stem falls back to lastPathComponent
+        let whitespaceStemURL = URL(fileURLWithPath: "/Applications/   .app")
+        XCTAssertEqual(
+            GridState.resolvedAppDisplayName(
+                localizedInfo: nil,
+                info: nil,
+                bundleURL: whitespaceStemURL
+            ),
+            "   .app"
+        )
+    }
+
+    func test_scanInstalledApps_usesLocalizedInfoPlistStringsDisplayName() throws {
+        let root = try makeTempScanRoot()
+
+        // 1. Bundle with localized CFBundleDisplayName overriding Info.plist CFBundleDisplayName.
+        let localizedDisplayApp = root.appendingPathComponent("RawTool.app", isDirectory: true)
+        let contentsA = localizedDisplayApp.appendingPathComponent("Contents", isDirectory: true)
+        let resourcesA = contentsA.appendingPathComponent("Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsA, withIntermediateDirectories: true)
+        let plistA: [String: Any] = [
+            "CFBundleIdentifier": "com.test.scan.localized.display",
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleDisplayName": "Raw Display Name",
+            "CFBundleName": "Raw Short Name",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plistA, format: .xml, options: 0)
+            .write(to: contentsA.appendingPathComponent("Info.plist"))
+
+        for lproj in ["Base.lproj", "en.lproj"] {
+            let lprojURL = resourcesA.appendingPathComponent(lproj, isDirectory: true)
+            try FileManager.default.createDirectory(at: lprojURL, withIntermediateDirectories: true)
+            try "\"CFBundleDisplayName\" = \"Localized Display Title\";\n"
+                .write(to: lprojURL.appendingPathComponent("InfoPlist.strings"), atomically: true, encoding: .utf8)
+        }
+
+        // 2. Bundle with localized CFBundleName beating unlocalized Info.plist CFBundleDisplayName.
+        let localizedShortApp = root.appendingPathComponent("ShortTool.app", isDirectory: true)
+        let contentsB = localizedShortApp.appendingPathComponent("Contents", isDirectory: true)
+        let resourcesB = contentsB.appendingPathComponent("Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsB, withIntermediateDirectories: true)
+        let plistB: [String: Any] = [
+            "CFBundleIdentifier": "com.test.scan.localized.short",
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleDisplayName": "Unlocalized Display",
+            "CFBundleName": "Unlocalized Short",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plistB, format: .xml, options: 0)
+            .write(to: contentsB.appendingPathComponent("Info.plist"))
+
+        for lproj in ["Base.lproj", "en.lproj"] {
+            let lprojURL = resourcesB.appendingPathComponent(lproj, isDirectory: true)
+            try FileManager.default.createDirectory(at: lprojURL, withIntermediateDirectories: true)
+            try "\"CFBundleName\" = \"Localized Short Title\";\n"
+                .write(to: lprojURL.appendingPathComponent("InfoPlist.strings"), atomically: true, encoding: .utf8)
+        }
+
+        let scanned = GridState.scanInstalledApps(in: [root], excludingBundleID: nil)
+        XCTAssertEqual(
+            scanned.first(where: { $0.bundleID == "com.test.scan.localized.display" })?.name,
+            "Localized Display Title"
+        )
+        XCTAssertEqual(
+            scanned.first(where: { $0.bundleID == "com.test.scan.localized.short" })?.name,
+            "Localized Short Title"
+        )
+    }
+
+    func test_filteredApps_localizedAppsMatchLocalizedNameAndUnlocalizedBundleStem() {
+        let state = GridState()
+        let calculator = GridState.GridApp(
+            bundleID: "com.apple.calculator",
+            name: "计算器",
+            url: URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        )
+        let finder = GridState.GridApp(
+            bundleID: "com.apple.finder",
+            name: "访达",
+            url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        )
+        let settings = GridState.GridApp(
+            bundleID: "com.apple.systempreferences",
+            name: "系统设置",
+            url: URL(fileURLWithPath: "/System/Applications/System Settings.app")
+        )
+        let chatGPTClassic = GridState.GridApp(
+            bundleID: "com.openai.chat",
+            name: "ChatGPT Classic",
+            url: URL(fileURLWithPath: "/Applications/ChatGPT Classic.app")
+        )
+        state.apps = [chatGPTClassic, calculator, finder, settings]
+
+        // Localized CJK queries match directly.
+        state.searchQuery = "计算器"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.apple.calculator"])
+
+        state.searchQuery = "访达"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.apple.finder"])
+
+        // English query `"calc"` ranks localized Calculator.app ahead of unrelated
+        // loose fuzzy subsequence hits like `"ChatGPT Classic"`.
+        state.searchQuery = "calc"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.calculator")
+
+        // English queries `"finder"` and `"settings"` still find localized apps.
+        state.searchQuery = "finder"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.finder")
+
+        state.searchQuery = "settings"
+        XCTAssertEqual(state.filteredApps.first?.bundleID, "com.apple.systempreferences")
+
+        // Primary display-name match still beats identical-tier bundle-stem fallback.
+        let literalCalc = app("com.example.calc", "Calculator")
+        state.apps = [calculator, literalCalc]
+        state.searchQuery = "calc"
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), ["com.example.calc", "com.apple.calculator"])
+
+        // Direct fuzzyScore(query:app:) edge cases: blank query, exact -10 stem tie-break, non-.app URL.
+        XCTAssertEqual(GridState.fuzzyScore(query: "   ", app: calculator), 0)
+        if let literalScore = GridState.fuzzyScore(query: "calc", app: literalCalc),
+           let localizedScore = GridState.fuzzyScore(query: "calc", app: calculator) {
+            XCTAssertEqual(literalScore - localizedScore, 10)
+        } else {
+            XCTFail("Expected both Calculator variants to match 'calc'")
+        }
+        let nonAppURL = GridState.GridApp(
+            bundleID: "com.example.tool",
+            name: "工具",
+            url: URL(fileURLWithPath: "/Applications/Calculator.tool")
+        )
+        XCTAssertNil(GridState.fuzzyScore(query: "calc", app: nonAppURL))
+    }
 }

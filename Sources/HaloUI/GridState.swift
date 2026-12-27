@@ -471,7 +471,7 @@ public final class GridState: ObservableObject {
         var scored: [(app: GridApp, score: Int, order: Int)] = []
         scored.reserveCapacity(candidates.count)
         for (order, app) in candidates.enumerated() {
-            if let score = Self.fuzzyScore(query: query, name: app.name, bundleID: app.bundleID) {
+            if let score = Self.fuzzyScore(query: query, app: app) {
                 scored.append((app, score, order))
             }
         }
@@ -557,6 +557,36 @@ public final class GridState: ObservableObject {
         }
 
         return nil
+    }
+
+    /// Score a `GridApp` against `query`, matching both its displayed (possibly
+    /// localized) `name` and — when different — its unlocalized `.app` bundle
+    /// filename stem (with a slight tie-break penalty so primary display-name
+    /// matches always win ties). This ensures localized macOS locales (e.g.
+    /// `"计算器"` at `Calculator.app`, `"访达"` at `Finder.app`) respond to both
+    /// localized and English queries without English prefix hits falling down
+    /// to Tier 6 bundleID behind unrelated loose fuzzy matches.
+    nonisolated public static func fuzzyScore(query: String, app: GridApp) -> Int? {
+        let trimmed = Self.trimmedSearchQuery(query)
+        guard !trimmed.isEmpty else { return 0 }
+
+        let primary = fuzzyScore(query: trimmed, name: app.name, bundleID: app.bundleID)
+        guard app.url.pathExtension.lowercased() == "app" else { return primary }
+
+        let stem = (app.url.lastPathComponent as NSString)
+            .deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stem.isEmpty,
+              stem.caseInsensitiveCompare(app.name) != .orderedSame,
+              let altScore = fuzzyScore(query: trimmed, name: stem, bundleID: "")
+        else {
+            return primary
+        }
+        let adjustedAlt = max(1, altScore - 10)
+        if let primary {
+            return max(primary, adjustedAlt)
+        }
+        return adjustedAlt
     }
 
     /// Extract lowercase, diacritic-folded word-start and CamelCase initials from an app name.
@@ -881,11 +911,15 @@ public final class GridState: ObservableObject {
             homeApps,
         ].compactMap { $0 }
 
-        return scanInstalledApps(in: searchPaths)
+        return scanInstalledApps(
+            in: searchPaths,
+            additionalAppURLs: [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
+        )
     }
 
     nonisolated internal static func scanInstalledApps(
         in searchPaths: [URL],
+        additionalAppURLs: [URL] = [],
         excludingBundleID: String? = Bundle.main.bundleIdentifier
     ) -> [GridApp] {
         var seen: Set<String> = []
@@ -898,7 +932,46 @@ public final class GridState: ObservableObject {
         for root in searchPaths {
             collect(in: root, depth: 0, seen: &seen, into: &out)
         }
-        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        for appURL in additionalAppURLs {
+            collectApp(at: appURL, seen: &seen, into: &out)
+        }
+        return out.sorted {
+            let nameOrder = $0.name.localizedCaseInsensitiveCompare($1.name)
+            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+            return $0.bundleID < $1.bundleID
+        }
+    }
+
+    /// Resolve an app bundle's human-facing display name, preferring localized
+    /// InfoPlist entries (`InfoPlist.loctable` / `*.lproj/InfoPlist.strings`)
+    /// before falling back to unlocalized `Info.plist` keys and finally the
+    /// `.app` filename stem.
+    nonisolated internal static func resolvedAppDisplayName(
+        localizedInfo: [String: Any]?,
+        info: [String: Any]?,
+        bundleURL: URL
+    ) -> String {
+        let candidates: [Any?] = [
+            localizedInfo?["CFBundleDisplayName"],
+            localizedInfo?["CFBundleName"],
+            info?["CFBundleDisplayName"],
+            info?["CFBundleName"],
+        ]
+        for candidate in candidates {
+            if let raw = candidate as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        let stem = (bundleURL.lastPathComponent as NSString)
+            .deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stem.isEmpty {
+            return stem
+        }
+        return bundleURL.lastPathComponent
     }
 
     nonisolated public static func orderApps(
@@ -941,6 +1014,29 @@ public final class GridState: ObservableObject {
         }
     }
 
+    nonisolated private static func collectApp(
+        at url: URL,
+        seen: inout Set<String>,
+        into out: inout [GridApp]
+    ) {
+        guard url.pathExtension.lowercased() == "app" else { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              let bundle = Bundle(url: url),
+              let bid = bundle.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bid.isEmpty,
+              !seen.contains(bid)
+        else { return }
+        seen.insert(bid)
+        let display = resolvedAppDisplayName(
+            localizedInfo: bundle.localizedInfoDictionary,
+            info: bundle.infoDictionary,
+            bundleURL: url
+        )
+        out.append(GridApp(bundleID: bid, name: display, url: url))
+    }
+
     nonisolated private static func collect(
         in directory: URL,
         depth: Int,
@@ -960,19 +1056,7 @@ public final class GridState: ObservableObject {
         )) ?? []
         for url in urls {
             if url.pathExtension.lowercased() == "app" {
-                guard let bundle = Bundle(url: url),
-                      let bid = bundle.bundleIdentifier,
-                      !seen.contains(bid)
-                else { continue }
-                seen.insert(bid)
-                let display: String = {
-                    if let info = bundle.infoDictionary {
-                        if let n = info["CFBundleDisplayName"] as? String, !n.isEmpty { return n }
-                        if let n = info["CFBundleName"] as? String, !n.isEmpty { return n }
-                    }
-                    return (url.lastPathComponent as NSString).deletingPathExtension
-                }()
-                out.append(GridApp(bundleID: bid, name: display, url: url))
+                collectApp(at: url, seen: &seen, into: &out)
             } else if depth < 2 {
                 guard let values = try? url.resourceValues(
                     forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .contentTypeKey]

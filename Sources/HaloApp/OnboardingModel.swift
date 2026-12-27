@@ -870,7 +870,15 @@ final class OnboardingModel: ObservableObject {
             )
         }
         let previousSummonProgress = wheelState.summonProgress
-        let built = PracticeArenaModel.buildVisuals(from: snapshot, synchronousIcons: false)
+        let precomputedRunning = OnboardingFlow.precomputedRunningBundleIDs(
+            slotSource: activeProfile.slotSource,
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs
+        )
+        let built = PracticeArenaModel.buildVisuals(
+            from: snapshot,
+            synchronousIcons: false,
+            precomputedRunningBundleIDs: precomputedRunning
+        )
         targets = built.targets
         // `slotCount` traps outside 1...36; never hand it an empty count.
         wheelState.slotCount = OnboardingGeometry.safeSlotCount(snapshot.displaySlotCount)

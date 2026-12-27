@@ -293,4 +293,15 @@ public struct OnboardingFlow: Equatable, Sendable {
     public static func shouldRestoreOverlayLevel(isDismissing: Bool) -> Bool {
         !isDismissing
     }
+
+    /// Running bundle IDs to hand to `PracticeArenaModel.buildVisuals` so
+    /// `.runningDockApps` profiles never fall back to synchronous
+    /// `NSRunningApplication`/`NSWorkspace.runningApplications` IPC on
+    /// `@MainActor`. Returns `nil` for other slot sources.
+    public static func precomputedRunningBundleIDs(
+        slotSource: ProfileSlotSource,
+        cachedRunningDockBundleIDs: [String]?
+    ) -> Set<String>? {
+        slotSource == .runningDockApps ? Set(cachedRunningDockBundleIDs ?? []) : nil
+    }
 }

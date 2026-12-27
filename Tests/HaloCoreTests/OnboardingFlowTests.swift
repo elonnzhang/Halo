@@ -680,4 +680,35 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
         XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))
     }
+
+    func testPrecomputedRunningBundleIDsForSlotSources() {
+        // `.runningDockApps` with nil cache yields empty Set (not nil) so callers skip sync IPC.
+        let emptyFromNil = OnboardingFlow.precomputedRunningBundleIDs(
+            slotSource: .runningDockApps,
+            cachedRunningDockBundleIDs: nil
+        )
+        XCTAssertNotNil(emptyFromNil)
+        XCTAssertEqual(emptyFromNil, Set())
+
+        // `.runningDockApps` deduplicates cached bundle IDs.
+        let deduped = OnboardingFlow.precomputedRunningBundleIDs(
+            slotSource: .runningDockApps,
+            cachedRunningDockBundleIDs: ["com.apple.Safari", "com.apple.finder", "com.apple.Safari"]
+        )
+        XCTAssertEqual(deduped, Set(["com.apple.Safari", "com.apple.finder"]))
+
+        // `.usageAndPins` always returns nil regardless of whether cache is populated.
+        XCTAssertNil(
+            OnboardingFlow.precomputedRunningBundleIDs(
+                slotSource: .usageAndPins,
+                cachedRunningDockBundleIDs: nil
+            )
+        )
+        XCTAssertNil(
+            OnboardingFlow.precomputedRunningBundleIDs(
+                slotSource: .usageAndPins,
+                cachedRunningDockBundleIDs: ["com.apple.Safari"]
+            )
+        )
+    }
 }

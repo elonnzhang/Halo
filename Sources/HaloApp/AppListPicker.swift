@@ -312,7 +312,7 @@ struct AppListPicker: View {
         guard !query.isEmpty else { return loader.apps }
         return loader.apps
             .compactMap { app -> (app: GridState.GridApp, score: Int)? in
-                guard let score = GridState.fuzzyScore(query: query, name: app.name, bundleID: app.bundleID) else {
+                guard let score = GridState.fuzzyScore(query: query, app: app) else {
                     return nil
                 }
                 return (app, score)

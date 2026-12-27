@@ -459,6 +459,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     private let studioStorage = StudioStorage()
+    private var loadedArtworkProfileID: UUID?
     private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
     private nonisolated(unsafe) var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
@@ -609,9 +610,12 @@ final class PracticeArenaModel: ObservableObject {
             isAwaitingInitialDockScan = false
         }
         profileName = name
-        let precomputedRunning: Set<String>? = appliedProfile.slotSource == .runningDockApps
-            ? cachedRunningDockBundleIDs.map(Set.init)
-            : nil
+        let precomputedRunning: Set<String>? = snapshotProvider == nil
+            ? OnboardingFlow.precomputedRunningBundleIDs(
+                slotSource: appliedProfile.slotSource,
+                cachedRunningDockBundleIDs: cachedRunningDockBundleIDs
+            )
+            : (appliedProfile.slotSource == .runningDockApps ? cachedRunningDockBundleIDs.map(Set.init) : nil)
         let (targets, slotVisuals, haloSlots) = Self.buildVisuals(
             from: wheel,
             synchronousIcons: false,
@@ -660,12 +664,24 @@ final class PracticeArenaModel: ObservableObject {
         artworkTask = nil
         let targetProfileID = appliedProfile.id
         if let delegate = NSApp?.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
-            wheelState.artwork = delegate.activeArtwork
+            let nextArtwork = delegate.activeArtwork
+            if !wheelState.artwork.visuallyEquals(nextArtwork) {
+                wheelState.artwork = nextArtwork
+            }
+            loadedArtworkProfileID = targetProfileID
         } else {
-            wheelState.artwork = .init()
+            if ProfileArtworkTransition.shouldResetBeforeReload(
+                loadedProfileID: loadedArtworkProfileID,
+                targetProfileID: targetProfileID,
+                currentArtwork: wheelState.artwork
+            ) {
+                wheelState.artwork = .init()
+                loadedArtworkProfileID = nil
+            }
             let storage = studioStorage
             artworkTask = Task { [weak self] in
                 let nextArtwork: StudioArtwork
+                let didLoad: Bool
                 do {
                     let theme = try await storage.load(targetProfileID)
                     if theme == StudioTheme() {
@@ -673,11 +689,17 @@ final class PracticeArenaModel: ObservableObject {
                     } else {
                         nextArtwork = try await storage.artwork(for: theme)
                     }
+                    didLoad = true
                 } catch {
                     nextArtwork = StudioArtwork()
+                    didLoad = false
                 }
                 guard let self, !Task.isCancelled, self.practicedProfileID == targetProfileID else { return }
-                self.wheelState.artwork = nextArtwork
+                self.artworkTask = nil
+                self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
+                if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
+                    self.wheelState.artwork = nextArtwork
+                }
             }
         }
         wheelState.profileTint = tint

@@ -68,6 +68,17 @@ public enum ProfileArtworkTransition {
         }
         return currentArtwork.visuallyEquals(StudioArtwork()) ? .loadWithoutReset : .resetToDefaultAndLoad
     }
+
+    /// Whether an async Studio artwork reload should reset `currentArtwork` to
+    /// default glass before hitting disk. Preserves the displayed artwork on
+    /// same-profile reloads so restarts do not flash default glass.
+    public static func shouldResetBeforeReload(
+        loadedProfileID: UUID?,
+        targetProfileID: UUID,
+        currentArtwork: StudioArtwork
+    ) -> Bool {
+        loadedProfileID != targetProfileID && !currentArtwork.visuallyEquals(StudioArtwork())
+    }
 }
 
 public extension Color {

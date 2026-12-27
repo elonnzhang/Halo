@@ -196,4 +196,73 @@ final class StudioArtworkCacheTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - ProfileArtworkTransition.shouldResetBeforeReload
+
+    func test_shouldResetBeforeReload_preservesSameProfileAndSkipsDefaultResets() throws {
+        let profileA = UUID()
+        let profileB = UUID()
+        let img = try makeTestImage(red: 20, green: 180, blue: 120)
+        let defaultArtwork = StudioArtwork()
+        let nonDefaultArtworks: [StudioArtwork] = [
+            StudioArtwork(theme: makePondTheme()),
+            StudioArtwork(theme: makeNightTheme(), image: img),
+            StudioArtwork(theme: StudioTheme(), image: img),
+            StudioArtwork(theme: StudioTheme(), texture: img),
+        ]
+
+        // Same profile with non-default artwork -> false (avoid flash to default glass).
+        for artwork in nonDefaultArtworks {
+            XCTAssertFalse(
+                ProfileArtworkTransition.shouldResetBeforeReload(
+                    loadedProfileID: profileA,
+                    targetProfileID: profileA,
+                    currentArtwork: artwork
+                )
+            )
+        }
+
+        // Different profile or nil loadedProfileID with non-default artwork -> true.
+        for artwork in nonDefaultArtworks {
+            XCTAssertTrue(
+                ProfileArtworkTransition.shouldResetBeforeReload(
+                    loadedProfileID: profileA,
+                    targetProfileID: profileB,
+                    currentArtwork: artwork
+                )
+            )
+            XCTAssertTrue(
+                ProfileArtworkTransition.shouldResetBeforeReload(
+                    loadedProfileID: nil,
+                    targetProfileID: profileB,
+                    currentArtwork: artwork
+                )
+            )
+        }
+
+        // Different profile or nil loadedProfileID with default StudioArtwork() -> false.
+        XCTAssertFalse(
+            ProfileArtworkTransition.shouldResetBeforeReload(
+                loadedProfileID: profileA,
+                targetProfileID: profileB,
+                currentArtwork: defaultArtwork
+            )
+        )
+        XCTAssertFalse(
+            ProfileArtworkTransition.shouldResetBeforeReload(
+                loadedProfileID: nil,
+                targetProfileID: profileB,
+                currentArtwork: defaultArtwork
+            )
+        )
+
+        // Same profile with default StudioArtwork() -> false.
+        XCTAssertFalse(
+            ProfileArtworkTransition.shouldResetBeforeReload(
+                loadedProfileID: profileA,
+                targetProfileID: profileA,
+                currentArtwork: defaultArtwork
+            )
+        )
+    }
 }
