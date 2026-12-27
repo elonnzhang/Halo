@@ -675,4 +675,9 @@ final class OnboardingFlowTests: XCTestCase {
             }
         }
     }
+
+    func testShouldRestoreOverlayLevelBlocksRestorationWhileDismissing() {
+        XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
+        XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))
+    }
 }

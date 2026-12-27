@@ -1476,6 +1476,379 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
     }
 
+    // MARK: - LauncherLocalGestureRoutingPolicy
+
+    func test_localGridGesturePolicy_routesGridPanelAndBlocksSecondaryWindows() {
+        let displayAPanel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let displayACenter = CGPoint(x: 864, y: 558)
+        let displayBPoint = CGPoint(x: 2200, y: 500)
+
+        // Direct event targeting the ALL grid panel routes even if frame is nil or pointer moved.
+        XCTAssertTrue(
+            LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: true,
+                isGridContextMenuOpen: false,
+                isProfileMenuOpen: false,
+                hasTargetWindow: true,
+                isTargetGridPanel: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: displayACenter
+            )
+        )
+        XCTAssertTrue(
+            LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: true,
+                isGridContextMenuOpen: false,
+                isProfileMenuOpen: false,
+                hasTargetWindow: true,
+                isTargetGridPanel: true,
+                gridPanelFrame: nil,
+                pointerScreenPoint: displayBPoint
+            )
+        )
+
+        // Local event targeting a secondary Halo window (Settings, Studio, Practice, Welcome, Pin Picker)
+        // on Display B OR Display A must pass through untouched.
+        for point in [displayBPoint, displayACenter] {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    isProfileMenuOpen: false,
+                    hasTargetWindow: true,
+                    isTargetGridPanel: false,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: point
+                ),
+                "Secondary Halo window gesture at \(point) must pass through instead of routing to ALL"
+            )
+        }
+    }
+
+    func test_localGridGesturePolicy_windowlessFallbackUsesGridPanelFrameAndRejectsInvalidInputs() {
+        let displayAPanel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+
+        // Window-less local gestures inside or on inclusive edges of Display A route to ALL.
+        for insidePoint in [
+            CGPoint(x: 864, y: 558),
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 1728, y: 1117),
+            CGPoint(x: 0, y: 1117),
+            CGPoint(x: 1728, y: 0),
+        ] {
+            XCTAssertTrue(
+                LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    isProfileMenuOpen: false,
+                    hasTargetWindow: false,
+                    isTargetGridPanel: false,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: insidePoint
+                ),
+                "Expected window-less gesture at \(insidePoint) on Display A to route to ALL"
+            )
+        }
+
+        // Window-less local gestures on Display B do not route to ALL (even if isTargetGridPanel were true).
+        for outsidePoint in [
+            CGPoint(x: 2100, y: 500),
+            CGPoint(x: -400, y: 300),
+            CGPoint(x: 1728.5, y: 500),
+        ] {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    isProfileMenuOpen: false,
+                    hasTargetWindow: false,
+                    isTargetGridPanel: true,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: outsidePoint
+                ),
+                "Expected window-less gesture at \(outsidePoint) on Display B to pass through"
+            )
+        }
+
+        // Nil or degenerate panel frames reject window-less gestures.
+        let degenerateFrames: [CGRect?] = [
+            nil,
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 100),
+            CGRect(x: 0, y: 0, width: 100, height: -50),
+            CGRect(x: CGFloat.nan, y: 0, width: 1728, height: 1117),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 1117),
+        ]
+        for frame in degenerateFrames {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    isProfileMenuOpen: false,
+                    hasTargetWindow: false,
+                    isTargetGridPanel: false,
+                    gridPanelFrame: frame,
+                    pointerScreenPoint: CGPoint(x: 500, y: 500)
+                ),
+                "Degenerate gridPanelFrame \(String(describing: frame)) must not route"
+            )
+        }
+
+        // Non-finite pointer points reject window-less gestures.
+        for badPoint in [
+            CGPoint(x: CGFloat.nan, y: 500),
+            CGPoint(x: 500, y: CGFloat.infinity),
+            CGPoint(x: -CGFloat.infinity, y: 500),
+        ] {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: false,
+                    isProfileMenuOpen: false,
+                    hasTargetWindow: false,
+                    isTargetGridPanel: false,
+                    gridPanelFrame: displayAPanel,
+                    pointerScreenPoint: badPoint
+                ),
+                "Non-finite pointer \(badPoint) must not route"
+            )
+        }
+    }
+
+    func test_localGridGesturePolicy_respectsGridModeAndMenuGates() {
+        let displayAPanel = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let center = CGPoint(x: 864, y: 558)
+
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: false,
+                isGridContextMenuOpen: false,
+                isProfileMenuOpen: false,
+                hasTargetWindow: true,
+                isTargetGridPanel: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: true,
+                isGridContextMenuOpen: true,
+                isProfileMenuOpen: false,
+                hasTargetWindow: true,
+                isTargetGridPanel: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: true,
+                isGridContextMenuOpen: false,
+                isProfileMenuOpen: true,
+                hasTargetWindow: true,
+                isTargetGridPanel: true,
+                gridPanelFrame: displayAPanel,
+                pointerScreenPoint: center
+            )
+        )
+    }
+
+    func test_localWheelScrollPolicy_routesWheelPanelAndSameScreen_passesThroughDisplayBSecondaryWindow() {
+        let displayA = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let displayACenter = CGPoint(x: 864, y: 558)
+        let displayBPoint = CGPoint(x: 2200, y: 500)
+
+        // Direct scroll targeting the wheel panel always routes (even if wheelScreenFrame is nil).
+        XCTAssertTrue(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: false,
+                isProfileMenuOpen: false,
+                scrollToSwitch: true,
+                hasTargetWindow: true,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: nil,
+                pointerScreenPoint: displayBPoint
+            )
+        )
+
+        // Scroll targeting a secondary Halo window (e.g., Settings/Studio) on Display A
+        // (such as .center summon with cursor outside the small wheel disc) still routes to Wheel.
+        for sameScreenPoint in [
+            displayACenter,
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 1728, y: 1117),
+        ] {
+            XCTAssertTrue(
+                LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                    isWheelVisible: true,
+                    isGridMode: false,
+                    isProfileMenuOpen: false,
+                    scrollToSwitch: true,
+                    hasTargetWindow: true,
+                    isTargetWheelPanel: false,
+                    wheelScreenFrame: displayA,
+                    pointerScreenPoint: sameScreenPoint
+                ),
+                "Same-screen scroll at \(sameScreenPoint) on Display A should still drive Wheel"
+            )
+        }
+
+        // Scroll targeting a secondary Halo window on Display B must pass through untouched.
+        for displayBPoints in [
+            displayBPoint,
+            CGPoint(x: -400, y: 300),
+            CGPoint(x: 1728.5, y: 500),
+            CGPoint(x: 500, y: 1300),
+        ] {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                    isWheelVisible: true,
+                    isGridMode: false,
+                    isProfileMenuOpen: false,
+                    scrollToSwitch: true,
+                    hasTargetWindow: true,
+                    isTargetWheelPanel: false,
+                    wheelScreenFrame: displayA,
+                    pointerScreenPoint: displayBPoints
+                ),
+                "Display B secondary window scroll at \(displayBPoints) must pass through"
+            )
+        }
+
+        // Window-less scroll uses wheelScreenFrame (and ignores isTargetWheelPanel when hasTargetWindow == false).
+        XCTAssertTrue(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: false,
+                isProfileMenuOpen: false,
+                scrollToSwitch: true,
+                hasTargetWindow: false,
+                isTargetWheelPanel: false,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: displayACenter
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: false,
+                isProfileMenuOpen: false,
+                scrollToSwitch: true,
+                hasTargetWindow: false,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: displayBPoint
+            )
+        )
+    }
+
+    func test_localWheelScrollPolicy_respectsVisibilityModeMenuScrollPrefAndInvalidInputs() {
+        let displayA = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let center = CGPoint(x: 864, y: 558)
+
+        // State and preference gates.
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: false,
+                isGridMode: false,
+                isProfileMenuOpen: false,
+                scrollToSwitch: true,
+                hasTargetWindow: true,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: true,
+                isProfileMenuOpen: false,
+                scrollToSwitch: true,
+                hasTargetWindow: true,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: false,
+                isProfileMenuOpen: true,
+                scrollToSwitch: true,
+                hasTargetWindow: true,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: center
+            )
+        )
+        XCTAssertFalse(
+            LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: true,
+                isGridMode: false,
+                isProfileMenuOpen: false,
+                scrollToSwitch: false,
+                hasTargetWindow: true,
+                isTargetWheelPanel: true,
+                wheelScreenFrame: displayA,
+                pointerScreenPoint: center
+            )
+        )
+
+        // Nil / degenerate wheelScreenFrame rejects non-wheel-panel scrolls.
+        let degenerateFrames: [CGRect?] = [
+            nil,
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: 0, height: 100),
+            CGRect(x: 0, y: 0, width: 100, height: -50),
+            CGRect(x: CGFloat.nan, y: 0, width: 1728, height: 1117),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 1117),
+        ]
+        for frame in degenerateFrames {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                    isWheelVisible: true,
+                    isGridMode: false,
+                    isProfileMenuOpen: false,
+                    scrollToSwitch: true,
+                    hasTargetWindow: true,
+                    isTargetWheelPanel: false,
+                    wheelScreenFrame: frame,
+                    pointerScreenPoint: center
+                ),
+                "Degenerate wheelScreenFrame \(String(describing: frame)) must not route"
+            )
+        }
+
+        // Non-finite pointer points reject non-wheel-panel scrolls.
+        for badPoint in [
+            CGPoint(x: CGFloat.nan, y: 500),
+            CGPoint(x: 500, y: CGFloat.infinity),
+            CGPoint(x: -CGFloat.infinity, y: 500),
+        ] {
+            XCTAssertFalse(
+                LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                    isWheelVisible: true,
+                    isGridMode: false,
+                    isProfileMenuOpen: false,
+                    scrollToSwitch: true,
+                    hasTargetWindow: true,
+                    isTargetWheelPanel: false,
+                    wheelScreenFrame: displayA,
+                    pointerScreenPoint: badPoint
+                ),
+                "Non-finite pointer \(badPoint) must not route"
+            )
+        }
+    }
+
     // MARK: - LauncherSlotRefreshPolicy
 
     func test_slotRefreshPolicy_defersOnlyWhileLaunchCommitIsInFlight() {

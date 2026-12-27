@@ -316,7 +316,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 self.scrollAccumulator.reset()
                 return event
             }
-            if model.feedback != nil {
+            if !model.canInteractWithWheel {
                 self.scrollAccumulator.reset()
                 return nil
             }
@@ -546,6 +546,15 @@ final class PracticeArenaModel: ObservableObject {
     /// run in it.
     var hasStatsRecord: Bool { statsRecord != nil }
 
+    var canInteractWithWheel: Bool {
+        PracticeSession.allowsWheelInteraction(
+            isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+            hasFeedback: feedback != nil,
+            isCompleted: session.isCompleted,
+            isUnavailable: session.isUnavailable
+        )
+    }
+
     /// Build the `RadialPracticeOverlay` passed into the real `RadialView`.
     func practiceOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
         var revealed: Set<Int> = []
@@ -559,11 +568,11 @@ final class PracticeArenaModel: ObservableObject {
         }()
         return RadialPracticeOverlay(
             fitDiameter: fitDiameter,
-            interactive: interactive && feedback == nil,
+            interactive: interactive && canInteractWithWheel,
             hideIdentities: mode == .colorMemory && interactive,
             revealedSlots: revealed,
             directionLabels: directionLabels,
-            pulsingTargetSlot: (mode == .guided && feedback == nil) ? displayedTarget?.slotIndex : nil,
+            pulsingTargetSlot: (mode == .guided && canInteractWithWheel) ? displayedTarget?.slotIndex : nil,
             feedbackTargetSlot: feedback?.attempt.targetSlot,
             feedbackWrongSlot: wrongSlot,
             suppressCompactLabels: practicedProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
@@ -988,9 +997,13 @@ final class PracticeArenaModel: ObservableObject {
                           isMidRound: self.isMidRound,
                           showsSummary: self.showsSummary,
                           hasFeedback: self.feedback != nil
-                      ),
-                      announceIfChanged || !wasUnavailable {
-                self.announceCurrentTarget(priority: .medium)
+                      ) {
+                if !wasUnavailable {
+                    self.roundStartedAt = ProcessInfo.processInfo.systemUptime
+                }
+                if announceIfChanged || !wasUnavailable {
+                    self.announceCurrentTarget(priority: .medium)
+                }
             }
         }
     }
@@ -1035,7 +1048,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     func choose(slot: Int) {
-        guard feedback == nil, !session.isCompleted, !session.isUnavailable, (0..<slotCount).contains(slot) else { return }
+        guard canInteractWithWheel, (0..<slotCount).contains(slot) else { return }
         let elapsed = Int(((ProcessInfo.processInfo.systemUptime - roundStartedAt) * 1000).rounded())
         let attempt = session.submit(slotIndex: slot, elapsedMs: elapsed)
         guard attempt.targetSlot >= 0 else { return }
@@ -1101,7 +1114,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     func advanceSelection(by delta: Int) {
-        guard slotCount > 0, feedback == nil, !session.isCompleted, !session.isUnavailable else { return }
+        guard slotCount > 0, canInteractWithWheel else { return }
         wheelState.advanceSelection(by: delta)
     }
 
@@ -1121,23 +1134,18 @@ final class PracticeArenaModel: ObservableObject {
         }
         switch keyCode {
         case 123, 126: // ← ↑, same direction mapping as the live wheel
-            if !suppressRepeat { advanceSelection(by: -1) }
+            if !suppressRepeat, canInteractWithWheel { advanceSelection(by: -1) }
             return true
         case 124, 125: // → ↓
-            if !suppressRepeat { advanceSelection(by: 1) }
+            if !suppressRepeat, canInteractWithWheel { advanceSelection(by: 1) }
             return true
         case 36, 76, 49: // Return, keypad Enter, Space
-            if suppressRepeat { return true }
+            if suppressRepeat || !canInteractWithWheel { return true }
             if let slot = wheelState.currentHoverSlot { choose(slot: slot) }
             return true
         default:
             if prefs.numberKeyCommit, let slot = Self.digitSlot(forKeyCode: keyCode) {
-                if suppressRepeat { return true }
-                guard PracticeSession.allowsDigitCommit(
-                    hasFeedback: feedback != nil,
-                    isCompleted: session.isCompleted,
-                    isUnavailable: session.isUnavailable
-                ) else { return true }
+                if suppressRepeat || !canInteractWithWheel { return true }
                 if slot < slotCount {
                     wheelState.updateHover(slot: slot)
                     choose(slot: slot)

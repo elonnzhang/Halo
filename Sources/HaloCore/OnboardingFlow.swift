@@ -286,4 +286,11 @@ public struct OnboardingFlow: Equatable, Sendable {
             && !hasAttachedSheet
             && !hasInteractiveChild
     }
+
+    /// Whether leaving the permission step should raise the fullscreen welcome
+    /// overlay back to `.modalPanel`. Returns `false` once dismissal has begun
+    /// so the fading overlay never flashes back over System Settings.
+    public static func shouldRestoreOverlayLevel(isDismissing: Bool) -> Bool {
+        !isDismissing
+    }
 }

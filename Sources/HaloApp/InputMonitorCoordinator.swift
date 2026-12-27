@@ -487,8 +487,26 @@ final class InputMonitorCoordinator {
             if self.state.isProfileMenuOpen || self.state.gridState.isContextMenuOpen { return event }
 
             // Grid mode: the grid pans / zooms its honeycomb and consumes
-            // the scroll regardless of `scrollToSwitch`.
+            // the scroll regardless of `scrollToSwitch`, but only when aimed
+            // at the ALL panel (or within its display for window-less local
+            // events). Gestures over Halo's secondary windows (Settings,
+            // Studio, Practice, Pin Picker, Welcome) pass straight through.
             if self.state.isGridMode {
+                let targetWindow = event.window
+                let isTargetGridPanel = targetWindow.map {
+                    $0 === self.grid.panel || $0.parent === self.grid.panel
+                } ?? false
+                guard LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                    isGridMode: true,
+                    isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+                    isProfileMenuOpen: self.state.isProfileMenuOpen,
+                    hasTargetWindow: targetWindow != nil,
+                    isTargetGridPanel: isTargetGridPanel,
+                    gridPanelFrame: self.grid.panel.frame,
+                    pointerScreenPoint: NSEvent.mouseLocation
+                ) else {
+                    return event
+                }
                 if event.timestamp > 0 {
                     self.lastGridScrollTimestamp = event.timestamp
                 }
@@ -496,7 +514,23 @@ final class InputMonitorCoordinator {
                 return nil
             }
 
-            guard self.prefs.scrollToSwitch else { return event }
+            let targetWindow = event.window
+            let isTargetWheelPanel = targetWindow.map {
+                $0 === self.wheel.panel || $0.parent === self.wheel.panel
+            } ?? false
+            guard LauncherLocalGestureRoutingPolicy.shouldRouteWheelScroll(
+                isWheelVisible: self.state.phase != .hidden,
+                isGridMode: self.state.isGridMode,
+                isProfileMenuOpen: self.state.isProfileMenuOpen,
+                scrollToSwitch: self.prefs.scrollToSwitch,
+                hasTargetWindow: targetWindow != nil,
+                isTargetWheelPanel: isTargetWheelPanel,
+                wheelScreenFrame: self.wheelScreenFrame(),
+                pointerScreenPoint: NSEvent.mouseLocation
+            ) else {
+                self.scrollAccumulator.reset()
+                return event
+            }
             if case .committing = self.state.phase { return nil }
             let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
                 || event.momentumPhase == .ended || event.momentumPhase == .cancelled
@@ -517,16 +551,48 @@ final class InputMonitorCoordinator {
 
     private func installMagnifyMonitor() {
         magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { [weak self] event in
-            guard let self = self,
-                  self.state.isGridMode,
-                  !self.state.gridState.isContextMenuOpen
-            else { return event }
+            guard let self, self.state.isGridMode else { return event }
+            let targetWindow = event.window
+            let isTargetGridPanel = targetWindow.map {
+                $0 === self.grid.panel || $0.parent === self.grid.panel
+            } ?? false
+            guard LauncherLocalGestureRoutingPolicy.shouldRouteGridGesture(
+                isGridMode: true,
+                isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+                isProfileMenuOpen: self.state.isProfileMenuOpen,
+                hasTargetWindow: targetWindow != nil,
+                isTargetGridPanel: isTargetGridPanel,
+                gridPanelFrame: self.grid.panel.frame,
+                pointerScreenPoint: NSEvent.mouseLocation
+            ) else {
+                self.scrollAccumulator.reset()
+                return event
+            }
             if event.timestamp > 0 {
                 self.lastGridMagnifyTimestamp = event.timestamp
             }
             self.grid.handleMagnify(event)
             return nil
         }
+    }
+
+    private func wheelScreenFrame() -> CGRect? {
+        let screens = NSScreen.screens
+        if let owning = wheel.panel.screen, screens.contains(where: { $0 === owning }) {
+            return owning.frame
+        }
+        let panelFrame = wheel.panel.frame
+        guard !panelFrame.isNull, !panelFrame.isInfinite, !panelFrame.isEmpty else {
+            return nil
+        }
+        let center = CGPoint(x: panelFrame.midX, y: panelFrame.midY)
+        guard let index = RadialPanelFrame.screenIndex(
+            containing: center,
+            in: screens.map(\.frame)
+        ) else {
+            return nil
+        }
+        return screens[index].frame
     }
 
     /// Global fallback for trackpad two-finger scroll and pinch while ALL is

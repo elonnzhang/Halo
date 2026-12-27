@@ -113,6 +113,75 @@ public enum LauncherGlobalGridGesturePolicy {
     }
 }
 
+/// Pure routing decision for local `.scrollWheel` and `.magnify` events
+/// delivered inside Halo's own process while Wheel or ALL is visible.
+///
+/// Isolates multi-display secondary Halo windows (Settings, Halo Studio,
+/// Practice Arena, Pin Picker, Welcome) on Display B so scrolling or pinching
+/// over them passes straight through instead of panning/zooming ALL or cycling
+/// the Wheel on Display A, while preserving normal same-screen Wheel scrolling
+/// (including `.center` summons where the cursor may sit over a background Halo
+/// window on Display A).
+public enum LauncherLocalGestureRoutingPolicy {
+    public static func shouldRouteGridGesture(
+        isGridMode: Bool,
+        isGridContextMenuOpen: Bool,
+        isProfileMenuOpen: Bool,
+        hasTargetWindow: Bool,
+        isTargetGridPanel: Bool,
+        gridPanelFrame: CGRect?,
+        pointerScreenPoint: CGPoint
+    ) -> Bool {
+        guard isGridMode,
+              !isGridContextMenuOpen,
+              !isProfileMenuOpen
+        else {
+            return false
+        }
+        if hasTargetWindow {
+            return isTargetGridPanel
+        }
+        guard let gridPanelFrame,
+              isValidFiniteRect(gridPanelFrame),
+              pointerScreenPoint.x.isFinite,
+              pointerScreenPoint.y.isFinite
+        else {
+            return false
+        }
+        return RadialPanelFrame.containsInclusive(gridPanelFrame, point: pointerScreenPoint)
+    }
+
+    public static func shouldRouteWheelScroll(
+        isWheelVisible: Bool,
+        isGridMode: Bool,
+        isProfileMenuOpen: Bool,
+        scrollToSwitch: Bool,
+        hasTargetWindow: Bool,
+        isTargetWheelPanel: Bool,
+        wheelScreenFrame: CGRect?,
+        pointerScreenPoint: CGPoint
+    ) -> Bool {
+        guard isWheelVisible,
+              !isGridMode,
+              !isProfileMenuOpen,
+              scrollToSwitch
+        else {
+            return false
+        }
+        if hasTargetWindow && isTargetWheelPanel {
+            return true
+        }
+        guard let wheelScreenFrame,
+              isValidFiniteRect(wheelScreenFrame),
+              pointerScreenPoint.x.isFinite,
+              pointerScreenPoint.y.isFinite
+        else {
+            return false
+        }
+        return RadialPanelFrame.containsInclusive(wheelScreenFrame, point: pointerScreenPoint)
+    }
+}
+
 /// Pure deferral policy for wheel slot refreshes while a cold-launch
 /// `.committing` dwell is in flight.
 ///

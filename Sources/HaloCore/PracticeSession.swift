@@ -657,7 +657,27 @@ public struct PracticeSession: Equatable, Sendable {
         isCompleted: Bool,
         isUnavailable: Bool
     ) -> Bool {
-        !hasFeedback && !isCompleted && !isUnavailable
+        allowsWheelInteraction(
+            isAwaitingInitialDockScan: false,
+            hasFeedback: hasFeedback,
+            isCompleted: isCompleted,
+            isUnavailable: isUnavailable
+        )
+    }
+
+    /// Whether Practice Arena should accept wheel interactions (click/drag,
+    /// arrow navigation, Return/Space commit, digit quick-commit, and scroll
+    /// cycling). Blocked while the initial `.runningDockApps` Dock scan is
+    /// still in flight so input never commits against the 1-slot empty
+    /// placeholder wheel, as well as during feedback animation, after run
+    /// completion, or when the mode is unavailable.
+    public static func allowsWheelInteraction(
+        isAwaitingInitialDockScan: Bool,
+        hasFeedback: Bool,
+        isCompleted: Bool,
+        isUnavailable: Bool
+    ) -> Bool {
+        !isAwaitingInitialDockScan && !hasFeedback && !isCompleted && !isUnavailable
     }
 
     /// Whether the Practice window's local `⌘R` shortcut should trigger

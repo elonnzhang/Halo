@@ -164,11 +164,15 @@ final class WelcomeWindowController {
             panel?.orderBack(nil)
         }
         model.onRestoreLevel = { [weak self, weak panel] in
-            guard let self, let panel, panel.level != .modalPanel else { return }
+            // Skip raising the panel or stealing focus when Esc / Skip / Finish
+            // already initiated dismissal from the permission step so the fading
+            // fullscreen overlay never flashes back over System Settings.
+            guard let self,
+                  let panel,
+                  OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: self.isDismissing),
+                  panel.level != .modalPanel
+            else { return }
             panel.level = .modalPanel
-            // Skip bringing the panel forward / stealing focus when Esc or
-            // Skip already initiated dismissal from the permission step.
-            guard !self.isDismissing else { return }
             panel.makeKeyAndOrderFront(nil)
             self.activateApp()
         }

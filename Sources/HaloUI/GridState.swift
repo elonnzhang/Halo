@@ -795,6 +795,7 @@ public final class GridState: ObservableObject {
                 {
                     applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
                 }
+                reconcileSearchSelection()
                 return
             }
             if isLoading && loadTask != nil {
@@ -837,6 +838,7 @@ public final class GridState: ObservableObject {
                 self.apps = ordered
                 self.isLoading = false
                 self.loadTask = nil
+                self.reconcileSearchSelection()
                 self.iconCacheRevision &+= 1
                 self.scheduleGentleIconPrefetch(ordered)
             }
@@ -1115,6 +1117,9 @@ public final class GridState: ObservableObject {
 
     private func reconcileSearchSelection() {
         let filtered = filteredApps
+        if let hovered = hoveredBundleID, !filtered.contains(where: { $0.bundleID == hovered }) {
+            hoveredBundleID = nil
+        }
         // When a search query is active, always prefer the highest-scoring
         // match (index 0) unless the current selection is already #0.
         if hasActiveSearchQuery {

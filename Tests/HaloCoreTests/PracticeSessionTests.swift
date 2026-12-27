@@ -742,6 +742,34 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
+    func test_allowsWheelInteraction_coversAllSixteenStateCombinations() {
+        var combinationsChecked = 0
+        for isAwaitingInitialDockScan in [false, true] {
+            for hasFeedback in [false, true] {
+                for isCompleted in [false, true] {
+                    for isUnavailable in [false, true] {
+                        combinationsChecked += 1
+                        let expected = !isAwaitingInitialDockScan
+                            && !hasFeedback
+                            && !isCompleted
+                            && !isUnavailable
+                        XCTAssertEqual(
+                            PracticeSession.allowsWheelInteraction(
+                                isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+                                hasFeedback: hasFeedback,
+                                isCompleted: isCompleted,
+                                isUnavailable: isUnavailable
+                            ),
+                            expected,
+                            "isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 16)
+    }
+
     func test_allowsRestartShortcut_allowsActiveAndUnavailable_defersSummaryToResponderChain() {
         XCTAssertTrue(PracticeSession.allowsRestartShortcut(showsSummary: false))
         XCTAssertFalse(PracticeSession.allowsRestartShortcut(showsSummary: true))

@@ -1893,4 +1893,202 @@ final class GridStateTests: XCTestCase {
             XCTAssertTrue(state.hasActiveSearchQuery, "Expected hasActiveSearchQuery == true for \(active.debugDescription)")
         }
     }
+
+    // MARK: - Batch 181: loadApps selection reconciliation (warm re-entry & cold scan)
+
+    func test_loadApps_warmReentryAfterResetViewport_reconcilesSelectedBundleIDSynchronously() {
+        let state = GridState()
+        let alpha = app("com.example.alpha", "Alpha")
+        let beta = app("com.example.beta", "Beta")
+        let gamma = app("com.example.gamma", "Gamma")
+        state.apps = [alpha, beta, gamma]
+
+        // Simulate GridModeController.enter(): resetViewport() clears selection,
+        // then warm loadApps() runs synchronously without SwiftUI layout.
+        state.resetViewport()
+        XCTAssertNil(state.selectedBundleID)
+
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        XCTAssertEqual(
+            state.selectedBundleID,
+            state.filteredApps.first?.bundleID,
+            "warm re-entry with unchanged ordering must immediately seed selectedBundleID for Tab → Return"
+        )
+        XCTAssertEqual(state.selectedBundleID, alpha.bundleID)
+
+        // Warm re-entry with usage/running re-ranking picks the newly top-ranked app.
+        state.resetViewport()
+        XCTAssertNil(state.selectedBundleID)
+
+        let gammaUsage = UsageRecord(
+            app: AppRef(bundleID: gamma.bundleID, name: gamma.name),
+            activations: 20,
+            lastUsed: Date()
+        )
+        state.loadApps(force: false, usageRecords: [gammaUsage], runningBundleIDs: [beta.bundleID])
+        XCTAssertEqual(state.filteredApps.first?.bundleID, gamma.bundleID)
+        XCTAssertEqual(
+            state.selectedBundleID,
+            gamma.bundleID,
+            "warm re-entry after usage re-ranking must seed the top-ranked app immediately"
+        )
+
+        // Calling warm loadApps() while an already-valid selection exists preserves it.
+        state.selectedBundleID = beta.bundleID
+        state.loadApps(force: false, usageRecords: [gammaUsage], runningBundleIDs: [beta.bundleID])
+        XCTAssertEqual(state.selectedBundleID, beta.bundleID)
+    }
+
+    func test_loadApps_coldScanCompletion_reconcilesSelectionWithConcurrentSearchAndRunningOnlyFilter() async {
+        let alpha = app("com.example.alpha", "Alpha")
+        let safari = app("com.apple.Safari", "Safari")
+        let slack = app("com.tinyspeck.slackmacgap", "Slack")
+        let notes = app("com.apple.Notes", "Notes")
+
+        // 1. Cold scan with concurrent search typed while `apps` is empty.
+        do {
+            let scanner = ControlledScanner()
+            defer { Task { await scanner.resumeAllPending() } }
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+
+            state.loadApps(force: false, usageRecords: [], runningBundleIDs: [slack.bundleID, notes.bundleID])
+            await scanner.waitForScanCount(1)
+            XCTAssertTrue(state.isLoading)
+            XCTAssertNil(state.selectedBundleID)
+
+            state.appendSearch("s")
+            state.appendSearch("a")
+            state.appendSearch("f")
+            XCTAssertNil(state.selectedBundleID, "selection remains nil while cold scan has not completed")
+
+            await scanner.resumeScan(at: 0, with: [alpha, safari, slack, notes])
+            await waitUntil { !state.isLoading }
+
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), [safari.bundleID])
+            XCTAssertEqual(
+                state.selectedBundleID,
+                safari.bundleID,
+                "cold scan completion must reconcile selectedBundleID to the first search match"
+            )
+        }
+
+        // 2. Cold scan with concurrent runningOnlyFilter (and search) while `apps` is empty.
+        do {
+            let scanner = ControlledScanner()
+            defer { Task { await scanner.resumeAllPending() } }
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+
+            state.loadApps(force: false, usageRecords: [], runningBundleIDs: [slack.bundleID, notes.bundleID])
+            await scanner.waitForScanCount(1)
+            XCTAssertTrue(state.isLoading)
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertTrue(state.runningOnlyFilter)
+            XCTAssertNil(state.selectedBundleID, "selection remains nil while cold scan is loading")
+
+            state.appendSearch("s")
+            XCTAssertNil(state.selectedBundleID)
+
+            // Safari is non-running, so once scan completes only running apps matching "s"
+            // remain — Slack (prefix match) ranks ahead of Notes (trailing substring).
+            await scanner.resumeScan(at: 0, with: [alpha, safari, slack, notes])
+            await waitUntil { !state.isLoading }
+
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), [slack.bundleID, notes.bundleID])
+            XCTAssertEqual(
+                state.selectedBundleID,
+                slack.bundleID,
+                "cold scan completion must reconcile selectedBundleID to the top-ranked running match"
+            )
+        }
+
+        // 3. Cold scan with concurrent runningOnlyFilter alone (no search) resolves to first running app,
+        //    and when 0 apps match keeps selectedBundleID nil.
+        do {
+            let scanner = ControlledScanner()
+            defer { Task { await scanner.resumeAllPending() } }
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+
+            state.loadApps(force: false, usageRecords: [], runningBundleIDs: [notes.bundleID])
+            await scanner.waitForScanCount(1)
+            state.toggleRunningOnlyFilter()
+            XCTAssertNil(state.selectedBundleID)
+
+            await scanner.resumeScan(at: 0, with: [alpha, safari, notes])
+            await waitUntil { !state.isLoading }
+
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), [notes.bundleID])
+            XCTAssertEqual(
+                state.selectedBundleID,
+                notes.bundleID,
+                "cold scan completion with runningOnlyFilter must select the first running app"
+            )
+        }
+
+        do {
+            let scanner = ControlledScanner()
+            defer { Task { await scanner.resumeAllPending() } }
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+
+            state.loadApps(force: false, usageRecords: [], runningBundleIDs: [notes.bundleID])
+            await scanner.waitForScanCount(1)
+            state.toggleRunningOnlyFilter()
+            state.appendSearch("s")
+            state.appendSearch("a")
+            state.appendSearch("f")
+            XCTAssertNil(state.selectedBundleID)
+
+            await scanner.resumeScan(at: 0, with: [alpha, safari, slack, notes])
+            await waitUntil { !state.isLoading }
+
+            XCTAssertTrue(state.filteredApps.isEmpty)
+            XCTAssertNil(
+                state.selectedBundleID,
+                "selectedBundleID must stay nil when concurrent filter + search produces 0 matches"
+            )
+        }
+
+        // 4. Forced reload preserves a valid user selection made while scan was in flight,
+        //    and falls back to filteredApps.first if the selected app disappears from the new scan.
+        do {
+            let scanner = ControlledScanner()
+            defer { Task { await scanner.resumeAllPending() } }
+            let state = GridState()
+            state.appScannerOverride = { await scanner.scan() }
+            state.apps = [alpha, safari, notes]
+
+            state.loadApps(force: true, usageRecords: [], runningBundleIDs: [])
+            await scanner.waitForScanCount(1)
+            state.selectedBundleID = notes.bundleID
+
+            await scanner.resumeScan(at: 0, with: [alpha, safari, notes])
+            await waitUntil { !state.isLoading }
+            XCTAssertEqual(
+                state.selectedBundleID,
+                notes.bundleID,
+                "unfiltered forced scan completion must preserve an already-valid selection"
+            )
+
+            state.loadApps(force: true, usageRecords: [], runningBundleIDs: [])
+            await scanner.waitForScanCount(2)
+            state.selectedBundleID = notes.bundleID
+            state.hoveredBundleID = notes.bundleID
+
+            await scanner.resumeScan(at: 1, with: [alpha, safari])
+            await waitUntil { !state.isLoading }
+            XCTAssertEqual(
+                state.selectedBundleID,
+                alpha.bundleID,
+                "forced scan completion must fall back to filteredApps.first when prior selection is no longer present"
+            )
+            XCTAssertNil(
+                state.hoveredBundleID,
+                "forced scan completion must clear stale hoveredBundleID when hovered app disappears"
+            )
+        }
+    }
 }
