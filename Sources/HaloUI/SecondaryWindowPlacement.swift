@@ -411,3 +411,41 @@ public enum ModalAlertPresentationPolicy {
         !isPresentingSavePanel && !hasActiveModalWindow
     }
 }
+
+/// Pure presentation guards shared by Settings subviews (`ProfileBar`,
+/// `BindingWheelView`) to keep local sheets, popovers, alerts, and
+/// popover-to-sheet handoffs mutually exclusive with any other sheet or
+/// app-modal window on Settings.
+public enum SettingsModalPresentationPolicy {
+    public static func canPresentLocalModal(
+        hasLocalModal: Bool,
+        isBusy: Bool = false,
+        canPresentSettingsModal: Bool
+    ) -> Bool {
+        !hasLocalModal && !isBusy && canPresentSettingsModal
+    }
+
+    public static func canPresentSlotPicker(
+        hasActivePicker: Bool,
+        canPinSlot: Bool,
+        canPresentSettingsModal: Bool
+    ) -> Bool {
+        !hasActivePicker && canPinSlot && canPresentSettingsModal
+    }
+
+    public static func canCompletePopoverToSheetHandoff(
+        hasActiveEditing: Bool,
+        hasActivePicker: Bool,
+        isSameProfile: Bool,
+        isSlotInBounds: Bool,
+        canPinSlot: Bool,
+        canPresentSettingsModal: Bool
+    ) -> Bool {
+        !hasActiveEditing
+            && !hasActivePicker
+            && isSameProfile
+            && isSlotInBounds
+            && canPinSlot
+            && canPresentSettingsModal
+    }
+}

@@ -582,4 +582,52 @@ final class BindingProfileTests: XCTestCase {
         )
         XCTAssertEqual(shortPins.launchablePinnedBundleIDs, ["com.apple.Terminal"])
     }
+
+    // MARK: - canPinEmptySlot
+
+    func test_canPinEmptySlot_rejectsRunningDockAppsAndOutOfBoundsSlots() {
+        let dockProfile = BindingProfile.dockRunningDefault(slotCount: 8)
+        for slot in [-1, 0, 1, 3, 7, 8, 12] {
+            XCTAssertFalse(
+                dockProfile.canPinEmptySlot(at: slot),
+                ".runningDockApps must reject slot \(slot)"
+            )
+        }
+
+        let usageProfile = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: Array(repeating: nil, count: 6),
+            slotCount: 6,
+            slotSource: .usageAndPins
+        )
+        for slot in 0..<6 {
+            XCTAssertTrue(
+                usageProfile.canPinEmptySlot(at: slot),
+                ".usageAndPins should allow slot \(slot) within slotCount 6"
+            )
+        }
+        for slot in [-2, -1, 6, 7, 12] {
+            XCTAssertFalse(
+                usageProfile.canPinEmptySlot(at: slot),
+                ".usageAndPins must reject out-of-bounds slot \(slot)"
+            )
+        }
+
+        // Out-of-range slotCount clamps to 4...12.
+        var tiny = BindingProfile(name: "Tiny", slotCount: 4, slotSource: .usageAndPins)
+        tiny.slotCount = 3
+        for slot in 0..<4 {
+            XCTAssertTrue(tiny.canPinEmptySlot(at: slot))
+        }
+        XCTAssertFalse(tiny.canPinEmptySlot(at: -1))
+        XCTAssertFalse(tiny.canPinEmptySlot(at: 4))
+
+        var huge = BindingProfile(name: "Huge", slotCount: 12, slotSource: .usageAndPins)
+        huge.slotCount = 20
+        for slot in 0..<12 {
+            XCTAssertTrue(huge.canPinEmptySlot(at: slot))
+        }
+        XCTAssertFalse(huge.canPinEmptySlot(at: -1))
+        XCTAssertFalse(huge.canPinEmptySlot(at: 12))
+    }
 }

@@ -1177,6 +1177,184 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
     }
 
+    // MARK: - SettingsModalPresentationPolicy
+
+    func test_settingsModalPresentationPolicy_canPresentLocalModal_fullTruthTable() {
+        // Default `isBusy: false` parameter path
+        XCTAssertTrue(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: true,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: false,
+                canPresentSettingsModal: false
+            )
+        )
+
+        // Exhaustive 8-case truth table
+        var casesChecked = 0
+        for hasLocalModal in [false, true] {
+            for isBusy in [false, true] {
+                for canPresentSettingsModal in [false, true] {
+                    casesChecked += 1
+                    let expected = !hasLocalModal && !isBusy && canPresentSettingsModal
+                    XCTAssertEqual(
+                        SettingsModalPresentationPolicy.canPresentLocalModal(
+                            hasLocalModal: hasLocalModal,
+                            isBusy: isBusy,
+                            canPresentSettingsModal: canPresentSettingsModal
+                        ),
+                        expected,
+                        "Mismatch for hasLocalModal=\(hasLocalModal), isBusy=\(isBusy), canPresentSettingsModal=\(canPresentSettingsModal)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
+
+    func test_settingsModalPresentationPolicy_canPresentSlotPicker_fullTruthTable() {
+        var casesChecked = 0
+        for hasActivePicker in [false, true] {
+            for canPinSlot in [false, true] {
+                for canPresentSettingsModal in [false, true] {
+                    casesChecked += 1
+                    let expected = !hasActivePicker && canPinSlot && canPresentSettingsModal
+                    XCTAssertEqual(
+                        SettingsModalPresentationPolicy.canPresentSlotPicker(
+                            hasActivePicker: hasActivePicker,
+                            canPinSlot: canPinSlot,
+                            canPresentSettingsModal: canPresentSettingsModal
+                        ),
+                        expected,
+                        "Mismatch for hasActivePicker=\(hasActivePicker), canPinSlot=\(canPinSlot), canPresentSettingsModal=\(canPresentSettingsModal)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
+
+    func test_settingsModalPresentationPolicy_canCompletePopoverToSheetHandoff_positiveSingleFlipsAndTruthTable() {
+        // Positive baseline: all preconditions satisfied after Task.yield()
+        XCTAssertTrue(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: false,
+                isSameProfile: true,
+                isSlotInBounds: true,
+                canPinSlot: true,
+                canPresentSettingsModal: true
+            )
+        )
+
+        // Single-condition negative flips
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: true,
+                hasActivePicker: false,
+                isSameProfile: true,
+                isSlotInBounds: true,
+                canPinSlot: true,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: true,
+                isSameProfile: true,
+                isSlotInBounds: true,
+                canPinSlot: true,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: false,
+                isSameProfile: false,
+                isSlotInBounds: true,
+                canPinSlot: true,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: false,
+                isSameProfile: true,
+                isSlotInBounds: false,
+                canPinSlot: true,
+                canPresentSettingsModal: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: false,
+                isSameProfile: true,
+                isSlotInBounds: true,
+                canPinSlot: false,
+                canPresentSettingsModal: true
+            )
+        )
+        // Another sheet/modal appeared on Settings during Task.yield()
+        XCTAssertFalse(
+            SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                hasActiveEditing: false,
+                hasActivePicker: false,
+                isSameProfile: true,
+                isSlotInBounds: true,
+                canPinSlot: true,
+                canPresentSettingsModal: false
+            )
+        )
+
+        // Exhaustive 64-case truth table
+        var casesChecked = 0
+        for hasActiveEditing in [false, true] {
+            for hasActivePicker in [false, true] {
+                for isSameProfile in [false, true] {
+                    for isSlotInBounds in [false, true] {
+                        for canPinSlot in [false, true] {
+                            for canPresentSettingsModal in [false, true] {
+                                casesChecked += 1
+                                let expected = !hasActiveEditing
+                                    && !hasActivePicker
+                                    && isSameProfile
+                                    && isSlotInBounds
+                                    && canPinSlot
+                                    && canPresentSettingsModal
+                                XCTAssertEqual(
+                                    SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                                        hasActiveEditing: hasActiveEditing,
+                                        hasActivePicker: hasActivePicker,
+                                        isSameProfile: isSameProfile,
+                                        isSlotInBounds: isSlotInBounds,
+                                        canPinSlot: canPinSlot,
+                                        canPresentSettingsModal: canPresentSettingsModal
+                                    ),
+                                    expected
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 64)
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

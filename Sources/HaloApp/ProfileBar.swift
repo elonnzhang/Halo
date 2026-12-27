@@ -441,7 +441,11 @@ struct ProfileBar<Page: View>: View {
         }
         Divider()
         Button("Share Profile Card…") {
-            guard !hasActiveModal, !isTransferBusy else { return }
+            guard SettingsModalPresentationPolicy.canPresentLocalModal(
+                hasLocalModal: hasActiveModal,
+                isBusy: isTransferBusy,
+                canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+            ) else { return }
             cancelInFlightImport()
             commitActiveRenameIfNeeded()
             let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
@@ -449,15 +453,12 @@ struct ProfileBar<Page: View>: View {
         }
         .disabled(hasActiveModal || isTransferBusy)
         Button("Export Profile…") {
-            commitActiveRenameIfNeeded()
-            let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
-            startExportProfiles([liveProfile], suggestedFileName: liveProfile.name)
+            startExportSingleProfile(profile)
         }
         .disabled(hasActiveModal || isTransferBusy)
         if includeExportAll && prefs.profiles.count > 1 {
             Button("Export All Profiles…") {
-                commitActiveRenameIfNeeded()
-                startExportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
+                startExportAllProfiles()
             }
             .disabled(hasActiveModal || isTransferBusy)
         }
@@ -518,7 +519,11 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func requestDelete(_ profile: BindingProfile) {
-        guard !hasActiveModal, !isTransferBusy else { return }
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
         guard prefs.profiles.count > 1,
               prefs.profiles.contains(where: { $0.id == profile.id }) else { return }
         cancelInFlightImport()
@@ -647,8 +652,33 @@ struct ProfileBar<Page: View>: View {
         )
     }
 
+    private func startExportSingleProfile(_ profile: BindingProfile) {
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
+        commitActiveRenameIfNeeded()
+        let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
+        startExportProfiles([liveProfile], suggestedFileName: liveProfile.name)
+    }
+
+    private func startExportAllProfiles() {
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
+        commitActiveRenameIfNeeded()
+        startExportProfiles(prefs.profiles, suggestedFileName: "Halo-Profiles")
+    }
+
     private func startExportProfiles(_ profiles: [BindingProfile], suggestedFileName: String) {
-        guard !hasActiveModal, !isTransferBusy else { return }
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
         isExportingProfile = true
         let actions = prefs.allActionBindings
         Task { @MainActor in
@@ -662,7 +692,11 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startImportProfile() {
-        guard !hasActiveModal, !isTransferBusy else { return }
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
         commitActiveRenameIfNeeded()
         importTask?.cancel()
         let currentID = UUID()
@@ -675,13 +709,21 @@ struct ProfileBar<Page: View>: View {
                     importTask = nil
                 }
             }
-            guard !Task.isCancelled, importTaskID == currentID, !hasActiveModal, !isExportingProfile else { return }
+            guard !Task.isCancelled,
+                  importTaskID == currentID,
+                  SettingsModalPresentationPolicy.canPresentLocalModal(
+                      hasLocalModal: hasActiveModal,
+                      isBusy: isExportingProfile,
+                      canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                  ) else { return }
             let result = await ProfileTransferUI.chooseImportFileAsync(prefs: prefs)
             guard !Task.isCancelled,
                   importTaskID == currentID,
-                  !hasActiveModal,
-                  !isExportingProfile,
-                  ProfileTransferUI.canPresentSettingsModal else { return }
+                  SettingsModalPresentationPolicy.canPresentLocalModal(
+                      hasLocalModal: hasActiveModal,
+                      isBusy: isExportingProfile,
+                      canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                  ) else { return }
             if let result {
                 activeSheet = .importPreview(result)
             }
@@ -729,7 +771,11 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startNewProfile() {
-        guard !hasActiveModal, !isTransferBusy else { return }
+        guard SettingsModalPresentationPolicy.canPresentLocalModal(
+            hasLocalModal: hasActiveModal,
+            isBusy: isTransferBusy,
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
         cancelInFlightImport()
         commitActiveRenameIfNeeded()
         newName = defaultNewProfileName()

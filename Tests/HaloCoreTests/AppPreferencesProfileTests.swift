@@ -1796,4 +1796,119 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(prefs.profiles, beforeProfiles)
         XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
     }
+
+    // MARK: - Batch 191 / Wave-81: Load-time intra-profile duplicate pin & visible+overflow repair
+
+    func test_loadProfiles_repairsIntraProfileDuplicateVisibleAndOverflowPins_whilePreservingCrossProfileTriggers() throws {
+        let defaults = freshDefaults()
+        let first = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: [
+                "  com.apple.Safari ",
+                "com.apple.Notes",
+                "com.apple.Safari",
+                "\tcom.apple.Notes\n",
+                "   ",
+                "com.apple.Terminal",
+            ],
+            overflowPinnedBundleIDs: [
+                "com.apple.Safari",
+                "  com.apple.Terminal\t",
+                "com.apple.Mail",
+                "  com.apple.Mail ",
+                "   ",
+                "com.apple.Preview",
+            ],
+            slotCount: 6,
+            triggerBundleIDs: ["com.apple.dt.Xcode"],
+            slotSource: .usageAndPins,
+            displayTrigger: .externalDisplay
+        )
+        let second = BindingProfile(
+            name: "Studio",
+            pinnedBundleIDs: [
+                "com.apple.Safari", // same app in a different profile must stay intact
+                nil,
+                "com.apple.Safari",
+                nil,
+            ],
+            overflowPinnedBundleIDs: [
+                "com.apple.Safari",
+                "com.apple.Finder",
+            ],
+            slotCount: 4,
+            triggerBundleIDs: ["com.apple.dt.Xcode"],
+            slotSource: .usageAndPins,
+            displayTrigger: .externalDisplay
+        )
+
+        let raw = try JSONEncoder().encode([first, second])
+        defaults.set(raw, forKey: "halo.prefs.profiles.v1")
+        defaults.set(first.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles.count, 2)
+
+        // First visible pin wins; duplicate visible slots become nil; overflow duplicates of visible pins are stripped.
+        XCTAssertEqual(
+            prefs.profiles[0].pinnedBundleIDs,
+            ["com.apple.Safari", "com.apple.Notes", nil, nil, nil, "com.apple.Terminal"]
+        )
+        XCTAssertEqual(
+            prefs.profiles[0].overflowPinnedBundleIDs,
+            ["com.apple.Mail", "com.apple.Preview"]
+        )
+        XCTAssertEqual(
+            prefs.profiles[1].pinnedBundleIDs,
+            ["com.apple.Safari", nil, nil, nil]
+        )
+        XCTAssertEqual(
+            prefs.profiles[1].overflowPinnedBundleIDs,
+            ["com.apple.Finder"]
+        )
+
+        // Cross-profile trigger conflicts remain preserved so ConfigDoctor can surface them.
+        XCTAssertEqual(prefs.profiles[0].triggerBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.profiles[1].triggerBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.profiles[0].displayTrigger, .externalDisplay)
+        XCTAssertEqual(prefs.profiles[1].displayTrigger, .externalDisplay)
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+        XCTAssertEqual(report.findings(in: .conflictingTriggers), [
+            .conflictingAppTrigger(
+                profileID: second.id,
+                profileName: "Studio",
+                ownerProfileName: "Work",
+                bundleID: "com.apple.dt.Xcode"
+            ),
+            .conflictingDisplayTrigger(
+                profileID: second.id,
+                profileName: "Studio",
+                ownerProfileName: "Work",
+                trigger: .externalDisplay
+            ),
+        ])
+
+        // Repaired profiles were persisted back to UserDefaults and reload idempotently.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedProfiles = try JSONDecoder().decode([BindingProfile].self, from: persistedData)
+        XCTAssertEqual(
+            persistedProfiles[0].pinnedBundleIDs,
+            ["com.apple.Safari", "com.apple.Notes", nil, nil, nil, "com.apple.Terminal"]
+        )
+        XCTAssertEqual(
+            persistedProfiles[0].overflowPinnedBundleIDs,
+            ["com.apple.Mail", "com.apple.Preview"]
+        )
+        XCTAssertEqual(persistedProfiles[1].pinnedBundleIDs, ["com.apple.Safari", nil, nil, nil])
+        XCTAssertEqual(persistedProfiles[1].overflowPinnedBundleIDs, ["com.apple.Finder"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles, prefs.profiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
+    }
 }

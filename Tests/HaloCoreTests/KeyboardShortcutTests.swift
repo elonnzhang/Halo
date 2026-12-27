@@ -349,6 +349,64 @@ final class KeyboardShortcutTests: XCTestCase {
         }
     }
 
+    func test_isAcceptableSummonHotkey_rejectsOutOfRangeKeyCodes() {
+        let outOfRangeKeyCodes: [UInt16] = [128, 129, 200, 255, UInt16.max]
+        let modifierSets: [HotkeyModifiers] = [
+            [.command],
+            [.option],
+            [.control],
+            [.command, .option],
+            [.shift],
+        ]
+        for mods in modifierSets {
+            for code in outOfRangeKeyCodes {
+                XCTAssertFalse(
+                    KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: mods),
+                    "Out-of-range keyCode \(code) with modifiers \(mods) must be rejected"
+                )
+            }
+        }
+    }
+
+    func test_isAcceptableSummonHotkey_rejectsModifierVirtualKeyCodes() {
+        let modifierKeyCodes: [UInt16] = Array(54...63)
+        let modifierSets: [HotkeyModifiers] = [
+            [.command],
+            [.option],
+            [.control],
+            [.command, .option],
+            [.shift],
+            [.command, .shift],
+            [.command, .option, .control, .shift],
+        ]
+        for mods in modifierSets {
+            for code in modifierKeyCodes {
+                XCTAssertFalse(
+                    KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: mods),
+                    "Modifier virtual keyCode \(code) with modifiers \(mods) must be rejected"
+                )
+            }
+        }
+
+        // Adjacent valid keycodes (0, 53 Escape, 64 F17, 127) remain accepted
+        // under non-Shift-only modifiers.
+        let adjacentValid: [UInt16] = [0, 53, 64, 127]
+        let nonShiftOnlyModifiers: [HotkeyModifiers] = [
+            [.command],
+            [.option],
+            [.control],
+            [.command, .option],
+        ]
+        for mods in nonShiftOnlyModifiers {
+            for code in adjacentValid {
+                XCTAssertTrue(
+                    KeyboardShortcut.isAcceptableSummonHotkey(keyCode: code, modifiers: mods),
+                    "Adjacent valid keyCode \(code) with modifiers \(mods) should remain accepted"
+                )
+            }
+        }
+    }
+
     // MARK: - summonConflict
 
     func test_summonConflict_defaultAndNonConflictingChordsReturnNil() {

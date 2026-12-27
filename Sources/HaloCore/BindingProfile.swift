@@ -147,6 +147,17 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
             || !identityOverrides.isEmpty
     }
 
+    /// Whether an empty live-wheel slot at `slot` can be pinned via the Pin
+    /// picker. `.runningDockApps` mirrors live Dock apps and disables live
+    /// wheel curation (matching `togglePinInActiveProfile` /
+    /// `rotateActiveProfilePins` / `swapActiveProfileSlots`), while Settings'
+    /// `BindingWheelView` retains explicit `0..<slotCount` pinning.
+    public func canPinEmptySlot(at slot: Int) -> Bool {
+        guard slotSource != .runningDockApps else { return false }
+        let clampedCount = max(4, min(12, slotCount))
+        return (0..<clampedCount).contains(slot)
+    }
+
     /// Launchable pinned bundle IDs visible on the active wheel: capped to
     /// `slotCount` (clamped to `4...12`), trimmed of whitespace/newlines,
     /// omitting blank entries, and deduplicated in slot order.

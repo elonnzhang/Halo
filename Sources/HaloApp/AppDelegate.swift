@@ -1843,6 +1843,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Committing onto an empty slot → open a Pin picker so the user can
         // adopt this slot for a specific app (no switch happens this turn).
         guard let app = slot.app else {
+            guard prefs.activeProfile.canPinEmptySlot(at: i) else {
+                cancel()
+                return
+            }
             window.dismiss(animated: true)
             openPinPickerForEmptySlot(i)
             return
@@ -1943,6 +1947,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openPinPickerForEmptySlot(_ slot: Int) {
         let targetProfile = prefs.activeProfile
+        guard targetProfile.canPinEmptySlot(at: slot) else { return }
         let targetProfileID = targetProfile.id
         let targetProfileName = prefs.profiles.count > 1 ? targetProfile.name : nil
         if pinPickerController == nil {
@@ -1950,7 +1955,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         pinPickerController?.show(forSlot: slot, profileName: targetProfileName) { [weak self] picked in
             guard let self = self, let id = picked else { return }
-            guard self.prefs.profiles.contains(where: { $0.id == targetProfileID }) else { return }
+            guard let liveProfile = self.prefs.profiles.first(where: { $0.id == targetProfileID }),
+                  liveProfile.canPinEmptySlot(at: slot)
+            else { return }
             self.prefs.setPinnedBundleID(id, at: slot, for: targetProfileID)
             self.refreshSlots()
         }

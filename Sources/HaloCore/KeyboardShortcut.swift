@@ -324,19 +324,33 @@ public struct KeyboardShortcut: Equatable, Sendable {
         }
     }
 
+    /// Valid Carbon virtual keycode range accepted for global summon hotkeys.
+    public static let validSummonKeyCodeRange: ClosedRange<UInt16> = 0...127
+
+    /// Modifier-key virtual keycodes (Right Command, Command, Shift, Caps Lock,
+    /// Option, Control, Right Shift, Right Option, Right Control, Function)
+    /// that cannot form triggerable Carbon global hotkeys.
+    private static let modifierVirtualKeyCodes: Set<UInt16> = [
+        54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    ]
+
     private static let functionKeyCodes: Set<UInt16> = [
         122, 120, 99, 118, 96, 97, 98, 100, 101, 109, // F1–F10
         103, 111, 105, 107, 113, 106, 64, 79, 80, 90, // F11–F20
     ]
 
     /// Returns whether `keyCode` + `modifiers` is safe to bind as a global
-    /// Carbon summon hotkey. Rejects unmodified keys and Shift-only non-function
-    /// chords (such as `⇧A`, `⇧Space`, `⇧1`, or `⇧/`) that would intercept
-    /// normal uppercase typing and shifted punctuation system-wide.
+    /// Carbon summon hotkey. Rejects out-of-range (`> 127`) and modifier
+    /// virtual keycodes (`54...63`), unmodified keys, and Shift-only
+    /// non-function chords (such as `⇧A`, `⇧Space`, `⇧1`, or `⇧/`) that would
+    /// intercept normal uppercase typing and shifted punctuation system-wide.
     public static func isAcceptableSummonHotkey(
         keyCode: UInt16,
         modifiers: HotkeyModifiers
     ) -> Bool {
+        guard Self.validSummonKeyCodeRange.contains(keyCode),
+              !Self.modifierVirtualKeyCodes.contains(keyCode)
+        else { return false }
         guard !modifiers.isEmpty else { return false }
         if modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control) {
             return true

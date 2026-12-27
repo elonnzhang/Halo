@@ -188,10 +188,14 @@ struct BindingWheelView: View {
         }
         .sheet(item: $pickerTarget) { item in
             AppPickerSheet { picked in
-                if let bid = picked {
-                    prefs.setPinnedBundleID(bid, at: item.slot, for: item.profileID)
+                defer { pickerTarget = nil }
+                guard let bid = picked,
+                      let liveProfile = prefs.profiles.first(where: { $0.id == item.profileID }) else {
+                    return
                 }
-                pickerTarget = nil
+                let liveSlotCount = max(4, min(12, liveProfile.slotCount))
+                guard item.slot >= 0, item.slot < liveSlotCount else { return }
+                prefs.setPinnedBundleID(bid, at: item.slot, for: item.profileID)
             }
         }
     }
@@ -389,6 +393,10 @@ struct BindingWheelView: View {
             hoverSlot = nil
             let nextTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
             if isPinned || autoApp != nil {
+                guard SettingsModalPresentationPolicy.canPresentLocalModal(
+                    hasLocalModal: pickerTarget != nil,
+                    canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                ) else { return }
                 if editingTarget != nextTarget {
                     dismissColorPanelIfVisible()
                 }
@@ -768,8 +776,21 @@ struct BindingWheelView: View {
         pendingPickerTarget = nil
     }
 
+    private func canPinSlot(_ target: WheelSlotID) -> Bool {
+        guard let activeProfile = prefs.profiles.first(where: { $0.id == prefs.activeProfileID }),
+              activeProfile.id == target.profileID else {
+            return false
+        }
+        let activeSlotCount = max(4, min(12, activeProfile.slotCount))
+        return target.slot >= 0 && target.slot < activeSlotCount
+    }
+
     private func openPicker(for target: WheelSlotID) {
-        guard pickerTarget == nil else { return }
+        guard SettingsModalPresentationPolicy.canPresentSlotPicker(
+            hasActivePicker: pickerTarget != nil || pendingPickerTarget != nil,
+            canPinSlot: canPinSlot(target),
+            canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+        ) else { return }
         dismissColorPanelIfVisible()
         cancelPendingPickerHandoff()
         if editingTarget != nil {
@@ -780,11 +801,14 @@ struct BindingWheelView: View {
                 guard !Task.isCancelled else { return }
                 pendingPickerTask = nil
                 pendingPickerTarget = nil
-                guard editingTarget == nil,
-                      pickerTarget == nil,
-                      prefs.activeProfileID == target.profileID,
-                      target.slot >= 0,
-                      target.slot < prefs.slotCount else {
+                guard SettingsModalPresentationPolicy.canCompletePopoverToSheetHandoff(
+                    hasActiveEditing: editingTarget != nil,
+                    hasActivePicker: pickerTarget != nil,
+                    isSameProfile: prefs.activeProfileID == target.profileID,
+                    isSlotInBounds: target.slot >= 0 && target.slot < prefs.slotCount,
+                    canPinSlot: canPinSlot(target),
+                    canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                ) else {
                     return
                 }
                 pickerTarget = target

@@ -224,12 +224,14 @@ extension AppPreferences {
                     resolvedName = trimmedName
                 }
                 let sanitizedTint = profile.tint?.sanitized()
+                var seenVisiblePins: Set<String> = []
                 let sanitizedPins: [String?] = profile.pinnedBundleIDs.map { raw in
                     guard let raw else { return nil }
                     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return trimmed.isEmpty ? nil : trimmed
+                    guard !trimmed.isEmpty, seenVisiblePins.insert(trimmed).inserted else { return nil }
+                    return trimmed
                 }
-                var seenOverflow: Set<String> = []
+                var seenOverflow: Set<String> = seenVisiblePins
                 let sanitizedOverflow: [String] = profile.overflowPinnedBundleIDs.compactMap { raw in
                     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty, seenOverflow.insert(trimmed).inserted else { return nil }
