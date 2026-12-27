@@ -64,22 +64,22 @@ extension StudioStorage {
         }
 
         var data = Data()
-        data.reserveCapacity(min(Int(st.st_size), limit))
+        data.reserveCapacity(min(Int(st.st_size), min(limit, 512 * 1024)))
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let remainingWithSentinel = (limit + 1) - data.count
-            guard remainingWithSentinel > 0 else { throw error }
-            let want = min(buffer.count, remainingWithSentinel)
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, want)
+            let remaining = limit - data.count
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
+                guard let base = raw.baseAddress else { return (-1, EFAULT) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
-                if data.count + count > limit { throw error }
+                if count > remaining { throw error }
                 data.append(buffer, count: count)
             } else if count == 0 {
                 break
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
                 throw error
@@ -1350,7 +1350,16 @@ final class StudioModel: ObservableObject {
                 if shouldReportActivity {
                     self.activity.report(.failed, tool: tool, for: targetProfile)
                 }
-                let key = (error as? StudioCLIError)?.localizationKey ?? "Invalid theme response. Try a simpler request."
+                let key: String
+                if let cliError = error as? StudioCLIError {
+                    key = cliError.localizationKey
+                } else if case StudioError.invalidImage = error {
+                    key = StudioCLIError.invalidImageOutput.localizationKey
+                } else if target != .theme {
+                    key = "Could not import. Check the file type and size."
+                } else {
+                    key = "Invalid theme response. Try a simpler request."
+                }
                 self.message = NSLocalizedString(key, comment: "")
             }
         }

@@ -9,6 +9,36 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertFalse(LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: false))
     }
 
+    func test_summonGate_shouldSuppressSummonExhaustive8CombinationTruthTable() {
+        let cases: [(modal: Bool, profileMenu: Bool, gridContextMenu: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  true),
+            (false, true,  false, true),
+            (false, true,  true,  true),
+            (true,  false, false, true),
+            (true,  false, true,  true),
+            (true,  true,  false, true),
+            (true,  true,  true,  true),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.modal ? 4 : 0) | (c.profileMenu ? 2 : 0) | (c.gridContextMenu ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSummonGate.shouldSuppressSummon(
+                    hasModalWindow: c.modal,
+                    isProfileMenuOpen: c.profileMenu,
+                    isGridContextMenuOpen: c.gridContextMenu
+                ),
+                c.expected,
+                "Mismatch for modal=\(c.modal) profileMenu=\(c.profileMenu) gridContextMenu=\(c.gridContextMenu)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - LauncherLocalClickDismissPolicy
 
     func test_localClickDismiss_returnsTrueForSecondaryHaloWindowWhileVisible() {

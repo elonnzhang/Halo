@@ -312,7 +312,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Runs once per completed double-tap (second press), not per poll
         // tick, so recording here can't flood the tracker.
         monitor.suppressionGate = { [weak self] in
-            if LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) {
+            if LauncherSummonGate.shouldSuppressSummon(
+                hasModalWindow: NSApp?.modalWindow != nil,
+                isProfileMenuOpen: self?.state.isProfileMenuOpen ?? false,
+                isGridContextMenuOpen: self?.state.gridState.isContextMenuOpen ?? false
+            ) {
                 return true
             }
             guard let self = self else { return false }
@@ -602,14 +606,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.displaySwitchTask?.cancel()
-                self.displaySwitchTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    guard let self, !Task.isCancelled else { return }
-                    self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
-                }
+                self?.scheduleDisplayTopologyCheck()
             }
+        }
+    }
+
+    private func scheduleDisplayTopologyCheck() {
+        displaySwitchTask?.cancel()
+        displaySwitchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.displaySwitchTask = nil
+            self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
         }
     }
 
@@ -883,7 +891,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // re-installed alongside the new listener. Reads the cached
         // `whitelistSet` instead of decoding prefs JSON on every press.
         hotkey.suppressionGate = { [weak self] in
-            if LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) {
+            if LauncherSummonGate.shouldSuppressSummon(
+                hasModalWindow: NSApp?.modalWindow != nil,
+                isProfileMenuOpen: self?.state.isProfileMenuOpen ?? false,
+                isGridContextMenuOpen: self?.state.gridState.isContextMenuOpen ?? false
+            ) {
                 return true
             }
             guard let self = self else { return false }
@@ -1054,8 +1066,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleSystemSuspendOrLock() {
+        displaySwitchTask?.cancel()
+        displaySwitchTask = nil
         if state.phase != .hidden || state.isGridMode {
-            cancel()
+            HaloLog.summon.debug("dismiss launcher on system suspend/lock")
+            cancelPendingLaunchCommit()
+            onboarding.dismiss()
+            input?.resetScrollAccumulator()
+            state.scrollAnchor = nil
+            arc?.hideArc()
+            if state.isGridMode {
+                // Dismiss ALL without restoring the pre-summon app; also cancel
+                // the panel fade so nothing animates or steals focus during lock/sleep.
+                grid?.dismissForExternalAction()
+                gridWindow?.dismiss(animated: false, restoreHiddenWindows: false)
+            } else {
+                window?.dismiss(animated: false, restorePreviousFront: false)
+            }
         }
         accessibilityGuide.cancel()
         doubleTapMonitor?.resetState()
@@ -1066,6 +1093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         hotkey?.resetHoldState()
         input?.syncShiftState()
+        scheduleDisplayTopologyCheck()
     }
 
     private func handleRunningAppsChanged(
@@ -1504,7 +1532,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Shared summon path for the hotkey / double-tap and the menu bar.
     private func summonWheel(at origin: CGPoint?, source: String) {
-        guard !LauncherSummonGate.shouldSuppressForModalSession(hasModalWindow: NSApp?.modalWindow != nil) else {
+        guard !LauncherSummonGate.shouldSuppressSummon(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isProfileMenuOpen: state.isProfileMenuOpen,
+            isGridContextMenuOpen: state.gridState.isContextMenuOpen
+        ) else {
             return
         }
         HaloLog.summon.debug("summon source=\(source)")

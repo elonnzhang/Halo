@@ -291,7 +291,7 @@ public struct ProfileCardModel: Equatable, Sendable {
                 ch.isASCII && (ch.isLowercase || ch.isNumber || ch == "-")
             }
         }
-        return commonReverseDNSTLDs.contains(first.lowercased())
+        return first.allSatisfy { $0.isASCII && $0.isLowercase } && commonReverseDNSTLDs.contains(first)
     }
 
     private static func lastReverseDNSComponent(from identifier: String) -> String {

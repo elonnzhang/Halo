@@ -102,17 +102,11 @@ enum ProfileTransferUI {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             let remaining = maxBytes - data.count
-            let want: Int
-            if remaining == 0 {
-                want = 1
-            } else if remaining == Int.max {
-                want = buffer.count
-            } else {
-                want = min(buffer.count, remaining + 1)
-            }
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, want)
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
+                guard let base = raw.baseAddress else { return (-1, EFAULT) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
                 if count > remaining {
@@ -121,10 +115,10 @@ enum ProfileTransferUI {
                 data.append(buffer, count: count)
             } else if count == 0 {
                 break
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
-                throw ImportFileError.readFailed(errno)
+                throw ImportFileError.readFailed(readErr)
             }
         }
         return data
@@ -878,15 +872,8 @@ struct ConfigDoctorSheet: View {
         ) { target in
             Button("Cancel", role: .cancel) { pendingCleanup = nil }
             Button("Clean up", role: .destructive) {
-                let result = ConfigDoctor.applyCleanup(
-                    report: report,
-                    categories: target.categories,
-                    to: prefs,
-                    doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
-                )
-                lastCleanupCount = result.totalFixed
                 pendingCleanup = nil
-                rescan()
+                performCleanup(target)
             }
         } message: { target in
             Text(cleanupAlertMessage(target.issueCount))
@@ -1023,6 +1010,81 @@ struct ConfigDoctorSheet: View {
         }
         .padding(12)
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
+    }
+
+    private func performCleanup(_ target: CleanupTarget) {
+        let currentReport = report
+        if !target.categories.contains(.brokenActionPayloads) {
+            let result = ConfigDoctor.applyCleanup(
+                report: currentReport,
+                categories: target.categories,
+                to: prefs
+            )
+            lastCleanupCount = result.totalFixed
+            rescan()
+            return
+        }
+
+        let brokenFolderActionIDs = Set(currentReport.findings.compactMap { finding -> UUID? in
+            if case .brokenActionPayload(_, let actionID, _, .openFolder) = finding {
+                return actionID
+            }
+            return nil
+        })
+        var seenPaths = Set<String>()
+        var candidatePaths: [String] = []
+        for actions in prefs.allActionBindings.values {
+            for action in actions where action.kind == .openFolder && brokenFolderActionIDs.contains(action.id) {
+                if let path = ActionExecutor.folderURL(from: action.payload)?.path,
+                   seenPaths.insert(path).inserted {
+                    candidatePaths.append(path)
+                }
+            }
+        }
+
+        if candidatePaths.isEmpty {
+            let result = ConfigDoctor.applyCleanup(
+                report: currentReport,
+                categories: target.categories,
+                to: prefs,
+                doesPathExist: { _ in true }
+            )
+            lastCleanupCount = result.totalFixed
+            rescan()
+            return
+        }
+
+        scanTask?.cancel()
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        isScanning = true
+        let pathsToProbe = candidatePaths
+        scanTask = Task {
+            let probeWorker = Task.detached(priority: .userInitiated) { () -> [String: Bool] in
+                var status: [String: Bool] = [:]
+                status.reserveCapacity(pathsToProbe.count)
+                for path in pathsToProbe {
+                    if Task.isCancelled { return status }
+                    status[path] = NSWorkspaceActionRuntime.isPlainDirectory(atPath: path)
+                }
+                return status
+            }
+            let pathStatus = await withTaskCancellationHandler {
+                await probeWorker.value
+            } onCancel: {
+                probeWorker.cancel()
+            }
+            guard !Task.isCancelled, scanGeneration == generation else { return }
+            let result = ConfigDoctor.applyCleanup(
+                report: currentReport,
+                categories: target.categories,
+                to: prefs,
+                doesPathExist: { pathStatus[$0] ?? true }
+            )
+            lastCleanupCount = result.totalFixed
+            scanTask = nil
+            rescan()
+        }
     }
 
     private func rescan() {

@@ -3,11 +3,24 @@ import Foundation
 /// Pure summon suppression policy evaluated before opening the Wheel.
 ///
 /// While Halo is running an app-modal dialog (`NSApp.modalWindow != nil`, e.g.
-/// an open/save panel or modal alert), summoning the Wheel is suppressed
-/// silently without recording a frontmost-app whitelist suppression event.
+/// an open/save panel or modal alert) or tracking an open Wheel profile menu or
+/// ALL Launchpad context menu, summoning the Wheel is suppressed silently
+/// without recording a frontmost-app whitelist suppression event.
 public enum LauncherSummonGate {
+    public static func shouldSuppressSummon(
+        hasModalWindow: Bool,
+        isProfileMenuOpen: Bool,
+        isGridContextMenuOpen: Bool
+    ) -> Bool {
+        hasModalWindow || isProfileMenuOpen || isGridContextMenuOpen
+    }
+
     public static func shouldSuppressForModalSession(hasModalWindow: Bool) -> Bool {
-        hasModalWindow
+        shouldSuppressSummon(
+            hasModalWindow: hasModalWindow,
+            isProfileMenuOpen: false,
+            isGridContextMenuOpen: false
+        )
     }
 }
 

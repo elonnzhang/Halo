@@ -234,7 +234,16 @@ public enum StudioAssetCleaner {
     }
 
     private static func openOrCreatePrivateDirectory(_ directory: URL) throws -> Int32 {
-        let path = normalizedNoFollowPath(directory)
+        guard directory.isFileURL,
+              !directory.path(percentEncoded: false).utf8.contains(0)
+        else {
+            throw POSIXError(.EINVAL)
+        }
+        let standardized = directory.standardizedFileURL
+        let path = normalizedNoFollowPath(standardized)
+        guard !path.isEmpty, !path.utf8.contains(0) else {
+            throw POSIXError(.EINVAL)
+        }
         var dirfd = path.withCString { cPath in
             Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         }
@@ -244,7 +253,7 @@ public enum StudioAssetCleaner {
                 throw posixError(openErr)
             }
             try FileManager.default.createDirectory(
-                at: directory,
+                at: standardized,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
@@ -487,7 +496,7 @@ public enum StudioAssetCleaner {
     /// symlink (`O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`) and
     /// confirms `S_ISDIR` on the opened descriptor.
     private static func openDirectoryNoFollow(_ url: URL) -> DirectoryOpenResult {
-        guard url.isFileURL else { return .other }
+        guard url.isFileURL, !url.path(percentEncoded: false).utf8.contains(0) else { return .other }
         let path = normalizedNoFollowPath(url.standardizedFileURL)
         guard !path.isEmpty, !path.utf8.contains(0) else { return .other }
         let fd = path.withCString { cPath in
@@ -576,16 +585,21 @@ public enum StudioAssetCleaner {
         data.reserveCapacity(min(Int(st.st_size), maxBytes))
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, raw.count)
+            let remaining = maxBytes - data.count
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
+                guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
             }
             if count > 0 {
-                if data.count + count > maxBytes { return nil }
+                if count > remaining {
+                    return nil
+                }
                 data.append(buffer, count: count)
             } else if count == 0 {
                 break
-            } else if errno == EINTR {
+            } else if readErr == EINTR {
                 continue
             } else {
                 return nil

@@ -512,6 +512,11 @@ struct AppsTab: View {
                 computeWheelSnapshot()
             }
         }
+        .compatOnChange(of: prefs.slotSource) { newSource in
+            if newSource != .runningDockApps {
+                lastScannedRunningAppsRevision = nil
+            }
+        }
         .compatOnChange(of: controlActiveState) { state in
             if state == .key {
                 refreshAppsTabCaches()

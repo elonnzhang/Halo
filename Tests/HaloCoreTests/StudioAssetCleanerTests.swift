@@ -1244,4 +1244,130 @@ final class StudioAssetCleanerTests: XCTestCase {
         XCTAssertTrue(pathExists(symlinkLeaf))
         XCTAssertTrue(pathExists(externalFile))
     }
+
+    func testOpenOrCreatePrivateDirectoryHardening_rejectsNonFileURLsNulBytesAndDotSymlinks() throws {
+        // 1. Non-file URL is rejected with EINVAL.
+        let remoteURL = try XCTUnwrap(URL(string: "https://example.com/studio/themes"))
+        XCTAssertThrowsError(try StudioAssetCleaner.ensurePrivateDirectory(remoteURL)) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EINVAL)
+        }
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: "theme.json", in: remoteURL)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EINVAL)
+        }
+
+        // 2. NUL-byte directory path (raw or percent-encoded) and empty file:// URL are rejected with EINVAL.
+        let nulDir = URL(fileURLWithPath: rootDir.path + "/bad\0dir", isDirectory: true)
+        let percentNulDir = try XCTUnwrap(URL(string: "file://\(rootDir.path)/bad%00dir"))
+        let emptyFileURL = try XCTUnwrap(URL(string: "file://"))
+        for badDir in [nulDir, percentNulDir, emptyFileURL] {
+            XCTAssertThrowsError(try StudioAssetCleaner.ensurePrivateDirectory(badDir)) { error in
+                XCTAssertEqual((error as? POSIXError)?.code, .EINVAL)
+            }
+            XCTAssertThrowsError(
+                try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: "theme.json", in: badDir)
+            ) { error in
+                XCTAssertEqual((error as? POSIXError)?.code, .EINVAL)
+            }
+        }
+
+        // 3. Symlinked directory with trailing "/." is normalized before O_NOFOLLOW and rejected.
+        let externalDir = rootDir.appendingPathComponent("external-dot-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: externalDir.path)
+
+        let symlinkDir = rootDir.appendingPathComponent("symlink-dot-dir")
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: externalDir)
+        let symlinkWithDot = URL(fileURLWithPath: symlinkDir.path + "/.", isDirectory: true)
+
+        XCTAssertThrowsError(try StudioAssetCleaner.ensurePrivateDirectory(symlinkWithDot)) { error in
+            let code = (error as? POSIXError)?.code
+            XCTAssertTrue(code == .ELOOP || code == .ENOTDIR, "Expected ELOOP or ENOTDIR, got \(String(describing: code))")
+        }
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("payload".utf8), filename: "theme.json", in: symlinkWithDot)
+        ) { error in
+            let code = (error as? POSIXError)?.code
+            XCTAssertTrue(code == .ELOOP || code == .ENOTDIR, "Expected ELOOP or ENOTDIR, got \(String(describing: code))")
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: externalDir.path).isEmpty)
+        XCTAssertEqual(try posixMode(at: externalDir), 0o755)
+
+        // 4. Real directory with trailing "/." normalizes cleanly and creates 0700 dir / 0600 file.
+        let realTarget = rootDir.appendingPathComponent("normalized-real-dir", isDirectory: true)
+        let realWithDot = URL(fileURLWithPath: realTarget.path + "/.", isDirectory: true)
+        let payload = Data("{\"ok\":true}".utf8)
+        try StudioAssetCleaner.writePrivateAtomic(payload, filename: "theme.json", in: realWithDot)
+        let writtenURL = realTarget.appendingPathComponent("theme.json")
+        XCTAssertEqual(try posixMode(at: realTarget), 0o700)
+        XCTAssertEqual(try posixMode(at: writtenURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: writtenURL), payload)
+    }
+
+    func testPruneDescriptorReadBounds_supportsMaxIntAndExactLimit() throws {
+        try ensureDirs()
+
+        let liveProfileID = UUID()
+        let liveAssetID = UUID()
+        let exactOrphanID = UUID()
+        let maxIntOrphanID = UUID()
+
+        var liveTheme = StudioTheme()
+        liveTheme.picture = liveAssetID
+        let savedEnvelope = try StudioThemePackage.encodeSavedTheme(liveTheme)
+        let themeURL = themesDir.appendingPathComponent("\(liveProfileID.uuidString).json")
+        try savedEnvelope.write(to: themeURL, options: [.atomic])
+        let liveAssetURL = try writeAsset(liveAssetID)
+        let exactOrphanURL = try writeAsset(exactOrphanID)
+
+        // 1. One byte below exact file size fails closed without pruning anything.
+        let belowLimit = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            maxThemeBytes: savedEnvelope.count - 1
+        )
+        XCTAssertTrue(belowLimit.abortedDueToUnreadableTheme)
+        XCTAssertTrue(belowLimit.removedAssetIDs.isEmpty)
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertTrue(pathExists(exactOrphanURL))
+
+        // 2. Exact byte limit succeeds without failing closed.
+        let atExactLimit = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            maxThemeBytes: savedEnvelope.count
+        )
+        XCTAssertEqual(
+            atExactLimit,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [exactOrphanID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertFalse(pathExists(exactOrphanURL))
+
+        // 3. maxThemeBytes == Int.max succeeds cleanly without arithmetic overflow.
+        let maxIntOrphanURL = try writeAsset(maxIntOrphanID)
+        let atIntMax = StudioAssetCleaner.prune(
+            themesDir: themesDir,
+            assetsDir: assetsDir,
+            activeProfileIDs: [liveProfileID],
+            maxThemeBytes: Int.max
+        )
+        XCTAssertEqual(
+            atIntMax,
+            StudioAssetPruneReport(
+                removedThemes: 0,
+                removedAssetIDs: [maxIntOrphanID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertTrue(pathExists(liveAssetURL))
+        XCTAssertFalse(pathExists(maxIntOrphanURL))
+    }
 }

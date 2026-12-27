@@ -248,6 +248,44 @@ final class ProfileCardModelTests: XCTestCase {
         )
     }
 
+    func test_sanitizeDisplayName_preservesCapitalizedTwoSegmentBrandNamesWhileStrippingLowercaseBundleIDs() {
+        // Capitalized 2-segment human app names whose first segment matches a TLD are preserved verbatim.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Studio.fm", fallbackBundleID: "fm.studio.Desktop"),
+            "Studio.fm"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Design.io", fallbackBundleID: "io.design.App"),
+            "Design.io"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Cloud.co", fallbackBundleID: "co.cloud.Client"),
+            "Cloud.co"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("App.dev", fallbackBundleID: "dev.app.Client"),
+            "App.dev"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Dev.to", fallbackBundleID: "to.dev.Reader"),
+            "Dev.to"
+        )
+
+        // Genuine lowercase 2-segment reverse-DNS bundle IDs still strip to their app component.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("com.spotify", fallbackBundleID: "com.spotify"),
+            "spotify"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("io.tailscale", fallbackBundleID: "io.tailscale.ipn.macos"),
+            "tailscale"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("dev.warp", fallbackBundleID: "dev.warp.Warp-Stable"),
+            "warp"
+        )
+    }
+
     func test_build_neverLeaksRawBundleIDIntoSlotDisplayNames() throws {
         let profile = BindingProfile(
             name: "Work",
