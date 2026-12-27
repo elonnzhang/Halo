@@ -149,6 +149,10 @@ final class StudioBackdropPanel {
         panel.map(ObjectIdentifier.init)
     }
 
+    internal var panelCanHide: Bool? {
+        panel?.canHide
+    }
+
     internal var hostingViewObjectID: ObjectIdentifier? {
         host.map(ObjectIdentifier.init)
     }
@@ -377,6 +381,7 @@ final class StudioBackdropPanel {
         window.ignoresMouseEvents = true
         window.hasShadow = false
         window.hidesOnDeactivate = false
+        window.canHide = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let hostingView = NSHostingView(rootView: StudioBackdropRootView(model: model))

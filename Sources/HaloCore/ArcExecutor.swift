@@ -59,6 +59,34 @@ public struct ArcExecutor: Sendable {
         }
     }
 
+    /// Determines whether Halo should yield activation (`NSApp.hide(nil)`) after
+    /// committing `chip` on the origin frontmost app.
+    ///
+    /// When the user quits or hides the summon-origin app, `restorePreviousFront`
+    /// is `false` (so we don't reactivate an app that was just quit or hidden).
+    /// Without yielding activation, windowless Halo would remain the active
+    /// frontmost app. Yielding is skipped if the action failed, if focus is
+    /// already being restored to a different origin app, or if Halo has a
+    /// visible secondary window (Settings, Studio, Practice, etc.) that must
+    /// stay visible.
+    public static func shouldYieldHaloActivation(
+        for chip: ArcChip,
+        outcome: ActionOutcome,
+        restorePreviousFront: Bool,
+        hasVisibleSecondaryWindow: Bool
+    ) -> Bool {
+        guard outcome == .executed,
+              !restorePreviousFront,
+              !hasVisibleSecondaryWindow
+        else { return false }
+        switch chip {
+        case .builtin(.quit), .builtin(.hide):
+            return true
+        case .builtin(.fullscreenToggle), .custom, .emptyCustom:
+            return false
+        }
+    }
+
     @discardableResult
     public func execute(chip: ArcChip, forBundleID bundleID: String) -> ActionOutcome {
         let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)

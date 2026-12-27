@@ -59,6 +59,9 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
 
     internal static let keystrokeInitialDelay: TimeInterval = 0.08
     internal static let keystrokeRetryDelay: TimeInterval = 0.08
+    /// Isolated private event source so synthetic shortcut events carry only
+    /// `shortcut.modifierMask` without leaking physically held summon keys.
+    internal static let keystrokeEventSourceStateID: CGEventSourceStateID = .privateState
 
     /// Activate the target app, then schedule a guarded key-down + key-up at
     /// the HID tap only when Accessibility is trusted and `bundleID` is
@@ -177,7 +180,7 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     }
 
     private static func postKeystrokeNow(_ shortcut: KeyboardShortcut) {
-        let source = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: Self.keystrokeEventSourceStateID)
         let flags = CGEventFlags(rawValue: shortcut.modifierMask)
         if let down = CGEvent(keyboardEventSource: source, virtualKey: shortcut.keyCode, keyDown: true) {
             down.flags = flags

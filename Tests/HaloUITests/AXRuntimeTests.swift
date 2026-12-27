@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import HaloCore
 @testable import HaloUI
@@ -652,6 +653,90 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertEqual(activateFailTrace.events, ["resolve", "preRaise", "activate:false"])
     }
 
+    func testPerformRaiseWindowSkipsActivationAndPostRaiseWhenCancelledDuringPreRaise() async {
+        let trace = EventTrace()
+        let blocker = DispatchSemaphore(value: 0)
+        defer { blocker.signal() }
+        let (startedStream, signalStarted) = makeSignalStream()
+
+        let task = Task {
+            await AXWindowRuntime.performRaiseWindow(
+                timeout: 2.0,
+                preRaiseTimeout: 2.0,
+                resolve: {
+                    trace.append("resolve")
+                    return "window-cancel-pre"
+                },
+                preRaise: { handle in
+                    trace.append("preRaise-start:\(handle)")
+                    signalStarted.yield()
+                    signalStarted.finish()
+                    _ = blocker.wait(timeout: .now() + .seconds(5))
+                    return true
+                },
+                activateApp: {
+                    trace.append("activate")
+                    return true
+                },
+                postRaise: { handle in
+                    trace.append("postRaise:\(handle)")
+                    return true
+                }
+            )
+        }
+
+        for await _ in startedStream { break }
+
+        let start = ContinuousClock.now
+        task.cancel()
+        let result = await task.value
+        let elapsed = start.duration(to: .now)
+
+        XCTAssertFalse(result)
+        XCTAssertLessThan(elapsed, .milliseconds(500))
+        XCTAssertEqual(trace.events, ["resolve", "preRaise-start:window-cancel-pre"])
+    }
+
+    func testPerformRaiseWindowSkipsPostRaiseWhenCancelledDuringActivation() async {
+        let trace = EventTrace()
+        let (activatedStream, signalActivated) = makeSignalStream()
+        let (resumeStream, signalResume) = makeSignalStream()
+
+        let task = Task {
+            await AXWindowRuntime.performRaiseWindow(
+                timeout: 2.0,
+                resolve: {
+                    trace.append("resolve")
+                    return "window-cancel-activate"
+                },
+                preRaise: { handle in
+                    trace.append("preRaise:\(handle)")
+                    return true
+                },
+                activateApp: {
+                    trace.append("activate-start")
+                    signalActivated.yield()
+                    signalActivated.finish()
+                    for await _ in resumeStream { break }
+                    return true
+                },
+                postRaise: { handle in
+                    trace.append("postRaise:\(handle)")
+                    return true
+                }
+            )
+        }
+
+        for await _ in activatedStream { break }
+        task.cancel()
+        signalResume.yield()
+        signalResume.finish()
+
+        let result = await task.value
+        XCTAssertFalse(result)
+        XCTAssertEqual(trace.events, ["resolve", "preRaise:window-cancel-activate", "activate-start"])
+    }
+
     // MARK: - ContinuationTimeoutGate
 
     func testContinuationTimeoutGateHandlesEarlyResumeAndCancelsTimeout() async {
@@ -833,6 +918,36 @@ final class AXRuntimeTests: XCTestCase {
     }
 
     // MARK: - NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost
+
+    func testKeystrokeEventSourceStateIDUsesPrivateState() {
+        XCTAssertEqual(NSWorkspaceActionRuntime.keystrokeEventSourceStateID, .privateState)
+    }
+
+    @MainActor
+    func testTransientOverlayPanelsDisableCanHide() {
+        let app = NSApplication.shared
+        if app.activationPolicy() == .regular {
+            app.setActivationPolicy(.accessory)
+        }
+        let state = HaloState()
+        let wheel = HaloWindow(state: state)
+        let grid = HaloGridWindow(state: state)
+
+        XCTAssertFalse(wheel.panel.canHide, "HaloWindow.panel must opt out of NSApp.hide(nil)")
+        XCTAssertFalse(wheel.ripplePanel.canHide, "HaloWindow.ripplePanel must opt out of NSApp.hide(nil)")
+        XCTAssertFalse(grid.panel.canHide, "HaloGridWindow.panel must opt out of NSApp.hide(nil)")
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let backdrop = StudioBackdropPanel()
+            backdrop.reduceMotionOverride = true
+            var theme = StudioTheme()
+            theme.backdrop = .pond
+            state.artwork = StudioArtwork(theme: theme)
+            backdrop.present(behind: wheel.panel, on: screen, state: state)
+            XCTAssertEqual(backdrop.panelCanHide, false, "StudioBackdropPanel must opt out of NSApp.hide(nil)")
+            backdrop.hide(animated: false)
+        }
+    }
 
     func testScheduleKeystrokeIfFrontmostPostsOnceOnImmediateMatch() {
         let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)

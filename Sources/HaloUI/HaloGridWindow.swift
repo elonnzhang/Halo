@@ -80,6 +80,7 @@ public final class HaloGridWindow {
         ]
         panel.isMovable = false
         panel.hidesOnDeactivate = false
+        panel.canHide = false
         panel.becomesKeyOnlyIfNeeded = false
         // Lock the ALL Launchpad overlay to dark appearance so the `.hudWindow`
         // backdrop, macOS 26 Liquid Glass capsules, and `ProfileTabBar` stay
@@ -197,6 +198,9 @@ public final class HaloGridWindow {
         presentation &+= 1
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
+        if NSApp?.isHidden == true {
+            NSApp?.unhideWithoutActivation()
+        }
         panel.orderFrontRegardless()
 
         if #available(macOS 14.0, *) {

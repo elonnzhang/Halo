@@ -253,6 +253,14 @@ final class ActionArcController {
             wheel.restoreFallbackFrontApp(fallbackApp)
         }
         hideArc()
+        if ArcExecutor.shouldYieldHaloActivation(
+            for: chip,
+            outcome: outcome,
+            restorePreviousFront: restorePreviousFront,
+            hasVisibleSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: nil)
+        ), NSApp.isActive {
+            NSApp.hide(nil)
+        }
     }
 
     // MARK: - Window capsules

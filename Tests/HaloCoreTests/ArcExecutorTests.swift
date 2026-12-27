@@ -228,4 +228,54 @@ final class ArcExecutorTests: XCTestCase {
             }
         }
     }
+
+    func test_shouldYieldHaloActivation_fullMatrix() {
+        let customChips: [ArcChip] = [
+            .custom(HaloAction(label: "New", kind: .keyboardShortcut, payload: "cmd+n")),
+            .custom(HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")),
+            .custom(HaloAction(label: "Folder", kind: .openFolder, payload: "/tmp")),
+            .custom(HaloAction(label: "Shortcut", kind: .runShortcut, payload: "Demo")),
+            .custom(HaloAction(label: "Script", kind: .appleScript, payload: "beep")),
+            .emptyCustom,
+        ]
+        let allChips: [ArcChip] = [
+            .builtin(.quit),
+            .builtin(.hide),
+            .builtin(.fullscreenToggle),
+        ] + customChips
+        let outcomes: [ActionOutcome] = [.executed, .failed]
+        let bools = [false, true]
+
+        for chip in allChips {
+            let isQuitOrHide: Bool
+            switch chip {
+            case .builtin(.quit), .builtin(.hide):
+                isQuitOrHide = true
+            case .builtin(.fullscreenToggle), .custom, .emptyCustom:
+                isQuitOrHide = false
+            }
+
+            for outcome in outcomes {
+                for restorePreviousFront in bools {
+                    for hasVisibleSecondaryWindow in bools {
+                        let expected = isQuitOrHide
+                            && outcome == .executed
+                            && !restorePreviousFront
+                            && !hasVisibleSecondaryWindow
+                        let actual = ArcExecutor.shouldYieldHaloActivation(
+                            for: chip,
+                            outcome: outcome,
+                            restorePreviousFront: restorePreviousFront,
+                            hasVisibleSecondaryWindow: hasVisibleSecondaryWindow
+                        )
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "chip=\(chip) outcome=\(outcome) restore=\(restorePreviousFront) secondary=\(hasVisibleSecondaryWindow)"
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

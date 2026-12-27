@@ -108,8 +108,9 @@ public struct PracticeRecordDelta: Equatable, Sendable {
 }
 
 /// Persists per-mode practice personal bests in `UserDefaults` as a single
-/// JSON blob keyed by `PracticeMode.rawValue`. Undecodable data is treated as
-/// "no records yet" and is replaced by the next `submit`.
+/// JSON blob keyed by `PracticeMode.rawValue`. Corrupted per-mode entries are
+/// skipped individually without wiping healthy modes; completely undecodable
+/// data is treated as "no records yet" and is replaced by the next `submit`.
 public final class PracticeStatsStore: @unchecked Sendable {
     public static let storageKey = "halo.practice.stats.v1"
 
@@ -214,12 +215,22 @@ public final class PracticeStatsStore: @unchecked Sendable {
 
     // MARK: - Storage
 
+    /// Lossy wrapper so one corrupt mode entry drops only that mode instead
+    /// of wiping healthy sibling modes.
+    private struct LossyPracticeModeRecord: Decodable {
+        let value: PracticeModeRecord?
+
+        init(from decoder: Decoder) throws {
+            self.value = try? PracticeModeRecord(from: decoder)
+        }
+    }
+
     private func loadRecords() -> [String: PracticeModeRecord] {
         guard let data = defaults.data(forKey: Self.storageKey) else { return [:] }
-        guard let decoded = try? JSONDecoder().decode([String: PracticeModeRecord].self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode([String: LossyPracticeModeRecord?].self, from: data) else {
             return [:]
         }
-        return decoded
+        return decoded.compactMapValues { $0?.value }
     }
 
     private func save(_ records: [String: PracticeModeRecord]) {

@@ -1014,20 +1014,16 @@ struct ActionEditorSheet: View {
 
             HaloSheetFooter {
                 HStack(spacing: 8) {
-                    Button {
-                        runTest()
-                    } label: {
-                        Label("Test", systemImage: "play.fill")
-                    }
-                    .compatGlassButtonStyle()
-                    .disabled(!canTest || isTesting)
+                    HStack(spacing: 8) {
+                        Button {
+                            runTest()
+                        } label: {
+                            Label("Test", systemImage: "play.fill")
+                        }
+                        .compatGlassButtonStyle()
+                        .disabled(!canTest || isTesting)
 
-                    if isTesting {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else if let testFeedback {
-                        testStatusPill(testFeedback)
-                        if testFeedback == .needsAccessibility {
+                        if !isTesting, testFeedback == .needsAccessibility {
                             Button("Grant…") {
                                 (NSApp.delegate as? AppDelegate)?.requestAccessibility()
                             }
@@ -1035,6 +1031,14 @@ struct ActionEditorSheet: View {
                             .controlSize(.small)
                             .fixedSize()
                         }
+                    }
+                    .compatGlassEffectContainer(spacing: 8)
+
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if let testFeedback {
+                        testStatusPill(testFeedback)
                     }
                 }
             } trailing: {
@@ -1340,6 +1344,11 @@ struct ActionEditorSheet: View {
             panel.directoryURL = folderURL
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard NSWorkspaceActionRuntime.isPlainDirectory(at: url) else {
+            NSSound.beep()
+            showTestFeedback(.failed)
+            return
+        }
         payload = (url.path as NSString).abbreviatingWithTildeInPath
         if label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             label = FileManager.default.displayName(atPath: url.path)

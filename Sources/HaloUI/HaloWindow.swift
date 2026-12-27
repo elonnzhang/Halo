@@ -26,7 +26,7 @@ public final class HaloWindow {
     internal var previousFrontApp: NSRunningApplication?
     /// One ripple panel reused by every commit: building a panel and its
     /// hosting view costs ~1.6 ms on the path between release and switch.
-    private lazy var ripplePanel: NSPanel = makeRipplePanel()
+    internal private(set) lazy var ripplePanel: NSPanel = makeRipplePanel()
     private let rippleHost = NSHostingView(rootView: AnyView(EmptyView()))
     private var rippleGeneration: UInt = 0
     /// Halo windows other than the Halo panel that were visible at summon
@@ -188,6 +188,7 @@ public final class HaloWindow {
         ]
         panel.isMovable = false
         panel.hidesOnDeactivate = false
+        panel.canHide = false
         panel.becomesKeyOnlyIfNeeded = false
         // Inherit appearance from NSApp.appearance (driven by
         // AppPreferences.appearanceMode) so the wheel flips with the
@@ -396,6 +397,9 @@ public final class HaloWindow {
         presentation &+= 1
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
+        if NSApp?.isHidden == true {
+            NSApp?.unhideWithoutActivation()
+        }
         panel.orderFrontRegardless()
         presentBackdrop(on: screen, measureSignpost: true)
         // Activate without pulling every Halo window to the front. On
@@ -632,6 +636,8 @@ public final class HaloWindow {
         win.backgroundColor = .clear
         win.hasShadow = false
         win.ignoresMouseEvents = true
+        win.hidesOnDeactivate = false
+        win.canHide = false
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         win.contentView = rippleHost
         return win

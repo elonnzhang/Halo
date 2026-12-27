@@ -722,4 +722,116 @@ final class PracticeStatsStoreTests: XCTestCase {
         let reloaded = try XCTUnwrap(PracticeStatsStore(defaults: defaults).record(for: .speedDrill))
         XCTAssertEqual(reloaded.completedRuns, iterations)
     }
+
+    // MARK: - Wave-59: Lossy per-mode decoding
+
+    func test_corruptSingleModeEntry_preservesHealthyModesAcrossReadAndSubmit() throws {
+        let mixedJSON = """
+        {
+          "speedDrill": {
+            "bestAccuracy": 0.875,
+            "bestMedianReactionMs": 410,
+            "bestSingleReactionMs": 290,
+            "bestStreak": 5,
+            "completedRuns": 3,
+            "recentMedianMs": [450, 410]
+          },
+          "guided": {
+            "bestAccuracy": 1.0,
+            "bestMedianReactionMs": 520,
+            "bestSingleReactionMs": 390,
+            "bestStreak": 4,
+            "completedRuns": 2,
+            "recentMedianMs": [580, 520]
+          },
+          "colorMemory": {
+            "completedRuns": "not-an-int"
+          }
+        }
+        """
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(mixedJSON.utf8), forKey: PracticeStatsStore.storageKey)
+        let store = PracticeStatsStore(defaults: defaults)
+
+        let speed = try XCTUnwrap(store.record(for: .speedDrill))
+        XCTAssertEqual(speed.completedRuns, 3)
+        XCTAssertEqual(speed.bestMedianReactionMs, 410)
+        XCTAssertEqual(speed.bestSingleReactionMs, 290)
+        XCTAssertEqual(speed.bestAccuracy, 0.875, accuracy: 1e-9)
+        XCTAssertEqual(speed.bestStreak, 5)
+        XCTAssertEqual(speed.recentMedianMs, [450, 410])
+
+        let guided = try XCTUnwrap(store.record(for: .guided))
+        XCTAssertEqual(guided.completedRuns, 2)
+        XCTAssertEqual(guided.bestMedianReactionMs, 520)
+        XCTAssertEqual(guided.bestSingleReactionMs, 390)
+        XCTAssertEqual(guided.bestAccuracy, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(guided.bestStreak, 4)
+        XCTAssertEqual(guided.recentMedianMs, [580, 520])
+
+        XCTAssertNil(store.record(for: .colorMemory))
+
+        // Submitting a run for the previously corrupted mode must preserve both healthy modes.
+        let delta = store.submit(
+            summary(mode: .colorMemory, accuracy: 0.75, medianReactionMs: 480, bestReactionMs: 360, longestStreak: 3),
+            at: day2
+        )
+        XCTAssertNil(delta.previousBestMedianMs)
+        XCTAssertEqual(delta.record.completedRuns, 1)
+        XCTAssertEqual(delta.record.bestMedianReactionMs, 480)
+
+        let reloaded = PracticeStatsStore(defaults: defaults)
+        XCTAssertEqual(reloaded.record(for: .speedDrill), speed)
+        XCTAssertEqual(reloaded.record(for: .guided), guided)
+        XCTAssertEqual(reloaded.record(for: .colorMemory), delta.record)
+    }
+
+    func test_corruptModeVariants_missingFieldsWrongTypeAndNull_preserveHealthyModes() throws {
+        let variants: [String] = [
+            // Missing required fields (bestAccuracy, bestStreak)
+            """
+            {
+              "speedDrill": { "bestAccuracy": 0.5, "bestStreak": 2, "completedRuns": 1 },
+              "guided": { "bestAccuracy": 0.75, "bestStreak": 3, "completedRuns": 2 },
+              "colorMemory": { "completedRuns": 4 }
+            }
+            """,
+            // Wrong value type (scalar string instead of object)
+            """
+            {
+              "speedDrill": { "bestAccuracy": 0.5, "bestStreak": 2, "completedRuns": 1 },
+              "guided": { "bestAccuracy": 0.75, "bestStreak": 3, "completedRuns": 2 },
+              "colorMemory": "corrupted"
+            }
+            """,
+            // Null entry
+            """
+            {
+              "speedDrill": { "bestAccuracy": 0.5, "bestStreak": 2, "completedRuns": 1 },
+              "guided": { "bestAccuracy": 0.75, "bestStreak": 3, "completedRuns": 2 },
+              "colorMemory": null
+            }
+            """,
+        ]
+
+        for json in variants {
+            let defaults = makeIsolatedDefaults()
+            defaults.set(Data(json.utf8), forKey: PracticeStatsStore.storageKey)
+            let store = PracticeStatsStore(defaults: defaults)
+
+            XCTAssertEqual(store.record(for: .speedDrill)?.completedRuns, 1)
+            XCTAssertEqual(store.record(for: .guided)?.completedRuns, 2)
+            XCTAssertNil(store.record(for: .colorMemory))
+        }
+
+        // Top-level non-object JSON still degrades cleanly to empty.
+        for nonObject in ["[]", "\"hello\"", "42", "null"] {
+            let defaults = makeIsolatedDefaults()
+            defaults.set(Data(nonObject.utf8), forKey: PracticeStatsStore.storageKey)
+            let store = PracticeStatsStore(defaults: defaults)
+            for mode in PracticeMode.allCases {
+                XCTAssertNil(store.record(for: mode))
+            }
+        }
+    }
 }

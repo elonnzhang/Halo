@@ -944,15 +944,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self, bid != Bundle.main.bundleIdentifier else { return }
                 AppIconResolver.invalidateMissing(for: bid)
-                guard isRegular else { return }
+                let isOnWheel = self.state.slots.contains(where: { $0.app?.bundleID == bid })
+                guard isRegular || isOnWheel else { return }
                 self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 if let localizedName {
                     self.nameCache[bid] = localizedName
                 }
-                self.handleRunningAppsChanged(
-                    launchedBundleID: bid,
-                    isLaunchedRegularAlive: isAlive
-                )
+                if isRegular {
+                    self.handleRunningAppsChanged(
+                        launchedBundleID: bid,
+                        isLaunchedRegularAlive: isAlive
+                    )
+                } else if self.launchCommitTask != nil {
+                    self.pendingSlotRefresh = true
+                } else {
+                    self.refreshSlotRunStates()
+                }
             }
         }
         workspaceObservers.append(launchToken)

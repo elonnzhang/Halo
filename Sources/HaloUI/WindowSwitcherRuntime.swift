@@ -99,8 +99,10 @@ public struct AXWindowRuntime: WindowRuntime {
         _ = await withHardTimeout(bestEffortTimeout, fallback: false) {
             preRaise(handle)
         }
+        guard !Task.isCancelled else { return false }
         let activated = await activateApp()
         guard activated else { return false }
+        guard !Task.isCancelled else { return false }
         // Activation can bring the app's previous key window forward or finish
         // unhiding the app; unminimize and raise the exact same window handle
         // once more and let that determine final success.

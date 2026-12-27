@@ -172,6 +172,7 @@ public final class HaloHotkey {
     // MARK: - Internal callbacks
 
     internal func handlePress() {
+        guard !holdEngaged else { return }
         // Whitelist gate: drop the trigger if frontmost is in the
         // suppression set. Carbon registration stays — we never want to
         // give the chord back to other apps for the rest of the session.

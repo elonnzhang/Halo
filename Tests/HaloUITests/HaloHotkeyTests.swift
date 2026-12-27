@@ -21,6 +21,81 @@ final class HaloHotkeyTests: XCTestCase {
         XCTAssertFalse(hotkey.holdEngaged)
     }
 
+    func test_duplicateHandlePressWhileHeld_emitsHoldEngagedOnceAndAllowsFreshCycleAfterRelease() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        hotkey.listener = { events.append($0) }
+
+        hotkey.handlePress()
+        hotkey.handlePress()
+        hotkey.handlePress()
+        XCTAssertEqual(events, [.holdEngaged])
+        XCTAssertTrue(hotkey.holdEngaged)
+
+        hotkey.handleRelease()
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased])
+        XCTAssertFalse(hotkey.holdEngaged)
+
+        // After release, a fresh press/release cycle works normally.
+        hotkey.handlePress()
+        hotkey.handlePress()
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased, .holdEngaged])
+        XCTAssertTrue(hotkey.holdEngaged)
+
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased, .holdEngaged, .holdReleased])
+        XCTAssertFalse(hotkey.holdEngaged)
+    }
+
+    func test_reentrantHandlePressInsideListener_doesNotDuplicateHoldEngaged() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        hotkey.listener = { event in
+            events.append(event)
+            if event == .holdEngaged {
+                hotkey.handlePress()
+            }
+        }
+
+        hotkey.handlePress()
+        XCTAssertEqual(events, [.holdEngaged])
+        XCTAssertTrue(hotkey.holdEngaged)
+
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased])
+        XCTAssertFalse(hotkey.holdEngaged)
+    }
+
+    func test_duplicateHandlePressWhileHeld_skipsSuppressionGate() {
+        let hotkey = HaloHotkey()
+        var events: [HaloHotkey.Event] = []
+        var suppressionChecks = 0
+        hotkey.listener = { events.append($0) }
+        hotkey.suppressionGate = {
+            suppressionChecks += 1
+            return false
+        }
+
+        hotkey.handlePress()
+        XCTAssertEqual(suppressionChecks, 1)
+        XCTAssertEqual(events, [.holdEngaged])
+
+        // Duplicate presses while already held must return before consulting suppressionGate.
+        hotkey.handlePress()
+        hotkey.handlePress()
+        XCTAssertEqual(suppressionChecks, 1)
+        XCTAssertEqual(events, [.holdEngaged])
+
+        hotkey.handleRelease()
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased])
+
+        // Next fresh press consults suppressionGate again.
+        hotkey.handlePress()
+        XCTAssertEqual(suppressionChecks, 2)
+        XCTAssertEqual(events, [.holdEngaged, .holdReleased, .holdEngaged])
+    }
+
     func test_orphanRelease_withoutPriorPress_emitsNothing() {
         let hotkey = HaloHotkey()
         var events: [HaloHotkey.Event] = []

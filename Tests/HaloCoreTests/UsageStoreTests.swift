@@ -846,4 +846,84 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(writes.value, writesAfterClean)
         XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), cleanedData)
     }
+
+    // MARK: - Wave-59: Future clock skew capping
+
+    func test_filterRecentFinite_retainsMinorFutureSkewAndDropsBeyondFiveMinutes() {
+        XCTAssertEqual(UsageStore.maxFutureSkewSeconds, 300)
+
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let recentPast = now.addingTimeInterval(-60)
+        let plus60s = now.addingTimeInterval(60)
+        let plus299s = now.addingTimeInterval(299)
+        let plus300s = now.addingTimeInterval(300)
+        let plus301s = now.addingTimeInterval(301)
+        let plusOneYear = now.addingTimeInterval(365 * 86_400)
+
+        let filtered = UsageStore.filterRecentFinite(
+            [recentPast, plus60s, plus299s, plus300s, plus301s, plusOneYear],
+            now: now
+        )
+        XCTAssertEqual(filtered, [recentPast, plus60s, plus299s, plus300s])
+    }
+
+    func test_futureSkewedTimestamps_filteredFromAllRecordsAndPrunedByCompact() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let plus60s = now.addingTimeInterval(60)
+        let plus299s = now.addingTimeInterval(299)
+        let plus301s = now.addingTimeInterval(301)
+        let plusOneYear = now.addingTimeInterval(365 * 86_400)
+        let futureOnlyApp = AppRef(bundleID: "com.example.future-only", name: "FutureApp")
+
+        let defaults = makeIsolatedDefaults()
+        let seeded = RawBlob(
+            entries: [
+                RawEntry(app: safari, stamps: [now, plus60s, plus299s, plus301s, plusOneYear]),
+                RawEntry(app: futureOnlyApp, stamps: [plus301s, plusOneYear]),
+            ],
+            names: [
+                safari.bundleID: safari.name,
+                futureOnlyApp.bundleID: futureOnlyApp.name,
+            ]
+        )
+        defaults.set(try JSONEncoder().encode(seeded), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+
+        // `allRecords()` keeps minor skew (<= 300s) and drops > 300s timestamps
+        // so `futureOnlyApp` cannot stay MRU #1 or inflate `safari`'s count/lastUsed.
+        let records = store.allRecords()
+        XCTAssertEqual(records.count, 1)
+        let safariRec = try XCTUnwrap(records.first)
+        XCTAssertEqual(safariRec.app, safari)
+        XCTAssertEqual(safariRec.activations, 3)
+        XCTAssertEqual(safariRec.lastUsed, plus299s)
+
+        // `compact()` prunes the far-future timestamps and orphaned name on disk.
+        store.compact()
+        store.flush()
+
+        let persistedData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: persistedData)
+        XCTAssertEqual(decoded.entries.count, 1)
+        XCTAssertEqual(decoded.entries[0].app, safari)
+        XCTAssertEqual(decoded.entries[0].stamps, [now, plus60s, plus299s])
+        XCTAssertEqual(decoded.names, [safari.bundleID: safari.name])
+
+        // Reloading from disk confirms the pruned state persists cleanly.
+        let reloaded = UsageStore(defaults: defaults, clock: { now }).allRecords()
+        XCTAssertEqual(reloaded.count, 1)
+        XCTAssertEqual(reloaded.first?.app, safari)
+        XCTAssertEqual(reloaded.first?.activations, 3)
+        XCTAssertEqual(reloaded.first?.lastUsed, plus299s)
+    }
 }

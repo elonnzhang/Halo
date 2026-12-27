@@ -7,6 +7,10 @@ import Foundation
 public final class UsageStore: @unchecked Sendable {
     public static let storageKey = "halo.usage.v1"
     public static let windowSeconds: TimeInterval = 7 * 86_400
+    /// Upper bound on future clock skew (5 minutes). Timestamps farther ahead
+    /// than this — e.g. from a mis-set clock before NTP sync — are filtered
+    /// and pruned so they cannot permanently pin an app as MRU #1.
+    public static let maxFutureSkewSeconds: TimeInterval = 300
 
     private let defaults: UserDefaults
     private let clock: () -> Date
@@ -107,7 +111,8 @@ public final class UsageStore: @unchecked Sendable {
     internal static func filterRecentFinite(_ stamps: [Date], now: Date) -> [Date] {
         let safeNow = isFiniteDate(now) ? now : Date()
         let cutoff = safeNow.addingTimeInterval(-Self.windowSeconds)
-        return stamps.filter { isFiniteDate($0) && $0 >= cutoff }
+        let maxAllowed = safeNow.addingTimeInterval(Self.maxFutureSkewSeconds)
+        return stamps.filter { isFiniteDate($0) && $0 >= cutoff && $0 <= maxAllowed }
     }
 
     internal static func mergeRecords(
