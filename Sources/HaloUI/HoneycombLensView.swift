@@ -272,15 +272,25 @@ struct HoneycombLensView: View {
     }
 
     /// Returns `false` when the ALL honeycomb has zero filtered apps due to an
-    /// active search query or running-only filter, so `HoneycombLensCanvas`
-    /// (plus its full-screen drag gesture, secondary-click catcher, and
-    /// VoiceOver node) is not mounted behind an empty-state overlay.
+    /// active (non-whitespace) search query or running-only filter, so
+    /// `HoneycombLensCanvas` (plus its full-screen drag gesture, secondary-click
+    /// catcher, and VoiceOver node) is not mounted behind an empty-state overlay.
     internal static func shouldRenderLensCanvas(
         searchQuery: String,
         runningOnlyFilter: Bool,
         filteredCount: Int
     ) -> Bool {
-        !(filteredCount == 0 && (!searchQuery.isEmpty || runningOnlyFilter))
+        let hasActiveSearch = !GridState.trimmedSearchQuery(searchQuery).isEmpty
+        return !(filteredCount == 0 && (hasActiveSearch || runningOnlyFilter))
+    }
+
+    /// Returns `true` when ALL Launchpad should present the "No matching apps"
+    /// empty search state. Whitespace-only queries are treated as empty.
+    internal static func shouldShowEmptySearchState(
+        searchQuery: String,
+        filteredCount: Int
+    ) -> Bool {
+        !GridState.trimmedSearchQuery(searchQuery).isEmpty && filteredCount == 0
     }
 
     private var isHighContrast: Bool {
@@ -326,7 +336,10 @@ struct HoneycombLensView: View {
         GeometryReader { proxy in
             let size = proxy.size
             let lensMetrics = metrics(for: size)
-            let isEmptySearch = !gridState.searchQuery.isEmpty && gridState.filteredApps.isEmpty
+            let isEmptySearch = Self.shouldShowEmptySearchState(
+                searchQuery: gridState.searchQuery,
+                filteredCount: gridState.filteredApps.count
+            )
             let shouldRenderCanvas = Self.shouldRenderLensCanvas(
                 searchQuery: gridState.searchQuery,
                 runningOnlyFilter: gridState.runningOnlyFilter,
@@ -714,7 +727,7 @@ private struct HoneycombLensCanvas: View {
 
         let pitch = metrics.spacing * zoom
         let totalVisibleCount = baseVisible.count + elevatedVisible.count
-        let showSearchLabels = !gridState.searchQuery.isEmpty && totalVisibleCount <= 14
+        let showSearchLabels = gridState.hasActiveSearchQuery && totalVisibleCount <= 14
 
         for item in baseVisible {
             drawItem(

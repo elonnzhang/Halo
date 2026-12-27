@@ -1811,4 +1811,127 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertTrue(RadialView.showsPinIndicator(for: pinnedSlot, slotSource: resolvedPins))
         XCTAssertFalse(RadialView.showsPinIndicator(for: unpinnedSlot, slotSource: resolvedPins))
     }
+
+    // MARK: - Batch 145 / Wave-58: Trimmed whitespace searchQuery empty-state routing
+
+    func test_allEmptyStateRouting_treatsWhitespaceOnlySearchQueryIdenticallyToEmpty() {
+        let blankQueries = ["", " ", "   ", "\t\n", " \r\n\t "]
+        let activeQueries = ["zzz", "  zzz  ", "\tsafari\n"]
+
+        for query in blankQueries {
+            // Running-only filter with 0 results and blank/whitespace query -> "No running apps" (never "No matching apps").
+            XCTAssertTrue(
+                HoneycombGridView.shouldShowEmptyRunningState(
+                    runningOnlyFilter: true,
+                    searchQuery: query,
+                    filteredCount: 0
+                ),
+                "Expected emptyRunning state for runningOnly=true, query=\(query.debugDescription), count=0"
+            )
+            XCTAssertFalse(
+                HoneycombLensView.shouldShowEmptySearchState(
+                    searchQuery: query,
+                    filteredCount: 0
+                ),
+                "Expected emptySearch == false for blank query=\(query.debugDescription)"
+            )
+            XCTAssertFalse(
+                HoneycombLensView.shouldRenderLensCanvas(
+                    searchQuery: query,
+                    runningOnlyFilter: true,
+                    filteredCount: 0
+                ),
+                "Expected canvas hidden behind emptyRunning for blank query=\(query.debugDescription)"
+            )
+
+            // Running-only OFF with 0 results and blank/whitespace query -> renders canvas (no false "No matching apps").
+            XCTAssertFalse(
+                HoneycombGridView.shouldShowEmptyRunningState(
+                    runningOnlyFilter: false,
+                    searchQuery: query,
+                    filteredCount: 0
+                )
+            )
+            XCTAssertTrue(
+                HoneycombLensView.shouldRenderLensCanvas(
+                    searchQuery: query,
+                    runningOnlyFilter: false,
+                    filteredCount: 0
+                ),
+                "Whitespace-only query with runningOnly=false and count=0 must match empty query and render canvas"
+            )
+
+            // Non-zero results never show either empty state and always render the canvas.
+            for runningOnly in [false, true] {
+                XCTAssertFalse(
+                    HoneycombGridView.shouldShowEmptyRunningState(
+                        runningOnlyFilter: runningOnly,
+                        searchQuery: query,
+                        filteredCount: 3
+                    )
+                )
+                XCTAssertFalse(
+                    HoneycombLensView.shouldShowEmptySearchState(
+                        searchQuery: query,
+                        filteredCount: 3
+                    )
+                )
+                XCTAssertTrue(
+                    HoneycombLensView.shouldRenderLensCanvas(
+                        searchQuery: query,
+                        runningOnlyFilter: runningOnly,
+                        filteredCount: 3
+                    )
+                )
+            }
+        }
+
+        for query in activeQueries {
+            // Active query with 0 results routes to "No matching apps" regardless of runningOnlyFilter.
+            for runningOnly in [false, true] {
+                XCTAssertFalse(
+                    HoneycombGridView.shouldShowEmptyRunningState(
+                        runningOnlyFilter: runningOnly,
+                        searchQuery: query,
+                        filteredCount: 0
+                    )
+                )
+                XCTAssertTrue(
+                    HoneycombLensView.shouldShowEmptySearchState(
+                        searchQuery: query,
+                        filteredCount: 0
+                    )
+                )
+                XCTAssertFalse(
+                    HoneycombLensView.shouldRenderLensCanvas(
+                        searchQuery: query,
+                        runningOnlyFilter: runningOnly,
+                        filteredCount: 0
+                    )
+                )
+
+                // Active query with matches renders the canvas and neither empty state.
+                XCTAssertFalse(
+                    HoneycombGridView.shouldShowEmptyRunningState(
+                        runningOnlyFilter: runningOnly,
+                        searchQuery: query,
+                        filteredCount: 2
+                    )
+                )
+                XCTAssertFalse(
+                    HoneycombLensView.shouldShowEmptySearchState(
+                        searchQuery: query,
+                        filteredCount: 2
+                    )
+                )
+                XCTAssertTrue(
+                    HoneycombLensView.shouldRenderLensCanvas(
+                        searchQuery: query,
+                        runningOnlyFilter: runningOnly,
+                        filteredCount: 2
+                    )
+                )
+            }
+        }
+    }
 }

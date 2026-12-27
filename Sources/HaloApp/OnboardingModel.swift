@@ -73,6 +73,9 @@ final class OnboardingModel: ObservableObject {
     private var aimMissHintGeneration = 0
     nonisolated(unsafe) private var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
+    private var cachedRunningDockBundleIDs: [String]?
+    nonisolated(unsafe) private var runningDockScanTask: Task<Void, Never>?
+    private var runningDockScanGeneration: UInt64 = 0
     private var isRunning = false
 
     init(prefs: AppPreferences) {
@@ -97,6 +100,7 @@ final class OnboardingModel: ObservableObject {
         aimResetTask?.cancel()
         aimMissHintTask?.cancel()
         iconWarmupTask?.cancel()
+        runningDockScanTask?.cancel()
         let handles = TeardownHandles(axPoll: axPoll, keyMonitor: keyMonitor, tapMonitor: tapMonitor)
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -160,6 +164,12 @@ final class OnboardingModel: ObservableObject {
             return self.handleKey(event) ? nil : event
         }
         warmMissingIconsIfNeeded()
+        if (NSApp?.delegate as? AppDelegate) != nil,
+           prefs.activeProfile.slotSource == .runningDockApps,
+           cachedRunningDockBundleIDs == nil,
+           runningDockScanTask == nil {
+            scheduleRunningDockScan()
+        }
         enter(flow.step)
     }
 
@@ -167,6 +177,7 @@ final class OnboardingModel: ObservableObject {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
+        cancelRunningDockScan()
         guard isRunning else { return }
         isRunning = false
         tapMonitor?.stop()
@@ -610,40 +621,98 @@ final class OnboardingModel: ObservableObject {
         burst = Burst(id: burstCounter, color: color)
     }
 
-    private func loadWheel() {
+    private func cancelRunningDockScan() {
+        runningDockScanTask?.cancel()
+        runningDockScanTask = nil
+        runningDockScanGeneration &+= 1
+    }
+
+    private func scheduleRunningDockScan() {
+        guard prefs.activeProfile.slotSource == .runningDockApps else { return }
+        cancelRunningDockScan()
+        let generation = runningDockScanGeneration
+        let targetProfileID = prefs.activeProfile.id
+        runningDockScanTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                AppDelegate.orderedRunningDockBundleIDs()
+            }
+            let scanned = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningDockScanGeneration == generation
+            else { return }
+            self.runningDockScanTask = nil
+            let previousScanned = self.cachedRunningDockBundleIDs
+            self.cachedRunningDockBundleIDs = scanned
+            guard self.prefs.activeProfile.id == targetProfileID,
+                  self.prefs.activeProfile.slotSource == .runningDockApps
+            else { return }
+            if scanned != (previousScanned ?? []) {
+                self.loadWheel(triggerDockScan: false, preservePresentation: true)
+            }
+        }
+    }
+
+    private func loadWheel(triggerDockScan: Bool = true, preservePresentation: Bool = false) {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
 
-        let delegate = NSApp.delegate as? AppDelegate
+        let activeProfile = prefs.activeProfile
+        let delegate = NSApp?.delegate as? AppDelegate
         let snapshot: WheelSlotSnapshot
         if let delegate {
-            snapshot = delegate.wheelSnapshot(cachedColorsOnly: true)
+            let dockBundleIDs: [String]?
+            if activeProfile.slotSource == .runningDockApps {
+                dockBundleIDs = cachedRunningDockBundleIDs ?? []
+            } else {
+                cancelRunningDockScan()
+                dockBundleIDs = nil
+            }
+            snapshot = delegate.wheelSnapshot(
+                profile: activeProfile,
+                runningDockBundleIDs: dockBundleIDs,
+                cachedColorsOnly: true
+            )
             wheelState.artwork = delegate.activeArtwork
         } else {
+            cancelRunningDockScan()
             // No live wheel to mirror: resolve one from prefs alone, which
             // always yields at least one (empty) slot.
             snapshot = WheelSlotResolver.resolve(
-                slotCount: prefs.slotCount,
-                frequencyProfile: prefs.frequencyProfile,
-                pinnedBundleIDs: prefs.pinnedBundleIDs,
+                slotCount: activeProfile.slotCount,
+                frequencyProfile: activeProfile.frequencyProfile,
+                pinnedBundleIDs: activeProfile.pinnedBundleIDs,
                 usageRecords: [],
                 identityOverride: { _ in nil },
                 appRef: { AppRef(bundleID: $0, name: $0) },
                 extractColor: { _ in nil },
-                slotSource: prefs.slotSource,
-                spatialMemoryMode: prefs.activeProfile.isSpatialMemoryActive
+                slotSource: activeProfile.slotSource,
+                runningBundleIDs: activeProfile.slotSource == .runningDockApps ? (cachedRunningDockBundleIDs ?? []) : [],
+                spatialMemoryMode: activeProfile.isSpatialMemoryActive
             )
         }
+        let previousSummonProgress = wheelState.summonProgress
         let built = PracticeArenaModel.buildVisuals(from: snapshot, synchronousIcons: false)
         targets = built.targets
         // `slotCount` traps outside 1...36; never hand it an empty count.
         wheelState.slotCount = OnboardingGeometry.safeSlotCount(snapshot.displaySlotCount)
-        wheelState.profileTint = prefs.activeProfile.tint
+        wheelState.profileTint = activeProfile.tint
         wheelState.slots = built.haloSlots
         wheelState.scrollAnchor = nil
-        wheelState.phase = .idle
-        wheelState.summonProgress = 0.55
+        if !preservePresentation {
+            wheelState.phase = .idle
+            wheelState.summonProgress = 0.55
+        } else {
+            if !isAimSettling {
+                wheelState.phase = .idle
+            }
+            wheelState.summonProgress = previousSummonProgress
+        }
 
         let slotByIndex = Dictionary(
             snapshot.slots.map { ($0.index, $0) },
@@ -663,7 +732,7 @@ final class OnboardingModel: ObservableObject {
             )
         }
         if let delegate {
-            let overrides = prefs.activeProfile.identityOverrides
+            let overrides = activeProfile.identityOverrides
             var seenColorIDs = Set<String>()
             pendingColorBundleIDs = snapshot.slots.compactMap { slot -> String? in
                 guard let bundleID = slot.app?.bundleID,
@@ -677,7 +746,18 @@ final class OnboardingModel: ObservableObject {
         } else {
             pendingColorBundleIDs = []
         }
+        if preservePresentation, flow.step == .aim, !flow.isCompleted(.aim), !isAimSettling {
+            let currentTargetStillValid = aimTarget.map { current in
+                targets.contains { $0.slotIndex == current.slotIndex && $0.bundleID == current.bundleID }
+            } ?? false
+            if !currentTargetStillValid {
+                pickTarget()
+            }
+        }
         warmMissingIconsIfNeeded()
+        if delegate != nil, activeProfile.slotSource == .runningDockApps, triggerDockScan {
+            scheduleRunningDockScan()
+        }
     }
 
     private func applyResolvedColorsInPlace(
@@ -784,7 +864,7 @@ final class OnboardingModel: ObservableObject {
             icons = hydrated
         }
 
-        let delegate = NSApp.delegate as? AppDelegate
+        let delegate = NSApp?.delegate as? AppDelegate
         let overrides = prefs.activeProfile.identityOverrides
         let missingColorBundleIDs: [String]
         if let delegate, !pendingColorBundleIDs.isEmpty {
@@ -857,7 +937,7 @@ final class OnboardingModel: ObservableObject {
                 let processed = Set(missingColorBundleIDs)
                 self.pendingColorBundleIDs.removeAll { processed.contains($0) }
             }
-            let delegate = NSApp.delegate as? AppDelegate
+            let delegate = NSApp?.delegate as? AppDelegate
             if !extractedColors.isEmpty {
                 delegate?.seedIdentityColorCache(extractedColors)
                 self.applyResolvedColorsInPlace(extractedColors: extractedColors, delegate: delegate)

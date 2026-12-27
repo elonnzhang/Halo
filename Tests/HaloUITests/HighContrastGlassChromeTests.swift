@@ -778,4 +778,106 @@ final class HighContrastGlassChromeTests: XCTestCase {
             "High Contrast Studio Clock digits over worst-case white backdrop must meet WCAG-AAA (got \(contrast))"
         )
     }
+
+    // MARK: - StudioWidgets.agentPillChromeStyle tint-free glassFillOpacity
+
+    func test_studioWidgets_agentPillChromeStyle_glassFillOpacityPreservesScrimAndHCPlate() {
+        let standard = StudioWidgets.agentPillChromeStyle(highContrast: false)
+        let hc = StudioWidgets.agentPillChromeStyle(highContrast: true)
+
+        XCTAssertEqual(standard.glassFillOpacity, 0.36, accuracy: 0.0001)
+        XCTAssertEqual(hc.glassFillOpacity, 0.78, accuracy: 0.0001)
+        XCTAssertGreaterThan(hc.glassFillOpacity, standard.glassFillOpacity)
+
+        let worstBgChannel = 1.0 - hc.glassFillOpacity
+        let worstBgLum = IdentityColor.relativeLuminance(
+            srgbR: worstBgChannel,
+            srgbG: worstBgChannel,
+            srgbB: worstBgChannel
+        )
+        let whiteLum = IdentityColor.relativeLuminance(srgbR: 1.0, srgbG: 1.0, srgbB: 1.0)
+        let contrast = IdentityColor.wcagContrastRatio(whiteLum, worstBgLum)
+        XCTAssertGreaterThanOrEqual(
+            contrast,
+            7.0,
+            "High Contrast StudioAgentPill text over worst-case white backdrop must meet WCAG-AAA (got \(contrast))"
+        )
+    }
+
+    // MARK: - StudioWidgets.fullscreenButtonChromeStyle
+
+    func test_studioWidgets_fullscreenButtonChromeStyle_standardVsHighContrastAndInteractive() {
+        let standard = StudioWidgets.fullscreenButtonChromeStyle(highContrast: false)
+        XCTAssertEqual(standard.glassFillOpacity, 0.26, accuracy: 0.0001)
+        XCTAssertEqual(standard.fallbackFillOpacity, 0.56, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.32, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(standard.shadowOpacity, 0.35, accuracy: 0.0001)
+        XCTAssertTrue(standard.isInteractiveGlass)
+
+        let hc = StudioWidgets.fullscreenButtonChromeStyle(highContrast: true)
+        XCTAssertEqual(hc.glassFillOpacity, 0.78, accuracy: 0.0001)
+        XCTAssertEqual(hc.fallbackFillOpacity, 0.84, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(hc.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(hc.shadowOpacity, 0.35, accuracy: 0.0001)
+        XCTAssertTrue(
+            hc.isInteractiveGlass,
+            "Studio fullscreenButton must retain interactive Liquid Glass in High Contrast mode"
+        )
+
+        XCTAssertGreaterThan(hc.glassFillOpacity, standard.glassFillOpacity)
+        XCTAssertGreaterThan(hc.fallbackFillOpacity, standard.fallbackFillOpacity)
+        XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
+        XCTAssertGreaterThan(hc.borderWidth, standard.borderWidth)
+
+        // Verify white glyph over HC fill plate achieves WCAG-AAA (>= 7.0:1)
+        // even against a pure-white background.
+        let worstBgChannel = 1.0 - hc.glassFillOpacity
+        let worstBgLum = IdentityColor.relativeLuminance(
+            srgbR: worstBgChannel,
+            srgbG: worstBgChannel,
+            srgbB: worstBgChannel
+        )
+        let whiteLum = IdentityColor.relativeLuminance(srgbR: 1.0, srgbG: 1.0, srgbB: 1.0)
+        let contrast = IdentityColor.wcagContrastRatio(whiteLum, worstBgLum)
+        XCTAssertGreaterThanOrEqual(
+            contrast,
+            7.0,
+            "High Contrast Studio fullscreenButton icon over worst-case white backdrop must meet WCAG-AAA (got \(contrast))"
+        )
+    }
+
+    // MARK: - GlassCompat.compatGlassBackground
+
+    func test_compatGlassBackground_hostsCleanlyAcrossTintAndInteractiveModes() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let tints: [Color?] = [nil, Color.black.opacity(0.26), Color.accentColor.opacity(0.28)]
+        for tint in tints {
+            for interactive in [false, true] {
+                for scheme: ColorScheme in [.dark, .light] {
+                    let pill = Text("Edited")
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .compatGlassBackground(
+                            .regularMaterial,
+                            in: Capsule(style: .circular),
+                            tint: tint,
+                            interactive: interactive
+                        )
+                        .compatGlassEffectContainer()
+                        .environment(\.colorScheme, scheme)
+
+                    let hosting = NSHostingView(rootView: pill)
+                    hosting.frame = NSRect(x: 0, y: 0, width: 120, height: 40)
+                    hosting.layoutSubtreeIfNeeded()
+                    XCTAssertGreaterThan(hosting.fittingSize.width, 0)
+                    XCTAssertGreaterThan(hosting.fittingSize.height, 0)
+                }
+            }
+        }
+    }
 }

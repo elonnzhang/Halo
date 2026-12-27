@@ -738,12 +738,16 @@ private struct NewProfileSheet: View {
             .padding(18)
             Divider()
             HaloSheetFooter {
-                Button("Cancel", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                Button("Create", action: onCreate)
-                    .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canCreate)
+                HStack(spacing: 8) {
+                    Button("Cancel", action: onCancel)
+                        .compatGlassButtonStyle()
+                        .keyboardShortcut(.cancelAction)
+                    Button("Create", action: onCreate)
+                        .compatGlassProminentButtonStyle()
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canCreate)
+                }
+                .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: 400)

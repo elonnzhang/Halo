@@ -127,6 +127,20 @@ public struct HoneycombGridView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// Returns `true` when ALL Launchpad should present the "No running apps"
+    /// empty state rather than the canvas or "No matching apps" search state.
+    /// Whitespace-only queries count as empty so typing spaces while filtering
+    /// running apps still routes to "No running apps".
+    internal static func shouldShowEmptyRunningState(
+        runningOnlyFilter: Bool,
+        searchQuery: String,
+        filteredCount: Int
+    ) -> Bool {
+        runningOnlyFilter
+            && GridState.trimmedSearchQuery(searchQuery).isEmpty
+            && filteredCount == 0
+    }
+
     private var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
@@ -162,9 +176,11 @@ public struct HoneycombGridView: View {
                     loadingHint
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    let isEmptyRunning = gridState.runningOnlyFilter
-                        && gridState.searchQuery.isEmpty
-                        && gridState.filteredApps.isEmpty
+                    let isEmptyRunning = Self.shouldShowEmptyRunningState(
+                        runningOnlyFilter: gridState.runningOnlyFilter,
+                        searchQuery: gridState.searchQuery,
+                        filteredCount: gridState.filteredApps.count
+                    )
                     HoneycombLensView(
                         gridState: gridState,
                         active: state.isGridMode,

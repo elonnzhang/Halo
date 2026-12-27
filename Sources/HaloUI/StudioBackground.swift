@@ -513,6 +513,49 @@ public struct StudioWidgets: View {
         let borderOpacity: Double
         let borderWidth: CGFloat
         let statusTextOpacity: Double
+
+        /// Effective smoked fill opacity layered as a sibling plate over
+        /// tint-free Liquid Glass: preserves the 0.36 standard scrim when
+        /// `glassBackingOpacity == 0` and uses the High Contrast backing
+        /// opacity when active.
+        var glassFillOpacity: Double {
+            glassBackingOpacity > 0 ? glassBackingOpacity : 0.36
+        }
+    }
+
+    /// High Contrast chrome tokens for Studio's full-screen preview button.
+    public struct FullscreenButtonChromeStyle: Equatable, Sendable {
+        public let glassFillOpacity: Double
+        public let fallbackFillOpacity: Double
+        public let borderOpacity: Double
+        public let borderWidth: CGFloat
+        public let shadowOpacity: Double
+        public let isInteractiveGlass: Bool
+    }
+
+    /// Resolves smoked fill, fallback fill, rim border, and interactive glass
+    /// flags for Studio's full-screen toggle button. Retains interactive Liquid
+    /// Glass in both Standard and High Contrast modes while layering a crisp
+    /// dark backing plate and rim stroke when `highContrast == true`.
+    public static func fullscreenButtonChromeStyle(highContrast: Bool) -> FullscreenButtonChromeStyle {
+        if !highContrast {
+            return FullscreenButtonChromeStyle(
+                glassFillOpacity: 0.26,
+                fallbackFillOpacity: 0.56,
+                borderOpacity: 0.32,
+                borderWidth: 0.9,
+                shadowOpacity: 0.35,
+                isInteractiveGlass: true
+            )
+        }
+        return FullscreenButtonChromeStyle(
+            glassFillOpacity: 0.78,
+            fallbackFillOpacity: 0.84,
+            borderOpacity: 0.72,
+            borderWidth: 1.5,
+            shadowOpacity: 0.35,
+            isInteractiveGlass: true
+        )
     }
 
     /// Resolves backing, rim stroke, and secondary status ink opacity for the
@@ -891,16 +934,17 @@ private struct StudioAgentPill: View {
         .frame(height: 50)
         .background {
             if #available(macOS 26.0, *) {
+                // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
+                // stays clean; layer the smoked scrim or High Contrast backing as
+                // a sibling non-hit-testing fill plate over the glass.
                 ZStack {
                     shape
                         .fill(.clear)
-                        .glassEffect(.regular.tint(.black.opacity(0.36)), in: shape)
+                        .glassEffect(.regular, in: shape)
                         .allowsHitTesting(false)
-                    if style.glassBackingOpacity > 0 {
-                        shape
-                            .fill(.black.opacity(style.glassBackingOpacity))
-                            .allowsHitTesting(false)
-                    }
+                    shape
+                        .fill(.black.opacity(style.glassFillOpacity))
+                        .allowsHitTesting(false)
                 }
             } else {
                 ZStack {

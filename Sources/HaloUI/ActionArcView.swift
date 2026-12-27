@@ -20,12 +20,16 @@ public struct ActionArcView: View {
     private let onSelectWindowOverride: ((Int, String) -> Void)?
     private let onSelectChip: ((Int) -> Void)?
 
+    @ObservedObject private var prefs: AppPreferences = .shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var resolvedSectorCount: Int {
-        sectorCountOverride ?? AppPreferences.shared.slotCount
+        Self.resolvedSectorCount(
+            override: sectorCountOverride,
+            prefsSlotCount: prefs.slotCount
+        )
     }
 
     private var ringLayout: RadialRingLayout {
@@ -43,8 +47,26 @@ public struct ActionArcView: View {
     private let digitBadgeLimit = 6
 
     private var effectiveHighContrast: Bool {
-        isHighContrastOverride
-            ?? (AppPreferences.shared.highContrastWheel || colorSchemeContrast == .increased)
+        Self.resolvedHighContrast(
+            override: isHighContrastOverride,
+            prefsHighContrast: prefs.highContrastWheel,
+            systemContrast: colorSchemeContrast
+        )
+    }
+
+    internal static func resolvedSectorCount(
+        override: Int?,
+        prefsSlotCount: Int
+    ) -> Int {
+        override ?? prefsSlotCount
+    }
+
+    internal static func resolvedHighContrast(
+        override: Bool?,
+        prefsHighContrast: Bool,
+        systemContrast: ColorSchemeContrast
+    ) -> Bool {
+        override ?? (prefsHighContrast || systemContrast == .increased)
     }
 
     public init(

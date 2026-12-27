@@ -2126,4 +2126,111 @@ final class ProfileTransferTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 145 / Wave-58: Spatial Memory export/import parity with isSpatialMemoryActive
+
+    func test_exportProfile_omitsDormantSpatialMemoryModeWhenSlotSourceIsRunningDockApps() throws {
+        let dockWithDormantFlag = BindingProfile(
+            name: "Dock Live",
+            pinnedBundleIDs: Array(repeating: nil, count: 4),
+            slotCount: 4,
+            slotSource: .runningDockApps,
+            spatialMemoryMode: true
+        )
+        XCTAssertFalse(dockWithDormantFlag.isSpatialMemoryActive)
+
+        let usageWithSpatial = BindingProfile(
+            name: "Spatial Pins",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins,
+            spatialMemoryMode: true
+        )
+        XCTAssertTrue(usageWithSpatial.isSpatialMemoryActive)
+
+        let data = try ProfileTransfer.encode(
+            profiles: [dockWithDormantFlag, usageWithSpatial],
+            exportedAt: nil
+        )
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rawProfiles = try XCTUnwrap(json["profiles"] as? [[String: Any]])
+        XCTAssertNil(
+            rawProfiles[0]["spatialMemoryMode"],
+            "dormant spatialMemoryMode on a .runningDockApps profile must not leak into exported JSON"
+        )
+        XCTAssertEqual(rawProfiles[1]["spatialMemoryMode"] as? Bool, true)
+
+        let decoded = try ProfileTransfer.decode(data)
+        XCTAssertNil(decoded.profiles[0].spatialMemoryMode)
+        XCTAssertEqual(decoded.profiles[0].slotSource, .runningDockApps)
+        XCTAssertEqual(decoded.profiles[1].spatialMemoryMode, true)
+        XCTAssertNil(decoded.profiles[1].slotSource)
+    }
+
+    @MainActor
+    func test_importAndPreview_gateSpatialMemoryModeOnUsageAndPinsSlotSource() throws {
+        // Crafted JSON carrying spatialMemoryMode: true on both .runningDockApps and .usageAndPins.
+        let craftedJSON = """
+        {
+          "schemaVersion": 1,
+          "profiles": [
+            {
+              "name": "Dock Crafted",
+              "slotCount": 4,
+              "pinnedBundleIDs": [null, null, null, null],
+              "slotSource": "runningDockApps",
+              "spatialMemoryMode": true
+            },
+            {
+              "name": "Usage Crafted",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Safari", null, null, null],
+              "slotSource": "usageAndPins",
+              "spatialMemoryMode": true
+            },
+            {
+              "name": "Implicit Usage Crafted",
+              "slotCount": 4,
+              "pinnedBundleIDs": ["com.apple.Terminal", null, null, null],
+              "spatialMemoryMode": true
+            }
+          ]
+        }
+        """
+        let doc = try ProfileTransfer.decode(Data(craftedJSON.utf8))
+        let preview = ProfileTransfer.preview(doc, isAppInstalled: { _ in true })
+
+        XCTAssertEqual(preview.profiles.count, 3)
+        XCTAssertEqual(preview.profiles[0].slotSource, .runningDockApps)
+        XCTAssertFalse(preview.profiles[0].spatialMemoryMode)
+        XCTAssertEqual(preview.profiles[1].slotSource, .usageAndPins)
+        XCTAssertTrue(preview.profiles[1].spatialMemoryMode)
+        XCTAssertEqual(preview.profiles[2].slotSource, .usageAndPins)
+        XCTAssertTrue(preview.profiles[2].spatialMemoryMode)
+
+        let dockMaterialized = doc.profiles[0].makeBindingProfile(name: "Dock Crafted")
+        XCTAssertEqual(dockMaterialized.slotSource, .runningDockApps)
+        XCTAssertFalse(
+            dockMaterialized.spatialMemoryMode,
+            "makeBindingProfile must match ProfileImportPreview and clear spatialMemoryMode for .runningDockApps"
+        )
+        XCTAssertFalse(dockMaterialized.isSpatialMemoryActive)
+
+        let usageMaterialized = doc.profiles[1].makeBindingProfile(name: "Usage Crafted")
+        XCTAssertEqual(usageMaterialized.slotSource, .usageAndPins)
+        XCTAssertTrue(usageMaterialized.spatialMemoryMode)
+        XCTAssertTrue(usageMaterialized.isSpatialMemoryActive)
+
+        let implicitMaterialized = doc.profiles[2].makeBindingProfile(name: "Implicit Usage Crafted")
+        XCTAssertEqual(implicitMaterialized.slotSource, .usageAndPins)
+        XCTAssertTrue(implicitMaterialized.spatialMemoryMode)
+        XCTAssertTrue(implicitMaterialized.isSpatialMemoryActive)
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let imported = prefs.importProfiles(from: doc)
+        XCTAssertEqual(imported.count, 3)
+        XCTAssertFalse(imported[0].spatialMemoryMode)
+        XCTAssertTrue(imported[1].spatialMemoryMode)
+        XCTAssertTrue(imported[2].spatialMemoryMode)
+    }
 }

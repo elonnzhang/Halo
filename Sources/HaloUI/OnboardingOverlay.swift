@@ -282,6 +282,7 @@ struct OnboardingChip: View {
     let gestureFlow: String
     private let isHighContrastOverride: Bool?
 
+    @ObservedObject private var prefs: AppPreferences = .shared
     @State private var appear = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -295,8 +296,19 @@ struct OnboardingChip: View {
     }
 
     private var effectiveHighContrast: Bool {
-        isHighContrastOverride
-            ?? (AppPreferences.shared.highContrastWheel || colorSchemeContrast == .increased)
+        Self.resolvedHighContrast(
+            override: isHighContrastOverride,
+            prefsHighContrast: prefs.highContrastWheel,
+            systemContrast: colorSchemeContrast
+        )
+    }
+
+    internal static func resolvedHighContrast(
+        override: Bool?,
+        prefsHighContrast: Bool,
+        systemContrast: ColorSchemeContrast
+    ) -> Bool {
+        override ?? (prefsHighContrast || systemContrast == .increased)
     }
 
     static func entryDuration(reduceMotion: Bool) -> TimeInterval {

@@ -1685,4 +1685,174 @@ final class GridStateTests: XCTestCase {
         XCTAssertNil(state.lens.zoomTarget)
         state.lens.stop()
     }
+
+    // MARK: - Batch 145 / Wave-58: Icon decode queue cancellation & generation guard
+
+    private actor ControlledIconBatchDecoder {
+        private var continuations: [CheckedContinuation<(decoded: Int, failed: [String]), Never>?] = []
+        private var waiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
+        private(set) var receivedBatches: [[String]] = []
+
+        func decode(_ bundleIDs: [String]) async -> (decoded: Int, failed: [String]) {
+            receivedBatches.append(bundleIDs)
+            let currentCount = receivedBatches.count
+            let matching = waiters.filter { $0.count <= currentCount }
+            waiters.removeAll { $0.count <= currentCount }
+            for waiter in matching {
+                waiter.cont.resume()
+            }
+            return await withCheckedContinuation { continuation in
+                continuations.append(continuation)
+            }
+        }
+
+        func waitForBatchCount(_ target: Int) async {
+            if receivedBatches.count >= target { return }
+            await withCheckedContinuation { continuation in
+                waiters.append((target, continuation))
+            }
+        }
+
+        func resumeBatch(at index: Int, with result: (decoded: Int, failed: [String])) {
+            guard continuations.indices.contains(index), let continuation = continuations[index] else { return }
+            continuations[index] = nil
+            continuation.resume(returning: result)
+        }
+
+        func resumeAllPending() {
+            for index in continuations.indices {
+                if let continuation = continuations[index] {
+                    continuations[index] = nil
+                    continuation.resume(returning: (0, []))
+                }
+            }
+            let pendingWaiters = waiters
+            waiters.removeAll()
+            for waiter in pendingWaiters {
+                waiter.cont.resume()
+            }
+        }
+    }
+
+    func test_cancelIconDecodeQueue_clearsQueuesAndBlocksStaleGenerationWrites() async {
+        AppIconResolver._resetCacheForTests()
+        let decoder = ControlledIconBatchDecoder()
+        defer { Task { await decoder.resumeAllPending() } }
+
+        let state = GridState()
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+        let baselineRevision = state.iconCacheRevision
+
+        // Enqueue more than one batch so urgentIconQueue still holds pending items while batch 0 is in flight.
+        for i in 0..<(GridState.iconDecodeBatchSize + 3) {
+            state.requestIconDecode(bundleID: "com.test.stale.\(i)", url: nil)
+        }
+        await decoder.waitForBatchCount(1)
+        XCTAssertTrue(state.isDecodingIcons)
+        XCTAssertGreaterThan(state.pendingUrgentIconCount, 0)
+        XCTAssertGreaterThan(state.inFlightUrgentIconCount, 0)
+
+        // Cancel the queue while batch 0 is suspended mid-flight.
+        state.cancelIconDecodeQueue()
+        XCTAssertFalse(state.isDecodingIcons)
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+
+        // Start a brand-new decode generation before the stale batch completes.
+        state.requestIconDecode(bundleID: "com.test.fresh.0", url: nil)
+        await decoder.waitForBatchCount(2)
+        XCTAssertTrue(state.isDecodingIcons)
+
+        // Complete the stale batch 0 with a decoded hit and a failure.
+        await decoder.resumeBatch(at: 0, with: (decoded: 2, failed: ["com.test.stale.0"]))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        // Stale completion must NOT bump iconCacheRevision, record stale failures, or nil out the new task.
+        XCTAssertEqual(state.iconCacheRevision, baselineRevision)
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+        XCTAssertTrue(state.isDecodingIcons, "stale generation exit must not clear active newer iconDecodeTask")
+
+        // Complete the fresh batch 1 and verify it commits cleanly.
+        await decoder.resumeBatch(at: 1, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.iconCacheRevision, baselineRevision + 1)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+    }
+
+    func test_loadAppsForce_cancelsInFlightIconDecodeQueueAndPreventsStaleWrites() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+        // Initial load populates prefetch queue with more apps than one batch size.
+        let initialApps = (0..<(GridState.iconDecodeBatchSize + 4)).map {
+            app("com.test.initial.\($0)", "Initial\($0)")
+        }
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: initialApps)
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+
+        XCTAssertTrue(state.isDecodingIcons)
+        XCTAssertGreaterThan(state.pendingPrefetchIconCount, 0)
+
+        // Forced reload must immediately cancel the stale icon decode loop and drain pending queues.
+        let revisionBeforeForce = state.iconCacheRevision
+        state.loadApps(force: true)
+        await scanner.waitForScanCount(2)
+
+        XCTAssertFalse(state.isDecodingIcons)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+
+        // Stale prefetch batch finishing during the forced reload must be ignored.
+        await decoder.resumeBatch(at: 0, with: (decoded: 3, failed: ["com.test.initial.0"]))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(state.iconCacheRevision, revisionBeforeForce)
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+
+        // Finish forced scan with a single new app; only the new generation decodes it.
+        let reloadedApps = [app("com.test.reloaded.0", "Reloaded")]
+        await scanner.resumeScan(at: 1, with: reloadedApps)
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(2)
+
+        let batches = await decoder.receivedBatches
+        XCTAssertEqual(batches.count, 2)
+        XCTAssertEqual(batches[1], ["com.test.reloaded.0"])
+
+        await decoder.resumeBatch(at: 1, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.iconCacheRevision, revisionBeforeForce + 2, "+1 on scan commit, +1 on new icon batch")
+    }
+
+    func test_hasActiveSearchQuery_ignoresWhitespaceOnlyInput() {
+        let state = GridState()
+        XCTAssertFalse(state.hasActiveSearchQuery)
+
+        for blank in ["", " ", "   ", "\t\n", " \r\n\t "] {
+            state.searchQuery = blank
+            XCTAssertFalse(state.hasActiveSearchQuery, "Expected hasActiveSearchQuery == false for \(blank.debugDescription)")
+        }
+
+        for active in ["a", " saf ", "\tSafari\n"] {
+            state.searchQuery = active
+            XCTAssertTrue(state.hasActiveSearchQuery, "Expected hasActiveSearchQuery == true for \(active.debugDescription)")
+        }
+    }
 }

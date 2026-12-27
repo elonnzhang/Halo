@@ -249,9 +249,8 @@ private struct StudioEditor: View {
 
     @ViewBuilder
     private var fullscreenButton: some View {
-        let isHighContrast = colorSchemeContrast == .increased
-        let borderOpacity = isHighContrast ? 0.72 : 0.32
-        let borderWidth: CGFloat = isHighContrast ? 1.5 : 0.9
+        let isHighContrast = prefs.highContrastWheel || colorSchemeContrast == .increased
+        let style = StudioWidgets.fullscreenButtonChromeStyle(highContrast: isHighContrast)
         let icon = model.immersive
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
@@ -267,48 +266,39 @@ private struct StudioEditor: View {
         .accessibilityLabel(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
 
         if #available(macOS 26.0, *) {
-            if isHighContrast {
-                button
-                    .background {
-                        ZStack {
-                            Circle()
-                                .fill(.clear)
-                                .glassEffect(.regular.tint(.black.opacity(0.26)), in: Circle())
-                                .allowsHitTesting(false)
-                            Circle()
-                                .fill(.black.opacity(0.78))
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .overlay(
-                        Circle()
-                            .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
-                            .allowsHitTesting(false)
-                    )
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-            } else {
-                button
-                    .glassEffect(.regular.tint(.black.opacity(0.26)).interactive(), in: Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
-                            .allowsHitTesting(false)
-                    )
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-            }
+            // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
+            // stays clean, and retain `.interactive()` in High Contrast mode too.
+            // Layer the smoked / High Contrast fill plate between button content
+            // and the interactive glass surface.
+            button
+                .background {
+                    Circle()
+                        .fill(.black.opacity(style.glassFillOpacity))
+                        .allowsHitTesting(false)
+                }
+                .glassEffect(
+                    style.isInteractiveGlass ? .regular.interactive() : .regular,
+                    in: Circle()
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
         } else {
             button
                 .background(
                     Circle()
-                        .fill(.black.opacity(isHighContrast ? 0.84 : 0.56))
+                        .fill(.black.opacity(style.fallbackFillOpacity))
                         .allowsHitTesting(false)
                 )
                 .overlay(
                     Circle()
-                        .strokeBorder(.white.opacity(borderOpacity), lineWidth: borderWidth)
+                        .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
         }
     }
 

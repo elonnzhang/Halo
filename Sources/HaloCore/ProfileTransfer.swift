@@ -138,7 +138,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         self.slotSource = slotSource
         self.displayTrigger = displayTrigger
         self.customActions = customActions.flatMap(ProfileTransfer.importSafeActions)
-        self.spatialMemoryMode = spatialMemoryMode == true ? true : nil
+        let resolvedSlotSource = slotSource ?? .usageAndPins
+        self.spatialMemoryMode = (resolvedSlotSource == .usageAndPins && spatialMemoryMode == true) ? true : nil
     }
 
     /// Export `profile`, attaching the sanitized custom actions of the apps
@@ -171,7 +172,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
                 relevantBundleIDs: relevant,
                 homeDirectoryPath: homeDirectoryPath
             ),
-            spatialMemoryMode: profile.spatialMemoryMode ? true : nil
+            spatialMemoryMode: profile.isSpatialMemoryActive ? true : nil
         )
     }
 
@@ -249,6 +250,8 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             finalOverrides = identityOverrides
         }
 
+        let resolvedSlotSource = slotSource ?? .usageAndPins
+        let resolvedSpatialMemoryMode = resolvedSlotSource == .usageAndPins && (spatialMemoryMode ?? false)
         return BindingProfile(
             id: UUID(),
             name: resolvedName,
@@ -259,9 +262,9 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             tint: ambientTint,
             frequencyProfile: frequencyProfile,
             triggerBundleIDs: finalTriggers,
-            slotSource: slotSource ?? .usageAndPins,
+            slotSource: resolvedSlotSource,
             displayTrigger: displayTrigger ?? .any,
-            spatialMemoryMode: spatialMemoryMode ?? false
+            spatialMemoryMode: resolvedSpatialMemoryMode
         )
     }
 }

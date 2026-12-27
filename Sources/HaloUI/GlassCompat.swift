@@ -36,7 +36,17 @@ public extension View {
         interactive: Bool = false
     ) -> some View {
         if #available(macOS 26.0, *) {
-            glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
+            // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
+            // stays clean inside `GlassEffectContainer`; layer any non-nil
+            // `tint` as a non-hit-testing fill plate between content and glass.
+            background {
+                if let tint {
+                    shape
+                        .fill(tint)
+                        .allowsHitTesting(false)
+                }
+            }
+            .glassEffect(.regular.interactive(interactive), in: shape)
         } else {
             background(fallback, in: shape)
         }

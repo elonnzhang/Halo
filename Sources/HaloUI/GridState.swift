@@ -112,11 +112,23 @@ public final class GridState: ObservableObject {
     /// Live search input. Drives fuzzy/acronym filtering and the search bar.
     @Published public var searchQuery: String = "" {
         didSet {
-            let trimmedNew = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedOld = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedNew = Self.trimmedSearchQuery(searchQuery)
+            let trimmedOld = Self.trimmedSearchQuery(oldValue)
             guard trimmedNew != trimmedOld else { return }
             invalidateFilteredAppsCache()
         }
+    }
+
+    /// Trims surrounding whitespace/newlines from a search query so filtering,
+    /// match summaries, and ALL empty-state routing treat whitespace-only input
+    /// identically to an empty query.
+    nonisolated public static func trimmedSearchQuery(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True when `searchQuery` contains at least one non-whitespace character.
+    public var hasActiveSearchQuery: Bool {
+        !Self.trimmedSearchQuery(searchQuery).isEmpty
     }
     /// Set on commit so the view plays the watchOS zoom-to-launch transition
     /// during the panel fade, and prevents duplicate launches.
@@ -225,12 +237,16 @@ public final class GridState: ObservableObject {
     /// Remaining usage-ordered warm-up requests from `scheduleGentleIconPrefetch`.
     private var prefetchIconQueue: [IconRequest] = []
     nonisolated(unsafe) private var iconDecodeTask: Task<Void, Never>?
+    private var iconDecodeGeneration: UInt64 = 0
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var latestUsageRecords: [UsageRecord] = []
     /// Test seam allowing unit tests to inject a deterministic async scanner
     /// instead of touching the filesystem. Defaults to `Self.scanInstalledApps()`.
     internal var appScannerOverride: (@Sendable () async -> [GridApp])?
+    /// Test seam allowing unit tests to inject a deterministic async icon batch
+    /// decoder instead of touching `AppIconResolver`.
+    internal var iconBatchDecoderOverride: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
     static let iconDecodeBatchSize = 6
 
     /// Queue a background decode for an icon missing from
@@ -246,8 +262,24 @@ public final class GridState: ObservableObject {
         startIconDecodeLoopIfNeeded()
     }
 
+    /// Cancels any in-flight icon decode loop, advances the decode generation
+    /// so stale completions are ignored, and clears all pending/failed queues.
+    internal func cancelIconDecodeQueue() {
+        iconDecodeGeneration &+= 1
+        iconDecodeTask?.cancel()
+        iconDecodeTask = nil
+        urgentIconQueue.removeAll()
+        prefetchIconQueue.removeAll()
+        urgentIconInFlight.removeAll()
+        iconDecodeFailed.removeAll()
+    }
+
     /// True while queued or in-flight icon decodes remain. Test seam.
     var isDecodingIcons: Bool { iconDecodeTask != nil }
+    var pendingUrgentIconCount: Int { urgentIconQueue.count }
+    var pendingPrefetchIconCount: Int { prefetchIconQueue.count }
+    var inFlightUrgentIconCount: Int { urgentIconInFlight.count }
+    var failedIconDecodeCount: Int { iconDecodeFailed.count }
 
     private func nextIconBatch() -> [IconRequest] {
         var batch: [IconRequest] = []
@@ -265,20 +297,36 @@ public final class GridState: ObservableObject {
 
     private func startIconDecodeLoopIfNeeded() {
         guard iconDecodeTask == nil else { return }
+        let generation = iconDecodeGeneration
         iconDecodeTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                let batch = self.nextIconBatch()
-                guard !batch.isEmpty else {
-                    self.iconDecodeTask = nil
-                    return
+                let batch: [IconRequest]
+                let decoder: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
+                do {
+                    guard let self, self.iconDecodeGeneration == generation else { return }
+                    batch = self.nextIconBatch()
+                    guard !batch.isEmpty else {
+                        self.iconDecodeTask = nil
+                        return
+                    }
+                    decoder = self.iconBatchDecoderOverride
                 }
-                let result = await Task.detached(priority: .utility) {
-                    PerfSignpost.measure("GridState.decodeIconBatch") {
+                let worker = Task.detached(priority: .utility) {
+                    if let decoder {
+                        return await decoder(batch.map(\.bundleID))
+                    }
+                    return PerfSignpost.measure("GridState.decodeIconBatch") {
                         Self.decodeIcons(batch)
                     }
-                }.value
-                guard !Task.isCancelled else { return }
+                }
+                let result = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self, !Task.isCancelled, self.iconDecodeGeneration == generation else {
+                    break
+                }
                 for request in batch {
                     self.urgentIconInFlight.remove(request.bundleID)
                 }
@@ -289,6 +337,9 @@ public final class GridState: ObservableObject {
                     self.iconCacheRevision &+= 1
                 }
             }
+            if let self, self.iconDecodeGeneration == generation {
+                self.iconDecodeTask = nil
+            }
         }
     }
 
@@ -296,6 +347,7 @@ public final class GridState: ObservableObject {
         var decoded = 0
         var failed: [String] = []
         for request in batch where AppIconResolver.cachedCGIcon(for: request.bundleID) == nil {
+            if Task.isCancelled { break }
             if AppIconResolver.cgIcon(for: request.bundleID, url: request.url) != nil {
                 decoded += 1
             } else {
@@ -401,7 +453,7 @@ public final class GridState: ObservableObject {
     /// quality (exact → prefix → word/CamelCase acronym → substring → fuzzy
     /// subsequence → bundleID) with existing usage order breaking ties.
     public var filteredApps: [GridApp] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = Self.trimmedSearchQuery(searchQuery)
         if filteredAppsCacheQuery == query,
            filteredAppsCacheRunningOnly == runningOnlyFilter,
            let cached = filteredAppsCache {
@@ -437,8 +489,7 @@ public final class GridState: ObservableObject {
     /// Search / filter hit count for the search pill: `(filteredApps.count, apps.count)`
     /// whenever a non-blank query or `runningOnlyFilter` is active, otherwise `nil`.
     public var searchMatchSummary: (matched: Int, total: Int)? {
-        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard hasQuery || runningOnlyFilter else { return nil }
+        guard hasActiveSearchQuery || runningOnlyFilter else { return nil }
         return (filteredApps.count, apps.count)
     }
 
@@ -458,7 +509,7 @@ public final class GridState: ObservableObject {
     /// Returns `nil` when there is no match. Higher scores rank closer to the
     /// honeycomb center.
     nonisolated public static func fuzzyScore(query: String, name: String, bundleID: String) -> Int? {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.trimmedSearchQuery(query)
         guard !trimmed.isEmpty else { return 0 }
 
         let q = foldForSearch(trimmed)
@@ -755,6 +806,7 @@ public final class GridState: ObservableObject {
         } else {
             loadTask?.cancel()
             loadTask = nil
+            cancelIconDecodeQueue()
         }
 
         loadGeneration &+= 1
@@ -1058,7 +1110,7 @@ public final class GridState: ObservableObject {
         let filtered = filteredApps
         // When a search query is active, always prefer the highest-scoring
         // match (index 0) unless the current selection is already #0.
-        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if hasActiveSearchQuery {
             selectedBundleID = filtered.first?.bundleID
             return
         }

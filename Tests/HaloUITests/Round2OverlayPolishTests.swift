@@ -366,4 +366,182 @@ final class Round2OverlayPolishTests: XCTestCase {
         XCTAssertEqual(gridWindow.panel.frame, hiddenSentinel)
         XCTAssertEqual(state.gridState.menuBarInset, 77)
     }
+
+    // MARK: - Live AppPreferences reactivity on OnboardingChip & ActionArcView
+
+    func test_onboardingChip_resolvesAndObservesAppPreferencesHighContrast() throws {
+        XCTAssertFalse(
+            OnboardingChip.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: false,
+                systemContrast: .standard
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChip.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: true,
+                systemContrast: .standard
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChip.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: false,
+                systemContrast: .increased
+            )
+        )
+        XCTAssertFalse(
+            OnboardingChip.resolvedHighContrast(
+                override: false,
+                prefsHighContrast: true,
+                systemContrast: .increased
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChip.resolvedHighContrast(
+                override: true,
+                prefsHighContrast: false,
+                systemContrast: .standard
+            )
+        )
+
+        let chip = OnboardingChip(gestureFlow: "Double-tap ⌥ · move · release")
+        let observesPrefs = Mirror(reflecting: chip).children.contains {
+            $0.value is ObservedObject<AppPreferences>
+        }
+        XCTAssertTrue(
+            observesPrefs,
+            "OnboardingChip must observe AppPreferences so toggling highContrastWheel re-renders live"
+        )
+
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let previousHC = AppPreferences.shared.highContrastWheel
+        addTeardownBlock { AppPreferences.shared.highContrastWheel = previousHC }
+
+        AppPreferences.shared.highContrastWheel = false
+        let hosting = NSHostingView(rootView: chip)
+        hosting.frame = NSRect(x: 0, y: 0, width: 468, height: 186)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(hosting.fittingSize.width, 368)
+
+        AppPreferences.shared.highContrastWheel = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(hosting.fittingSize.width, 368)
+        XCTAssertGreaterThanOrEqual(hosting.fittingSize.height, 86)
+    }
+
+    func test_actionArcView_resolvesAndObservesAppPreferencesLive() throws {
+        XCTAssertEqual(ActionArcView.resolvedSectorCount(override: nil, prefsSlotCount: 8), 8)
+        XCTAssertEqual(ActionArcView.resolvedSectorCount(override: nil, prefsSlotCount: 18), 18)
+        XCTAssertEqual(ActionArcView.resolvedSectorCount(override: 6, prefsSlotCount: 18), 6)
+
+        XCTAssertFalse(
+            ActionArcView.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: false,
+                systemContrast: .standard
+            )
+        )
+        XCTAssertTrue(
+            ActionArcView.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: true,
+                systemContrast: .standard
+            )
+        )
+        XCTAssertTrue(
+            ActionArcView.resolvedHighContrast(
+                override: nil,
+                prefsHighContrast: false,
+                systemContrast: .increased
+            )
+        )
+        XCTAssertFalse(
+            ActionArcView.resolvedHighContrast(
+                override: false,
+                prefsHighContrast: true,
+                systemContrast: .increased
+            )
+        )
+
+        let arc = ActiveArc(
+            slotIndex: 0,
+            bundleID: "com.apple.Finder",
+            appName: "Finder",
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: false
+        )
+        let arcView = ActionArcView(arc: arc, hoverChip: 0)
+        let observesPrefs = Mirror(reflecting: arcView).children.contains {
+            $0.value is ObservedObject<AppPreferences>
+        }
+        XCTAssertTrue(
+            observesPrefs,
+            "ActionArcView must observe AppPreferences so toggling slotCount or highContrastWheel re-renders live"
+        )
+
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let previousHC = AppPreferences.shared.highContrastWheel
+        let previousSlotCount = AppPreferences.shared.slotCount
+        let previousHaloDiameter = AppPreferences.shared.haloDiameter
+        let previousProfilesData = UserDefaults.standard.data(forKey: "halo.prefs.profiles.v1")
+        addTeardownBlock {
+            AppPreferences.shared.highContrastWheel = previousHC
+            AppPreferences.shared.slotCount = previousSlotCount
+            AppPreferences.shared.haloDiameter = previousHaloDiameter
+            if let previousProfilesData {
+                UserDefaults.standard.set(previousProfilesData, forKey: "halo.prefs.profiles.v1")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "halo.prefs.profiles.v1")
+            }
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        }
+
+        AppPreferences.shared.highContrastWheel = false
+        AppPreferences.shared.slotCount = 8
+        AppPreferences.shared.haloDiameter = 280
+        let expectedInitial = RadialGeometry.liveRingLayout(slotCount: 8).totalDiameter
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: expectedInitial + 120, height: expectedInitial + 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let hosting = NSHostingView(rootView: arcView)
+        hosting.frame = NSRect(x: 0, y: 0, width: expectedInitial + 120, height: expectedInitial + 120)
+        window.contentView = hosting
+        addTeardownBlock { window.orderOut(nil) }
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosting.fittingSize.width, expectedInitial, accuracy: 1.0)
+        XCTAssertEqual(hosting.fittingSize.height, expectedInitial, accuracy: 1.0)
+
+        // Toggle highContrastWheel, slotCount, and haloDiameter live and confirm
+        // the hosted ActionArcView recomputes its layout without re-summoning.
+        AppPreferences.shared.highContrastWheel = true
+        AppPreferences.shared.slotCount = 12
+        AppPreferences.shared.haloDiameter = 320
+        let expectedUpdated = RadialGeometry.liveRingLayout(slotCount: 12).totalDiameter
+        XCTAssertNotEqual(expectedInitial, expectedUpdated)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hosting.fittingSize.width, expectedUpdated, accuracy: 1.0)
+        XCTAssertEqual(hosting.fittingSize.height, expectedUpdated, accuracy: 1.0)
+    }
 }
