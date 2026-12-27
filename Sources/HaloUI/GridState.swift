@@ -151,6 +151,13 @@ public final class GridState: ObservableObject {
     /// across icons never hitches.
     private var identityColorCache: [String: IdentityColor?] = [:]
     private var identityColorInFlight: Set<String> = []
+    private var identityColorGeneration: UInt64 = 0
+    /// Test seam allowing unit tests to inject a deterministic async identity
+    /// color extractor instead of touching `AppIconResolver` / `DominantColorExtractor`.
+    internal var identityColorExtractorOverride: (@Sendable (String) async -> (color: IdentityColor?, iconDecoded: Bool))?
+    internal var cachedIdentityColorCount: Int { identityColorCache.count }
+    internal var inFlightIdentityColorCount: Int { identityColorInFlight.count }
+    internal var currentIdentityColorGeneration: UInt64 { identityColorGeneration }
     /// Bumped whenever an async identity-color extraction completes so
     /// observing views (atmosphere / halo) refresh without blocking frames.
     public private(set) var identityColorRevision: Int {
@@ -199,17 +206,39 @@ public final class GridState: ObservableObject {
             return cached
         }
         guard identityColorInFlight.insert(bundleID).inserted else { return nil }
+        let generation = identityColorGeneration
         let cachedIcon = AppIconResolver.cachedCGIcon(for: bundleID)
         let knownURL = appsByID[bundleID]?.url
+        let extractor = identityColorExtractorOverride
         Task.detached(priority: .utility) { [weak self] in
-            let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID, url: knownURL)
-            let extracted = icon.flatMap { DominantColorExtractor().extract(from: $0) }
-            await self?.finishIdentityColor(extracted, for: bundleID, iconDecoded: cachedIcon == nil && icon != nil)
+            let extracted: IdentityColor?
+            let iconDecoded: Bool
+            if let extractor {
+                let result = await extractor(bundleID)
+                extracted = result.color
+                iconDecoded = result.iconDecoded
+            } else {
+                let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID, url: knownURL)
+                extracted = icon.flatMap { DominantColorExtractor().extract(from: $0) }
+                iconDecoded = cachedIcon == nil && icon != nil
+            }
+            await self?.finishIdentityColor(
+                extracted,
+                for: bundleID,
+                iconDecoded: iconDecoded,
+                generation: generation
+            )
         }
         return nil
     }
 
-    private func finishIdentityColor(_ color: IdentityColor?, for bundleID: String, iconDecoded: Bool) {
+    internal func finishIdentityColor(
+        _ color: IdentityColor?,
+        for bundleID: String,
+        iconDecoded: Bool,
+        generation: UInt64
+    ) {
+        guard generation == identityColorGeneration else { return }
         identityColorInFlight.remove(bundleID)
         identityColorCache.updateValue(color, forKey: bundleID)
         identityColorRevision &+= 1
@@ -838,6 +867,10 @@ public final class GridState: ObservableObject {
             loadTask?.cancel()
             loadTask = nil
             cancelIconDecodeQueue()
+            identityColorGeneration &+= 1
+            identityColorCache.removeAll()
+            identityColorInFlight.removeAll()
+            identityColorRevision &+= 1
         }
 
         loadGeneration &+= 1

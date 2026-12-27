@@ -16,7 +16,7 @@ struct WhitelistTab: View {
     }
 
     private enum RevealResolution: Sendable {
-        case live(url: URL, displayName: String)
+        case live(url: URL, displayName: String, prefetchedIcon: Bool)
         case cached(url: URL)
         case missing
     }
@@ -442,11 +442,15 @@ struct WhitelistTab: View {
             let worker = Task.detached(priority: .userInitiated) { () -> RevealResolution? in
                 guard !Task.isCancelled else { return nil }
                 if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                    let localized = FileManager.default.displayName(atPath: liveURL.path)
-                    let trimmed = localized.hasSuffix(".app") ? String(localized.dropLast(4)) : localized
-                    let stripped = (liveURL.lastPathComponent as NSString).deletingPathExtension
-                    let name = trimmed.isEmpty ? stripped : trimmed
-                    return .live(url: liveURL, displayName: name)
+                    guard !Task.isCancelled else { return nil }
+                    AppIconResolver.invalidateMissing(for: id)
+                    let name = AppIconResolver.localizedAppName(for: liveURL)
+                    var prefetchedIcon = false
+                    if AppIconResolver.cachedIcon(for: id) == nil {
+                        AppIconResolver.prefetchIcon(bundleID: id, url: liveURL)
+                        prefetchedIcon = true
+                    }
+                    return .live(url: liveURL, displayName: name, prefetchedIcon: prefetchedIcon)
                 }
                 if FileManager.default.fileExists(atPath: cachedURL.path) {
                     return .cached(url: cachedURL)
@@ -465,9 +469,13 @@ struct WhitelistTab: View {
             else { return }
 
             switch outcome {
-            case .live(let liveURL, let displayName):
-                if liveURL != cachedURL {
+            case .live(let liveURL, let displayName, let prefetchedIcon):
+                let previous = appInfoCache[id]
+                if previous?.url != liveURL || previous?.displayName != displayName {
                     appInfoCache[id] = CachedAppInfo(displayName: displayName, url: liveURL)
+                }
+                if prefetchedIcon || previous?.url != liveURL {
+                    iconCacheVersion &+= 1
                 }
                 NSWorkspace.shared.activateFileViewerSelecting([liveURL])
             case .cached(let url):
@@ -548,10 +556,7 @@ struct WhitelistTab: View {
                 let url = AppIconResolver.applicationURL(for: id)
                 let name: String
                 if let url {
-                    let localized = FileManager.default.displayName(atPath: url.path)
-                    let trimmed = localized.hasSuffix(".app") ? String(localized.dropLast(4)) : localized
-                    let stripped = (url.lastPathComponent as NSString).deletingPathExtension
-                    name = trimmed.isEmpty ? stripped : trimmed
+                    name = AppIconResolver.localizedAppName(for: url)
                     AppIconResolver.prefetchIcon(bundleID: id, url: url)
                     prefetchedIcon = true
                 } else {

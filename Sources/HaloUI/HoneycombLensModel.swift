@@ -62,7 +62,7 @@ public final class HoneycombLensModel: ObservableObject {
     // MARK: - Internal physics state
 
     private var panVelocity: CGPoint = .zero
-    private var panTarget: CGPoint?
+    internal private(set) var panTarget: CGPoint?
     private var isCoasting: Bool = false
 
     internal private(set) var zoomTarget: CGFloat?
@@ -236,6 +236,9 @@ public final class HoneycombLensModel: ObservableObject {
         }
 
         if idsChanged {
+            dragLast = nil
+            dragTravel = 0
+            dragVelocity = .zero
             let targetIndex = state?.selectedBundleID.flatMap { ids.firstIndex(of: $0) } ?? 0
             let targetPoint = nextCells[targetIndex]
             if state?.selectedBundleID != ids[targetIndex] {
@@ -249,6 +252,16 @@ public final class HoneycombLensModel: ObservableObject {
             }
         } else if !isDragging {
             at = HoneycombLensGeometry.clamp(at, to: nextBounds)
+            if let target = panTarget {
+                let clampedTarget = HoneycombLensGeometry.clamp(target, to: nextBounds)
+                if hypot(at.x - clampedTarget.x, at.y - clampedTarget.y) < 0.25
+                    && hypot(panVelocity.x, panVelocity.y) < 2 {
+                    at = clampedTarget
+                    cancelPanMotion()
+                } else {
+                    panTarget = clampedTarget
+                }
+            }
         }
         notePanOverscrollIfNeeded()
 

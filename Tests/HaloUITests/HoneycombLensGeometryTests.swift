@@ -2268,4 +2268,187 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(zoomLensY.hasActiveAnimation)
         zoomLensY.stop()
     }
+
+    // MARK: - Batch 190: Sync panTarget clamping & live drag cancellation
+
+    func testSyncMetricsShrinkClampsInFlightPanTargetAndSettlesWithinBounds() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+
+        let ids = (0..<37).map { "app.\($0)" }
+        let largeMetrics = HoneycombLensGeometry.Metrics.scaled(1.25)
+        let smallMetrics = HoneycombLensGeometry.Metrics.scaled(0.55)
+
+        lens.sync(ids: ids, metrics: largeMetrics)
+        let largeBounds = HoneycombLensGeometry.bounds(of: lens.cells)
+        let outerIndex = try XCTUnwrap(
+            lens.cells.indices.max(by: { hypot(lens.cells[$0].x, lens.cells[$0].y) < hypot(lens.cells[$1].x, lens.cells[$1].y) })
+        )
+        let outerID = ids[outerIndex]
+        let outerCell = lens.cells[outerIndex]
+
+        // Start a glide to the outer cell, then advance a few frames so it is mid-flight.
+        lens.centre(on: outerID)
+        XCTAssertNotNil(lens.panTarget)
+        XCTAssertTrue(lens.needsDisplayTick)
+        for _ in 0..<4 {
+            _ = lens.advance(dt: 1.0 / 60.0)
+        }
+        XCTAssertNotNil(lens.panTarget)
+
+        // Shrink metrics mid-flight while keeping the same IDs.
+        lens.sync(ids: ids, metrics: smallMetrics, animated: false)
+        let smallBounds = HoneycombLensGeometry.bounds(of: lens.cells)
+        XCTAssertLessThan(smallBounds.maxX, largeBounds.maxX)
+        XCTAssertTrue(
+            outerCell.x < smallBounds.minX || outerCell.x > smallBounds.maxX
+                || outerCell.y < smallBounds.minY || outerCell.y > smallBounds.maxY,
+            "original glide target must lie outside the shrunk bounds"
+        )
+        let clampedTarget = HoneycombLensGeometry.clamp(outerCell, to: smallBounds)
+        let activeTarget = try XCTUnwrap(lens.panTarget, "mid-flight glide should remain active with clamped target")
+        XCTAssertEqual(activeTarget.x, clampedTarget.x, accuracy: 0.001)
+        XCTAssertEqual(activeTarget.y, clampedTarget.y, accuracy: 0.001)
+
+        // Step advance(dt:) to rest, then let stepDisplay schedule its idle pause.
+        for _ in 0..<240 {
+            if !lens.advance(dt: 1.0 / 60.0) { break }
+        }
+        XCTAssertGreaterThanOrEqual(lens.at.x, smallBounds.minX)
+        XCTAssertLessThanOrEqual(lens.at.x, smallBounds.maxX)
+        XCTAssertGreaterThanOrEqual(lens.at.y, smallBounds.minY)
+        XCTAssertLessThanOrEqual(lens.at.y, smallBounds.maxY)
+        XCTAssertEqual(lens.at.x, clampedTarget.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, clampedTarget.y, accuracy: 0.001)
+        XCTAssertNil(lens.panTarget)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.hasActiveAnimation)
+
+        lens.stepDisplay(at: Date())
+        let paused = try await waitUntil { !lens.needsDisplayTick }
+        XCTAssertTrue(paused, "display tick must pause cleanly once clamped glide settles")
+        XCTAssertFalse(lens.needsDisplayTick)
+        lens.stop()
+    }
+
+    func testSyncMetricsShrinkImmediatelySettlesPanTargetWhenAlreadyAtClampedBoundary() throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+
+        let ids = (0..<61).map { "app.\($0)" }
+        let largeMetrics = HoneycombLensGeometry.Metrics.scaled(1.4)
+        let smallMetrics = HoneycombLensGeometry.Metrics.scaled(0.4)
+
+        lens.sync(ids: ids, metrics: largeMetrics)
+        let smallCells = HoneycombLensGeometry.cells(
+            count: ids.count,
+            spacing: smallMetrics.spacing,
+            stretch: smallMetrics.stretch
+        )
+        let smallBounds = HoneycombLensGeometry.bounds(of: smallCells)
+
+        // Pick two horizontal-axis cells (y == 0) that both lie strictly past `smallBounds.maxX`.
+        let axisCells = lens.cells.enumerated()
+            .filter { abs($0.element.y) < 0.01 && $0.element.x > smallBounds.maxX + 10 }
+            .sorted { $0.element.x < $1.element.x }
+        XCTAssertGreaterThanOrEqual(axisCells.count, 2)
+        let innerBeyondSmall = axisCells[0]
+        let outerBeyondSmall = axisCells[axisCells.count - 1]
+
+        // Move `at` to rest at `innerBeyondSmall` (zero panVelocity).
+        lens.centre(on: ids[innerBeyondSmall.offset])
+        for _ in 0..<240 {
+            if !lens.advance(dt: 1.0 / 60.0) { break }
+        }
+        XCTAssertNil(lens.panTarget)
+        XCTAssertEqual(lens.at.x, innerBeyondSmall.element.x, accuracy: 0.001)
+
+        // Start a glide to `outerBeyondSmall` with zero velocity so `panTarget != nil` and `needsDisplayTick == true`.
+        lens.centre(on: ids[outerBeyondSmall.offset])
+        XCTAssertNotNil(lens.panTarget)
+        XCTAssertTrue(lens.needsDisplayTick)
+
+        // Shrinking metrics clamps both `at` and `panTarget` to `(smallBounds.maxX, 0)` with zero velocity,
+        // triggering immediate settle and pausing the display loop synchronously.
+        lens.sync(ids: ids, metrics: smallMetrics, animated: false)
+        XCTAssertEqual(lens.at.x, smallBounds.maxX, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, 0, accuracy: 0.001)
+        XCTAssertNil(lens.panTarget)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.hasActiveAnimation)
+        XCTAssertFalse(lens.needsDisplayTick)
+        lens.stop()
+    }
+
+    func testSyncIDsChangedCancelsLiveDragAndPreventsFightingPanTargetOrStaleFling() async throws {
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = false
+
+        let ids = (0..<37).map { "app.\($0)" }
+        lens.sync(ids: ids, metrics: m)
+
+        // Start a live, fast drag so `isDragging == true` and `dragVelocity` is very high,
+        // while keeping `at` inside the post-filter bounds so later tap-release checks
+        // isolate stale fling velocity rather than boundary snap-back.
+        lens.drag(to: CGPoint(x: 500, y: 400))
+        try await Task.sleep(nanoseconds: 5_000_000)
+        lens.drag(to: CGPoint(x: 440, y: 385))
+        try await Task.sleep(nanoseconds: 5_000_000)
+        lens.drag(to: CGPoint(x: 380, y: 370))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertGreaterThan(hypot(lens.at.x, lens.at.y), 50)
+
+        // Change IDs with `animated: true` while dragging: active drag must be cancelled
+        // before gliding to the new target cell.
+        let filteredIDs = Array(ids.prefix(19))
+        lens.sync(ids: filteredIDs, metrics: m, animated: true)
+        XCTAssertFalse(lens.isDragging, "idsChanged sync must clear live drag state")
+        XCTAssertNotNil(lens.panTarget, "animated idsChanged sync should glide toward target cell")
+
+        // Calling endDrag() immediately after sync must be a no-op (no stale fling).
+        let staleEndWasTap = lens.endDrag()
+        XCTAssertFalse(staleEndWasTap)
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertNotNil(lens.panTarget, "no-op endDrag must not disturb the sync glide")
+
+        // A subsequent drag(to:) starts cleanly from dragLast == nil: it cancels panTarget
+        // without applying a bogus delta from the pre-sync dragLast, and ending immediately
+        // produces no stale fling velocity.
+        let atBeforeFreshDrag = lens.at
+        lens.drag(to: CGPoint(x: 200, y: 200))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertNil(lens.panTarget, "fresh drag(to:) must cancel panTarget cleanly")
+        XCTAssertEqual(lens.at.x, atBeforeFreshDrag.x, accuracy: 0.001, "must not jump by delta from stale dragLast")
+        XCTAssertEqual(lens.at.y, atBeforeFreshDrag.y, accuracy: 0.001)
+
+        let freshEndWasTap = lens.endDrag()
+        XCTAssertTrue(freshEndWasTap, "fresh zero-travel drag should classify as tap, not stale fling")
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertNil(lens.panTarget)
+        XCTAssertFalse(lens.isMoving)
+
+        // Step physics to verify zero residual inertial coasting from pre-sync drag velocity.
+        for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, atBeforeFreshDrag.x, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, atBeforeFreshDrag.y, accuracy: 0.001)
+        XCTAssertFalse(lens.isMoving)
+
+        // Also verify non-animated idsChanged sync during a live drag clears drag state cleanly.
+        lens.drag(to: CGPoint(x: 500, y: 400))
+        try await Task.sleep(nanoseconds: 5_000_000)
+        lens.drag(to: CGPoint(x: 420, y: 400))
+        XCTAssertTrue(lens.isDragging)
+
+        lens.sync(ids: Array(ids.prefix(15)), metrics: m, animated: false)
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertNil(lens.panTarget)
+        XCTAssertEqual(lens.at.x, 0, accuracy: 0.001)
+        XCTAssertEqual(lens.at.y, 0, accuracy: 0.001)
+        XCTAssertFalse(lens.endDrag())
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+    }
 }

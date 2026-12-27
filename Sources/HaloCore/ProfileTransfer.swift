@@ -511,8 +511,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
         totalMissingCount > 0
     }
 
+    /// Total unique custom actions across all profiles in the document
+    /// (deduplicated by bundle ID, matching `actionBreakdown` and import restoration).
     public var totalCustomActionCount: Int {
-        profiles.reduce(0) { $0 + $1.customActionCount }
+        actionBreakdown.totalCount
     }
 
     /// Unique missing bundle IDs across all profiles, in first-seen order.

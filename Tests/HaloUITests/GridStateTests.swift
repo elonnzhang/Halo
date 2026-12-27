@@ -2551,4 +2551,202 @@ final class GridStateTests: XCTestCase {
         )
         XCTAssertNil(GridState.fuzzyScore(query: "calc", app: nonAppURL))
     }
+
+    // MARK: - Batch 190: Identity color cache reset & generation guard on forced reload
+
+    private actor ControlledIdentityColorExtractor {
+        private var continuations: [CheckedContinuation<(color: IdentityColor?, iconDecoded: Bool), Never>?] = []
+        private var waiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
+        private(set) var receivedBundleIDs: [String] = []
+
+        func extract(_ bundleID: String) async -> (color: IdentityColor?, iconDecoded: Bool) {
+            await withCheckedContinuation { continuation in
+                continuations.append(continuation)
+                receivedBundleIDs.append(bundleID)
+                let currentCount = receivedBundleIDs.count
+                let matching = waiters.filter { $0.count <= currentCount }
+                waiters.removeAll { $0.count <= currentCount }
+                for waiter in matching {
+                    waiter.cont.resume()
+                }
+            }
+        }
+
+        func waitForRequestCount(_ target: Int) async {
+            if receivedBundleIDs.count >= target { return }
+            await withCheckedContinuation { continuation in
+                waiters.append((target, continuation))
+            }
+        }
+
+        func resumeRequest(at index: Int, color: IdentityColor?, iconDecoded: Bool = false) {
+            guard continuations.indices.contains(index), let continuation = continuations[index] else { return }
+            continuations[index] = nil
+            continuation.resume(returning: (color, iconDecoded))
+        }
+
+        func resumeRequest(for bundleID: String, color: IdentityColor?, iconDecoded: Bool = false) {
+            guard let index = receivedBundleIDs.indices.first(where: {
+                receivedBundleIDs[$0] == bundleID && continuations[$0] != nil
+            }) else { return }
+            resumeRequest(at: index, color: color, iconDecoded: iconDecoded)
+        }
+
+        func resumeAllPending() {
+            for index in continuations.indices {
+                if let continuation = continuations[index] {
+                    continuations[index] = nil
+                    continuation.resume(returning: (nil, false))
+                }
+            }
+            let pendingWaiters = waiters
+            waiters.removeAll()
+            for waiter in pendingWaiters {
+                waiter.cont.resume()
+            }
+        }
+    }
+
+    func test_loadAppsForce_clearsIdentityColorCacheIncludingNilMissesAndInFlightState() async {
+        let scanner = ControlledScanner()
+        let extractor = ControlledIdentityColorExtractor()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        let oldColorA = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210)
+        let newColorA = IdentityColor(lightness: 0.68, chroma: 0.20, hue: 35)
+        let newColorB = IdentityColor(lightness: 0.65, chroma: 0.16, hue: 145)
+
+        // 1. Populate cache with a non-nil hit (appA), a cached nil miss (appB),
+        //    and leave a third extraction in flight (appC).
+        let rev0 = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: "com.test.color.a"))
+        XCTAssertNil(state.identityColor(for: "com.test.color.b"))
+        XCTAssertNil(state.identityColor(for: "com.test.color.c"))
+        await extractor.waitForRequestCount(3)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 3)
+
+        await extractor.resumeRequest(for: "com.test.color.a", color: oldColorA)
+        await extractor.resumeRequest(for: "com.test.color.b", color: nil)
+        await waitUntil { state.identityColorRevision == rev0 + 2 }
+
+        XCTAssertEqual(state.identityColor(for: "com.test.color.a"), oldColorA)
+        XCTAssertNil(state.identityColor(for: "com.test.color.b"), "cached nil miss returns nil immediately")
+        XCTAssertEqual(state.cachedIdentityColorCount, 2)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1, "appC remains in flight; cached nil miss must not re-dispatch")
+        let countBeforeForce = await extractor.receivedBundleIDs.count
+        XCTAssertEqual(countBeforeForce, 3)
+
+        // 2. Forced reload clears cached hits, cached nil misses, and in-flight state,
+        //    advances generation, and bumps identityColorRevision.
+        let genBeforeForce = state.currentIdentityColorGeneration
+        let revBeforeForce = state.identityColorRevision
+        state.loadApps(force: true)
+        await scanner.waitForScanCount(1)
+
+        XCTAssertEqual(state.currentIdentityColorGeneration, genBeforeForce + 1)
+        XCTAssertEqual(state.cachedIdentityColorCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+        XCTAssertEqual(state.identityColorRevision, revBeforeForce + 1)
+
+        // 3. Re-querying both appA and previously nil-cached appB dispatches fresh extractions cleanly.
+        let revAfterForce = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: "com.test.color.a"))
+        XCTAssertNil(state.identityColor(for: "com.test.color.b"))
+        await extractor.waitForRequestCount(5)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 2)
+
+        await extractor.resumeRequest(for: "com.test.color.a", color: newColorA)
+        await extractor.resumeRequest(for: "com.test.color.b", color: newColorB)
+        await waitUntil { state.identityColorRevision == revAfterForce + 2 }
+
+        XCTAssertEqual(state.identityColor(for: "com.test.color.a"), newColorA)
+        XCTAssertEqual(state.identityColor(for: "com.test.color.b"), newColorB)
+        XCTAssertEqual(state.cachedIdentityColorCount, 2)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+
+        await scanner.resumeScan(at: 0, with: [])
+        await waitUntil { !state.isLoading }
+    }
+
+    func test_loadAppsForce_ignoresStaleIdentityColorCompletionsFromPriorGeneration() async {
+        let scanner = ControlledScanner()
+        let extractor = ControlledIdentityColorExtractor()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        let staleColor = IdentityColor(lightness: 0.55, chroma: 0.14, hue: 15)
+        let freshColor = IdentityColor(lightness: 0.70, chroma: 0.19, hue: 260)
+
+        // Start a gen-0 extraction and hold it suspended.
+        let oldGeneration = state.currentIdentityColorGeneration
+        XCTAssertNil(state.identityColor(for: "com.test.stale.race"))
+        await extractor.waitForRequestCount(1)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1)
+
+        // Force reload advances generation and clears cache + in-flight set.
+        state.loadApps(force: true)
+        await scanner.waitForScanCount(1)
+        XCTAssertEqual(state.currentIdentityColorGeneration, oldGeneration + 1)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+        XCTAssertEqual(state.cachedIdentityColorCount, 0)
+
+        // Direct stale finishIdentityColor callback with older generation must be dropped silently.
+        let identityRevBeforeDirect = state.identityColorRevision
+        let iconRevBeforeDirect = state.iconCacheRevision
+        state.finishIdentityColor(
+            staleColor,
+            for: "com.test.direct.stale",
+            iconDecoded: true,
+            generation: oldGeneration
+        )
+        XCTAssertEqual(state.identityColorRevision, identityRevBeforeDirect)
+        XCTAssertEqual(state.iconCacheRevision, iconRevBeforeDirect)
+        XCTAssertEqual(state.cachedIdentityColorCount, 0)
+
+        // Start a fresh gen-1 extraction for the SAME bundle ID before the gen-0 task finishes.
+        XCTAssertNil(state.identityColor(for: "com.test.stale.race"))
+        await extractor.waitForRequestCount(2)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1)
+
+        let identityRevBeforeStaleResume = state.identityColorRevision
+        let iconRevBeforeStaleResume = state.iconCacheRevision
+
+        // Resume the stale gen-0 task with a color and iconDecoded=true: must be completely ignored.
+        await extractor.resumeRequest(at: 0, color: staleColor, iconDecoded: true)
+        try? await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(state.identityColorRevision, identityRevBeforeStaleResume)
+        XCTAssertEqual(state.iconCacheRevision, iconRevBeforeStaleResume)
+        XCTAssertEqual(state.cachedIdentityColorCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1, "stale completion must not clear active gen-1 in-flight entry")
+
+        // Resume the gen-1 task and verify it populates cache and bumps revision once.
+        await extractor.resumeRequest(at: 1, color: freshColor, iconDecoded: false)
+        await waitUntil { state.identityColorRevision != identityRevBeforeStaleResume }
+
+        XCTAssertEqual(state.identityColorRevision, identityRevBeforeStaleResume + 1)
+        XCTAssertEqual(state.iconCacheRevision, iconRevBeforeStaleResume)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+        XCTAssertEqual(state.identityColor(for: "com.test.stale.race"), freshColor)
+
+        await scanner.resumeScan(at: 0, with: [])
+        await waitUntil { !state.isLoading }
+    }
 }

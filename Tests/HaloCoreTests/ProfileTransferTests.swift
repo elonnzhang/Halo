@@ -2406,4 +2406,54 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(restorable.keys.sorted(), ["com.apple.Safari"])
         XCTAssertEqual(restorable["com.apple.Safari"]?.map(\.payload), [safeURL])
     }
+
+    // MARK: - Batch 189 / Wave-80: Multi-profile totalCustomActionCount deduplication
+
+    @MainActor
+    func test_importPreview_totalCustomActionCount_deduplicatesSharedBundleIDsAcrossProfiles() throws {
+        let safariAction1 = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        let safariAction2 = HaloAction(label: "New Tab", kind: .keyboardShortcut, payload: "cmd+t")
+        let finderAction = HaloAction(label: "Downloads", kind: .openFolder, payload: "~/Downloads")
+        let notesAction = HaloAction(label: "Daily", kind: .runShortcut, payload: "Daily Note")
+
+        let work = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: ["com.apple.Safari", "com.apple.Finder", nil, nil],
+            slotCount: 4
+        )
+        let writing = BindingProfile(
+            name: "Writing",
+            pinnedBundleIDs: ["com.apple.Safari", "com.apple.Notes", nil, nil],
+            slotCount: 4
+        )
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Safari": [safariAction1, safariAction2],
+            "com.apple.Finder": [finderAction],
+            "com.apple.Notes": [notesAction],
+        ]
+
+        let data = try ProfileTransfer.exportAllProfiles(
+            [work, writing],
+            actions: actions,
+            exportedAt: nil,
+            homeDirectoryPath: fakeHome
+        )
+        let doc = try ProfileTransfer.decode(data)
+        let preview = ProfileTransfer.preview(doc, isAppInstalled: { _ in true })
+
+        XCTAssertEqual(preview.profiles.count, 2)
+        XCTAssertEqual(preview.profiles[0].customActionCount, 3)
+        XCTAssertEqual(preview.profiles[1].customActionCount, 3)
+        XCTAssertEqual(preview.totalCustomActionCount, 4)
+        XCTAssertEqual(preview.totalCustomActionCount, preview.actionBreakdown.totalCount)
+        XCTAssertEqual(preview.actionBreakdown, ActionImportBreakdown(willAddCount: 4, skippedExistingCount: 0))
+
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.importProfiles(from: doc)
+        let restoredCount = prefs.allActionBindings.values.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(restoredCount, 4)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari"), [safariAction1, safariAction2])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [finderAction])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes"), [notesAction])
+    }
 }

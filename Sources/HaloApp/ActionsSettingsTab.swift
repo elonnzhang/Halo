@@ -25,6 +25,12 @@ struct ActionsTab: View {
     @State private var revealRequestID = UUID()
     @State private var revealingBundleID: String?
 
+    private struct RevealResult: Sendable {
+        let url: URL
+        let displayName: String
+        let prefetchedIcon: Bool
+    }
+
     private enum Destination: Identifiable {
         case picker
         case editor(ActionEditorTarget)
@@ -126,12 +132,7 @@ struct ActionsTab: View {
         .sheet(item: $sheet, onDismiss: {
             guard let bundleID = pendingEditorBundleID else { return }
             pendingEditorBundleID = nil
-            let count = prefs.actions(forBundleID: bundleID).count
-            if count > 0 {
-                selectedBundleID = bundleID
-            }
-            guard count < HaloAction.maxCustomChipsPerApp else { return }
-            addAction(for: bundleID)
+            presentPendingEditor(for: bundleID)
         }) { destination in
             switch destination {
             case .picker:
@@ -175,7 +176,10 @@ struct ActionsTab: View {
     }
 
     private func openPicker() {
-        guard sheet == nil, pendingEditorBundleID == nil else { return }
+        guard sheet == nil,
+              pendingEditorBundleID == nil,
+              ProfileTransferUI.canPresentSettingsModal
+        else { return }
         sheet = .picker
     }
 
@@ -201,13 +205,36 @@ struct ActionsTab: View {
         }
     }
 
+    /// Runs from `.sheet(item:onDismiss:)` after `.picker` finishes dismissing.
+    /// Does not call `ProfileTransferUI.canPresentSettingsModal` because AppKit
+    /// may still report the closing picker sheet in `window.attachedSheet` /
+    /// `window.sheets` during `onDismiss`.
+    private func presentPendingEditor(for bundleID: String) {
+        let count = prefs.actions(forBundleID: bundleID).count
+        if count > 0 {
+            selectedBundleID = bundleID
+        }
+        guard sheet == nil,
+              pendingEditorBundleID == nil,
+              NSApp?.modalWindow == nil,
+              count < HaloAction.maxCustomChipsPerApp
+        else { return }
+        sheet = .editor(ActionEditorTarget(bundleID: bundleID, existing: nil))
+    }
+
     private func addAction(for id: String) {
-        guard sheet == nil, pendingEditorBundleID == nil else { return }
+        guard sheet == nil,
+              pendingEditorBundleID == nil,
+              ProfileTransferUI.canPresentSettingsModal
+        else { return }
         sheet = .editor(ActionEditorTarget(bundleID: id, existing: nil))
     }
 
     private func editAction(at index: Int, for id: String) {
-        guard sheet == nil, pendingEditorBundleID == nil else { return }
+        guard sheet == nil,
+              pendingEditorBundleID == nil,
+              ProfileTransferUI.canPresentSettingsModal
+        else { return }
         let current = prefs.actions(forBundleID: id)
         guard current.indices.contains(index) else { return }
         sheet = .editor(ActionEditorTarget(bundleID: id, existing: current[index]))
@@ -234,6 +261,12 @@ struct ActionsTab: View {
         if previous.count == 1 {
             if draftBundleID == id {
                 draftBundleID = nil
+            }
+            if revealingBundleID == id {
+                revealTask?.cancel()
+                revealTask = nil
+                revealingBundleID = nil
+                revealRequestID = UUID()
             }
             if selectedBundleID == id {
                 selectedBundleID = sortedBundleIDs.first { $0 != id }
@@ -268,6 +301,12 @@ struct ActionsTab: View {
         let appName = appNameCache[id] ?? id
         if draftBundleID == id {
             draftBundleID = nil
+        }
+        if revealingBundleID == id {
+            revealTask?.cancel()
+            revealTask = nil
+            revealingBundleID = nil
+            revealRequestID = UUID()
         }
         prefs.setActions([], forBundleID: id)
         if selectedBundleID == id {
@@ -309,19 +348,40 @@ struct ActionsTab: View {
                     revealingBundleID = nil
                 }
             }
-            let worker = Task.detached(priority: .userInitiated) { () -> URL? in
+            let worker = Task.detached(priority: .userInitiated) { () -> RevealResult? in
                 guard !Task.isCancelled else { return nil }
-                return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+                    return nil
+                }
+                guard !Task.isCancelled else { return nil }
+                AppIconResolver.invalidateMissing(for: id)
+                let displayName = AppIconResolver.localizedAppName(for: url)
+                var prefetchedIcon = false
+                if AppIconResolver.cachedIcon(for: id) == nil {
+                    AppIconResolver.prefetchIcon(bundleID: id, url: url)
+                    prefetchedIcon = true
+                }
+                return RevealResult(url: url, displayName: displayName, prefetchedIcon: prefetchedIcon)
             }
-            let url = await withTaskCancellationHandler {
+            let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
-            guard !Task.isCancelled, revealRequestID == requestID else { return }
+            guard !Task.isCancelled,
+                  revealRequestID == requestID,
+                  allRelevantBundleIDs.contains(id)
+            else { return }
 
-            if let url {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+            if let result {
+                if appNameCache[id] != result.displayName {
+                    appNameCache[id] = result.displayName
+                }
+                let clearedMissing = missingIconBundleIDs.remove(id) != nil
+                if result.prefetchedIcon || clearedMissing {
+                    iconCacheVersion &+= 1
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([result.url])
             } else {
                 SettingsToastCenter.shared.show(
                     NSLocalizedString(
