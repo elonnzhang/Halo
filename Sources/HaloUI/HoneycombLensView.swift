@@ -293,6 +293,96 @@ struct HoneycombLensView: View {
         !GridState.trimmedSearchQuery(searchQuery).isEmpty && filteredCount == 0
     }
 
+    /// Returns `true` when ALL Launchpad lens interactions (drag, tap-to-launch,
+    /// context menu, VoiceOver activation, and empty-search actions) may be
+    /// processed. Blocks trailing events during dismiss/leave fades
+    /// (`active == false`) and while a launch commit is already in flight
+    /// (`committingBundleID != nil`).
+    internal static func canHandleInteraction(
+        active: Bool,
+        committingBundleID: String?
+    ) -> Bool {
+        active && committingBundleID == nil
+    }
+
+    @MainActor
+    internal static func handleDragChanged(
+        to location: CGPoint,
+        gridState: GridState,
+        active: Bool
+    ) {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+            return
+        }
+        gridState.lens.drag(to: location)
+    }
+
+    @MainActor
+    internal static func handleDragEnded(
+        at location: CGPoint,
+        viewSize: CGSize,
+        topSafeInset: CGFloat,
+        gridState: GridState,
+        active: Bool,
+        onCommit: () -> Void
+    ) {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+            return
+        }
+        guard gridState.lens.endDrag() else { return }
+        guard let hitID = gridState.lens.hitTest(
+            viewPoint: location,
+            viewSize: viewSize,
+            topSafeInset: topSafeInset
+        ) else { return }
+        handleLaunch(hitID, gridState: gridState, active: active, onCommit: onCommit)
+    }
+
+    @MainActor
+    internal static func handleContextMenu(
+        at viewPoint: CGPoint,
+        screenPoint: CGPoint,
+        viewSize: CGSize,
+        topSafeInset: CGFloat,
+        gridState: GridState,
+        active: Bool
+    ) {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID),
+              !gridState.isContextMenuOpen,
+              let hitID = gridState.lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
+              let app = gridState.app(forBundleID: hitID)
+        else { return }
+        gridState.selectedBundleID = hitID
+        gridState.onContextMenuRequest?(app, screenPoint)
+    }
+
+    @MainActor
+    internal static func handleLaunch(
+        _ bundleID: String,
+        gridState: GridState,
+        active: Bool,
+        onCommit: () -> Void
+    ) {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+            return
+        }
+        gridState.lens.stop()
+        gridState.selectedBundleID = bundleID
+        onCommit()
+    }
+
+    @MainActor
+    internal static func handleAccessibilityActivate(
+        gridState: GridState,
+        active: Bool,
+        onCommit: () -> Void
+    ) {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+            return
+        }
+        onCommit()
+    }
+
     private var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
@@ -346,6 +436,10 @@ struct HoneycombLensView: View {
                 filteredCount: gridState.filteredApps.count
             )
             let tickActive = active || gridState.committingBundleID != nil
+            let canInteract = Self.canHandleInteraction(
+                active: active,
+                committingBundleID: gridState.committingBundleID
+            )
 
             ZStack {
                 if isEmptySearch {
@@ -357,6 +451,7 @@ struct HoneycombLensView: View {
                         lens: gridState.lens,
                         metrics: lensMetrics,
                         topSafeInset: topSafeInset,
+                        active: active,
                         tickActive: tickActive,
                         reduceMotion: reduceMotion,
                         highContrast: isHighContrast,
@@ -373,6 +468,7 @@ struct HoneycombLensView: View {
                     )
                 }
             }
+            .allowsHitTesting(canInteract)
             .frame(width: size.width, height: size.height)
             .onAppear {
                 syncModel(lensMetrics, animated: false)
@@ -431,6 +527,10 @@ struct HoneycombLensView: View {
                     style: style,
                     highContrast: highContrast
                 ) {
+                    guard Self.canHandleInteraction(
+                        active: active,
+                        committingBundleID: gridState.committingBundleID
+                    ) else { return }
                     gridState.clearSearch()
                 }
 
@@ -441,6 +541,10 @@ struct HoneycombLensView: View {
                         style: style,
                         highContrast: highContrast
                     ) {
+                        guard Self.canHandleInteraction(
+                            active: active,
+                            committingBundleID: gridState.committingBundleID
+                        ) else { return }
                         gridState.toggleRunningOnlyFilter()
                         LiveCurationFeedback.selectionTick()
                     }
@@ -532,17 +636,21 @@ struct HoneycombLensView: View {
     private func dragGesture(viewSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                guard gridState.committingBundleID == nil else { return }
-                gridState.lens.drag(to: value.location)
+                Self.handleDragChanged(
+                    to: value.location,
+                    gridState: gridState,
+                    active: active
+                )
             }
             .onEnded { value in
-                guard gridState.lens.endDrag() else { return }
-                guard let hitID = gridState.lens.hitTest(
-                    viewPoint: value.location,
+                Self.handleDragEnded(
+                    at: value.location,
                     viewSize: viewSize,
-                    topSafeInset: topSafeInset
-                ) else { return }
-                launch(hitID)
+                    topSafeInset: topSafeInset,
+                    gridState: gridState,
+                    active: active,
+                    onCommit: onCommit
+                )
             }
     }
 
@@ -550,19 +658,14 @@ struct HoneycombLensView: View {
     /// hand it to `onContextMenuRequest`. Leaves the lens in motion so a
     /// right-click never stops an inertial pan.
     private func requestContextMenu(at viewPoint: CGPoint, screenPoint: CGPoint, viewSize: CGSize) {
-        guard gridState.committingBundleID == nil, !gridState.isContextMenuOpen,
-              let hitID = gridState.lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
-              let app = gridState.app(forBundleID: hitID)
-        else { return }
-        gridState.selectedBundleID = hitID
-        gridState.onContextMenuRequest?(app, screenPoint)
-    }
-
-    private func launch(_ bundleID: String) {
-        guard gridState.committingBundleID == nil else { return }
-        gridState.lens.stop()
-        gridState.selectedBundleID = bundleID
-        onCommit()
+        Self.handleContextMenu(
+            at: viewPoint,
+            screenPoint: screenPoint,
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: active
+        )
     }
 }
 
@@ -575,6 +678,7 @@ private struct HoneycombLensCanvas: View {
     @ObservedObject var lens: HoneycombLensModel
     let metrics: HoneycombLensGeometry.Metrics
     let topSafeInset: CGFloat
+    let active: Bool
     let tickActive: Bool
     let reduceMotion: Bool
     let highContrast: Bool
@@ -628,7 +732,13 @@ private struct HoneycombLensCanvas: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(NSLocalizedString("All applications", comment: "")))
         .accessibilityValue(accessibilityValueText)
-        .accessibilityAction { onCommit() }
+        .accessibilityAction {
+            HoneycombLensView.handleAccessibilityActivate(
+                gridState: gridState,
+                active: active,
+                onCommit: onCommit
+            )
+        }
     }
 
     private var accessibilityValueText: Text {

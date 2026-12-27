@@ -365,12 +365,7 @@ extension RadialView {
         let compactDot = effectiveIconSize < 38
         let slotActivate: (() -> Void)? = (practice == nil || practice?.interactive == true)
             ? { [state] in
-                if case .committing(let committingSlot) = state.phase, committingSlot == slot.id {
-                    return
-                }
-                RadialView.clearStaleArcSelectionForSlotCommit(on: state)
-                state.phase = .previewing(slot.id)
-                state.onCommit?()
+                RadialView.handleSlotActivate(slotID: slot.id, on: state)
             }
             : nil
         return ZStack {

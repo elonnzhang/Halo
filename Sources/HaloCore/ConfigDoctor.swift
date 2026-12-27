@@ -337,7 +337,8 @@ public enum ConfigDoctor {
     public static func applyCleanup(
         report: ConfigDoctorReport,
         categories: Set<ConfigDoctorCategory> = Set(ConfigDoctorCategory.allCases),
-        to prefs: AppPreferences
+        to prefs: AppPreferences,
+        doesPathExist: ((String) -> Bool)? = nil
     ) -> ConfigDoctorCleanupResult {
         var clearedMissingPins = 0
         var deduplicatedPins = 0
@@ -374,22 +375,20 @@ public enum ConfigDoctor {
 
                 if wantsDuplicates {
                     for finding in report.findings {
-                        guard case .duplicatePin(let profileID, _, let slotIndices, let bundleID) = finding,
+                        guard case .duplicatePin(let profileID, _, _, let bundleID) = finding,
                               let normalizedTarget = normalizedBundleID(bundleID),
                               let idx = profiles.firstIndex(where: { $0.id == profileID })
                         else { continue }
-                        if let keptSlot = slotIndices.first,
-                           profiles[idx].pinnedBundleIDs.indices.contains(keptSlot),
-                           let current = profiles[idx].pinnedBundleIDs[keptSlot],
-                           normalizedBundleID(current) == normalizedTarget,
+                        let liveMatchingSlots = profiles[idx].pinnedBundleIDs.enumerated().compactMap { slotIndex, entry -> Int? in
+                            normalizedBundleID(entry) == normalizedTarget ? slotIndex : nil
+                        }
+                        guard liveMatchingSlots.count >= 2, let keptSlot = liveMatchingSlots.first else { continue }
+                        if let current = profiles[idx].pinnedBundleIDs[keptSlot],
                            current != normalizedTarget {
                             profiles[idx].pinnedBundleIDs[keptSlot] = normalizedTarget
                             changed = true
                         }
-                        for duplicateSlot in slotIndices.dropFirst() {
-                            guard profiles[idx].pinnedBundleIDs.indices.contains(duplicateSlot),
-                                  normalizedBundleID(profiles[idx].pinnedBundleIDs[duplicateSlot]) == normalizedTarget
-                            else { continue }
+                        for duplicateSlot in liveMatchingSlots.dropFirst() {
                             profiles[idx].pinnedBundleIDs[duplicateSlot] = nil
                             deduplicatedPins += 1
                             changed = true
@@ -459,7 +458,7 @@ public enum ConfigDoctor {
 
                 if wantsConflictingTriggers {
                     var conflictingAppsByProfile: [UUID: Set<String>] = [:]
-                    var conflictingDisplayByProfile: [UUID: ProfileDisplayTrigger] = [:]
+                    var conflictingDisplayByProfile: [UUID: Set<ProfileDisplayTrigger>] = [:]
 
                     for finding in report.findings {
                         switch finding {
@@ -468,46 +467,56 @@ public enum ConfigDoctor {
                                 conflictingAppsByProfile[profileID, default: []].insert(normalized)
                             }
                         case .conflictingDisplayTrigger(let profileID, _, _, let trigger):
-                            conflictingDisplayByProfile[profileID] = trigger
+                            if trigger != .any {
+                                conflictingDisplayByProfile[profileID, default: []].insert(trigger)
+                            }
                         default:
                             continue
                         }
                     }
 
-                    for (profileID, conflictingBundleIDs) in conflictingAppsByProfile {
-                        guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
-                        let before = profiles[idx].triggerBundleIDs
-                        var removed = 0
-                        var trimmedAny = false
-                        var after: [String] = []
-                        after.reserveCapacity(before.count)
-                        for entry in before {
-                            guard let normalized = normalizedBundleID(entry) else {
-                                after.append(entry)
-                                continue
-                            }
-                            if conflictingBundleIDs.contains(normalized) {
-                                removed += 1
-                            } else {
-                                if normalized != entry { trimmedAny = true }
-                                after.append(normalized)
-                            }
-                        }
-                        if removed > 0 || trimmedAny {
-                            profiles[idx].triggerBundleIDs = after
-                            resolvedTriggerConflicts += removed
-                            changed = true
-                        }
-                    }
+                    for idx in profiles.indices {
+                        let profileID = profiles[idx].id
 
-                    for (profileID, trigger) in conflictingDisplayByProfile {
-                        guard trigger != .any,
-                              let idx = profiles.firstIndex(where: { $0.id == profileID }),
-                              profiles[idx].displayTrigger == trigger
-                        else { continue }
-                        profiles[idx].displayTrigger = .any
-                        resolvedTriggerConflicts += 1
-                        changed = true
+                        if let conflictingBundleIDs = conflictingAppsByProfile[profileID] {
+                            let earlierAppTriggers = Set(
+                                profiles[0..<idx].flatMap { $0.triggerBundleIDs.compactMap(normalizedBundleID) }
+                            )
+                            let liveConflicting = conflictingBundleIDs.intersection(earlierAppTriggers)
+                            if !liveConflicting.isEmpty {
+                                let before = profiles[idx].triggerBundleIDs
+                                var removed = 0
+                                var after: [String] = []
+                                after.reserveCapacity(before.count)
+                                for entry in before {
+                                    guard let normalized = normalizedBundleID(entry) else {
+                                        after.append(entry)
+                                        continue
+                                    }
+                                    if liveConflicting.contains(normalized) {
+                                        removed += 1
+                                    } else {
+                                        after.append(normalized)
+                                    }
+                                }
+                                if removed > 0 {
+                                    profiles[idx].triggerBundleIDs = after
+                                    resolvedTriggerConflicts += removed
+                                    changed = true
+                                }
+                            }
+                        }
+
+                        if let conflictingTriggers = conflictingDisplayByProfile[profileID] {
+                            let liveDisplayTrigger = profiles[idx].displayTrigger
+                            if liveDisplayTrigger != .any,
+                               conflictingTriggers.contains(liveDisplayTrigger),
+                               profiles[0..<idx].contains(where: { $0.displayTrigger == liveDisplayTrigger }) {
+                                profiles[idx].displayTrigger = .any
+                                resolvedTriggerConflicts += 1
+                                changed = true
+                            }
+                        }
                     }
                 }
 
@@ -531,6 +540,7 @@ public enum ConfigDoctor {
         }
 
         if categories.contains(.brokenActionPayloads) {
+            let pathExists = doesPathExist ?? { _ in false }
             var brokenByBundleID: [String: [UUID: HaloActionKind]] = [:]
             for finding in report.findings {
                 guard case .brokenActionPayload(let bundleID, let actionID, _, let kind) = finding,
@@ -543,7 +553,10 @@ public enum ConfigDoctor {
                       let broken = brokenByBundleID[bundleID]
                 else { continue }
                 let before = prefs.actions(forBundleID: bundleID)
-                let after = before.filter { broken[$0.id] != $0.kind }
+                let after = before.filter { action in
+                    guard broken[action.id] == action.kind else { return true }
+                    return !isBrokenPayload(action, doesPathExist: pathExists)
+                }
                 if after.count != before.count {
                     actionUpdates[bundleID] = after
                     removedBrokenActions += before.count - after.count

@@ -1676,6 +1676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func commitSelection() {
+        guard state.phase != .hidden || state.isGridMode else { return }
         // Ignore repeat commits (Return/Space, hold-release, re-click, or
         // VoiceOver action) on a slot whose cold-launch dwell is already in
         // flight. Switching to a different slot, Esc, or switching profiles

@@ -881,7 +881,8 @@ struct ConfigDoctorSheet: View {
                 let result = ConfigDoctor.applyCleanup(
                     report: report,
                     categories: target.categories,
-                    to: prefs
+                    to: prefs,
+                    doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
                 )
                 lastCleanupCount = result.totalFixed
                 pendingCleanup = nil

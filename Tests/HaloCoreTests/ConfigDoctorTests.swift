@@ -1105,4 +1105,239 @@ final class ConfigDoctorTests: XCTestCase {
         XCTAssertEqual(result.removedBrokenActions, 0)
         XCTAssertEqual(prefs.actions(forBundleID: "com.missing.Overlap"), [])
     }
+
+    // MARK: - Batch 154 / Wave-62: Live invariant re-verification on stale reports
+
+    @MainActor
+    func test_applyCleanup_staleDuplicatePin_preservesOnlyRemainingPin_andDeduplicatesLiveDuplicates() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.mutateProfiles { profiles in
+            profiles[0].slotCount = 4
+            profiles[0].pinnedBundleIDs = ["com.apple.Safari", nil, "com.apple.Safari", nil]
+            return true
+        }
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(report.findings(in: .duplicatePins).count, 1)
+
+        // User removes the first pin before clicking Clean up, leaving only slot 2.
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs[0] = nil
+            return true
+        }
+
+        let staleResult = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.duplicatePins],
+            to: prefs
+        )
+        XCTAssertEqual(staleResult.deduplicatedPins, 0)
+        XCTAssertEqual(staleResult.totalFixed, 0)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, [nil, nil, "com.apple.Safari", nil])
+
+        // When 3 duplicates become 2 (slot 0 removed, slots 1 & 2 still duplicated),
+        // cleanup preserves the earliest live slot (1) and removes only the live duplicate (2).
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs = ["com.apple.Safari", "  com.apple.Safari  ", "com.apple.Safari", nil]
+            return true
+        }
+        let tripleReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        prefs.mutateProfiles { profiles in
+            profiles[0].pinnedBundleIDs[0] = "com.apple.Terminal"
+            return true
+        }
+
+        let partialResult = ConfigDoctor.applyCleanup(
+            report: tripleReport,
+            categories: [.duplicatePins],
+            to: prefs
+        )
+        XCTAssertEqual(partialResult.deduplicatedPins, 1)
+        XCTAssertEqual(partialResult.totalFixed, 1)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, ["com.apple.Terminal", "com.apple.Safari", nil, nil])
+    }
+
+    @MainActor
+    func test_applyCleanup_staleConflictingAppTrigger_preservesTriggerWhenEarlierOwnerGone() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let imported = prefs.importProfiles(from: ProfileTransferDocument(profiles: [
+            ExportedProfile(name: "Secondary", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+            ExportedProfile(name: "Tertiary", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+        ]))
+        let secondaryID = imported[0].id
+        let tertiaryID = imported[1].id
+
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = ["com.apple.dt.Xcode"]
+            profiles[1].triggerBundleIDs = ["com.apple.dt.Xcode", "com.apple.Terminal"]
+            profiles[2].triggerBundleIDs = ["com.apple.dt.Xcode", "com.apple.Safari"]
+            return true
+        }
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(report.findings(in: .conflictingTriggers).count, 2)
+
+        // Case 1: Earlier owner has its trigger removed before cleanup.
+        // Secondary becomes the first live owner (preserved), while Tertiary still conflicts with Secondary (stripped).
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = []
+            return true
+        }
+
+        let afterOwnerCleared = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.conflictingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(afterOwnerCleared.resolvedTriggerConflicts, 1)
+        XCTAssertEqual(prefs.profiles.first { $0.id == secondaryID }?.triggerBundleIDs, ["com.apple.dt.Xcode", "com.apple.Terminal"])
+        XCTAssertEqual(prefs.profiles.first { $0.id == tertiaryID }?.triggerBundleIDs, ["com.apple.Safari"])
+
+        // Case 2: Earlier owner profile is deleted entirely before cleanup -> remaining profile keeps trigger.
+        prefs.mutateProfiles { profiles in
+            profiles[0].triggerBundleIDs = ["com.apple.Notes"]
+            profiles[1].triggerBundleIDs = ["com.apple.Notes"]
+            return true
+        }
+        let deleteReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(deleteReport.findings(in: .conflictingTriggers).count, 1)
+
+        prefs.mutateProfiles { profiles in
+            profiles.remove(at: 0)
+            return true
+        }
+
+        let afterOwnerDeleted = ConfigDoctor.applyCleanup(
+            report: deleteReport,
+            categories: [.conflictingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(afterOwnerDeleted.resolvedTriggerConflicts, 0)
+        XCTAssertEqual(afterOwnerDeleted.totalFixed, 0)
+        XCTAssertEqual(prefs.profiles.first { $0.id == secondaryID }?.triggerBundleIDs, ["com.apple.Notes"])
+    }
+
+    @MainActor
+    func test_applyCleanup_staleConflictingDisplayTrigger_preservesTriggerWhenEarlierOwnerChangedOrDeleted() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let imported = prefs.importProfiles(from: ProfileTransferDocument(profiles: [
+            ExportedProfile(name: "Desk", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+            ExportedProfile(name: "Studio", slotCount: 4, pinnedBundleIDs: [nil, nil, nil, nil]),
+        ]))
+        let deskID = imported[0].id
+        let studioID = imported[1].id
+
+        prefs.mutateProfiles { profiles in
+            profiles[0].displayTrigger = .externalDisplay
+            profiles[1].displayTrigger = .externalDisplay
+            profiles[2].displayTrigger = .externalDisplay
+            return true
+        }
+
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(report.findings(in: .conflictingTriggers).count, 2)
+
+        // Case 1: Earlier owner switches display trigger to .builtInOnly before cleanup.
+        // Desk becomes the sole first owner of .externalDisplay (preserved), while Studio still conflicts with Desk.
+        prefs.mutateProfiles { profiles in
+            profiles[0].displayTrigger = .builtInOnly
+            return true
+        }
+
+        let afterSwitch = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.conflictingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(afterSwitch.resolvedTriggerConflicts, 1)
+        XCTAssertEqual(prefs.profiles.first { $0.id == deskID }?.displayTrigger, .externalDisplay)
+        XCTAssertEqual(prefs.profiles.first { $0.id == studioID }?.displayTrigger, .any)
+
+        // Case 2: Earlier owner profile is deleted before cleanup -> remaining profile keeps display trigger.
+        prefs.mutateProfiles { profiles in
+            profiles[0].displayTrigger = .builtInOnly
+            profiles[1].displayTrigger = .builtInOnly
+            return true
+        }
+        let deleteReport = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertEqual(deleteReport.findings(in: .conflictingTriggers).count, 1)
+
+        prefs.mutateProfiles { profiles in
+            profiles.remove(at: 0)
+            return true
+        }
+
+        let afterDelete = ConfigDoctor.applyCleanup(
+            report: deleteReport,
+            categories: [.conflictingTriggers],
+            to: prefs
+        )
+        XCTAssertEqual(afterDelete.resolvedTriggerConflicts, 0)
+        XCTAssertEqual(afterDelete.totalFixed, 0)
+        XCTAssertEqual(prefs.profiles.first { $0.id == deskID }?.displayTrigger, .builtInOnly)
+    }
+
+    @MainActor
+    func test_applyCleanup_staleBrokenActionPayload_preservesRepairedURLAndRestoredFolder() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let urlID = UUID()
+        let stillBadURLID = UUID()
+        let folderID = UUID()
+        let stillMissingFolderID = UUID()
+
+        let brokenURL = HaloAction(id: urlID, label: "Docs", kind: .openURL, payload: "not a url")
+        let stillBadURL = HaloAction(id: stillBadURLID, label: "Broken", kind: .openURL, payload: "https://")
+        let missingFolder = HaloAction(id: folderID, label: "Projects", kind: .openFolder, payload: "/tmp/restored-projects")
+        let stillMissingFolder = HaloAction(id: stillMissingFolderID, label: "Gone", kind: .openFolder, payload: "/tmp/still-missing")
+
+        prefs.setActions([brokenURL, stillBadURL, missingFolder, stillMissingFolder], forBundleID: "com.apple.Finder")
+
+        var existingPaths: Set<String> = []
+        let report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { _ in true },
+            doesPathExist: { existingPaths.contains($0) }
+        )
+        XCTAssertEqual(report.findings(in: .brokenActionPayloads).count, 4)
+
+        // Before cleanup: user fixes `brokenURL` in-place (same UUID & kind) AND creates `/tmp/restored-projects` on disk.
+        let repairedURL = HaloAction(id: urlID, label: "Docs", kind: .openURL, payload: "https://example.com/docs")
+        prefs.setActions([repairedURL, stillBadURL, missingFolder, stillMissingFolder], forBundleID: "com.apple.Finder")
+        existingPaths.insert("/tmp/restored-projects")
+
+        let result = ConfigDoctor.applyCleanup(
+            report: report,
+            categories: [.brokenActionPayloads],
+            to: prefs,
+            doesPathExist: { existingPaths.contains($0) }
+        )
+        XCTAssertEqual(result.removedBrokenActions, 2)
+        XCTAssertEqual(result.totalFixed, 2)
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [repairedURL, missingFolder])
+
+        // Legacy callers omitting `doesPathExist` still preserve repaired `.openURL` actions
+        // while removing syntactically valid `.openFolder` entries reported broken.
+        let legacyPrefs = AppPreferences(defaults: makeIsolatedDefaults())
+        let legacyURLID = UUID()
+        let legacyFolderID = UUID()
+        let legacyBadURL = HaloAction(id: legacyURLID, label: "Site", kind: .openURL, payload: "bad link")
+        let legacyMissingFolder = HaloAction(id: legacyFolderID, label: "LegacyDir", kind: .openFolder, payload: "/tmp/legacy-gone")
+        legacyPrefs.setActions([legacyBadURL, legacyMissingFolder], forBundleID: "com.apple.Safari")
+
+        let legacyReport = ConfigDoctor.diagnose(
+            preferences: legacyPrefs,
+            isAppInstalled: { _ in true },
+            doesPathExist: { _ in false }
+        )
+        let legacyFixedURL = HaloAction(id: legacyURLID, label: "Site", kind: .openURL, payload: "https://example.com")
+        legacyPrefs.setActions([legacyFixedURL, legacyMissingFolder], forBundleID: "com.apple.Safari")
+
+        let legacyResult = ConfigDoctor.applyCleanup(
+            report: legacyReport,
+            categories: [.brokenActionPayloads],
+            to: legacyPrefs
+        )
+        XCTAssertEqual(legacyResult.removedBrokenActions, 1)
+        XCTAssertEqual(legacyPrefs.actions(forBundleID: "com.apple.Safari"), [legacyFixedURL])
+    }
 }

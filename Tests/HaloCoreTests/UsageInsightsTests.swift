@@ -1033,4 +1033,97 @@ final class UsageInsightsTests: XCTestCase {
         let parsed = DiagnosticLogParser.readTail(from: realLogURL, limit: 10, flush: false)
         XCTAssertEqual(parsed.map(\.message), ["real-line-0", "real-line-1"])
     }
+
+    // MARK: - Batch 154 / Wave-62: Future clock-skew upper bound parity with UsageStore
+
+    func test_analyze_enforcesMaxFutureSkewUpperBound_matchingUsageStore() {
+        let withinSkew60 = now.addingTimeInterval(60)
+        let atSkewLimit = now.addingTimeInterval(UsageStore.maxFutureSkewSeconds) // +300s
+        let justOverSkew = now.addingTimeInterval(UsageStore.maxFutureSkewSeconds + 1) // +301s
+        let farFuture = now.addingTimeInterval(365 * 86_400) // +1yr
+
+        let records: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: "com.example.recent", name: "Recent"), activations: 10, lastUsed: now.addingTimeInterval(-60)),
+            UsageRecord(app: AppRef(bundleID: "com.example.skew60", name: "Skew60"), activations: 20, lastUsed: withinSkew60),
+            UsageRecord(app: AppRef(bundleID: "com.example.skew300", name: "Skew300"), activations: 30, lastUsed: atSkewLimit),
+            UsageRecord(app: AppRef(bundleID: "com.example.skew301", name: "Skew301"), activations: 500, lastUsed: justOverSkew),
+            UsageRecord(app: AppRef(bundleID: "com.example.future1yr", name: "Future1Yr"), activations: 999, lastUsed: farFuture),
+            // Duplicate bundleID where one record is valid and another is future-skewed -> only valid counts.
+            UsageRecord(app: AppRef(bundleID: "com.example.mixed", name: "MixedValid"), activations: 5, lastUsed: now.addingTimeInterval(-120)),
+            UsageRecord(app: AppRef(bundleID: "com.example.mixed", name: "MixedFuture"), activations: 400, lastUsed: farFuture),
+        ]
+
+        let excluded: Set<String> = ["com.example.skew301", "com.example.future1yr"]
+
+        // 1. Standard MRU mode: +300s and +60s retained in order; +301s and +1yr excluded.
+        let mru = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mru.trackedAppCount, 4)
+        XCTAssertEqual(mru.totalActivations7d, 65) // 10 + 20 + 30 + 5
+        XCTAssertEqual(
+            mru.slots.compactMap(\.bundleID),
+            ["com.example.skew300", "com.example.skew60", "com.example.recent", "com.example.mixed"]
+        )
+        XCTAssertEqual(mru.slots[0].normalizedScore, 1.0, accuracy: 0.0001) // maxActivations == 30, not 999
+        XCTAssertEqual(mru.slots[3].activations7d, 5)
+        XCTAssertEqual(mru.slots[3].appName, "MixedValid")
+        XCTAssertTrue(mru.runnerUps.isEmpty)
+        XCTAssertTrue(Set(mru.slots.compactMap(\.bundleID)).isDisjoint(with: excluded))
+
+        // 2. Standard MFU mode with runner-ups (3 slots filled via pin -> verify runner-ups exclude future-skewed).
+        let mfu = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.skew301", nil, nil, nil],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mfu.trackedAppCount, 4)
+        XCTAssertEqual(mfu.totalActivations7d, 65)
+        // Pinned future-skewed app gets 0 activations & nil lastUsed since its future record was filtered out.
+        XCTAssertEqual(mfu.slots[0].bundleID, "com.example.skew301")
+        XCTAssertEqual(mfu.slots[0].source, .pinned)
+        XCTAssertEqual(mfu.slots[0].activations7d, 0)
+        XCTAssertNil(mfu.slots[0].lastUsed)
+        XCTAssertEqual(
+            mfu.slots.dropFirst().compactMap(\.bundleID),
+            ["com.example.skew300", "com.example.skew60", "com.example.recent"]
+        )
+        XCTAssertEqual(mfu.runnerUps.map(\.bundleID), ["com.example.mixed"])
+        XCTAssertTrue(Set(mfu.runnerUps.map(\.bundleID)).isDisjoint(with: excluded))
+
+        // 3. Spatial Memory & Running Dock Apps modes share the exact same upper-bound filter.
+        let spatial = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.skew300", nil, nil, nil],
+            records: records,
+            now: now,
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(spatial.trackedAppCount, 4)
+        XCTAssertEqual(spatial.totalActivations7d, 65)
+        XCTAssertEqual(spatial.runnerUps.map(\.bundleID), ["com.example.skew60", "com.example.recent", "com.example.mixed"])
+
+        let running = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.example.skew301", "com.example.skew300"]
+        )
+        XCTAssertEqual(running.trackedAppCount, 4)
+        XCTAssertEqual(running.totalActivations7d, 65)
+        XCTAssertEqual(running.slots[0].activations7d, 0)
+        XCTAssertNil(running.slots[0].lastUsed)
+        XCTAssertEqual(running.slots[1].activations7d, 30)
+        XCTAssertEqual(running.runnerUps.map(\.bundleID), ["com.example.skew60", "com.example.recent", "com.example.mixed"])
+    }
 }

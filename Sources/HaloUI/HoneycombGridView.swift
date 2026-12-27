@@ -141,6 +141,25 @@ public struct HoneycombGridView: View {
             && filteredCount == 0
     }
 
+    /// Returns `true` when ALL chrome controls (`ProfileTabBar`, search clear,
+    /// running-only filter, and empty-running reset) may respond to pointer or
+    /// VoiceOver interaction. Blocks late taps during dismiss/leave fades
+    /// (`isGridMode == false`) and while a launch commit is already in flight
+    /// (`committingBundleID != nil`).
+    internal static func canHandleChromeInteraction(
+        isGridMode: Bool,
+        committingBundleID: String?
+    ) -> Bool {
+        isGridMode && committingBundleID == nil
+    }
+
+    private var canInteractWithChrome: Bool {
+        Self.canHandleChromeInteraction(
+            isGridMode: state.isGridMode,
+            committingBundleID: gridState.committingBundleID
+        )
+    }
+
     private var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
@@ -254,6 +273,7 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private func topChrome(viewportWidth: CGFloat) -> some View {
+        let canInteract = canInteractWithChrome
         let tabBarScale = min(max(HaloUI.Geometry.panelScale, 0.5), 1.15)
         let tabBarMaxWidth = Self.profileTabBarMaxWidth(
             viewportWidth: viewportWidth,
@@ -264,16 +284,24 @@ public struct HoneycombGridView: View {
                 ProfileTabBar(
                     pills: state.profilePills,
                     activeID: state.activeProfileID,
-                    onSwitch: { id in state.onSwitchProfile?(id) },
+                    onSwitch: { id in
+                        guard Self.canHandleChromeInteraction(
+                            isGridMode: state.isGridMode,
+                            committingBundleID: gridState.committingBundleID
+                        ) else { return }
+                        state.onSwitchProfile?(id)
+                    },
                     maxWidth: tabBarMaxWidth
                 )
                 .frame(maxWidth: tabBarMaxWidth > 0 ? min(viewportWidth, tabBarMaxWidth) : nil)
                 .scaleEffect(tabBarScale)
+                .allowsHitTesting(canInteract)
             }
             searchBarRow(viewportWidth: viewportWidth)
         }
         .padding(.top, max(18, gridState.menuBarInset + 10))
         .frame(maxWidth: .infinity, alignment: .top)
+        .allowsHitTesting(canInteract)
     }
 
     @ViewBuilder
@@ -322,6 +350,10 @@ public struct HoneycombGridView: View {
                 }
 
                 Button {
+                    guard Self.canHandleChromeInteraction(
+                        isGridMode: state.isGridMode,
+                        committingBundleID: gridState.committingBundleID
+                    ) else { return }
                     gridState.clearSearch()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -359,7 +391,7 @@ public struct HoneycombGridView: View {
         )
         .shadow(color: .black.opacity(hasQuery ? 0.36 : 0.16), radius: hasQuery ? 10 : 5, y: 2)
         .opacity(style.containerOpacity)
-        .allowsHitTesting(hasQuery)
+        .allowsHitTesting(hasQuery && canInteractWithChrome)
         .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: hasQuery)
         .animation(reduceMotion ? nil : .Halo.echo(reduceMotion: false), value: gridState.runningOnlyFilter)
     }
@@ -409,6 +441,10 @@ public struct HoneycombGridView: View {
             comment: "ALL running-only filter pill tooltip"
         )
         Button {
+            guard Self.canHandleChromeInteraction(
+                isGridMode: state.isGridMode,
+                committingBundleID: gridState.committingBundleID
+            ) else { return }
             gridState.toggleRunningOnlyFilter()
             LiveCurationFeedback.selectionTick()
         } label: {
@@ -476,6 +512,7 @@ public struct HoneycombGridView: View {
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
+        .allowsHitTesting(canInteractWithChrome)
         .opacity(highContrast ? style.containerOpacity : (isActive ? 1.0 : 0.82))
         .fixedSize()
         .help(tooltip)
@@ -505,6 +542,10 @@ public struct HoneycombGridView: View {
                 .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.86))
 
             Button {
+                guard Self.canHandleChromeInteraction(
+                    isGridMode: state.isGridMode,
+                    committingBundleID: gridState.committingBundleID
+                ) else { return }
                 gridState.toggleRunningOnlyFilter()
                 LiveCurationFeedback.selectionTick()
             } label: {
@@ -544,6 +585,7 @@ public struct HoneycombGridView: View {
             .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
             .padding(.top, 4)
         }
+        .allowsHitTesting(canInteractWithChrome)
     }
 
     // MARK: - Bottom chrome (isolated zoom pill + selection capsule)

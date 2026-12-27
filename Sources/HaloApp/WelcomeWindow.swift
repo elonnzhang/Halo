@@ -285,6 +285,8 @@ private final class WelcomeOverlayPanel: NSPanel {
         defer flag: Bool
     ) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        self.hidesOnDeactivate = false
+        self.canHide = false
         self.identifier = SecondaryWindowPlacement.secondaryWindowIdentifier
     }
 

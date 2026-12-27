@@ -241,9 +241,7 @@ public struct RadialView: View {
                     visibleBounds: state.visibleCanvasBounds,
                     selectedWindowIndex: state.arcSelectedWindowIndex,
                     onSelectChip: { idx in
-                        state.arcSelectedWindowIndex = nil
-                        state.arcHoverChip = idx
-                        state.onCommit?()
+                        Self.handleSelectArcChip(idx, on: state)
                     }
                 )
             }
@@ -428,37 +426,108 @@ public struct RadialView: View {
         // nothing.
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                if let practice, !practice.interactive { return }
-                if practice == nil, let arc = state.activeArc {
-                    if let chip = arcChipIndex(atGestureLocation: value.location, for: arc) {
-                        if state.arcHoverChip != chip {
-                            state.arcHoverChip = chip
-                        }
-                        return
-                    }
-                    Self.clearStaleArcSelectionForSlotCommit(on: state)
-                }
-                state.updateHover(slot: sectorIndex(at: value.location))
+                Self.handleGestureChanged(
+                    on: state,
+                    isInteractive: practice?.interactive ?? true,
+                    isPracticeMode: practice != nil,
+                    arcChipIndex: { arc in arcChipIndex(atGestureLocation: value.location, for: arc) },
+                    sectorIndex: { sectorIndex(at: value.location) }
+                )
             }
             .onEnded { value in
-                if let practice, !practice.interactive { return }
-                if practice == nil, let arc = state.activeArc {
-                    if let chip = arcChipIndex(atGestureLocation: value.location, for: arc) {
-                        state.arcHoverChip = chip
-                        state.onCommit?()
-                        return
-                    }
-                    // A stale chip hover or keyboard window focus must not hijack a slot commit.
-                    Self.clearStaleArcSelectionForSlotCommit(on: state)
-                }
-                if let i = sectorIndex(at: value.location) {
-                    if case .committing(let committingSlot) = state.phase, committingSlot == i {
-                        return
-                    }
-                    state.phase = .previewing(i)
-                    state.onCommit?()
-                }
+                Self.handleGestureEnded(
+                    on: state,
+                    isInteractive: practice?.interactive ?? true,
+                    isPracticeMode: practice != nil,
+                    arcChipIndex: { arc in arcChipIndex(atGestureLocation: value.location, for: arc) },
+                    sectorIndex: { sectorIndex(at: value.location) }
+                )
             }
+    }
+
+    /// Handles pointer drag/hover updates on the wheel while ensuring a
+    /// dismissed (`.hidden`) or in-flight `.committing` wheel can never be
+    /// mutated or resurrected by trailing gesture callbacks.
+    @MainActor
+    static func handleGestureChanged(
+        on state: HaloState,
+        isInteractive: Bool = true,
+        isPracticeMode: Bool = false,
+        arcChipIndex: (ActiveArc) -> Int?,
+        sectorIndex: () -> Int?
+    ) {
+        guard isInteractive, state.phase != .hidden else { return }
+        if case .committing = state.phase { return }
+        if !isPracticeMode, let arc = state.activeArc {
+            if let chip = arcChipIndex(arc) {
+                if state.arcHoverChip != chip {
+                    state.arcHoverChip = chip
+                }
+                return
+            }
+            clearStaleArcSelectionForSlotCommit(on: state)
+        }
+        state.updateHover(slot: sectorIndex())
+    }
+
+    /// Handles pointer release commits on the wheel. Blocks trailing releases
+    /// after dismiss (`.hidden`) and duplicate commits on the already
+    /// committing slot, while preserving the ability to switch to a different
+    /// slot during a cold-launch dwell.
+    @MainActor
+    static func handleGestureEnded(
+        on state: HaloState,
+        isInteractive: Bool = true,
+        isPracticeMode: Bool = false,
+        arcChipIndex: (ActiveArc) -> Int?,
+        sectorIndex: () -> Int?
+    ) {
+        guard isInteractive, state.phase != .hidden else { return }
+        if !isPracticeMode, let arc = state.activeArc {
+            if let chip = arcChipIndex(arc) {
+                handleSelectArcChip(chip, on: state)
+                return
+            }
+            // A stale chip hover or keyboard window focus must not hijack a slot commit.
+            clearStaleArcSelectionForSlotCommit(on: state)
+        }
+        if let i = sectorIndex() {
+            handleSlotActivate(slotID: i, on: state, isInteractive: isInteractive)
+        }
+    }
+
+    /// Handles Action Arc chip activation (pointer click or VoiceOver action).
+    /// Inert once the wheel is `.hidden`, the arc has closed, or the chip
+    /// index is out of range.
+    @MainActor
+    static func handleSelectArcChip(_ chipIndex: Int, on state: HaloState) {
+        guard state.phase != .hidden,
+              let arc = state.activeArc,
+              arc.chips.indices.contains(chipIndex)
+        else { return }
+        state.arcSelectedWindowIndex = nil
+        state.arcHoverChip = chipIndex
+        state.onCommit?()
+    }
+
+    /// Handles direct slot activation (pointer release or VoiceOver action).
+    /// Blocks `.hidden` resurrection and duplicate same-slot commits while
+    /// allowing the user to redirect to a different slot during a cold launch.
+    @MainActor
+    static func handleSlotActivate(
+        slotID: Int,
+        on state: HaloState,
+        isInteractive: Bool = true
+    ) {
+        guard isInteractive, state.phase != .hidden, (0..<state.slotCount).contains(slotID) else {
+            return
+        }
+        if case .committing(let committingSlot) = state.phase, committingSlot == slotID {
+            return
+        }
+        clearStaleArcSelectionForSlotCommit(on: state)
+        state.phase = .previewing(slotID)
+        state.onCommit?()
     }
 
     /// Clears stale Action Arc chip hover and keyboard window-capsule focus

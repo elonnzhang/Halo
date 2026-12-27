@@ -152,14 +152,17 @@ public enum UsageInsights {
         let clampedCount = max(4, min(12, slotCount))
         let safeNow = now.timeIntervalSinceReferenceDate.isFinite ? now : Date()
         let cutoff = safeNow.addingTimeInterval(-UsageStore.windowSeconds)
+        let maxAllowed = safeNow.addingTimeInterval(UsageStore.maxFutureSkewSeconds)
 
         // Keep only active records with finite timestamps inside the rolling 7-day
-        // window, exclude blank/blocklisted bundleIDs, and collapse duplicates via
+        // window (bounded by `UsageStore.maxFutureSkewSeconds`), exclude
+        // blank/blocklisted bundleIDs, and collapse duplicates via
         // `HaloEngine.canonicalise`.
         let windowRecords: [UsageRecord] = records.compactMap { record in
             guard record.activations > 0,
                   record.lastUsed.timeIntervalSinceReferenceDate.isFinite,
-                  record.lastUsed >= cutoff
+                  record.lastUsed >= cutoff,
+                  record.lastUsed <= maxAllowed
             else { return nil }
             let trimmedID = record.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedID.isEmpty, !blocklist.contains(trimmedID) else { return nil }
