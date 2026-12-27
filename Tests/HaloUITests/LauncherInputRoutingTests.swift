@@ -1,3 +1,4 @@
+import HaloCore
 import XCTest
 @testable import HaloUI
 
@@ -1898,6 +1899,231 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertFalse(
             LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: false),
             "staying outside grid mode must not force-dismiss OnboardingOverlay"
+        )
+    }
+
+    // MARK: - LauncherScrollAnchorPolicy
+
+    private func makeTestSlot(id: Int, bundleID: String?) -> HaloSlot {
+        let color = IdentityColor(lightness: 0.6, chroma: 0.15, hue: 180)
+        if let bundleID {
+            return HaloSlot(
+                id: id,
+                app: AppRef(bundleID: bundleID, name: bundleID),
+                identityColor: color,
+                runState: .running,
+                isPinned: true
+            )
+        }
+        return HaloSlot.emptySlot(id: id, fallback: color)
+    }
+
+    func test_scrollAnchorPolicy_returnsNilWhenHighlightDisabled() {
+        let slots = [
+            makeTestSlot(id: 0, bundleID: "com.apple.Safari"),
+            makeTestSlot(id: 1, bundleID: "com.apple.finder"),
+        ]
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: false,
+                summonOriginBundleID: "com.apple.Safari",
+                lastFrontmostBundleID: "com.apple.finder",
+                slotCount: 6,
+                slots: slots
+            )
+        )
+    }
+
+    func test_scrollAnchorPolicy_prefersSummonOriginOverStaleOrNilLastFrontmost() {
+        let slots = [
+            makeTestSlot(id: 0, bundleID: "com.apple.finder"),
+            makeTestSlot(id: 2, bundleID: "com.apple.Safari"),
+            makeTestSlot(id: 4, bundleID: "com.apple.Terminal"),
+        ]
+
+        // Prefer summonOriginBundleID over a stale lastFrontmostBundleID.
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.Safari",
+                lastFrontmostBundleID: "com.apple.finder",
+                slotCount: 6,
+                slots: slots
+            ),
+            2
+        )
+
+        // Works when lastFrontmostBundleID is nil and trims surrounding whitespace.
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "  com.apple.Terminal \n",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            ),
+            4
+        )
+
+        // When summonOriginBundleID is non-empty but not on the wheel, do NOT fall back to a stale app.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.example.NotOnWheel",
+                lastFrontmostBundleID: "com.apple.finder",
+                slotCount: 6,
+                slots: slots
+            )
+        )
+    }
+
+    func test_scrollAnchorPolicy_fallsBackToLastFrontmostWhenOriginIsNilOrBlank() {
+        let slots = [
+            makeTestSlot(id: 0, bundleID: nil),
+            makeTestSlot(id: 3, bundleID: "com.apple.finder"),
+        ]
+
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: nil,
+                lastFrontmostBundleID: "com.apple.finder",
+                slotCount: 6,
+                slots: slots
+            ),
+            3
+        )
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "   \t\n ",
+                lastFrontmostBundleID: " com.apple.finder ",
+                slotCount: 6,
+                slots: slots
+            ),
+            3
+        )
+
+        // Both nil or blank -> nil.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: nil,
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            )
+        )
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "  ",
+                lastFrontmostBundleID: "\n\t",
+                slotCount: 6,
+                slots: slots
+            )
+        )
+    }
+
+    func test_scrollAnchorPolicy_returnsSlotIDNotArrayIndexWhenSlotsAreOutOfOrder() {
+        // Array indices are 0, 1, 2 while stable slot IDs are 5, 1, 3.
+        let outOfOrderSlots = [
+            makeTestSlot(id: 5, bundleID: "com.apple.Terminal"),
+            makeTestSlot(id: 1, bundleID: "com.apple.Safari"),
+            makeTestSlot(id: 3, bundleID: "com.apple.finder"),
+        ]
+
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.Terminal",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: outOfOrderSlots
+            ),
+            5,
+            "must return slot.id (5), not positional array index (0)"
+        )
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.finder",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: outOfOrderSlots
+            ),
+            3,
+            "must return slot.id (3), not positional array index (2)"
+        )
+    }
+
+    func test_scrollAnchorPolicy_rejectsOutOfBoundsSlotIDsAndNonPositiveSlotCount() {
+        let slots = [
+            makeTestSlot(id: -1, bundleID: "com.example.Negative"),
+            makeTestSlot(id: 6, bundleID: "com.example.AtUpperBound"),
+            makeTestSlot(id: 9, bundleID: "com.example.BeyondUpperBound"),
+            makeTestSlot(id: 2, bundleID: "com.apple.Safari"),
+        ]
+
+        // Negative slot.id -> nil.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.example.Negative",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            )
+        )
+        // slot.id == slotCount -> nil.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.example.AtUpperBound",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            )
+        )
+        // slot.id > slotCount -> nil.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.example.BeyondUpperBound",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            )
+        )
+        // slotCount <= 0 -> nil even when a valid slot exists.
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.Safari",
+                lastFrontmostBundleID: nil,
+                slotCount: 0,
+                slots: slots
+            )
+        )
+        XCTAssertNil(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.Safari",
+                lastFrontmostBundleID: nil,
+                slotCount: -3,
+                slots: slots
+            )
+        )
+        // In-range slot still resolves when slotCount is valid.
+        XCTAssertEqual(
+            LauncherScrollAnchorPolicy.resolveAnchor(
+                highlightEnabled: true,
+                summonOriginBundleID: "com.apple.Safari",
+                lastFrontmostBundleID: nil,
+                slotCount: 6,
+                slots: slots
+            ),
+            2
         )
     }
 }

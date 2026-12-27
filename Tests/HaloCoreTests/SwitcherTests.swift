@@ -160,6 +160,150 @@ final class SwitcherTests: XCTestCase {
         let oneLaunched = await switcher.launchScene(bundleIDs: ["com.apple.Safari", "com.apple.Notes"])
         XCTAssertFalse(oneLaunched.shouldRestorePreviousFront)
     }
+
+    func test_launchScene_preCancelledTask_doesNotQueryOrLaunch() async {
+        let runtime = SuspendableLaunchRuntime(firstLaunchResult: true)
+        let switcher = Switcher(runtime: runtime)
+        let startGate = AsyncSignal()
+
+        let task = Task {
+            await startGate.wait()
+            return await switcher.launchScene(bundleIDs: [
+                "com.apple.Safari",
+                "com.apple.Notes",
+                "com.apple.Terminal",
+            ])
+        }
+
+        task.cancel()
+        await startGate.signal()
+
+        let summary = await task.value
+        XCTAssertEqual(summary, SceneLaunchSummary())
+        XCTAssertEqual(runtime.recordedIsRunningCalls, [])
+        XCTAssertEqual(runtime.recordedLaunchAsyncCalls, [])
+    }
+
+    func test_launchScene_midFlightCancellation_stopsBeforeSubsequentAppsWithoutRecordingFailure() async {
+        // Case 1: app #1's launchAsync returns false when cancelled mid-flight.
+        do {
+            let runtime = SuspendableLaunchRuntime(firstLaunchResult: false)
+            let switcher = Switcher(runtime: runtime)
+
+            let task = Task {
+                await switcher.launchScene(bundleIDs: [
+                    "com.test.App1",
+                    "com.test.App2",
+                    "com.test.App3",
+                ])
+            }
+
+            await runtime.enteredFirstLaunch.wait()
+            task.cancel()
+            await runtime.releaseFirstLaunch.signal()
+
+            let summary = await task.value
+            XCTAssertEqual(summary, SceneLaunchSummary())
+            XCTAssertTrue(summary.failed.isEmpty)
+            XCTAssertEqual(runtime.recordedIsRunningCalls, ["com.test.App1"])
+            XCTAssertEqual(runtime.recordedLaunchAsyncCalls, ["com.test.App1"])
+        }
+
+        // Case 2: app #1's launchAsync returns true right as cancellation hits.
+        do {
+            let runtime = SuspendableLaunchRuntime(firstLaunchResult: true)
+            let switcher = Switcher(runtime: runtime)
+
+            let task = Task {
+                await switcher.launchScene(bundleIDs: [
+                    "com.test.App1",
+                    "com.test.App2",
+                    "com.test.App3",
+                ])
+            }
+
+            await runtime.enteredFirstLaunch.wait()
+            task.cancel()
+            await runtime.releaseFirstLaunch.signal()
+
+            let summary = await task.value
+            XCTAssertEqual(
+                summary,
+                SceneLaunchSummary(
+                    launched: ["com.test.App1"],
+                    alreadyRunning: [],
+                    failed: []
+                )
+            )
+            XCTAssertTrue(summary.failed.isEmpty)
+            XCTAssertEqual(runtime.recordedIsRunningCalls, ["com.test.App1"])
+            XCTAssertEqual(runtime.recordedLaunchAsyncCalls, ["com.test.App1"])
+        }
+    }
+}
+
+private actor AsyncSignal {
+    private var signaled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if signaled { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func signal() {
+        signaled = true
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
+}
+
+private final class SuspendableLaunchRuntime: AppRuntime, @unchecked Sendable {
+    private let lock = NSLock()
+    private let firstLaunchResult: Bool
+    private var _isRunningCalls: [String] = []
+    private var _launchAsyncCalls: [String] = []
+
+    let enteredFirstLaunch = AsyncSignal()
+    let releaseFirstLaunch = AsyncSignal()
+
+    init(firstLaunchResult: Bool) {
+        self.firstLaunchResult = firstLaunchResult
+    }
+
+    var recordedIsRunningCalls: [String] {
+        lock.withLock { _isRunningCalls }
+    }
+
+    var recordedLaunchAsyncCalls: [String] {
+        lock.withLock { _launchAsyncCalls }
+    }
+
+    func isRunning(bundleID: String) -> Bool {
+        lock.withLock { _isRunningCalls.append(bundleID) }
+        return false
+    }
+
+    func activate(bundleID: String) -> Bool { true }
+    func launch(bundleID: String) -> Bool { firstLaunchResult }
+
+    func launchAsync(bundleID: String) async -> Bool {
+        let isFirst = lock.withLock {
+            _launchAsyncCalls.append(bundleID)
+            return _launchAsyncCalls.count == 1
+        }
+        if isFirst {
+            await enteredFirstLaunch.signal()
+            await releaseFirstLaunch.wait()
+            return firstLaunchResult
+        }
+        return true
+    }
 }
 
 private final class StubRuntime: AppRuntime, @unchecked Sendable {

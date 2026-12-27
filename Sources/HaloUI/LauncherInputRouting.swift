@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HaloCore
 
 /// Pure summon suppression policy evaluated before opening the Wheel.
 ///
@@ -211,6 +212,29 @@ public enum LauncherSlotRefreshPolicy {
 public enum LauncherOnboardingTransitionPolicy {
     public static func shouldDismissOverlay(enteringGridMode: Bool) -> Bool {
         enteringGridMode
+    }
+}
+
+/// Pure scroll-anchor resolution policy for `AppDelegate.applyFrontmostHighlight()`.
+///
+/// Prefers the summon-origin bundle ID captured synchronously when the Wheel
+/// opens (`state.summonOriginBundleID`), falling back to the cached
+/// `lastFrontmostBundleID`, and returns the matching slot's stable `slot.id`
+/// within `0..<slotCount` rather than its positional index in `slots`.
+public enum LauncherScrollAnchorPolicy {
+    public static func resolveAnchor(
+        highlightEnabled: Bool,
+        summonOriginBundleID: String?,
+        lastFrontmostBundleID: String?,
+        slotCount: Int,
+        slots: [HaloSlot]
+    ) -> Int? {
+        guard highlightEnabled, slotCount > 0 else { return nil }
+        let trimmedOrigin = summonOriginBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedLast = lastFrontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let target = !trimmedOrigin.isEmpty ? trimmedOrigin : trimmedLast
+        guard !target.isEmpty else { return nil }
+        return slots.first(where: { $0.app?.bundleID == target && (0..<slotCount).contains($0.id) })?.id
     }
 }
 

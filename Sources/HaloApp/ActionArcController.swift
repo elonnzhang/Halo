@@ -172,6 +172,10 @@ final class ActionArcController {
         windowFetchTask = nil
     }
 
+    func cancelPendingWindowRaise() {
+        cancelInFlightWindowRaise()
+    }
+
     private func cancelInFlightWindowRaise() {
         windowRaiseGeneration &+= 1
         windowRaiseTask?.cancel()
@@ -290,7 +294,11 @@ final class ActionArcController {
             for: chip,
             outcome: outcome,
             restorePreviousFront: restorePreviousFront,
-            hasVisibleSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: nil)
+            hasVisibleSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: nil,
+                in: NSApp?.windows ?? [],
+                includeMiniaturized: false
+            )
         ), NSApp.isActive {
             NSApp.hide(nil)
         }

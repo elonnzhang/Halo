@@ -116,6 +116,7 @@ public struct Switcher: Sendable {
         var failed: [String] = []
 
         for raw in bundleIDs {
+            if Task.isCancelled { break }
             let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty, seen.insert(bundleID).inserted else { continue }
 
@@ -125,15 +126,24 @@ public struct Switcher: Sendable {
                 let ok = await runtime.launchAsync(bundleID: bundleID)
                 if ok {
                     launched.append(bundleID)
+                } else if Task.isCancelled {
+                    break
                 } else {
                     failed.append(bundleID)
                 }
+                if Task.isCancelled { break }
             }
         }
 
-        HaloLog.switcher.info(
-            "launchScene → launched: \(launched.count), alreadyRunning: \(alreadyRunning.count), failed: \(failed.count)"
-        )
+        if Task.isCancelled {
+            HaloLog.switcher.info(
+                "launchScene cancelled (launched=\(launched.count), alreadyRunning=\(alreadyRunning.count), failed=\(failed.count))"
+            )
+        } else {
+            HaloLog.switcher.info(
+                "launchScene → launched: \(launched.count), alreadyRunning: \(alreadyRunning.count), failed: \(failed.count)"
+            )
+        }
         return SceneLaunchSummary(
             launched: launched,
             alreadyRunning: alreadyRunning,

@@ -1,4 +1,5 @@
 import AppKit
+import HaloCore
 import XCTest
 @testable import HaloUI
 
@@ -719,6 +720,83 @@ final class SecondaryWindowPlacementTests: XCTestCase {
             SecondaryWindowPlacement.hasVisibleSecondaryWindow(
                 excluding: closingTitled,
                 in: [closingTitled, cycleA, cycleB]
+            )
+        )
+    }
+
+    @MainActor
+    func test_hasVisibleSecondaryWindow_miniaturizedWindowDoesNotBlockArcActivationYieldWhenExcluded() {
+        let miniaturizedSettings = StubClampWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        miniaturizedSettings.stubIsVisible = false
+        miniaturizedSettings.stubIsMiniaturized = true
+
+        // Dock-minimized secondary window still counts under `includeMiniaturized: true` (Dock policy),
+        // but must NOT count under `includeMiniaturized: false` (focus yield).
+        let hasWhenIncludingMiniaturized = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            excluding: nil,
+            in: [miniaturizedSettings],
+            includeMiniaturized: true
+        )
+        XCTAssertTrue(hasWhenIncludingMiniaturized)
+
+        let hasWhenExcludingMiniaturized = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            excluding: nil,
+            in: [miniaturizedSettings],
+            includeMiniaturized: false
+        )
+        XCTAssertFalse(hasWhenExcludingMiniaturized)
+
+        // Action Arc quit/hide on the summon-origin app must yield Halo activation
+        // when the only secondary window is miniaturized in the Dock.
+        for chip: ArcChip in [.builtin(.quit), .builtin(.hide)] {
+            XCTAssertTrue(
+                ArcExecutor.shouldYieldHaloActivation(
+                    for: chip,
+                    outcome: .executed,
+                    restorePreviousFront: false,
+                    hasVisibleSecondaryWindow: hasWhenExcludingMiniaturized
+                ),
+                "Miniaturized secondary window must not block NSApp.hide(nil) yield for \(chip)"
+            )
+            XCTAssertFalse(
+                ArcExecutor.shouldYieldHaloActivation(
+                    for: chip,
+                    outcome: .executed,
+                    restorePreviousFront: false,
+                    hasVisibleSecondaryWindow: hasWhenIncludingMiniaturized
+                ),
+                "Default includeMiniaturized:true would have blocked yield for \(chip)"
+            )
+        }
+
+        // If another secondary window is genuinely visible on screen alongside the miniaturized one,
+        // `includeMiniaturized: false` still detects it and suppresses yielding activation.
+        let visibleStudio = StubClampWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        visibleStudio.stubIsVisible = true
+        visibleStudio.stubIsMiniaturized = false
+
+        let hasVisibleAlongsideMiniaturized = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            excluding: nil,
+            in: [miniaturizedSettings, visibleStudio],
+            includeMiniaturized: false
+        )
+        XCTAssertTrue(hasVisibleAlongsideMiniaturized)
+        XCTAssertFalse(
+            ArcExecutor.shouldYieldHaloActivation(
+                for: .builtin(.quit),
+                outcome: .executed,
+                restorePreviousFront: false,
+                hasVisibleSecondaryWindow: hasVisibleAlongsideMiniaturized
             )
         )
     }

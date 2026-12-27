@@ -57,6 +57,9 @@ struct ProfileBar<Page: View>: View {
     @State private var isExportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
+    @State private var isLaunchingScene = false
+    @State private var sceneLaunchTask: Task<Void, Never>?
+    @State private var sceneLaunchTaskID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.colorScheme) private var colorScheme
@@ -75,6 +78,13 @@ struct ProfileBar<Page: View>: View {
         importTask = nil
         importTaskID = UUID()
         isImportingProfile = false
+    }
+
+    private func cancelInFlightSceneLaunch() {
+        sceneLaunchTask?.cancel()
+        sceneLaunchTask = nil
+        sceneLaunchTaskID = UUID()
+        isLaunchingScene = false
     }
 
     var body: some View {
@@ -119,6 +129,7 @@ struct ProfileBar<Page: View>: View {
             commitActiveRenameIfNeeded()
             clearDragState()
             cancelInFlightImport()
+            cancelInFlightSceneLaunch()
             activeSheet = nil
             deletingID = nil
         }
@@ -565,17 +576,25 @@ struct ProfileBar<Page: View>: View {
         }
     }
 
-    @State private var isLaunchingScene = false
-
     private func launchScene(for profile: BindingProfile, bundleIDs: [String]) {
         commitActiveRenameIfNeeded()
         guard !isLaunchingScene, !bundleIDs.isEmpty else { return }
+        sceneLaunchTask?.cancel()
+        let currentID = UUID()
+        sceneLaunchTaskID = currentID
         isLaunchingScene = true
         let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         let profileName = liveProfile.name
-        Task { @MainActor in
-            defer { isLaunchingScene = false }
+        sceneLaunchTask = Task { @MainActor in
+            defer {
+                if sceneLaunchTaskID == currentID {
+                    isLaunchingScene = false
+                    sceneLaunchTask = nil
+                }
+            }
+            guard !Task.isCancelled, sceneLaunchTaskID == currentID else { return }
             let summary = await Switcher.live().launchScene(bundleIDs: bundleIDs)
+            guard !Task.isCancelled, sceneLaunchTaskID == currentID else { return }
             presentLaunchSummary(summary, profileName: profileName)
         }
     }

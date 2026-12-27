@@ -230,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         grid.onDidDismissForExternalAction = { [weak self] in
             self?.cancelPendingLaunchCommit()
             self?.cancelPendingRunningCommit()
+            self?.arc?.cancelPendingWindowRaise()
             self?.hotkey?.resetHoldState()
             self?.doubleTapMonitor?.resetState()
             self?.onboarding.dismiss()
@@ -389,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingRunningCommit()
         cancelPendingSceneLaunch()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
         artworkLoad?.cancel()
@@ -767,6 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
         onboarding.dismiss()
@@ -1123,6 +1126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingRunningCommit()
         cancelPendingSceneLaunch()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         if state.phase != .hidden || state.isGridMode {
             HaloLog.summon.debug("dismiss launcher on system suspend/lock")
             onboarding.dismiss()
@@ -1611,6 +1615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -1646,21 +1651,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// brief "next slot lights up" flash). The "highlight" is therefore
     /// virtual: it influences scroll routing only, never rendering.
     private func applyFrontmostHighlight() {
-        guard prefs.highlightFrontmostOnSummon else {
-            state.scrollAnchor = nil
-            return
-        }
         // Search the rendered slots (pinned + freq-filled) rather than
         // only the pinned array — otherwise a frontmost app that's
         // showing up via the frequency model gets ignored and the
-        // anchor falls back to slot 0.
-        if let bundleID = lastFrontmostBundleID,
-           let idx = state.slots.firstIndex(where: { $0.app?.bundleID == bundleID }),
-           idx < state.slotCount {
-            state.scrollAnchor = idx
-        } else {
-            state.scrollAnchor = nil
-        }
+        // anchor falls back to slot 0. Prefer the synchronously captured
+        // `summonOriginBundleID` over the cached `lastFrontmostBundleID`,
+        // and store the matching slot's stable `slot.id`.
+        state.scrollAnchor = LauncherScrollAnchorPolicy.resolveAnchor(
+            highlightEnabled: prefs.highlightFrontmostOnSummon,
+            summonOriginBundleID: state.summonOriginBundleID,
+            lastFrontmostBundleID: lastFrontmostBundleID,
+            slotCount: state.slotCount,
+            slots: state.slots
+        )
     }
 
     private func summonFromMenu() {
@@ -1735,6 +1738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dismissActiveLauncherForLocalWindow() -> NSRunningApplication? {
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         guard state.phase != .hidden || state.isGridMode else { return nil }
         HaloLog.summon.debug("dismiss launcher for local window interaction")
         cancelPendingLaunchCommit()
@@ -1757,6 +1761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dismissActiveLauncherForExternalClick() {
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         guard state.phase != .hidden || state.isGridMode else { return }
         HaloLog.summon.debug("dismiss launcher for external click")
         cancelPendingLaunchCommit(discardDeferredActivation: false)
@@ -1857,6 +1862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
         // Tear down the first-summon onboarding chip as soon as the user
@@ -1997,6 +2003,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
+        arc?.cancelPendingWindowRaise()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         hotkey?.resetHoldState()
