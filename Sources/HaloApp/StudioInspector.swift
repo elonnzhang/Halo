@@ -50,18 +50,46 @@ struct StudioInspector: View {
         .settingsCardSurface(cornerRadius: SettingsRadius.outerCard)
         .toggleStyle(.switch)
         .controlSize(.small)
-        .compatOnChange(of: model.tab) { _ in model.endGesture() }
-        .compatOnChange(of: model.selectedID) { _ in model.endGesture() }
+        .compatOnChange(of: model.tab) { _ in
+            model.endGesture()
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
+        .compatOnChange(of: model.showHandles) { _ in
+            model.endGesture()
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
+        .compatOnChange(of: model.selectedID) { _ in
+            model.endGesture()
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
         .compatOnChange(of: model.profileID) { _ in
             model.endGesture()
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             forgeHue = 0
             lastForgedColor = nil
             lastForgedTheme = nil
         }
+        .compatOnChange(of: model.draft.theme.usesGradientEndColor) { usesGradientEndColor in
+            if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnGradientEndVisibilityChange(
+                usesGradientEndColor: usesGradientEndColor
+            ) {
+                model.endGesture()
+                StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+            }
+        }
+        .compatOnChange(of: model.draft.theme.shape != .classic || model.draft.theme.texture != nil) { hasWheelColorPicker in
+            if !hasWheelColorPicker {
+                model.endGesture()
+                StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if note.object is NSColorPanel { model.endGesture() }
         }
-        .onDisappear { model.endGesture() }
+        .onDisappear {
+            model.endGesture()
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
     }
 
     private func heading(_ title: LocalizedStringKey, layer: StudioTheme.Layer) -> some View {

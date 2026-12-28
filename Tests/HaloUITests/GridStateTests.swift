@@ -3548,4 +3548,234 @@ final class GridStateTests: XCTestCase {
         await decoder.resumeBatch(at: 1, with: (decoded: 1, failed: []))
         await waitUntil { !state.isDecodingIcons }
     }
+
+    // MARK: - Wave-92: Hover polling across pointer-selection pause & endVisit cleanup
+
+    private func screenPointForCell(
+        at index: Int,
+        in gridWindow: HaloGridWindow,
+        state: HaloState
+    ) -> CGPoint {
+        let frame = gridWindow.panel.frame
+        let topSafeInset = GridState.viewportTopSafeInset(
+            profilePillCount: state.profilePills.count,
+            menuBarInset: state.gridState.menuBarInset
+        )
+        let effectiveHeight = max(1, frame.height - topSafeInset)
+        let centre = CGPoint(x: frame.width / 2, y: topSafeInset + effectiveHeight / 2)
+        var hitMetrics = state.gridState.lens.metrics
+        hitMetrics.topInset = topSafeInset
+        let placed = HoneycombLensGeometry.place(
+            cell: state.gridState.lens.displayCells[index],
+            at: state.gridState.lens.at,
+            viewSize: frame.size,
+            metrics: hitMetrics,
+            zoom: state.gridState.lens.zoom,
+            centre: centre
+        )
+        return CGPoint(x: frame.minX + placed.center.x, y: frame.maxY - placed.center.y)
+    }
+
+    func test_shouldProcessHoverPoll_exhaustiveTruthTable() {
+        let origin = CGPoint(x: 320, y: 240)
+        let moved = CGPoint(x: 410, y: 265)
+        let lastLocations: [(label: String, value: CGPoint?, differs: Bool)] = [
+            ("nil", nil, true),
+            ("same", origin, false),
+            ("moved", moved, true),
+        ]
+
+        for isVisible in [false, true] {
+            for isGridMode in [false, true] {
+                for isPaused in [false, true] {
+                    for last in lastLocations {
+                        let expected = isVisible && isGridMode && !isPaused && last.differs
+                        let actual = HaloGridWindow.shouldProcessHoverPoll(
+                            isPanelVisible: isVisible,
+                            isGridMode: isGridMode,
+                            isPointerSelectionPaused: isPaused,
+                            mouse: origin,
+                            lastHoverLocation: last.value
+                        )
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "visible=\(isVisible) gridMode=\(isGridMode) paused=\(isPaused) last=\(last.label)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func test_pollHover_movedCursorDuringPause_selectsIconImmediatelyWhenPauseClears() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.isGridMode = true
+        let ids = ["com.example.a", "com.example.b", "com.example.c"]
+        state.gridState.apps = ids.map { app($0, $0) }
+        state.gridState.lens.sync(ids: ids, metrics: .scaled(1))
+        state.gridState.menuBarInset = 0
+
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        gridWindow.panel.setFrame(frame, display: false)
+        gridWindow.panel.alphaValue = 0
+        gridWindow.panel.orderFrontRegardless()
+        XCTAssertTrue(gridWindow.panel.isVisible)
+        // `HoneycombGridView.onAppear` starts the entry-bloom suppression; clear it
+        // explicitly so we can seed an unpaused baseline before testing each pause source.
+        state.gridState.pointerSelectionSuppressed = false
+        state.gridState.lens.stop()
+        XCTAssertFalse(state.gridState.isPointerSelectionPaused)
+
+        let pointA = screenPointForCell(at: 0, in: gridWindow, state: state)
+        let pointB = screenPointForCell(at: 1, in: gridWindow, state: state)
+        let pointC = screenPointForCell(at: 2, in: gridWindow, state: state)
+        XCTAssertNotEqual(pointA, pointB)
+        XCTAssertNotEqual(pointB, pointC)
+
+        // Seed initial hover on cell A.
+        gridWindow.pollHover(mouse: pointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointA)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.a")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.a")
+
+        // 1. Bloom suppression (`pointerSelectionSuppressed`): moving the mouse to B
+        //    during pause must NOT overwrite `lastHoverLocation`, so the first poll
+        //    after suppression clears immediately selects B.
+        state.gridState.pointerSelectionSuppressed = true
+        gridWindow.pollHover(mouse: pointB)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointA)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.a")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.a")
+
+        state.gridState.pointerSelectionSuppressed = false
+        gridWindow.pollHover(mouse: pointB)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointB)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.b")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        // 2. Context menu open (`isContextMenuOpen`): moving the mouse to C while
+        //    the menu is open must NOT overwrite `lastHoverLocation`, so the first
+        //    poll after closing the menu immediately selects C.
+        state.gridState.isContextMenuOpen = true
+        gridWindow.pollHover(mouse: pointC)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointB)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        state.gridState.isContextMenuOpen = false
+        gridWindow.pollHover(mouse: pointC)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointC)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.c")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.c")
+
+        // 3. Lens motion (`lens.isMoving`): moving the mouse during active scroll/glide
+        //    must NOT overwrite `lastHoverLocation`; once motion stops, the next poll
+        //    selects the icon under the moved cursor.
+        state.gridState.lens.scroll(by: CGSize(width: 2, height: 0), phase: .changed)
+        XCTAssertTrue(state.gridState.lens.isMoving)
+        let movedPointA = screenPointForCell(at: 0, in: gridWindow, state: state)
+        XCTAssertNotEqual(movedPointA, pointC)
+        gridWindow.pollHover(mouse: movedPointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointC)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.c")
+
+        state.gridState.lens.stop()
+        XCTAssertFalse(state.gridState.lens.isMoving)
+        gridWindow.pollHover(mouse: movedPointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, movedPointA)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.a")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.a")
+
+        // 4. Cursor leaving the panel during pause is also deferred until pause ends.
+        let outside = CGPoint(x: frame.maxX + 40, y: frame.midY)
+        state.gridState.selectedBundleID = "com.example.b"
+        state.gridState.hoveredBundleID = "com.example.b"
+        state.gridState.pointerSelectionSuppressed = true
+        gridWindow.pollHover(mouse: outside)
+        XCTAssertEqual(gridWindow.lastHoverLocation, movedPointA)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.b")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        state.gridState.pointerSelectionSuppressed = false
+        gridWindow.pollHover(mouse: outside)
+        XCTAssertEqual(gridWindow.lastHoverLocation, outside)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, state.gridState.lens.centredID)
+    }
+
+    func test_pollHover_stationaryCursorDuringPause_preservesKeyboardSelectionAfterPauseClears() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.isGridMode = true
+        let ids = ["com.example.a", "com.example.b", "com.example.c"]
+        state.gridState.apps = ids.map { app($0, $0) }
+        state.gridState.lens.sync(ids: ids, metrics: .scaled(1))
+        state.gridState.menuBarInset = 0
+
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+        gridWindow.panel.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: false)
+        gridWindow.panel.alphaValue = 0
+        gridWindow.panel.orderFrontRegardless()
+        XCTAssertTrue(gridWindow.panel.isVisible)
+        state.gridState.pointerSelectionSuppressed = false
+        state.gridState.lens.stop()
+        XCTAssertFalse(state.gridState.isPointerSelectionPaused)
+
+        let pointA = screenPointForCell(at: 0, in: gridWindow, state: state)
+        gridWindow.pollHover(mouse: pointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointA)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.a")
+
+        // User navigates by keyboard while cursor stays parked on cell A during pause.
+        state.gridState.pointerSelectionSuppressed = true
+        state.gridState.hoveredBundleID = nil
+        state.gridState.selectedBundleID = "com.example.c"
+        gridWindow.pollHover(mouse: pointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointA)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.c")
+
+        // Once pause ends, a stationary cursor must still NOT hijack keyboard selection.
+        state.gridState.pointerSelectionSuppressed = false
+        gridWindow.pollHover(mouse: pointA)
+        XCTAssertEqual(gridWindow.lastHoverLocation, pointA)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.c")
+    }
+
+    func test_endVisit_clearsPointerSelectionSuppressedWhilePreservingVisitScreenState() {
+        let state = GridState()
+        let ids = ["com.example.a", "com.example.b"]
+        state.apps = ids.map { app($0, $0) }
+        state.runningBundleIDs = ["com.example.b"]
+        state.searchQuery = "example"
+        state.runningOnlyFilter = true
+        state.selectedBundleID = "com.example.b"
+        state.hoveredBundleID = "com.example.b"
+        state.committingBundleID = "com.example.b"
+        state.isContextMenuOpen = true
+        state.contextMenuClosedAt = 42.5
+        state.pointerSelectionSuppressed = true
+
+        XCTAssertTrue(state.isPointerSelectionPaused)
+
+        state.endVisit()
+
+        XCTAssertFalse(state.pointerSelectionSuppressed)
+        XCTAssertFalse(state.isContextMenuOpen)
+        XCTAssertFalse(state.isPointerSelectionPaused)
+        XCTAssertNil(state.hoveredBundleID)
+        XCTAssertNil(state.committingBundleID)
+        XCTAssertEqual(state.searchQuery, "example")
+        XCTAssertTrue(state.runningOnlyFilter)
+        XCTAssertEqual(state.selectedBundleID, "com.example.b")
+        XCTAssertEqual(state.contextMenuClosedAt, 42.5)
+    }
 }

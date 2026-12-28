@@ -48,7 +48,7 @@ public final class HaloGridWindow {
     /// shadowed by the full-frame pan gesture, so we resolve hover the same
     /// way the wheel does — poll `NSEvent.mouseLocation` and hit-test.
     nonisolated(unsafe) private var hoverTimer: Timer?
-    private var lastHoverLocation: CGPoint?
+    internal private(set) var lastHoverLocation: CGPoint?
 
     public init(state: HaloState) {
         self.state = state
@@ -241,22 +241,48 @@ public final class HaloGridWindow {
         lastHoverLocation = nil
     }
 
+    /// Pure policy deciding whether a 60 Hz hover poll tick should record
+    /// `lastHoverLocation` and run hit-testing.
+    ///
+    /// Checking `!isPointerSelectionPaused` before overwriting
+    /// `lastHoverLocation` prevents pointer motion during bloom, lens glide,
+    /// or an open context menu from being swallowed while selection is paused.
+    internal static func shouldProcessHoverPoll(
+        isPanelVisible: Bool,
+        isGridMode: Bool,
+        isPointerSelectionPaused: Bool,
+        mouse: CGPoint,
+        lastHoverLocation: CGPoint?
+    ) -> Bool {
+        isPanelVisible
+            && isGridMode
+            && !isPointerSelectionPaused
+            && mouse != lastHoverLocation
+    }
+
     /// Convert the global cursor to the hosting view's coordinates (top-left
     /// origin, y-down to match SwiftUI) and let `GridState` resolve which
     /// app is under it. `HoneycombGridView` writes its projected cell frames
     /// into `gridState.cellFrames` in the same coordinate space.
     private func updateHover() {
-        guard panel.isVisible, state.isGridMode else { return }
-        let mouse = NSEvent.mouseLocation                 // screen, y-up
-        // A stationary cursor must not overwrite keyboard/search selection,
-        // nor continually select different icons as the lens glides.
-        guard mouse != lastHoverLocation else { return }
+        pollHover(mouse: NSEvent.mouseLocation)           // screen, y-up
+    }
+
+    internal func pollHover(mouse: CGPoint) {
+        // Gate on `isPointerSelectionPaused` BEFORE updating `lastHoverLocation`
+        // so pointer motion during bloom, lens glide, or an open context menu
+        // is processed on the first tick after the pause clears, while a
+        // stationary cursor still never hijacks keyboard/search selection.
+        guard Self.shouldProcessHoverPoll(
+            isPanelVisible: panel.isVisible,
+            isGridMode: state.isGridMode,
+            isPointerSelectionPaused: state.gridState.isPointerSelectionPaused,
+            mouse: mouse,
+            lastHoverLocation: lastHoverLocation
+        ) else { return }
         lastHoverLocation = mouse
         let f = panel.frame
         guard RadialPanelFrame.containsInclusive(f, point: mouse) else {
-            // Same pause as `hoverSelect`: while the lens glides to a keyboard
-            // or search pick, a cursor leaving the panel must not replace it.
-            guard !state.gridState.isPointerSelectionPaused else { return }
             if state.gridState.hoveredBundleID != nil {
                 state.gridState.hoveredBundleID = nil
             }

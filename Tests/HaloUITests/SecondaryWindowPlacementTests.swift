@@ -1229,6 +1229,67 @@ final class SecondaryWindowPlacementTests: XCTestCase {
                 )
             }
         }
+
+        // shouldDismissColorPanelOnClose (always true even when another secondary window stays open)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnClose(
+                hasOtherVisibleSecondaryWindow: false
+            )
+        )
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnClose(
+                hasOtherVisibleSecondaryWindow: true
+            )
+        )
+
+        // shouldDismissColorPanelOnImmersiveChange
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnImmersiveChange(isImmersive: true)
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnImmersiveChange(isImmersive: false)
+        )
+
+        // shouldDismissColorPanelOnGradientEndVisibilityChange
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnGradientEndVisibilityChange(
+                usesGradientEndColor: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.shouldDismissColorPanelOnGradientEndVisibilityChange(
+                usesGradientEndColor: true
+            )
+        )
+
+        // widgetMoveGestureKey
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+        let agentsKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
+        XCTAssertEqual(clockKey, "move-widget-clock")
+        XCTAssertEqual(agentsKey, "move-widget-agents")
+        XCTAssertFalse(clockKey.isEmpty)
+        XCTAssertFalse(agentsKey.isEmpty)
+        XCTAssertNotEqual(clockKey, agentsKey)
+    }
+
+    @MainActor
+    func test_studioWindowLifecyclePolicy_dismissSharedColorPanelIfVisible_ordersOutWhenVisible() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let panel = NSColorPanel.shared
+        defer { panel.orderOut(nil) }
+
+        panel.orderFrontRegardless()
+        XCTAssertTrue(NSColorPanel.sharedColorPanelExists)
+        XCTAssertTrue(panel.isVisible)
+
+        StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        XCTAssertFalse(panel.isVisible)
+
+        // Calling again while already hidden stays a clean no-op.
+        StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        XCTAssertFalse(panel.isVisible)
     }
 
     // MARK: - ModalAlertPresentationPolicy

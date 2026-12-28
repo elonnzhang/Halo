@@ -1404,6 +1404,7 @@ public final class GridState: ObservableObject {
 
     public func endVisit() {
         lens.stop()
+        pointerSelectionSuppressed = false
         hoveredBundleID = nil
         committingBundleID = nil
         isContextMenuOpen = false

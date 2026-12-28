@@ -110,10 +110,20 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         )
     }
 
-    func windowWillEnterFullScreen(_ notification: Notification) { model.immersive = true }
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        model.immersive = true
+        if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnImmersiveChange(isImmersive: true) {
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
+    }
     func windowWillExitFullScreen(_ notification: Notification) { model.immersive = false }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { model.immersive = false }
-    func windowDidFailToExitFullScreen(_ window: NSWindow) { model.immersive = true }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        model.immersive = true
+        if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnImmersiveChange(isImmersive: true) {
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         StudioWindowLifecyclePolicy.canCloseWindow(
             isSaving: model.saving,
@@ -124,10 +134,13 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         removeScreenObserver()
         model.prepareForClose()
-        if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
-            if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
-                NSColorPanel.shared.orderOut(nil)
-            }
+        let hasOtherVisible = SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window)
+        if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnClose(
+            hasOtherVisibleSecondaryWindow: hasOtherVisible
+        ) {
+            StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        }
+        if !hasOtherVisible {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -226,6 +239,9 @@ private struct StudioEditor: View {
         }
         .compatOnChange(of: model.immersive) { immersive in
             if immersive { composerFocused = false }
+            if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnImmersiveChange(isImmersive: immersive) {
+                StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+            }
         }
         .compatOnChange(of: model.generating) { generating in
             if generating { composerFocused = false }

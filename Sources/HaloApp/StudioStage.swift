@@ -137,7 +137,7 @@ struct StudioStage: View {
     private func moveWidget(_ kind: StudioWidgets.Kind, _ value: StudioTheme.Widget, _ finished: Bool) {
         var next = model.theme
         if kind == .clock { next.clock = value } else { next.agents = value }
-        model.set(next, gesture: "move-widget")
+        model.set(next, gesture: StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: kind == .clock))
         if finished { model.endGesture() }
     }
 }

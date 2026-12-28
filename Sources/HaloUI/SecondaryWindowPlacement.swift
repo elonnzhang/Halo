@@ -368,7 +368,8 @@ public enum SettingsFocusTransitionPolicy {
 }
 
 /// Pure lifecycle policy helpers for Halo Studio's reusable window, fullscreen
-/// framing, generation cancellation, and modal open/save panels.
+/// framing, generation cancellation, modal open/save panels, color panel
+/// dismissal, and widget drag gesture isolation.
 public enum StudioWindowLifecyclePolicy {
     public static func shouldRepositionOnShow(isFullScreen: Bool) -> Bool {
         !isFullScreen
@@ -390,6 +391,37 @@ public enum StudioWindowLifecyclePolicy {
         hasActiveModalWindow: Bool
     ) -> Bool {
         !isPresentingModalPanel && !hasActiveModalWindow
+    }
+
+    public static func shouldDismissColorPanelOnClose(
+        hasOtherVisibleSecondaryWindow _: Bool
+    ) -> Bool {
+        true
+    }
+
+    public static func shouldDismissColorPanelOnImmersiveChange(
+        isImmersive: Bool
+    ) -> Bool {
+        isImmersive
+    }
+
+    public static func shouldDismissColorPanelOnGradientEndVisibilityChange(
+        usesGradientEndColor: Bool
+    ) -> Bool {
+        !usesGradientEndColor
+    }
+
+    public static func widgetMoveGestureKey(isClock: Bool) -> String {
+        isClock ? "move-widget-clock" : "move-widget-agents"
+    }
+
+    /// Dismisses the shared AppKit color panel only if it already exists and is
+    /// currently visible, avoiding lazy instantiation when it was never opened.
+    @MainActor
+    public static func dismissSharedColorPanelIfVisible() {
+        if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
+            NSColorPanel.shared.orderOut(nil)
+        }
     }
 }
 
