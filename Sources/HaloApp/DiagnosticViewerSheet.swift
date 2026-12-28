@@ -530,7 +530,8 @@ struct DiagnosticViewerSheet: View {
                 onSelectionChange: { bundleID in
                     selectedConstellationBundleID = bundleID
                 },
-                clearSelectionToken: constellationResetToken
+                clearSelectionToken: constellationResetToken,
+                isPrefetchEnabled: canRunLiveInsights
             )
             .frame(height: 210)
             .padding(.top, 6)

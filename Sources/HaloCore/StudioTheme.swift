@@ -291,6 +291,28 @@ public enum StudioExportFeedbackPolicy {
     }
 }
 
+/// Pure policy gating Studio CLI subprocess probes and resumption of cancelled
+/// probes on window visibility and system-active state so probes never spawn
+/// or continue while Halo Studio is closed, Dock-miniaturized, or
+/// system-suspended/screen-locked.
+public enum StudioToolProbePolicy {
+    public static func shouldRunToolProbe(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
+    public static func shouldResumeCancelledProbes(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+}
+
 /// One editor session per profile. Locks apply to generation only. History
 /// contains asset IDs rather than image data, even for continuous drags.
 public struct StudioDraft: Sendable {

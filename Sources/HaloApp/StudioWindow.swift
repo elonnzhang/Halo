@@ -662,7 +662,16 @@ private struct StudioComposer: View {
         }
         .padding(14)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
-        .onAppear { tools.detectIfNeeded(tools.provider) }
+        .onAppear {
+            tools.detectIfNeeded(
+                tools.provider,
+                allowLiveProbe: StudioToolProbePolicy.shouldRunToolProbe(
+                    isWindowOpen: model.isWindowOpen,
+                    isMiniaturized: model.isMiniaturized,
+                    isSystemSuspended: model.isSystemSuspended
+                )
+            )
+        }
     }
 
     private var toolButtons: some View {

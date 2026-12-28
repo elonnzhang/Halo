@@ -403,6 +403,8 @@ private func sliderRow<Value: BinaryFloatingPoint>(
 struct SystemSettings: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var loginItemState: LoginItemState = .disabled
     @State private var showingConfigDoctor = false
@@ -561,7 +563,12 @@ struct SystemSettings: View {
             }
         }
         .sheet(isPresented: $showingConfigDoctor) {
-            ConfigDoctorSheet(prefs: prefs, isWindowOpen: isWindowOpen)
+            ConfigDoctorSheet(
+                prefs: prefs,
+                isWindowOpen: isWindowOpen,
+                isWindowMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
+            )
         }
     }
 

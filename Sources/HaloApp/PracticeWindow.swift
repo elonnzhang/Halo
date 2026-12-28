@@ -171,6 +171,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func show(prefs: AppPreferences) {
         if let window {
             NSApp.setActivationPolicy(.regular)
+            let beforeAnnouncementCount = model?.announcementCount ?? 0
             didRefreshOnDeminiaturize = false
             if window.isMiniaturized {
                 window.deminiaturize(nil)
@@ -188,7 +189,11 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             installScreenObserver()
             installSystemLifecycleObservers()
             activateApp()
-            announceInitialTargetWhenReady()
+            if (model?.announcementCount ?? 0) == beforeAnnouncementCount {
+                announceInitialTargetWhenReady()
+            } else {
+                pendingInitialAnnouncement = false
+            }
             return
         }
 
@@ -263,6 +268,10 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     }
 
     private func announceInitialTargetWhenReady() {
+        if model?.flushPendingAnnouncementOnResume() == true {
+            pendingInitialAnnouncement = false
+            return
+        }
         if model?.canAnnounce() == true {
             pendingInitialAnnouncement = false
             model?.announceCurrentTarget(priority: .medium)
@@ -288,7 +297,13 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         guard let keyWindow = notification.object as? NSWindow,
               keyWindow === window
         else { return }
+        let beforeAnnouncementCount = model?.announcementCount ?? 0
         model?.setSystemSuspended(false)
+        let flushed = model?.flushPendingAnnouncementOnResume() == true
+        if flushed || (model?.announcementCount ?? 0) != beforeAnnouncementCount {
+            pendingInitialAnnouncement = false
+            return
+        }
         guard pendingInitialAnnouncement else { return }
         pendingInitialAnnouncement = false
         model?.announceCurrentTarget(priority: .medium)
@@ -540,7 +555,13 @@ final class PracticeArenaModel: ObservableObject {
     private let prefs: AppPreferences
     private let statsStore: PracticeStatsStore
     private let snapshotProvider: (() -> (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot))?
-    private var roundStartedAt = ProcessInfo.processInfo.systemUptime
+    private var roundClock = PracticeRoundClock()
+    private enum PendingAnnouncement: Equatable {
+        case target(priority: NSAccessibilityPriorityLevel)
+        case complete
+    }
+    private var pendingAnnouncementOnResume: PendingAnnouncement?
+    private(set) var announcementCount: UInt64 = 0
     private nonisolated(unsafe) var feedbackTask: Task<Void, Never>?
     private var rippleCounter = 0
     /// Guards against submitting the same completed session twice.
@@ -641,10 +662,45 @@ final class PracticeArenaModel: ObservableObject {
         let isLive = isLiveRefreshAllowed
         guard wasLive != isLive else { return false }
         if !isLive {
+            roundClock.pause(at: ProcessInfo.processInfo.systemUptime)
             pauseBackgroundTasks()
             return false
         }
-        return flushDeferredRefreshesOnResume()
+        roundClock.resume(at: ProcessInfo.processInfo.systemUptime)
+        let didRestartSession = flushDeferredRefreshesOnResume()
+        if !didRestartSession {
+            flushPendingAnnouncementOnResume()
+        }
+        return didRestartSession
+    }
+
+    @discardableResult
+    func flushPendingAnnouncementOnResume() -> Bool {
+        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed),
+              canAnnounce(),
+              let pending = pendingAnnouncementOnResume
+        else { return false }
+        pendingAnnouncementOnResume = nil
+        switch pending {
+        case .complete:
+            guard showsSummary else { return false }
+            announcePracticeComplete(priority: .medium)
+            return true
+        case .target(let priority):
+            guard !showsSummary,
+                  !isAwaitingInitialDockScan,
+                  !session.isCompleted,
+                  !session.isUnavailable,
+                  session.currentTarget != nil
+            else { return false }
+            if snapshotProvider == nil,
+               practicedProfile.slotSource == .runningDockApps,
+               cachedRunningDockBundleIDs == nil {
+                return false
+            }
+            announceCurrentTarget(priority: priority)
+            return true
+        }
     }
 
     private func pauseBackgroundTasks() {
@@ -858,6 +914,7 @@ final class PracticeArenaModel: ObservableObject {
         precomputedSnapshot: (profileName: String, tint: IdentityColor?, snapshot: WheelSlotSnapshot)?
     ) {
         onRunStarted?()
+        pendingAnnouncementOnResume = nil
         cancelFeedback()
         cancelRunningStateRefresh()
         iconWarmupTask?.cancel()
@@ -1514,7 +1571,10 @@ final class PracticeArenaModel: ObservableObject {
                           isPaused: !self.isLiveRefreshAllowed
                       ) {
                 if !wasUnavailable {
-                    self.roundStartedAt = ProcessInfo.processInfo.systemUptime
+                    self.roundClock.start(
+                        at: ProcessInfo.processInfo.systemUptime,
+                        isPaused: !self.isLiveRefreshAllowed
+                    )
                 }
                 if announceIfChanged || !wasUnavailable {
                     self.announceCurrentTarget(priority: .medium)
@@ -1530,6 +1590,8 @@ final class PracticeArenaModel: ObservableObject {
 
     func stop() {
         cancelFeedback()
+        roundClock.reset()
+        pendingAnnouncementOnResume = nil
         artworkTask?.cancel()
         artworkTask = nil
         artworkLoadGeneration &+= 1
@@ -1573,9 +1635,12 @@ final class PracticeArenaModel: ObservableObject {
 
     func choose(slot: Int) {
         guard canInteractWithWheel, (0..<slotCount).contains(slot) else { return }
-        let elapsed = Int(((ProcessInfo.processInfo.systemUptime - roundStartedAt) * 1000).rounded())
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = roundClock.elapsedMs(at: now)
         let attempt = session.submit(slotIndex: slot, elapsedMs: elapsed)
         guard attempt.targetSlot >= 0 else { return }
+        roundClock.reset()
+        pendingAnnouncementOnResume = nil
         lastReactionMs = attempt.reactionTimeMs
         recordCompletionIfNeeded()
 
@@ -1622,16 +1687,14 @@ final class PracticeArenaModel: ObservableObject {
                     self.wheelState.phase = .idle
                 }
             }
-            self.roundStartedAt = ProcessInfo.processInfo.systemUptime
             if self.session.isCompleted {
-                self.announce(
-                    NSLocalizedString(
-                        "Practice complete",
-                        comment: "Practice completion VoiceOver announcement"
-                    ),
-                    priority: .medium
-                )
+                self.roundClock.reset()
+                self.announcePracticeComplete(priority: .medium)
             } else {
+                self.roundClock.start(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    isPaused: !self.isLiveRefreshAllowed
+                )
                 self.announceCurrentTarget(priority: .medium)
             }
         }
@@ -1707,7 +1770,10 @@ final class PracticeArenaModel: ObservableObject {
         lastReactionMs = nil
         missCount = 0
         rippleBurst = nil
-        roundStartedAt = ProcessInfo.processInfo.systemUptime
+        roundClock.start(
+            at: ProcessInfo.processInfo.systemUptime,
+            isPaused: !isLiveRefreshAllowed
+        )
     }
 
     private func cancelFeedback() {
@@ -1725,6 +1791,11 @@ final class PracticeArenaModel: ObservableObject {
         guard !session.isCompleted, !session.isUnavailable, let target = session.currentTarget else {
             return
         }
+        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed) else {
+            pendingAnnouncementOnResume = .target(priority: priority)
+            return
+        }
+        pendingAnnouncementOnResume = nil
         let message: String
         switch mode {
         case .guided:
@@ -1742,8 +1813,29 @@ final class PracticeArenaModel: ObservableObject {
         announce(message, priority: priority)
     }
 
+    private func announcePracticeComplete(priority: NSAccessibilityPriorityLevel = .medium) {
+        guard showsSummary else { return }
+        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed) else {
+            pendingAnnouncementOnResume = .complete
+            return
+        }
+        pendingAnnouncementOnResume = nil
+        announce(
+            NSLocalizedString(
+                "Practice complete",
+                comment: "Practice completion VoiceOver announcement"
+            ),
+            priority: priority
+        )
+    }
+
     private func announce(_ message: String, priority: NSAccessibilityPriorityLevel = .high) {
-        guard canAnnounce(), !message.isEmpty, let app = NSApp else { return }
+        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed),
+              canAnnounce(),
+              !message.isEmpty,
+              let app = NSApp
+        else { return }
+        announcementCount &+= 1
         NSAccessibility.post(
             element: app,
             notification: .announcementRequested,

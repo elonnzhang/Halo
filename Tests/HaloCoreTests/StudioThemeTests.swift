@@ -844,4 +844,36 @@ final class StudioThemeTests: XCTestCase {
         }
         XCTAssertEqual(checked, 8)
     }
+
+    func testStudioToolProbePolicyTruthTables() {
+        let bools = [false, true]
+        var checked = 0
+        for isWindowOpen in bools {
+            for isMiniaturized in bools {
+                for isSystemSuspended in bools {
+                    checked += 1
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    XCTAssertEqual(
+                        StudioToolProbePolicy.shouldRunToolProbe(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldRunToolProbe isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized) isSystemSuspended=\(isSystemSuspended)"
+                    )
+                    XCTAssertEqual(
+                        StudioToolProbePolicy.shouldResumeCancelledProbes(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldResumeCancelledProbes isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized) isSystemSuspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(checked, 8)
+    }
 }

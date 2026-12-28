@@ -675,6 +675,7 @@ final class StudioModel: ObservableObject {
         cancelRunningDockScan()
         cancelRunningStateRefresh()
         cancelColorWarmup()
+        tools.cancelAllProbes()
         if pulse != nil || pulseClearTask != nil {
             clearPulse()
         }
@@ -686,6 +687,14 @@ final class StudioModel: ObservableObject {
             isMiniaturized: isMiniaturized,
             isSystemSuspended: isSystemSuspended
         ) else { return }
+
+        if StudioToolProbePolicy.shouldResumeCancelledProbes(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) {
+            tools.resumeCancelledProbes()
+        }
 
         let profileMissing = !prefs.profiles.contains(where: { $0.id == profileID })
         guard needsSlotRefreshOnResume || profileMissing else { return }

@@ -1222,4 +1222,149 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertTrue(completed.isCompleted)
         XCTAssertEqual(completed.hydratingSlots(warmedSlots, seed: 88), completed)
     }
+
+    // MARK: PracticeRoundClock & VoiceOver gating
+
+    func test_practiceRoundClock_normalRunAndReset() {
+        var clock = PracticeRoundClock()
+        XCTAssertFalse(clock.isRunning)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 100.0), 0)
+
+        // Pause/resume before start are no-ops.
+        clock.pause(at: 100.0)
+        clock.resume(at: 105.0)
+        XCTAssertFalse(clock.isRunning)
+        XCTAssertEqual(clock.elapsedMs(at: 110.0), 0)
+
+        clock.start(at: 100.0)
+        XCTAssertTrue(clock.isRunning)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 100.0), 0)
+        XCTAssertEqual(clock.elapsedMs(at: 100.425), 425)
+        XCTAssertEqual(clock.elapsedMs(at: 101.2506), 1251)
+
+        clock.reset()
+        XCTAssertFalse(clock.isRunning)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.accumulatedSeconds, 0)
+        XCTAssertNil(clock.activeSegmentStart)
+        XCTAssertEqual(clock.elapsedMs(at: 200.0), 0)
+
+        // Resume after reset stays stopped.
+        clock.resume(at: 200.0)
+        XCTAssertFalse(clock.isRunning)
+        XCTAssertEqual(clock.elapsedMs(at: 205.0), 0)
+    }
+
+    func test_practiceRoundClock_singleAndMultiplePauseResumeCycles() {
+        var clock = PracticeRoundClock()
+        clock.start(at: 10.0)
+
+        // Active 250 ms, then minimized/locked for 5 minutes (300 s).
+        clock.pause(at: 10.25)
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertNil(clock.activeSegmentStart)
+        XCTAssertEqual(clock.elapsedMs(at: 310.25), 250)
+
+        // Resume after 5 minutes, answer 200 ms later -> 450 ms total (never ~300,450 ms).
+        clock.resume(at: 310.25)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 310.45), 450)
+
+        // Second pause (120 s) and third active segment (150 ms) -> 600 ms total.
+        clock.pause(at: 310.45)
+        XCTAssertEqual(clock.elapsedMs(at: 430.45), 450)
+        clock.resume(at: 430.45)
+        XCTAssertEqual(clock.elapsedMs(at: 430.60), 600)
+
+        // Third pause/resume cycle (+100 ms) -> 700 ms total.
+        clock.pause(at: 430.60)
+        clock.resume(at: 1000.0)
+        XCTAssertEqual(clock.elapsedMs(at: 1000.10), 700)
+
+        // Starting a new round resets accumulated time.
+        clock.start(at: 1000.5)
+        XCTAssertEqual(clock.elapsedMs(at: 1000.8), 300)
+    }
+
+    func test_practiceRoundClock_idempotentDoublePauseAndDoubleResume() {
+        var clock = PracticeRoundClock()
+        clock.start(at: 50.0)
+
+        // Double pause: second pause at a later timestamp must not add elapsed time.
+        clock.pause(at: 50.3)
+        clock.pause(at: 55.0)
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 99.0), 300)
+
+        // Double resume: second resume at a later timestamp must not shift segment start forward.
+        clock.resume(at: 100.0)
+        clock.resume(at: 100.4)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.activeSegmentStart, 100.0)
+        XCTAssertEqual(clock.elapsedMs(at: 100.5), 800)
+    }
+
+    func test_practiceRoundClock_startWhilePausedThenResumeLater() {
+        var clock = PracticeRoundClock()
+        clock.start(at: 20.0, isPaused: true)
+        XCTAssertTrue(clock.isRunning)
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertNil(clock.activeSegmentStart)
+        XCTAssertEqual(clock.elapsedMs(at: 320.0), 0)
+
+        // Additional pause while already paused is a no-op.
+        clock.pause(at: 320.0)
+        XCTAssertEqual(clock.elapsedMs(at: 400.0), 0)
+
+        // Resuming starts timing from the resume uptime.
+        clock.resume(at: 400.0)
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 400.32), 320)
+    }
+
+    func test_practiceRoundClock_handlesNonFiniteBackwardsAndOverflowTimestamps() {
+        // Non-finite start timestamp stays safe and never traps.
+        for bad in [Double.nan, .infinity, -.infinity] {
+            var clock = PracticeRoundClock()
+            clock.start(at: bad)
+            XCTAssertEqual(clock.elapsedMs(at: 10.0), 0)
+            XCTAssertEqual(clock.elapsedMs(at: bad), 0)
+            clock.pause(at: 10.0)
+            clock.resume(at: 20.0)
+            XCTAssertEqual(clock.elapsedMs(at: 20.5), 500)
+        }
+
+        // Non-finite pause / resume / elapsedMs preserve already-accumulated finite time.
+        var clock = PracticeRoundClock()
+        clock.start(at: 10.0)
+        clock.pause(at: 10.4)
+        XCTAssertEqual(clock.elapsedMs(at: .nan), 400)
+        XCTAssertEqual(clock.elapsedMs(at: .infinity), 400)
+        XCTAssertEqual(clock.elapsedMs(at: -.infinity), 400)
+
+        clock.resume(at: .nan)
+        XCTAssertEqual(clock.elapsedMs(at: 50.0), 400)
+        clock.pause(at: .infinity)
+        XCTAssertEqual(clock.elapsedMs(at: 50.0), 400)
+
+        // Backwards clock jitter clamps delta to 0 and preserves accumulated time.
+        clock.resume(at: 100.0)
+        XCTAssertEqual(clock.elapsedMs(at: 95.0), 400)
+        clock.pause(at: 95.0)
+        XCTAssertEqual(clock.elapsedMs(at: 120.0), 400)
+
+        // Extreme finite elapsed time clamps cleanly to Int.max without overflow trap.
+        var huge = PracticeRoundClock()
+        huge.start(at: 0.0)
+        XCTAssertEqual(huge.elapsedMs(at: 1e20), Int.max)
+        huge.pause(at: 1e20)
+        XCTAssertEqual(huge.elapsedMs(at: 1e20), Int.max)
+    }
+
+    func test_shouldAnnounce_gatesOnPausedState() {
+        XCTAssertTrue(PracticeSession.shouldAnnounce(isPaused: false))
+        XCTAssertFalse(PracticeSession.shouldAnnounce(isPaused: true))
+    }
 }

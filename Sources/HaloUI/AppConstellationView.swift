@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 import HaloCore
 
+/// Pure prefetch pause-gating policy for `AppConstellationView`.
+public enum ConstellationPrefetchPolicy {
+    public static func shouldPrefetch(isEnabled: Bool, coldBundleIDCount: Int) -> Bool {
+        isEnabled && coldBundleIDCount > 0
+    }
+}
+
 /// 7-day App Constellation: wheel-slot apps on an inner orbit and runner-ups
 /// on an outer orbit, each drawn as an identity-colour star sized by usage.
 /// Hovering previews an app's details in the bottom legend; clicking pins a
@@ -33,6 +40,11 @@ public struct AppConstellationView: View {
         let sourceBadgeBorderWidth: CGFloat
     }
 
+    internal struct PrefetchTaskKey: Equatable {
+        let ids: [String]
+        let isEnabled: Bool
+    }
+
     public let nodes: [ConstellationNodeInput]
     public var canTogglePin: Bool = false
     public var pinnedBundleIDs: Set<String>? = nil
@@ -40,6 +52,7 @@ public struct AppConstellationView: View {
     public var onSelectionChange: ((String?) -> Void)? = nil
     public var clearSelectionToken: UInt64 = 0
     public var highContrastOverride: Bool? = nil
+    public var isPrefetchEnabled: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -115,7 +128,8 @@ public struct AppConstellationView: View {
         onTogglePin: ((String) -> Void)? = nil,
         onSelectionChange: ((String?) -> Void)? = nil,
         clearSelectionToken: UInt64 = 0,
-        highContrastOverride: Bool? = nil
+        highContrastOverride: Bool? = nil,
+        isPrefetchEnabled: Bool = true
     ) {
         self.nodes = nodes
         self.canTogglePin = canTogglePin
@@ -124,6 +138,7 @@ public struct AppConstellationView: View {
         self.onSelectionChange = onSelectionChange
         self.clearSelectionToken = clearSelectionToken
         self.highContrastOverride = highContrastOverride
+        self.isPrefetchEnabled = isPrefetchEnabled
     }
 
     public var body: some View {
@@ -164,11 +179,15 @@ public struct AppConstellationView: View {
             selectedID = nil
             onSelectionChange?(nil)
         }
-        .task(id: plotted.map(\.id)) {
+        .task(id: PrefetchTaskKey(ids: plotted.map(\.id), isEnabled: isPrefetchEnabled)) {
+            guard isPrefetchEnabled else { return }
             let coldIDs = plotted.compactMap { node -> String? in
                 AppIconResolver.cachedIcon(for: node.id) == nil ? node.id : nil
             }
-            guard !coldIDs.isEmpty else { return }
+            guard ConstellationPrefetchPolicy.shouldPrefetch(
+                isEnabled: isPrefetchEnabled,
+                coldBundleIDCount: coldIDs.count
+            ) else { return }
             let worker = Task.detached(priority: .userInitiated) { () -> Bool in
                 var warmedAny = false
                 for bundleID in coldIDs {
@@ -185,7 +204,7 @@ public struct AppConstellationView: View {
             } onCancel: {
                 worker.cancel()
             }
-            guard !Task.isCancelled, warmedAny else { return }
+            guard !Task.isCancelled, isPrefetchEnabled, warmedAny else { return }
             iconCacheVersion &+= 1
         }
     }

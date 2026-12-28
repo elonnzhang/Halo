@@ -153,8 +153,12 @@ final class StudioTools: ObservableObject {
         }
     }
 
-    func detectIfNeeded(_ tool: StudioProvider) {
+    func detectIfNeeded(_ tool: StudioProvider, allowLiveProbe: Bool = true) {
         guard detected[tool] == nil, probes[tool] == nil else { return }
+        guard allowLiveProbe else {
+            cancelledProbes.insert(tool)
+            return
+        }
         detect(tool)
     }
 
@@ -170,7 +174,8 @@ final class StudioTools: ObservableObject {
         let pending = cancelledProbes
         cancelledProbes.removeAll()
         for tool in pending {
-            detectIfNeeded(tool)
+            guard detected[tool] == nil, probes[tool] == nil else { continue }
+            detect(tool)
         }
     }
 }
@@ -331,8 +336,13 @@ struct StudioToolSettings: View {
             .accessibilityHidden(true)
         }
         .onAppear {
+            let allowLiveProbe = StudioToolProbePolicy.shouldRunToolProbe(
+                isWindowOpen: model.isWindowOpen,
+                isMiniaturized: model.isMiniaturized,
+                isSystemSuspended: model.isSystemSuspended
+            )
             for tool in StudioProvider.allCases {
-                tools.detectIfNeeded(tool)
+                tools.detectIfNeeded(tool, allowLiveProbe: allowLiveProbe)
             }
         }
         .compatOnChange(of: model.generating) { generating in

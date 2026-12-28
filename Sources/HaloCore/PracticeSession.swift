@@ -178,6 +178,81 @@ public struct PracticeDirectionInsight: Equatable, Sendable {
     }
 }
 
+/// Pause-aware round stopwatch backed by monotonic uptime timestamps.
+/// Accumulates only active (non-paused) intervals so minimizing Practice Arena
+/// or locking the screen mid-round never inflates reaction-time stats.
+public struct PracticeRoundClock: Equatable, Sendable {
+    public private(set) var accumulatedSeconds: Double = 0
+    public private(set) var activeSegmentStart: Double?
+    public private(set) var isPaused: Bool = false
+    public private(set) var isRunning: Bool = false
+
+    public init() {}
+
+    /// Starts (or restarts) timing a fresh round at `uptime`. When `isPaused`
+    /// is `true`, the clock enters the running-but-paused state at 0 ms until
+    /// `resume(at:)` is called.
+    public mutating func start(at uptime: Double, isPaused: Bool = false) {
+        accumulatedSeconds = 0
+        isRunning = true
+        self.isPaused = isPaused
+        activeSegmentStart = (!isPaused && uptime.isFinite) ? uptime : nil
+    }
+
+    /// Pauses the active segment at `uptime` and folds any positive finite
+    /// elapsed delta into `accumulatedSeconds`. Idempotent when already paused
+    /// or not running.
+    public mutating func pause(at uptime: Double) {
+        guard isRunning, !isPaused else { return }
+        if let start = activeSegmentStart, start.isFinite, uptime.isFinite {
+            let delta = uptime - start
+            if delta.isFinite, delta > 0 {
+                let sum = accumulatedSeconds + delta
+                accumulatedSeconds = sum.isFinite ? sum : Double.greatestFiniteMagnitude
+            }
+        }
+        activeSegmentStart = nil
+        isPaused = true
+    }
+
+    /// Resumes a paused running round at `uptime`. Idempotent when already
+    /// active or not running.
+    public mutating func resume(at uptime: Double) {
+        guard isRunning, isPaused else { return }
+        isPaused = false
+        activeSegmentStart = uptime.isFinite ? uptime : nil
+    }
+
+    /// Total active elapsed time in milliseconds at `uptime`, clamped to
+    /// `0...Int.max` and resilient to non-finite or backwards timestamps.
+    public func elapsedMs(at uptime: Double) -> Int {
+        guard isRunning else { return 0 }
+        let base = (accumulatedSeconds.isFinite && accumulatedSeconds > 0) ? accumulatedSeconds : 0
+        let active: Double
+        if !isPaused, let start = activeSegmentStart, start.isFinite, uptime.isFinite {
+            let delta = uptime - start
+            active = (delta.isFinite && delta > 0) ? delta : 0
+        } else {
+            active = 0
+        }
+        let total = base + active
+        guard total > 0 else { return 0 }
+        guard total.isFinite else { return Int.max }
+        let ms = (total * 1000).rounded()
+        guard ms > 0 else { return 0 }
+        guard ms.isFinite, ms < Double(Int.max) else { return Int.max }
+        return Int(ms)
+    }
+
+    /// Stops and zeroes the clock.
+    public mutating func reset() {
+        accumulatedSeconds = 0
+        activeSegmentStart = nil
+        isPaused = false
+        isRunning = false
+    }
+}
+
 /// Small deterministic PRNG (SplitMix64) so tests can pin target sequences
 /// with a seed. Not for anything security-related.
 public struct PracticeRandom: RandomNumberGenerator, Equatable, Sendable {
@@ -696,6 +771,13 @@ public struct PracticeSession: Equatable, Sendable {
         isSystemSuspended: Bool
     ) -> Bool {
         !isMiniaturized && !isSystemSuspended
+    }
+
+    /// Whether Practice Arena may emit VoiceOver announcements right now.
+    /// Returns `false` while paused (Dock-miniaturized or system-suspended) so
+    /// announcements never leak into the lock screen or Dock.
+    public static func shouldAnnounce(isPaused: Bool) -> Bool {
+        !isPaused
     }
 
     /// Whether Practice Arena is in a clean idle/unavailable state that can

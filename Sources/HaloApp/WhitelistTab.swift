@@ -9,6 +9,8 @@ import HaloUI
 struct WhitelistTab: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @ObservedObject private var suppression = SuppressionMonitor.shared
 
     private struct CachedAppInfo: Sendable {
@@ -24,6 +26,8 @@ struct WhitelistTab: View {
 
     private struct MetadataKey: Equatable {
         let isWindowOpen: Bool
+        let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let whitelistedBundleIDs: [String]
         let recentSuppressedBundleID: String?
     }
@@ -49,6 +53,8 @@ struct WhitelistTab: View {
     private var whitelistMetadataKey: MetadataKey {
         MetadataKey(
             isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
             whitelistedBundleIDs: prefs.whitelistedBundleIDs,
             recentSuppressedBundleID: suppression.tracker.mostRecent?.bundleID
         )
@@ -548,7 +554,11 @@ struct WhitelistTab: View {
     }
 
     private func loadAppMetadata(for key: MetadataKey) async {
-        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: key.isWindowOpen) else { return }
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
+            isWindowOpen: key.isWindowOpen,
+            isMiniaturized: key.isWindowMiniaturized,
+            isSystemSuspended: key.isSystemSuspended
+        ) else { return }
         var seen = Set<String>()
         var uniqueIDs: [String] = []
         uniqueIDs.reserveCapacity(key.whitelistedBundleIDs.count + 1)
@@ -604,7 +614,13 @@ struct WhitelistTab: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled, isWindowOpen else { return }
+        guard !Task.isCancelled,
+              key == whitelistMetadataKey,
+              SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                  isWindowOpen: isWindowOpen,
+                  isMiniaturized: isWindowMiniaturized,
+                  isSystemSuspended: isSystemSuspended
+              ) else { return }
 
         var updated = appInfoCache.filter { activeSet.contains($0.key) }
         for (id, info) in result.info {

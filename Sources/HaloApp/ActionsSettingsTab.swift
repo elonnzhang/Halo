@@ -14,6 +14,8 @@ struct ActionsTab: View {
     @ObservedObject var prefs: AppPreferences
     @Binding var focusBundleID: String?
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
 
     @State private var selectedBundleID: String?
     @State private var draftBundleID: String?
@@ -28,6 +30,8 @@ struct ActionsTab: View {
 
     private struct MetadataKey: Equatable {
         let isWindowOpen: Bool
+        let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let bundleIDs: [String]
     }
 
@@ -801,11 +805,20 @@ struct ActionsTab: View {
     }
 
     private var metadataKey: MetadataKey {
-        MetadataKey(isWindowOpen: isWindowOpen, bundleIDs: allRelevantBundleIDs)
+        MetadataKey(
+            isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            bundleIDs: allRelevantBundleIDs
+        )
     }
 
     private func loadAppMetadata(for key: MetadataKey) async {
-        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: key.isWindowOpen) else { return }
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
+            isWindowOpen: key.isWindowOpen,
+            isMiniaturized: key.isWindowMiniaturized,
+            isSystemSuspended: key.isSystemSuspended
+        ) else { return }
         let bundleIDs = key.bundleIDs
         var seen = Set<String>()
         var uniqueIDs: [String] = []
@@ -875,7 +888,13 @@ struct ActionsTab: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled, isWindowOpen else { return }
+        guard !Task.isCancelled,
+              key == metadataKey,
+              SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                  isWindowOpen: isWindowOpen,
+                  isMiniaturized: isWindowMiniaturized,
+                  isSystemSuspended: isSystemSuspended
+              ) else { return }
 
         var updated = appNameCache.filter { activeSet.contains($0.key) }
         for (id, name) in result.names {

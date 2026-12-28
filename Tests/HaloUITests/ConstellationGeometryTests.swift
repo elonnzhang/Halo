@@ -454,4 +454,46 @@ final class ConstellationGeometryTests: XCTestCase {
         XCTAssertEqual(plotted.prefix(12).map(\.slotIndex), (0..<12).map { Optional($0) })
         XCTAssertEqual(plotted.dropFirst(12).map(\.id), (0..<12).map { "com.test.extra\($0)" })
     }
+
+    // MARK: Prefetch pause gate
+
+    func testConstellationPrefetchPolicyTruthTable() {
+        for isEnabled in [false, true] {
+            for coldCount in [-5, -1, 0, 1, 12, 24] {
+                let expected = isEnabled && coldCount > 0
+                XCTAssertEqual(
+                    ConstellationPrefetchPolicy.shouldPrefetch(
+                        isEnabled: isEnabled,
+                        coldBundleIDCount: coldCount
+                    ),
+                    expected,
+                    "Mismatch for isEnabled=\(isEnabled) coldBundleIDCount=\(coldCount)"
+                )
+            }
+        }
+    }
+
+    func testPrefetchTaskKeyEqualityTransitions() {
+        let baseIDs = ["com.apple.Safari", "com.apple.Finder"]
+        let updatedIDs = ["com.apple.Safari", "com.apple.Mail"]
+
+        let enabledBase = AppConstellationView.PrefetchTaskKey(ids: baseIDs, isEnabled: true)
+        let sameEnabledBase = AppConstellationView.PrefetchTaskKey(ids: baseIDs, isEnabled: true)
+        let pausedBase = AppConstellationView.PrefetchTaskKey(ids: baseIDs, isEnabled: false)
+        let enabledUpdated = AppConstellationView.PrefetchTaskKey(ids: updatedIDs, isEnabled: true)
+        let pausedUpdated = AppConstellationView.PrefetchTaskKey(ids: updatedIDs, isEnabled: false)
+
+        // Identical inputs keep the task alive without spurious restarts.
+        XCTAssertEqual(enabledBase, sameEnabledBase)
+        XCTAssertEqual(pausedBase, AppConstellationView.PrefetchTaskKey(ids: baseIDs, isEnabled: false))
+
+        // Flipping `isEnabled` true -> false cancels in-flight prefetch; false -> true restarts it.
+        XCTAssertNotEqual(enabledBase, pausedBase)
+        XCTAssertNotEqual(pausedBase, enabledBase)
+
+        // Changing plotted node IDs restarts prefetch when enabled and stays distinct when paused.
+        XCTAssertNotEqual(enabledBase, enabledUpdated)
+        XCTAssertNotEqual(pausedBase, pausedUpdated)
+        XCTAssertNotEqual(pausedUpdated, enabledUpdated)
+    }
 }

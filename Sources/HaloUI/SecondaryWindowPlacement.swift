@@ -692,6 +692,14 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
+    public static func shouldRunDoctorScan(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
     public static func shouldTeardownTransientState(
         wasWindowOpen: Bool,
         isWindowOpen: Bool

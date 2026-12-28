@@ -19,6 +19,8 @@ struct BindingWheelView: View {
     @ObservedObject var prefs: AppPreferences
     let snapshot: WheelSlotSnapshot
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
 
     @State private var editingTarget: WheelSlotID? = nil
     @State private var pickerTarget: WheelSlotID? = nil
@@ -41,6 +43,8 @@ struct BindingWheelView: View {
 
     private struct MetadataCacheKey: Equatable {
         let isWindowOpen: Bool
+        let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let pinnedBundleIDs: [String?]
         let snapshotBundleIDs: [String?]
         let overriddenPinnedBundleIDs: Set<String>
@@ -62,6 +66,8 @@ struct BindingWheelView: View {
         })
         return MetadataCacheKey(
             isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
             pinnedBundleIDs: pinned,
             snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID },
             overriddenPinnedBundleIDs: overridden
@@ -614,7 +620,11 @@ struct BindingWheelView: View {
     }
 
     private func refreshMetadataCaches(for currentKey: MetadataCacheKey) async {
-        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: currentKey.isWindowOpen) else { return }
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
+            isWindowOpen: currentKey.isWindowOpen,
+            isMiniaturized: currentKey.isWindowMiniaturized,
+            isSystemSuspended: currentKey.isSystemSuspended
+        ) else { return }
         let pinnedBundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
         var bundleIDs = pinnedBundleIDs
         var snapshotBundleIDs: Set<String> = []
@@ -749,7 +759,13 @@ struct BindingWheelView: View {
             fetchTask.cancel()
         }
 
-        guard !Task.isCancelled, currentKey == metadataCacheKey else { return }
+        guard !Task.isCancelled,
+              currentKey == metadataCacheKey,
+              SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                  isWindowOpen: isWindowOpen,
+                  isMiniaturized: isWindowMiniaturized,
+                  isSystemSuspended: isSystemSuspended
+              ) else { return }
         for (id, name) in result.names {
             cachedAppNames[id] = name
         }

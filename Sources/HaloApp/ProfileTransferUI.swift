@@ -915,6 +915,8 @@ struct ProfileImportPreviewSheet: View {
 struct ConfigDoctorSheet: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -931,9 +933,23 @@ struct ConfigDoctorSheet: View {
     @State private var pendingCleanup: CleanupTarget?
     @State private var lastCleanupCount: Int?
     @State private var isHostWindowOpen = true
+    @State private var isHostCanRunDoctorScan = true
+    @State private var needsRescanOnResume = false
 
     private var isWindowCurrentlyOpen: Bool {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
+
+    private var canRunDoctorScan: Bool {
+        SettingsWindowVisibilityPolicy.shouldRunDoctorScan(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private var isDoctorScanCurrentlyAllowed: Bool {
+        isHostCanRunDoctorScan && isWindowCurrentlyOpen
     }
 
     private struct CleanupTarget: Identifiable {
@@ -1040,19 +1056,35 @@ struct ConfigDoctorSheet: View {
         }
         .onAppear {
             isHostWindowOpen = isWindowOpen
+            isHostCanRunDoctorScan = canRunDoctorScan
             rescan()
         }
         .onDisappear {
             isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
+            isHostCanRunDoctorScan = false
             teardownTransientState()
         }
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
+            isHostCanRunDoctorScan = canRunDoctorScan
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
                 teardownTransientState()
+            }
+        }
+        .compatOnChange(of: canRunDoctorScan) { canRun in
+            isHostCanRunDoctorScan = canRun
+            if !canRun {
+                if isWindowOpen {
+                    cancelInFlightScanForPause()
+                } else {
+                    needsRescanOnResume = false
+                }
+            } else if isWindowOpen && needsRescanOnResume && !isApplyingCleanup {
+                needsRescanOnResume = false
+                rescan()
             }
         }
         .alert(
@@ -1211,6 +1243,21 @@ struct ConfigDoctorSheet: View {
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
+    private func cancelInFlightScanForPause() {
+        let hadInFlightScan = scanTask != nil || isScanning
+        if hadInFlightScan {
+            SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
+            scanTask?.cancel()
+            scanTask = nil
+            scanTaskID = UUID()
+            scanGeneration &+= 1
+            isScanning = false
+        }
+        if isWindowOpen && (hadInFlightScan || !hasCompletedInitialScan) {
+            needsRescanOnResume = true
+        }
+    }
+
     private func teardownTransientState() {
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
@@ -1224,6 +1271,7 @@ struct ConfigDoctorSheet: View {
         isScanning = false
         isApplyingCleanup = false
         pendingCleanup = nil
+        needsRescanOnResume = false
     }
 
     private func performCleanup(_ target: CleanupTarget) {
@@ -1283,7 +1331,11 @@ struct ConfigDoctorSheet: View {
                 startEpoch: startEpoch,
                 currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) {
-                rescan()
+                if isDoctorScanCurrentlyAllowed {
+                    rescan()
+                } else {
+                    needsRescanOnResume = true
+                }
             }
             return
         }
@@ -1362,7 +1414,11 @@ struct ConfigDoctorSheet: View {
                 startEpoch: startEpoch,
                 currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
-            rescan()
+            if isDoctorScanCurrentlyAllowed {
+                rescan()
+            } else {
+                needsRescanOnResume = true
+            }
         }
         cleanupTask = task
         SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
@@ -1372,6 +1428,11 @@ struct ConfigDoctorSheet: View {
 
     private func rescan() {
         guard isWindowCurrentlyOpen else { return }
+        guard isDoctorScanCurrentlyAllowed else {
+            needsRescanOnResume = true
+            return
+        }
+        needsRescanOnResume = false
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
         cleanupTask?.cancel()
@@ -1396,13 +1457,14 @@ struct ConfigDoctorSheet: View {
                     scanTask = nil
                 }
             }
-            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
+            guard isDoctorScanCurrentlyAllowed,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: isWindowCurrentlyOpen,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
             let scanWorker = Task.detached(priority: .userInitiated) { () -> ConfigDoctorReport in
                 var installedCache: [String: Bool] = [:]
                 return ConfigDoctor.diagnose(
@@ -1426,13 +1488,14 @@ struct ConfigDoctorSheet: View {
             } onCancel: {
                 scanWorker.cancel()
             }
-            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
+            guard isDoctorScanCurrentlyAllowed,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: isWindowCurrentlyOpen,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
             report = diagnosed
             reportEpoch = startEpoch
             hasCompletedInitialScan = true

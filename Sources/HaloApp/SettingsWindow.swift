@@ -617,9 +617,25 @@ struct SettingsRootView: View {
             isWindowMiniaturized: lifecycle.isMiniaturized,
             isSystemSuspended: lifecycle.isSystemSuspended
         )
-        case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID, isWindowOpen: lifecycle.isOpen)
-        case .whitelist:  WhitelistTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
-        case .system:     SystemSettings(prefs: prefs, isWindowOpen: lifecycle.isOpen)
+        case .actions:    ActionsTab(
+            prefs: prefs,
+            focusBundleID: $pendingActionsBundleID,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
+        case .whitelist:  WhitelistTab(
+            prefs: prefs,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
+        case .system:     SystemSettings(
+            prefs: prefs,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
         case .about:      AboutTab(
             prefs: prefs,
             isWindowOpen: lifecycle.isOpen,
@@ -1016,7 +1032,13 @@ struct AppsTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                BindingWheelView(prefs: prefs, snapshot: snapshot, isWindowOpen: isWindowOpen)
+                BindingWheelView(
+                    prefs: prefs,
+                    snapshot: snapshot,
+                    isWindowOpen: isWindowOpen,
+                    isWindowMiniaturized: isWindowMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                )
                     .padding(.vertical, 2)
 
                 HStack(spacing: 16) {
@@ -1125,7 +1147,12 @@ struct AppsTab: View {
 
             SettingsRowDivider()
 
-            AutoSwitchRulesSection(prefs: prefs, isWindowOpen: isWindowOpen)
+            AutoSwitchRulesSection(
+                prefs: prefs,
+                isWindowOpen: isWindowOpen,
+                isWindowMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
+            )
         }
     }
 

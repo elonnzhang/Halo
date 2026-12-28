@@ -2420,6 +2420,36 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
     }
 
+    func test_settingsWindowVisibilityPolicy_shouldRunDoctorScan_exhaustiveTruthTableAndDefaults() {
+        // Backward-compatible default arguments (`isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldRunDoctorScan(isWindowOpen: true))
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunDoctorScan(isWindowOpen: false))
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunDoctorScan(isWindowOpen: true, isMiniaturized: true))
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunDoctorScan(isWindowOpen: true, isSystemSuspended: true))
+
+        // Exhaustive 8-combination truth table
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0) | (isMiniaturized ? 2 : 0) | (isSystemSuspended ? 1 : 0)
+                    seenMasks.insert(mask)
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldRunDoctorScan(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "Mismatch for isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized) isSystemSuspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - ActionsFocusTransitionPolicy
 
     func test_actionsFocusTransitionPolicy_exhaustiveTruthTableAndRevealScenarios() {

@@ -8,6 +8,8 @@ import HaloUI
 struct AutoSwitchRulesSection: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
 
     @State private var pickerTarget: AutoSwitchPickerTarget?
     @State private var reassignmentToastTask: Task<Void, Never>?
@@ -78,6 +80,8 @@ struct AutoSwitchRulesSection: View {
                                 bundleID: bundleID,
                                 isDimmed: !prefs.autoSwitchProfileEnabled,
                                 isWindowOpen: isWindowOpen,
+                                isWindowMiniaturized: isWindowMiniaturized,
+                                isSystemSuspended: isSystemSuspended,
                                 onRemove: {
                                     prefs.removeTriggerApp(bundleID, from: activeProfileID)
                                 }
@@ -256,12 +260,16 @@ private struct AutoSwitchPickerTarget: Identifiable {
 private struct TriggerAppChip: View {
     private struct WarmupKey: Equatable {
         let isWindowOpen: Bool
+        let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let bundleID: String
     }
 
     let bundleID: String
     let isDimmed: Bool
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     let onRemove: () -> Void
 
     @State private var icon: NSImage?
@@ -324,15 +332,28 @@ private struct TriggerAppChip: View {
                 .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
         )
         .opacity(isDimmed ? 0.55 : 1)
-        .task(id: WarmupKey(isWindowOpen: isWindowOpen, bundleID: bundleID)) {
-            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: isWindowOpen) else { return }
+        .task(id: WarmupKey(
+            isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            bundleID: bundleID
+        )) {
+            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
+            ) else { return }
             let target = bundleID
             let cachedIcon = AppIconResolver.cachedIcon(for: target)
-            if resolvedBundleID != target {
-                icon = cachedIcon
-                resolvedName = nil
-                resolvedBundleID = nil
+            if resolvedBundleID == target {
+                if icon == nil, let cachedIcon {
+                    icon = cachedIcon
+                }
+                return
             }
+            icon = cachedIcon
+            resolvedName = nil
+            resolvedBundleID = nil
             let needsIconPrefetch = cachedIcon == nil
             let fetchTask = Task.detached(priority: .userInitiated) { () -> String in
                 guard !Task.isCancelled else { return target }
@@ -353,7 +374,14 @@ private struct TriggerAppChip: View {
             } onCancel: {
                 fetchTask.cancel()
             }
-            guard !Task.isCancelled, isWindowOpen, bundleID == target else { return }
+            guard !Task.isCancelled,
+                  SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                      isWindowOpen: isWindowOpen,
+                      isMiniaturized: isWindowMiniaturized,
+                      isSystemSuspended: isSystemSuspended
+                  ),
+                  bundleID == target
+            else { return }
             resolvedName = name
             icon = cachedIcon ?? AppIconResolver.cachedIcon(for: target)
             resolvedBundleID = target
