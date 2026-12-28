@@ -206,7 +206,14 @@ extension AppPreferences {
                 let trimmed = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : trimmed
             }
-            var didRepair = false
+            struct RawSlotCountProbe: Decodable {
+                let slotCount: Int?
+            }
+            let hasOutOfRangeRawSlotCount = (try? JSONDecoder().decode([RawSlotCountProbe].self, from: data))?.contains {
+                guard let raw = $0.slotCount else { return false }
+                return raw < 4 || raw > 12
+            } ?? false
+            var didRepair = hasOutOfRangeRawSlotCount
             var normalized: [BindingProfile] = []
             normalized.reserveCapacity(decoded.count)
 
@@ -224,19 +231,10 @@ extension AppPreferences {
                     resolvedName = trimmedName
                 }
                 let sanitizedTint = profile.tint?.sanitized()
-                var seenVisiblePins: Set<String> = []
-                let sanitizedPins: [String?] = profile.pinnedBundleIDs.map { raw in
-                    guard let raw else { return nil }
-                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seenVisiblePins.insert(trimmed).inserted else { return nil }
-                    return trimmed
-                }
-                var seenOverflow: Set<String> = seenVisiblePins
-                let sanitizedOverflow: [String] = profile.overflowPinnedBundleIDs.compactMap { raw in
-                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seenOverflow.insert(trimmed).inserted else { return nil }
-                    return trimmed
-                }
+                let clampedSlotCount = max(4, min(12, profile.slotCount))
+                let pinNormalized = profile.normalizingPinnedLength(to: clampedSlotCount)
+                let sanitizedPins = pinNormalized.pinnedBundleIDs
+                let sanitizedOverflow = pinNormalized.overflowPinnedBundleIDs
                 var sanitizedOverrides: [String: IdentityColor] = [:]
                 for key in ProfileTransfer.canonicalFirstKeys(in: profile.identityOverrides) {
                     let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,6 +264,7 @@ extension AppPreferences {
 
                 if resolvedID != profile.id
                     || resolvedName != profile.name
+                    || clampedSlotCount != profile.slotCount
                     || sanitizedTint != profile.tint
                     || sanitizedPins != profile.pinnedBundleIDs
                     || sanitizedOverflow != profile.overflowPinnedBundleIDs
@@ -277,7 +276,7 @@ extension AppPreferences {
                         pinnedBundleIDs: sanitizedPins,
                         overflowPinnedBundleIDs: sanitizedOverflow,
                         identityOverrides: sanitizedOverrides,
-                        slotCount: profile.slotCount,
+                        slotCount: clampedSlotCount,
                         tint: sanitizedTint,
                         frequencyProfile: profile.frequencyProfile,
                         triggerBundleIDs: sanitizedTriggers,

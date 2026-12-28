@@ -158,14 +158,16 @@ actor StudioStorage {
         )
     }
 
-    func exportTheme(
+    nonisolated func exportTheme(
         _ theme: StudioTheme,
         apps: [String?],
         includeImages: Bool,
         to url: URL
-    ) throws {
-        let data = try exportTheme(theme, apps: apps, includeImages: includeImages)
-        try data.write(to: url, options: [.atomic])
+    ) async throws {
+        let data = try await exportTheme(theme, apps: apps, includeImages: includeImages)
+        try await Task.detached(priority: .userInitiated) {
+            try data.write(to: url, options: [.atomic])
+        }.value
     }
 
     func importTheme(_ data: Data, apps: [String?]) throws -> StudioTheme {

@@ -1832,6 +1832,50 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: false))
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: true))
 
+        // shouldSyncToastHostHidden (2-case truth table)
+        XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldSyncToastHostHidden(isWindowOpen: false))
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldSyncToastHostHidden(isWindowOpen: true))
+
+        // shouldTeardownForCloseRevision (including UInt64.max -> 0 wraparound and coalesced close/reopen)
+        let closeRevisionCases: [(previous: UInt64, current: UInt64, expected: Bool)] = [
+            (0, 0, false),
+            (1, 1, false),
+            (42, 42, false),
+            (UInt64.max, UInt64.max, false),
+            (0, 1, true),
+            (1, 2, true),
+            (3, 5, true),
+            (5, 3, true),
+            (UInt64.max, 0, true),
+            (0, UInt64.max, true),
+        ]
+        for c in closeRevisionCases {
+            XCTAssertEqual(
+                SettingsWindowVisibilityPolicy.shouldTeardownForCloseRevision(
+                    previousCloseRevision: c.previous,
+                    currentCloseRevision: c.current
+                ),
+                c.expected,
+                "shouldTeardownForCloseRevision mismatch for previous=\(c.previous) current=\(c.current)"
+            )
+        }
+
+        // Scenario: coalesced close/reopen (`isOpen` stayed `true` across `closeRevision` bump):
+        // close-revision teardown still triggers, while toast host must NOT be forced hidden.
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldTeardownForCloseRevision(
+                previousCloseRevision: 0,
+                currentCloseRevision: 1
+            )
+        )
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldTeardownForCloseRevision(
+                previousCloseRevision: UInt64.max,
+                currentCloseRevision: 0
+            )
+        )
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldSyncToastHostHidden(isWindowOpen: true))
+
         // shouldCancelExportOnSheetDisappear (2-case truth table)
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: false))
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: true))

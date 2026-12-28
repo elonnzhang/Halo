@@ -1984,4 +1984,278 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertEqual(changes, 1)
         XCTAssertEqual(prefs.pinnedBundleIDs, [nil, "com.apple.Safari", nil, nil])
     }
+
+    // MARK: - Batch 247 / Wave-109: Load-time slotCount clamping & pinnedBundleIDs length normalization
+
+    func test_loadProfiles_oversizedPinnedArray_spillsExcessIntoOverflowWithoutDroppingAndRepairsPersistence() throws {
+        let defaults = freshDefaults()
+        let overlapProfile = BindingProfile(
+            name: "Overlap",
+            pinnedBundleIDs: ["com.app.A", "com.app.B", "com.app.C", "com.app.D", "com.app.E"],
+            overflowPinnedBundleIDs: ["com.app.E", "com.app.F"],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+        let disjointProfile = BindingProfile(
+            name: "Disjoint",
+            pinnedBundleIDs: ["com.app.A", "com.app.B", "com.app.C", "com.app.D", "com.app.E"],
+            overflowPinnedBundleIDs: ["com.app.F"],
+            slotCount: 4,
+            slotSource: .usageAndPins
+        )
+
+        let raw = try JSONEncoder().encode([overlapProfile, disjointProfile])
+        defaults.set(raw, forKey: "halo.prefs.profiles.v1")
+        defaults.set(overlapProfile.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles.count, 2)
+
+        // Slot 5 ("com.app.E") spills into overflow instead of being dropped or stripping "com.app.E" from overflow.
+        XCTAssertEqual(prefs.profiles[0].slotCount, 4)
+        XCTAssertEqual(
+            prefs.profiles[0].pinnedBundleIDs,
+            ["com.app.A", "com.app.B", "com.app.C", "com.app.D"]
+        )
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.app.E", "com.app.F"])
+
+        // Disjoint spilled pin is appended after existing overflow without loss.
+        XCTAssertEqual(prefs.profiles[1].slotCount, 4)
+        XCTAssertEqual(
+            prefs.profiles[1].pinnedBundleIDs,
+            ["com.app.A", "com.app.B", "com.app.C", "com.app.D"]
+        )
+        XCTAssertEqual(prefs.profiles[1].overflowPinnedBundleIDs, ["com.app.F", "com.app.E"])
+
+        // ConfigDoctor sees no phantom Slot 5 issues, duplicate pins, or stale overflow pins.
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings.isEmpty)
+
+        // Repaired profiles were persisted back to UserDefaults and reload idempotently.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedProfiles = try JSONDecoder().decode([BindingProfile].self, from: persistedData)
+        XCTAssertEqual(persistedProfiles[0].pinnedBundleIDs, ["com.app.A", "com.app.B", "com.app.C", "com.app.D"])
+        XCTAssertEqual(persistedProfiles[0].overflowPinnedBundleIDs, ["com.app.E", "com.app.F"])
+        XCTAssertEqual(persistedProfiles[1].pinnedBundleIDs, ["com.app.A", "com.app.B", "com.app.C", "com.app.D"])
+        XCTAssertEqual(persistedProfiles[1].overflowPinnedBundleIDs, ["com.app.F", "com.app.E"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles, prefs.profiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
+    }
+
+    func test_loadProfiles_shortPinnedArray_padsWithNilWithoutPullingOverflowAndPersists() throws {
+        let defaults = freshDefaults()
+        let shortProfile = BindingProfile(
+            name: "Short",
+            pinnedBundleIDs: ["com.app.A", nil, "com.app.B"],
+            overflowPinnedBundleIDs: ["com.app.C"],
+            slotCount: 6,
+            slotSource: .usageAndPins
+        )
+
+        let raw = try JSONEncoder().encode([shortProfile])
+        defaults.set(raw, forKey: "halo.prefs.profiles.v1")
+        defaults.set(shortProfile.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.activeProfile.slotCount, 6)
+        XCTAssertEqual(
+            prefs.activeProfile.pinnedBundleIDs,
+            ["com.app.A", nil, "com.app.B", nil, nil, nil]
+        )
+        XCTAssertEqual(prefs.activeProfile.overflowPinnedBundleIDs, ["com.app.C"])
+
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persisted = try JSONDecoder().decode([BindingProfile].self, from: persistedData)
+        XCTAssertEqual(persisted[0].pinnedBundleIDs, ["com.app.A", nil, "com.app.B", nil, nil, nil])
+        XCTAssertEqual(persisted[0].overflowPinnedBundleIDs, ["com.app.C"])
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles, prefs.profiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
+    }
+
+    func test_loadProfiles_outOfRangeSlotCount_clampsNormalizesPinnedLengthAndSpillsOverflow() throws {
+        let defaults = freshDefaults()
+        let lowID = UUID()
+        let highID = UUID()
+        let fourteenPins = (1...14).map { String(format: "\"com.app.%02d\"", $0) }.joined(separator: ", ")
+
+        let rawJSON = """
+        [
+          {
+            "id": "\(lowID.uuidString)",
+            "name": "TooSmall",
+            "pinnedBundleIDs": ["com.app.A", "com.app.B"],
+            "overflowPinnedBundleIDs": ["com.app.Z"],
+            "identityOverrides": {},
+            "slotCount": 2,
+            "frequencyProfile": "balanced",
+            "triggerBundleIDs": [],
+            "slotSource": "usageAndPins",
+            "displayTrigger": "any",
+            "spatialMemoryMode": false
+          },
+          {
+            "id": "\(highID.uuidString)",
+            "name": "TooLarge",
+            "pinnedBundleIDs": [\(fourteenPins)],
+            "overflowPinnedBundleIDs": ["com.app.13", "com.app.15"],
+            "identityOverrides": {},
+            "slotCount": 20,
+            "frequencyProfile": "balanced",
+            "triggerBundleIDs": [],
+            "slotSource": "usageAndPins",
+            "displayTrigger": "any",
+            "spatialMemoryMode": false
+          }
+        ]
+        """
+
+        defaults.set(Data(rawJSON.utf8), forKey: "halo.prefs.profiles.v1")
+        defaults.set(lowID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles.count, 2)
+
+        // slotCount 2 clamps to 4 and pads short pin array to 4 without pulling overflow.
+        XCTAssertEqual(prefs.profiles[0].slotCount, 4)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, ["com.app.A", "com.app.B", nil, nil])
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.app.Z"])
+
+        // slotCount 20 clamps to 12 and spills indices 12...13 cleanly into overflow without duplicates.
+        let expectedVisibleHigh: [String?] = (1...12).map { String(format: "com.app.%02d", $0) }
+        XCTAssertEqual(prefs.profiles[1].slotCount, 12)
+        XCTAssertEqual(prefs.profiles[1].pinnedBundleIDs, expectedVisibleHigh)
+        XCTAssertEqual(prefs.profiles[1].overflowPinnedBundleIDs, ["com.app.13", "com.app.15", "com.app.14"])
+
+        // Verify persisted storage contains clamped slot counts and normalized arrays.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: persistedData) as? [[String: Any]]
+        )
+        XCTAssertEqual(persistedJSON[0]["slotCount"] as? Int, 4)
+        XCTAssertEqual(persistedJSON[1]["slotCount"] as? Int, 12)
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles, prefs.profiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
+    }
+
+    func test_loadProfiles_outOfRangeRawSlotCountWithMatchingCleanPins_repairsPersistedSlotCountOnDisk() throws {
+        let defaults = freshDefaults()
+        let lowID = UUID()
+        let highID = UUID()
+        let twelveCleanPins = (1...12).map { String(format: "\"com.app.%02d\"", $0) }.joined(separator: ", ")
+
+        let rawJSON = """
+        [
+          {
+            "id": "\(lowID.uuidString)",
+            "name": "CleanFourButRawTwo",
+            "pinnedBundleIDs": ["com.app.A", "com.app.B", "com.app.C", "com.app.D"],
+            "overflowPinnedBundleIDs": [],
+            "identityOverrides": {},
+            "slotCount": 2,
+            "frequencyProfile": "balanced",
+            "triggerBundleIDs": [],
+            "slotSource": "usageAndPins",
+            "displayTrigger": "any",
+            "spatialMemoryMode": false
+          },
+          {
+            "id": "\(highID.uuidString)",
+            "name": "CleanTwelveButRawTwenty",
+            "pinnedBundleIDs": [\(twelveCleanPins)],
+            "overflowPinnedBundleIDs": [],
+            "identityOverrides": {},
+            "slotCount": 20,
+            "frequencyProfile": "balanced",
+            "triggerBundleIDs": [],
+            "slotSource": "usageAndPins",
+            "displayTrigger": "any",
+            "spatialMemoryMode": false
+          }
+        ]
+        """
+
+        defaults.set(Data(rawJSON.utf8), forKey: "halo.prefs.profiles.v1")
+        defaults.set(lowID.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles[0].slotCount, 4)
+        XCTAssertEqual(prefs.profiles[1].slotCount, 12)
+
+        // Even though pin lengths already matched 4 and 12, the out-of-range raw slotCount must be rewritten on disk.
+        let persistedData = try XCTUnwrap(defaults.data(forKey: "halo.prefs.profiles.v1"))
+        let persistedJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: persistedData) as? [[String: Any]]
+        )
+        XCTAssertEqual(persistedJSON[0]["slotCount"] as? Int, 4)
+        XCTAssertEqual(persistedJSON[1]["slotCount"] as? Int, 12)
+
+        // Reloading again is idempotent (no further writes).
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.profiles, prefs.profiles)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), persistedData)
+    }
+
+    func test_loadProfiles_oversizedDirtyPinsAndWhitespace_repairsWhileKeepingCrossProfileTriggersIntact() throws {
+        let defaults = freshDefaults()
+        let first = BindingProfile(
+            name: "Primary",
+            pinnedBundleIDs: [
+                "  com.app.A ",
+                "com.app.B",
+                "com.app.A",
+                "   ",
+                "\tcom.app.E\n",
+                "  ",
+                "com.app.F",
+            ],
+            overflowPinnedBundleIDs: ["com.app.B", "  ", " com.app.E ", "com.app.G"],
+            slotCount: 4,
+            triggerBundleIDs: ["  com.apple.dt.Xcode ", "com.apple.dt.Xcode"],
+            slotSource: .usageAndPins,
+            displayTrigger: .externalDisplay
+        )
+        let second = BindingProfile(
+            name: "Secondary",
+            pinnedBundleIDs: ["com.app.A"],
+            overflowPinnedBundleIDs: [],
+            slotCount: 4,
+            triggerBundleIDs: ["com.apple.dt.Xcode"],
+            slotSource: .usageAndPins,
+            displayTrigger: .externalDisplay
+        )
+
+        let raw = try JSONEncoder().encode([first, second])
+        defaults.set(raw, forKey: "halo.prefs.profiles.v1")
+        defaults.set(first.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.profiles[0].pinnedBundleIDs, ["com.app.A", "com.app.B", nil, nil])
+        XCTAssertEqual(prefs.profiles[0].overflowPinnedBundleIDs, ["com.app.E", "com.app.G", "com.app.F"])
+        XCTAssertEqual(prefs.profiles[1].pinnedBundleIDs, ["com.app.A", nil, nil, nil])
+        XCTAssertEqual(prefs.profiles[1].overflowPinnedBundleIDs, [])
+
+        // Cross-profile triggers remain preserved for ConfigDoctor.
+        XCTAssertEqual(prefs.profiles[0].triggerBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(prefs.profiles[1].triggerBundleIDs, ["com.apple.dt.Xcode"])
+        let report = ConfigDoctor.diagnose(preferences: prefs, isAppInstalled: { _ in true })
+        XCTAssertTrue(report.findings(in: .duplicatePins).isEmpty)
+        XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
+        XCTAssertEqual(report.findings(in: .conflictingTriggers).count, 2)
+    }
 }

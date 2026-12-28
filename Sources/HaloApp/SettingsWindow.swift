@@ -8,6 +8,7 @@ import HaloUI
 @MainActor
 final class SettingsWindowLifecycle: ObservableObject {
     @Published private(set) var isOpen = false
+    @Published private(set) var closeRevision: UInt64 = 0
 
     func markOpened() {
         guard !isOpen else { return }
@@ -17,6 +18,7 @@ final class SettingsWindowLifecycle: ObservableObject {
     func markClosed() {
         guard isOpen else { return }
         isOpen = false
+        closeRevision &+= 1
     }
 }
 
@@ -230,6 +232,7 @@ final class SettingsWindowController {
                 self?.removeCloseObserver()
                 self?.lifecycle.markClosed()
                 SettingsToastCenter.shared.setHostVisible(false)
+                window?.contentView?.layoutSubtreeIfNeeded()
                 if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                     if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
                         NSColorPanel.shared.orderOut(nil)
@@ -266,6 +269,7 @@ struct SettingsRootView: View {
     let onSectionChange: (SettingsSection) -> Void
     @State private var pendingActionsBundleID: String?
     @State private var showingShortcuts = false
+    @State private var lastHandledCloseRevision: UInt64
 
     init(
         prefs: AppPreferences,
@@ -275,6 +279,7 @@ struct SettingsRootView: View {
         self.prefs = prefs
         self._lifecycle = ObservedObject(wrappedValue: lifecycle)
         self.onSectionChange = onSectionChange
+        self._lastHandledCloseRevision = State(initialValue: lifecycle.closeRevision)
     }
 
     var body: some View {
@@ -287,11 +292,15 @@ struct SettingsRootView: View {
             }
         }
         .onAppear {
+            handleCloseRevisionIfNeeded(lifecycle.closeRevision, triggerFocusRefresh: false)
             applyPendingFocus()
             onSectionChange(selection)
         }
         .onDisappear {
             teardownTransientState()
+        }
+        .compatOnChange(of: lifecycle.closeRevision) { revision in
+            handleCloseRevisionIfNeeded(revision)
         }
         .compatOnChange(of: lifecycle.isOpen) { isOpen in
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
@@ -313,13 +322,38 @@ struct SettingsRootView: View {
         }
     }
 
+    private func handleCloseRevisionIfNeeded(
+        _ revision: UInt64,
+        triggerFocusRefresh: Bool = true
+    ) {
+        guard SettingsWindowVisibilityPolicy.shouldTeardownForCloseRevision(
+            previousCloseRevision: lastHandledCloseRevision,
+            currentCloseRevision: revision
+        ) else { return }
+        lastHandledCloseRevision = revision
+
+        showingShortcuts = false
+        pendingActionsBundleID = nil
+        if !lifecycle.isOpen {
+            teardownTransientState()
+        } else if triggerFocusRefresh {
+            applyPendingFocus()
+        }
+    }
+
     private func teardownTransientState() {
         showingShortcuts = false
-        focus.pendingShowShortcuts = false
-        toastCenter.setHostVisible(false)
+        if !lifecycle.isOpen {
+            pendingActionsBundleID = nil
+            focus.pendingShowShortcuts = false
+        }
+        if SettingsWindowVisibilityPolicy.shouldSyncToastHostHidden(isWindowOpen: lifecycle.isOpen) {
+            toastCenter.setHostVisible(false)
+        }
     }
 
     private func applyPendingFocus() {
+        handleCloseRevisionIfNeeded(lifecycle.closeRevision, triggerFocusRefresh: false)
         let pendingSection = focus.pendingSection
         let pendingShowShortcuts = focus.pendingShowShortcuts
         let decision = SettingsFocusTransitionPolicy.resolve(
@@ -379,6 +413,7 @@ struct SettingsRootView: View {
 
     private var detail: some View {
         content
+            .id(lifecycle.closeRevision)
             .frame(maxWidth: SettingsLayout.pageMaxWidth, maxHeight: .infinity, alignment: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottomTrailing) {

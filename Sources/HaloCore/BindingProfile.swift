@@ -318,21 +318,24 @@ extension BindingProfile {
         return copy
     }
 
-    /// Ensures `pinnedBundleIDs.count == n` and normalizes visible and overflow
-    /// bundle IDs (trimming whitespace, coercing blanks to `nil`, deduplicating
-    /// across regions). Excess trailing non-empty pins spill into
-    /// `overflowPinnedBundleIDs` rather than being dropped; short arrays are
-    /// padded with `nil` without pulling from `overflowPinnedBundleIDs`.
-    private func normalizingPinnedLength(to n: Int) -> BindingProfile {
+    /// Ensures `slotCount` is clamped to `4...12`, `pinnedBundleIDs.count == slotCount`,
+    /// and normalizes visible and overflow bundle IDs (trimming whitespace,
+    /// coercing blanks to `nil`, deduplicating across regions). Excess trailing
+    /// non-empty pins spill into `overflowPinnedBundleIDs` rather than being
+    /// dropped; short arrays are padded with `nil` without pulling from
+    /// `overflowPinnedBundleIDs`.
+    internal func normalizingPinnedLength(to n: Int) -> BindingProfile {
+        let clamped = max(4, min(12, n))
         var copy = self
+        copy.slotCount = clamped
         let normalizedPins = Self.normalizedUniquePins(pinnedBundleIDs)
         let remainingPins: [String?]
         let spilled: [String]
-        if normalizedPins.count > n {
-            remainingPins = Array(normalizedPins.prefix(n))
-            spilled = normalizedPins[n...].compactMap { $0 }
-        } else if normalizedPins.count < n {
-            remainingPins = normalizedPins + Array(repeating: nil, count: n - normalizedPins.count)
+        if normalizedPins.count > clamped {
+            remainingPins = Array(normalizedPins.prefix(clamped))
+            spilled = normalizedPins[clamped...].compactMap { $0 }
+        } else if normalizedPins.count < clamped {
+            remainingPins = normalizedPins + Array(repeating: nil, count: clamped - normalizedPins.count)
             spilled = []
         } else {
             remainingPins = normalizedPins

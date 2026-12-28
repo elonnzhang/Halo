@@ -91,7 +91,7 @@ struct DiagnosticViewerSheet: View {
     @FocusState private var logSearchFocused: Bool
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
-    @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportLogHandle: SettingsDiagnostics.ExportHandle?
     @State private var exportLogTaskID = UUID()
     @State private var exportSnapshotTask: Task<Void, Never>?
     @State private var exportSnapshotTaskID = UUID()
@@ -105,14 +105,15 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var isExportBusy: Bool {
-        isExportingSnapshot || exportLogTask != nil || exportSnapshotTask != nil
+        isExportingSnapshot || exportLogHandle != nil || exportSnapshotTask != nil
     }
 
     private func cancelInFlightExports() {
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportLogTaskID)
-        exportLogTask?.cancel()
-        exportLogTask = nil
+        let logHandle = exportLogHandle
+        exportLogHandle = nil
         exportLogTaskID = UUID()
+        logHandle?.cancel()
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportSnapshotTaskID)
         exportSnapshotTask?.cancel()
         exportSnapshotTask = nil
@@ -1516,11 +1517,11 @@ struct DiagnosticViewerSheet: View {
         guard isWindowCurrentlyOpen, !isExportBusy, !confirmingClearUsage else { return }
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
         let taskID = UUID()
-        guard let task = SettingsDiagnostics.runExport(
+        guard let handle = SettingsDiagnostics.runExport(
             onCleanup: {
                 SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
                 if exportLogTaskID == taskID {
-                    exportLogTask = nil
+                    exportLogHandle = nil
                 }
             },
             completion: { result in
@@ -1585,9 +1586,9 @@ struct DiagnosticViewerSheet: View {
             }
         ) else { return }
         exportLogTaskID = taskID
-        exportLogTask = task
+        exportLogHandle = handle
         SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
-            task.cancel()
+            handle.cancel()
         }
     }
 

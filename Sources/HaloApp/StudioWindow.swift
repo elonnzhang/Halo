@@ -357,6 +357,15 @@ private struct StudioEditor: View {
             isLoading: model.loading,
             isDraftModified: model.draft.modified
         )
+        let canExportTheme = StudioWindowLifecyclePolicy.canExportTheme(
+            isLoading: model.loading,
+            isSaving: model.saving,
+            isGenerating: model.generating,
+            isImporting: model.importing,
+            isExporting: model.exporting,
+            isPresentingModalPanel: model.isPresentingModalPanel,
+            hasActiveModalWindow: false
+        )
         return HStack(spacing: 12) {
             Picker("Profile", selection: Binding(get: { model.profileID }, set: model.selectProfile)) {
                 ForEach(prefs.profiles) { profile in Text(profile.name).tag(profile.id) }
@@ -378,9 +387,9 @@ private struct StudioEditor: View {
                     Button("Import theme…") { model.importFile(.theme) }
                         .disabled(!model.canImport)
                     Button("Export style only…") { model.exportTheme(includeImages: false) }
-                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
+                        .disabled(!canExportTheme)
                     Button("Export with images…") { model.exportTheme(includeImages: true) }
-                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
+                        .disabled(!canExportTheme)
                 } label: { Label("Theme files", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
                     .fixedSize().help("Theme files")
                 Button { model.history(redo: false) } label: {

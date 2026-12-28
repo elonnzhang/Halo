@@ -473,6 +473,24 @@ public enum StudioWindowLifecyclePolicy {
         !isGenerating && !isPresentingModalPanel && !hasActiveModalWindow
     }
 
+    public static func canExportTheme(
+        isLoading: Bool,
+        isSaving: Bool,
+        isGenerating: Bool,
+        isImporting: Bool,
+        isExporting: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && !isGenerating
+            && !isImporting
+            && !isExporting
+            && !isPresentingModalPanel
+            && !hasActiveModalWindow
+    }
+
     public static func shouldApplyToolFilePickerResult(
         isWindowOpen: Bool,
         isToolSheetPresented: Bool,
@@ -660,6 +678,17 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen: Bool
     ) -> Bool {
         !wasWindowOpen && isWindowOpen
+    }
+
+    public static func shouldTeardownForCloseRevision(
+        previousCloseRevision: UInt64,
+        currentCloseRevision: UInt64
+    ) -> Bool {
+        currentCloseRevision != previousCloseRevision
+    }
+
+    public static func shouldSyncToastHostHidden(isWindowOpen: Bool) -> Bool {
+        !isWindowOpen
     }
 
     public static func shouldPresentToast(isWindowOpen: Bool) -> Bool {

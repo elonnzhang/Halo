@@ -67,4 +67,46 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - canExportTheme(isLoading:isSaving:isGenerating:isImporting:isExporting:isPresentingModalPanel:hasActiveModalWindow:)
+
+    func test_canExportTheme_exhaustive128CombinationTruthTable() {
+        var casesChecked = 0
+        for isLoading in [false, true] {
+            for isSaving in [false, true] {
+                for isGenerating in [false, true] {
+                    for isImporting in [false, true] {
+                        for isExporting in [false, true] {
+                            for isPresentingModalPanel in [false, true] {
+                                for hasActiveModalWindow in [false, true] {
+                                    casesChecked += 1
+                                    let expected = !isLoading
+                                        && !isSaving
+                                        && !isGenerating
+                                        && !isImporting
+                                        && !isExporting
+                                        && !isPresentingModalPanel
+                                        && !hasActiveModalWindow
+                                    XCTAssertEqual(
+                                        StudioWindowLifecyclePolicy.canExportTheme(
+                                            isLoading: isLoading,
+                                            isSaving: isSaving,
+                                            isGenerating: isGenerating,
+                                            isImporting: isImporting,
+                                            isExporting: isExporting,
+                                            isPresentingModalPanel: isPresentingModalPanel,
+                                            hasActiveModalWindow: hasActiveModalWindow
+                                        ),
+                                        expected,
+                                        "canExportTheme mismatch for loading=\(isLoading) saving=\(isSaving) generating=\(isGenerating) importing=\(isImporting) exporting=\(isExporting) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 128)
+    }
 }

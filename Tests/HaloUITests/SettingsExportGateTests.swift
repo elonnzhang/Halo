@@ -93,4 +93,129 @@ final class SettingsExportGateTests: XCTestCase {
         XCTAssertEqual(gateA, gateB)
         XCTAssertNotEqual(gateA, SettingsExportGate())
     }
+
+    @MainActor
+    func test_performOnMainActor_onMainThread_releasesGateSynchronouslyInsideOnCancelAndAllowsImmediateReacquire() async {
+        @MainActor
+        final class Holder {
+            var gate = SettingsExportGate()
+            var cleanupCount = 0
+
+            func release(token: UUID) {
+                if gate.release(token: token) {
+                    cleanupCount += 1
+                }
+            }
+        }
+
+        let holder = Holder()
+        let firstToken = UUID()
+        let secondToken = UUID()
+        XCTAssertEqual(holder.gate.tryBegin(token: firstToken), firstToken)
+
+        var exportTask: Task<Void, Never>!
+        await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+            exportTask = Task { @MainActor in
+                defer {
+                    holder.release(token: firstToken)
+                }
+                await withTaskCancellationHandler {
+                    entered.resume()
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                } onCancel: {
+                    SettingsExportGate.performOnMainActor {
+                        holder.release(token: firstToken)
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(holder.gate.isActive(token: firstToken))
+
+        // Cancelling on the main thread must release the gate synchronously
+        // BEFORE `cancel()` returns, so an immediate re-acquire succeeds
+        // without yielding to the run loop.
+        exportTask.cancel()
+        XCTAssertFalse(holder.gate.isBusy)
+        XCTAssertNil(holder.gate.activeToken)
+        XCTAssertEqual(holder.cleanupCount, 1)
+
+        XCTAssertEqual(holder.gate.tryBegin(token: secondToken), secondToken)
+        XCTAssertTrue(holder.gate.isActive(token: secondToken))
+
+        // Let the cancelled task unwind its `defer`; stale token must not clear `secondToken`.
+        await exportTask.value
+        XCTAssertTrue(holder.gate.isBusy)
+        XCTAssertTrue(holder.gate.isActive(token: secondToken))
+        XCTAssertEqual(holder.cleanupCount, 1)
+
+        // New session releases cleanly.
+        holder.release(token: secondToken)
+        XCTAssertFalse(holder.gate.isBusy)
+        XCTAssertEqual(holder.cleanupCount, 2)
+    }
+
+    @MainActor
+    func test_performOnMainActor_offMainThread_dispatchesReleaseToMainActor() async {
+        @MainActor
+        final class Holder {
+            var gate = SettingsExportGate()
+            var ranOnMainThread = false
+        }
+
+        let holder = Holder()
+        let token = UUID()
+        XCTAssertEqual(holder.gate.tryBegin(token: token), token)
+
+        let expectation = expectation(description: "off-main release executes on MainActor")
+        await Task.detached {
+            XCTAssertFalse(Thread.isMainThread)
+            SettingsExportGate.performOnMainActor {
+                holder.ranOnMainThread = Thread.isMainThread
+                holder.gate.release(token: token)
+                expectation.fulfill()
+            }
+        }.value
+
+        await fulfillment(of: [expectation], timeout: 2.0)
+        XCTAssertTrue(holder.ranOnMainThread)
+        XCTAssertFalse(holder.gate.isBusy)
+        XCTAssertNil(holder.gate.activeToken)
+    }
+
+    @MainActor
+    func test_synchronousCancelBeforeTaskBodyRuns_releasesGateImmediatelyAndDeferPreservesReacquiredSession() async {
+        @MainActor
+        final class Holder {
+            var gate = SettingsExportGate()
+        }
+
+        let holder = Holder()
+        let firstToken = UUID()
+        let secondToken = UUID()
+        XCTAssertEqual(holder.gate.tryBegin(token: firstToken), firstToken)
+
+        let pendingTask = Task { @MainActor in
+            defer {
+                holder.gate.release(token: firstToken)
+            }
+            guard !Task.isCancelled else { return }
+        }
+
+        // Mirrors ExportHandle.cancel() invoked before `pendingTask` even begins running.
+        pendingTask.cancel()
+        XCTAssertTrue(holder.gate.release(token: firstToken))
+        XCTAssertFalse(holder.gate.isBusy)
+
+        // Immediate re-acquire succeeds synchronously.
+        XCTAssertEqual(holder.gate.tryBegin(token: secondToken), secondToken)
+        XCTAssertTrue(holder.gate.isActive(token: secondToken))
+
+        // When the cancelled task later runs its defer, it must not clobber `secondToken`.
+        await pendingTask.value
+        XCTAssertTrue(holder.gate.isBusy)
+        XCTAssertTrue(holder.gate.isActive(token: secondToken))
+    }
 }

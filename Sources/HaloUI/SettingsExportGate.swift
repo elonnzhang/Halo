@@ -32,4 +32,20 @@ public struct SettingsExportGate: Sendable, Equatable {
     public func isActive(token: UUID) -> Bool {
         activeToken == token
     }
+
+    /// Runs `operation` synchronously on `@MainActor` when already executing on
+    /// the main thread, otherwise schedules it asynchronously on `@MainActor`.
+    /// Intended for nonisolated `withTaskCancellationHandler` `onCancel` hooks
+    /// so main-thread cancellation releases the gate before returning.
+    public static func performOnMainActor(_ operation: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                operation()
+            }
+        } else {
+            Task { @MainActor in
+                operation()
+            }
+        }
+    }
 }

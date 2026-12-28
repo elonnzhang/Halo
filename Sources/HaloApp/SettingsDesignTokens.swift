@@ -519,7 +519,7 @@ enum SettingsDiagnostics {
     private static var exportGate = SettingsExportGate()
 
     @MainActor
-    private final class ExportSession {
+    fileprivate final class ExportSession {
         let token: UUID
         private var onCleanup: (@MainActor () -> Void)?
         private var didInvokeCleanup = false
@@ -539,6 +539,27 @@ enum SettingsDiagnostics {
         }
     }
 
+    /// Cancellable handle returned by `SettingsDiagnostics.runExport`.
+    /// Calling `cancel()` cancels the underlying `Task` and synchronously
+    /// releases the export gate and runs the cleanup hook (idempotently) so a
+    /// subsequent export can begin immediately without waiting for any detached
+    /// worker to unwind.
+    @MainActor
+    final class ExportHandle {
+        let task: Task<Void, Never>
+        private let session: ExportSession
+
+        fileprivate init(task: Task<Void, Never>, session: ExportSession) {
+            self.task = task
+            self.session = session
+        }
+
+        func cancel() {
+            task.cancel()
+            session.releaseGateAndCleanup()
+        }
+    }
+
     /// Runs `DiagnosticLog.export()` off the main actor under a token-scoped
     /// re-entrancy gate so Settings and Diagnostics sheet exports never race
     /// on the same timestamped destination file, while cancelled sessions
@@ -548,14 +569,14 @@ enum SettingsDiagnostics {
     static func runExport(
         onCleanup: (@MainActor () -> Void)? = nil,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
-    ) -> Task<Void, Never>? {
-        startExport(onCleanup: onCleanup, completion: completion)?.task
+    ) -> ExportHandle? {
+        startExport(onCleanup: onCleanup, completion: completion)
     }
 
     private static func startExport(
         onCleanup: (@MainActor () -> Void)?,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
-    ) -> (task: Task<Void, Never>, session: ExportSession)? {
+    ) -> ExportHandle? {
         guard let token = exportGate.tryBegin() else { return nil }
         let session = ExportSession(token: token, onCleanup: onCleanup)
 
@@ -574,14 +595,14 @@ enum SettingsDiagnostics {
                 await worker.value
             } onCancel: {
                 worker.cancel()
-                Task { @MainActor in
+                SettingsExportGate.performOnMainActor {
                     session.releaseGateAndCleanup()
                 }
             }
             guard !Task.isCancelled, exportGate.isActive(token: token) else { return }
             completion(result)
         }
-        return (task, session)
+        return ExportHandle(task: task, session: session)
     }
 
     /// Pulls Halo's rolling log files into `~/Downloads/Halo-diagnostic-<ts>.log`
@@ -595,7 +616,7 @@ enum SettingsDiagnostics {
         guard toastCenter.isHostVisible else { return nil }
         let startEpoch = toastCenter.hostSessionEpoch
         let registrationID = UUID()
-        guard let (task, session) = startExport(
+        guard let handle = startExport(
             onCleanup: {
                 toastCenter.unregisterWindowScopedTask(id: registrationID)
                 onCleanup?()
@@ -638,10 +659,9 @@ enum SettingsDiagnostics {
             }
         ) else { return nil }
         toastCenter.registerWindowScopedTask(id: registrationID) {
-            task.cancel()
-            session.releaseGateAndCleanup()
+            handle.cancel()
         }
-        return task
+        return handle.task
     }
 }
 

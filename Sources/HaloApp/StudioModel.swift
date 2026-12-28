@@ -217,10 +217,11 @@ final class StudioModel: ObservableObject {
     private static var assetPrunePending = false
 
     private var activeExportAssets: [UUID: Set<UUID>] = [:]
+    private var activeExportID: UUID?
     private var exportFeedbackEpoch: UInt64 = 0
 
     private var isMutatingStorage: Bool {
-        saving || importing || generating || !activeExportAssets.isEmpty
+        saving || importing || generating || exporting || !activeExportAssets.isEmpty
     }
 
     private static var hasActiveStorageMutation: Bool {
@@ -314,6 +315,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var generating = false
     private var generatingIsTest = false
     @Published private(set) var importing = false
+    @Published private(set) var exporting = false
     @Published var tab: Tab = .wheel {
         didSet {
             if tab != .wheel && showHandles {
@@ -1536,11 +1538,15 @@ final class StudioModel: ObservableObject {
     }
 
     func exportTheme(includeImages: Bool) {
-        guard !loading, !saving, !generating, !importing,
-              StudioWindowLifecyclePolicy.canPresentModalPanel(
-                  isPresentingModalPanel: isPresentingModalPanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
-              ) else { return }
+        guard StudioWindowLifecyclePolicy.canExportTheme(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isExporting: exporting,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
         let feedbackEpoch = exportFeedbackEpoch
@@ -1585,9 +1591,17 @@ final class StudioModel: ObservableObject {
         else { return }
 
         handedOffToTask = true
+        exporting = true
+        activeExportID = exportID
         Task { [weak self, storage, prefs] in
             defer {
-                self?.activeExportAssets.removeValue(forKey: exportID)
+                if let self {
+                    if self.activeExportID == exportID {
+                        self.activeExportID = nil
+                        self.exporting = false
+                    }
+                    self.activeExportAssets.removeValue(forKey: exportID)
+                }
                 Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
             }
             do {
