@@ -1888,8 +1888,11 @@ final class StudioModel: ObservableObject {
                     value = result.theme
                     report = Self.changeSummary(result)
                 } else {
+                    guard let modelURL = StudioCLI.resolvedLocalModelFileURL(config.modelFile) else {
+                        throw StudioCLIError.invalidModelFile
+                    }
                     let data = try await StudioCLI.renderImage(path: config.imageTool,
-                        modelFile: URL(fileURLWithPath: config.modelFile), prompt: input)
+                        modelFile: modelURL, prompt: input)
                     try Task.checkCancellation()
                     await Self.waitForActiveAssetPrune()
                     guard !Task.isCancelled,

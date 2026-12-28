@@ -1082,4 +1082,133 @@ final class StudioThemePackageTests: XCTestCase {
         XCTAssertEqual(finalizedImage.picture, picID)
         XCTAssertEqual(finalizedImage.texture, texID)
     }
+
+    // MARK: - Batch 257 / Wave-114: RFC 2045 ASCII-whitespace-wrapped Base64
+
+    func testImportAcceptsRFC2045WrappedAndASCIIWhitespacePaddedBase64PictureAndTexture() throws {
+        var theme = StudioTheme()
+        theme.backdrop = .image
+        theme.picture = UUID()
+        theme.texture = UUID()
+
+        // Generate payloads long enough to wrap across multiple 64-col and 76-col lines.
+        let picBytes = Data((0..<256).map { UInt8($0 & 0xFF) })
+        let texBytes = Data((0..<300).map { UInt8((255 - $0) & 0xFF) })
+
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: picBytes.base64EncodedString(),
+            textureBase64: texBytes.base64EncodedString(),
+            includeImages: true
+        )
+
+        // 1. Standard 64-column LF (`\n`) wrapping (e.g. macOS `base64`, OpenSSL).
+        let pic64LF = picBytes.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed]) + "\n"
+        let tex64LF = texBytes.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed]) + "\n"
+        XCTAssertTrue(pic64LF.contains("\n"))
+        XCTAssertTrue(tex64LF.contains("\n"))
+        let pkg64LF = try mutateJSON(basePkg) { root in
+            root["images"] = ["picture": pic64LF, "texture": tex64LF]
+        }
+        let parsed64LF = try StudioThemePackage.parseImportPackage(pkg64LF, apps: [])
+        XCTAssertEqual(parsed64LF.rawImages, ["picture": picBytes, "texture": texBytes])
+
+        // 2. Standard 76-column CRLF (`\r\n`) wrapping (RFC 2045 / MIME).
+        let pic76CRLF = picBytes.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed]) + "\r\n"
+        let tex76CRLF = texBytes.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed]) + "\r\n"
+        XCTAssertTrue(pic76CRLF.contains("\r\n"))
+        XCTAssertTrue(tex76CRLF.contains("\r\n"))
+        let pkg76CRLF = try mutateJSON(basePkg) { root in
+            root["images"] = ["picture": pic76CRLF, "texture": tex76CRLF]
+        }
+        let parsed76CRLF = try StudioThemePackage.parseImportPackage(pkg76CRLF, apps: [])
+        XCTAssertEqual(parsed76CRLF.rawImages, ["picture": picBytes, "texture": texBytes])
+
+        // 3. Leading, trailing, and interleaved ASCII spaces and tabs (`0x20`, `0x09`).
+        let picPadded = " \t\n  " + pic64LF.replacingOccurrences(of: "\n", with: " \t\n ") + "\t \r\n"
+        let texPadded = "\t " + tex76CRLF.replacingOccurrences(of: "\r\n", with: "\t\r\n  ") + "  "
+        let pkgPadded = try mutateJSON(basePkg) { root in
+            root["images"] = ["picture": picPadded, "texture": texPadded]
+        }
+        let parsedPadded = try StudioThemePackage.parseImportPackage(pkgPadded, apps: [])
+        XCTAssertEqual(parsedPadded.rawImages, ["picture": picBytes, "texture": texBytes])
+    }
+
+    func testImportRejectsWhitespaceOnlyInvalidCharsAndNonASCIIWhitespaceInWrappedBase64() throws {
+        var theme = StudioTheme()
+        theme.backdrop = .image
+        theme.picture = UUID()
+
+        let validBytes = Data((0..<96).map { UInt8($0) })
+        let validWrapped = validBytes.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: validBytes.base64EncodedString(),
+            includeImages: true
+        )
+
+        let badPayloads: [(label: String, payload: String)] = [
+            ("whitespace only", "  \n\t\r\n  "),
+            ("single newline", "\n"),
+            ("embedded bangs in wrapped", "!!!\n" + validWrapped),
+            ("embedded dollar in wrapped", validWrapped + "\n$"),
+            ("embedded at-sign in wrapped", "@" + "\r\n" + validWrapped),
+            ("non-ASCII NBSP without ASCII whitespace", validBytes.base64EncodedString() + "\u{00A0}"),
+            ("non-ASCII NBSP inside wrapped", validWrapped + "\n\u{00A0}"),
+            ("non-ASCII ideographic space inside wrapped", "\u{3000}\n" + validWrapped),
+            ("ASCII vertical tab inside wrapped", validWrapped + "\u{000B}\n"),
+            ("ASCII form feed inside wrapped", validWrapped + "\u{000C}\n"),
+        ]
+
+        for (label, badPayload) in badPayloads {
+            let badPicturePkg = try mutateJSON(basePkg) { root in
+                root["images"] = ["picture": badPayload]
+            }
+            assertThrowsStudioError(
+                .invalidImage,
+                try StudioThemePackage.parseImportPackage(badPicturePkg, apps: []),
+                "picture: \(label)"
+            )
+
+            let badTexturePkg = try mutateJSON(basePkg) { root in
+                root["images"] = [
+                    "picture": validWrapped,
+                    "texture": badPayload,
+                ]
+            }
+            assertThrowsStudioError(
+                .invalidImage,
+                try StudioThemePackage.parseImportPackage(badTexturePkg, apps: []),
+                "texture: \(label)"
+            )
+        }
+    }
+
+    func testImportRejectsOversizedWhitespacePaddedBase64BeforeDecoding() throws {
+        let basePkg = try StudioThemePackage.encodeExportPackage(
+            theme: StudioTheme(),
+            apps: [],
+            includeImages: false
+        )
+
+        // Exact pre-decode UTF-8 ceiling + 1 byte, where almost all bytes are ASCII
+        // whitespace wrapping a tiny 3-byte valid Base64 payload ("QUJD").
+        // Must still be rejected by the pre-decode UTF-8 ceiling before stripping/decoding.
+        let ceiling = ((StudioThemePackage.maxImageBytes + 2) / 3) * 4 + (StudioThemePackage.maxImageBytes / 16)
+        let validTiny = Data([0x01, 0x02, 0x03]).base64EncodedString() // 4 bytes
+        let oversizedPadded = validTiny + String(repeating: " ", count: ceiling - validTiny.utf8.count + 1)
+        XCTAssertEqual(oversizedPadded.utf8.count, ceiling + 1)
+
+        let oversizedPkg = try mutateJSON(basePkg) { root in
+            root["images"] = ["texture": oversizedPadded]
+        }
+        XCTAssertLessThanOrEqual(oversizedPkg.count, StudioThemePackage.maxPackageBytes)
+        assertThrowsStudioError(
+            .invalidImage,
+            try StudioThemePackage.parseImportPackage(oversizedPkg, apps: []),
+            "oversized whitespace-padded base64 must be rejected before decoding"
+        )
+    }
 }

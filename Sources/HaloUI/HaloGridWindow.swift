@@ -166,19 +166,88 @@ public final class HaloGridWindow {
 
     // MARK: - Summon / dismiss
 
-    /// Show the grid on whichever screen the cursor lives on, covering the
-    /// full display (`screen.frame`, including the menu bar and Dock) to
-    /// match `StudioBackdropPanel`. Activates Halo so local NSEvent monitors
-    /// fire (ESC / Tab / scroll). The fade-in mirrors `HaloWindow.summon`'s
-    /// 0.16s alpha so the cross-fade between wheel and grid reads as one
-    /// motion.
-    public func summon() {
+    nonisolated private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && !rect.isEmpty
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
+    }
+
+    nonisolated private static func matchingScreenIndex(
+        for target: CGRect,
+        in screenFrames: [CGRect]
+    ) -> Int? {
+        guard isValidFiniteRect(target) else { return nil }
+        if let exact = screenFrames.firstIndex(where: { isValidFiniteRect($0) && $0 == target }) {
+            return exact
+        }
+        let tolerance: CGFloat = 0.5
+        return screenFrames.firstIndex { rect in
+            isValidFiniteRect(rect)
+                && abs(rect.origin.x - target.origin.x) <= tolerance
+                && abs(rect.origin.y - target.origin.y) <= tolerance
+                && abs(rect.size.width - target.size.width) <= tolerance
+                && abs(rect.size.height - target.size.height) <= tolerance
+        }
+    }
+
+    /// Pure target-display resolver for summoning the ALL grid.
+    ///
+    /// Resolution order:
+    /// 1. `preferredScreenFrame` when non-nil, valid/finite, and present in `screenFrames`
+    ///    (preserves multi-display parity when transitioning from Wheel → ALL).
+    /// 2. Display containing `cursor` via `RadialPanelFrame.screenIndex` (preserving
+    ///    shared-border half-open ownership and inclusive outer edges).
+    /// 3. Display matching `mainScreenFrame` when `cursor` is off-screen or non-finite.
+    /// 4. Index `0` when `screenFrames` is non-empty, or `nil` when empty.
+    nonisolated public static func resolveTargetScreenIndex(
+        preferredScreenFrame: CGRect?,
+        cursor: CGPoint,
+        screenFrames: [CGRect],
+        mainScreenFrame: CGRect?
+    ) -> Int? {
+        guard !screenFrames.isEmpty else { return nil }
+        if let preferred = preferredScreenFrame,
+           let preferredIndex = matchingScreenIndex(for: preferred, in: screenFrames) {
+            return preferredIndex
+        }
+        if cursor.x.isFinite, cursor.y.isFinite,
+           screenFrames.contains(where: { RadialPanelFrame.containsInclusive($0, point: cursor) }),
+           let cursorIndex = RadialPanelFrame.screenIndex(containing: cursor, in: screenFrames) {
+            return cursorIndex
+        }
+        if let main = mainScreenFrame,
+           let mainIndex = matchingScreenIndex(for: main, in: screenFrames) {
+            return mainIndex
+        }
+        return 0
+    }
+
+    /// Show the grid on `preferredScreen` when live (preserving multi-display
+    /// parity on Wheel → ALL transitions) or otherwise whichever screen the
+    /// cursor lives on, covering the full display (`screen.frame`, including
+    /// the menu bar and Dock) to match `StudioBackdropPanel`. Activates Halo
+    /// so local NSEvent monitors fire (ESC / Tab / scroll). The fade-in mirrors
+    /// `HaloWindow.summon`'s 0.16s alpha so the cross-fade between wheel and
+    /// grid reads as one motion.
+    public func summon(preferredScreen: NSScreen? = nil) {
         let cursor = NSEvent.mouseLocation
         let screens = NSScreen.screens
-        let screen = RadialPanelFrame.screenIndex(containing: cursor, in: screens.map(\.frame))
-            .map { screens[$0] }
-            ?? NSScreen.main
-            ?? screens.first
+        let screen = Self.resolveTargetScreenIndex(
+            preferredScreenFrame: preferredScreen?.frame,
+            cursor: cursor,
+            screenFrames: screens.map(\.frame),
+            mainScreenFrame: NSScreen.main?.frame
+        ).map { screens[$0] }
         let frame: NSRect
         if let screen {
             frame = screen.frame

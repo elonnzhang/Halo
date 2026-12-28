@@ -97,14 +97,17 @@ final class GridModeController {
         }
         state.isGridMode = true
         state.activeProfileID = GridProfile.id
+        let preferredScreen = Self.preferredScreen(for: wheel.panel)
         wheel.pauseCursorTracking()
         // Transfer any macOS 13 hidden Halo windows from the Wheel before
         // summoning ALL so grid owns them for cancel/commit and Wheel
         // dismisses never double-restore them.
         gridWindow.mergeHiddenForSummon(wheel.takeHiddenForSummon())
-        // Bring up the grid panel first so its alpha animation can run
-        // alongside the wheel's fade-out.
-        PerfSignpost.measure("grid.panel") { gridWindow.summon() }
+        // Bring up the grid panel first on the Wheel's display so its alpha
+        // animation cross-fades cleanly alongside the wheel's fade-out.
+        PerfSignpost.measure("grid.panel") {
+            gridWindow.summon(preferredScreen: preferredScreen)
+        }
         // Fade the wheel panel out in parallel. Pass clicks straight through
         // immediately, and pair the NSAnimationContext completion handler with
         // a generation-guarded deadline fallback so a dropped animation
@@ -158,6 +161,38 @@ final class GridModeController {
     private func cancelWheelFadeDeadline() {
         wheelFadeDeadlineTask?.cancel()
         wheelFadeDeadlineTask = nil
+    }
+
+    /// Resolve the live display currently hosting the Wheel panel so `Wheel → ALL`
+    /// stays on the same display even if the cursor crossed onto another monitor.
+    /// Falls back to checking the panel frame's center when `panel.screen` is `nil`.
+    private static func preferredScreen(for wheelPanel: NSPanel) -> NSScreen? {
+        let screens = NSScreen.screens
+        if let owning = wheelPanel.screen,
+           screens.contains(where: { $0 === owning }) {
+            return owning
+        }
+        let frame = wheelPanel.frame
+        guard !frame.isNull,
+              !frame.isInfinite,
+              !frame.isEmpty,
+              frame.origin.x.isFinite,
+              frame.origin.y.isFinite,
+              frame.size.width.isFinite,
+              frame.size.height.isFinite,
+              frame.size.width > 0,
+              frame.size.height > 0
+        else {
+            return nil
+        }
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard center.x.isFinite, center.y.isFinite,
+              screens.contains(where: { RadialPanelFrame.containsInclusive($0.frame, point: center) }),
+              let index = RadialPanelFrame.screenIndex(containing: center, in: screens.map(\.frame))
+        else {
+            return nil
+        }
+        return screens[index]
     }
 
     /// Restore the wheel panel and dismiss the grid.

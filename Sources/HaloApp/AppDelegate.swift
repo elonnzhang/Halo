@@ -98,8 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// deferred external activation for post-hidden replay.
     private var preserveDeferredActivationOnGridDismiss = false
     /// Set when slot refresh work arrives during a cold-launch `.committing`
-    /// dwell, while ALL Launchpad is open, or during system suspend/lock;
-    /// replayed once the launcher hides (or on wake/unlock / wheel return / re-summon).
+    /// dwell, while the Wheel is visible during an external activation, while
+    /// ALL Launchpad is open, or during system suspend/lock; replayed once the
+    /// launcher hides (or on wake/unlock / wheel return / re-summon).
     private var pendingSlotRefresh = false
     /// Set when a workspace launch/terminate event is deferred during system
     /// suspend/lock so secondary windows receive a single coalesced refresh on wake.
@@ -1589,7 +1590,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.autoSwitcher.noteFrontmostApp(bid)
         }
-        self.refreshSlots()
+        let isCommittingPhase: Bool
+        if case .committing = self.state.phase {
+            isCommittingPhase = true
+        } else {
+            isCommittingPhase = false
+        }
+        let isWheelVisible = self.state.phase != .hidden && !self.state.isGridMode
+        if LauncherSlotRefreshPolicy.shouldDeferActivationRefresh(
+            isLaunchCommitInFlight: self.launchCommitTask != nil || isCommittingPhase,
+            isGridMode: self.state.isGridMode,
+            isWheelVisible: isWheelVisible
+        ) {
+            pendingSlotRefresh = true
+        } else {
+            self.refreshSlots()
+        }
         self.updateMenuBarFocusState()
     }
 

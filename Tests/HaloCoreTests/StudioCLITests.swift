@@ -1614,6 +1614,81 @@ final class StudioCLITests: XCTestCase {
         XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: " \n ", modelFile: "/models/sd.gguf"))
         XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "/models/sd.gguf"))
         XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "  /usr/local/bin/sd-cli\n", modelFile: "\t/models/sd.gguf  "))
+        XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~/Models/flux.gguf"))
+        XCTAssertTrue(StudioCLI.hasUsableImageTool(imageTool: "~/bin/sd-cli", modelFile: "  ~/Models/flux.gguf \n"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "models/flux.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "./flux.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "../flux.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~otheruser/flux.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~/"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "/models/sd\0.gguf"))
+    }
+
+    func test_resolvedLocalModelFileURL_expandsTildeAndRejectsRelativeOrInvalidPaths() {
+        // Absolute path + surrounding whitespace + standardization.
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("/tmp/models/flux.gguf", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/tmp/models/flux.gguf")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("  \t/tmp/models/flux.gguf\n ", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/tmp/models/flux.gguf")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("/tmp/models/../flux.gguf", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/tmp/flux.gguf")
+        )
+
+        // Tilde path with custom homeDirectory (with & without trailing slash, and root home).
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("~/Models/flux.gguf", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/Users/alice/Models/flux.gguf")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("  ~/Models/flux.gguf \n", homeDirectory: "/Users/alice/"),
+            URL(fileURLWithPath: "/Users/alice/Models/flux.gguf")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("~/Models/flux.gguf", homeDirectory: "/Users/alice///"),
+            URL(fileURLWithPath: "/Users/alice/Models/flux.gguf")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("~/Models/flux.gguf", homeDirectory: "/"),
+            URL(fileURLWithPath: "/Models/flux.gguf")
+        )
+
+        // Bare "~", "~/", trailing-slash directory paths, and root "/" are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("  ~  ", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("/tmp/models/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("/tmp/models/.", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("/tmp/..", homeDirectory: "/Users/alice"))
+
+        // Other-user tilde prefixes are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~otheruser/flux.gguf", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~root/Models/flux.gguf", homeDirectory: "/Users/alice"))
+
+        // Relative paths are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("models/flux.gguf", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("./flux.gguf", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("../flux.gguf", homeDirectory: "/Users/alice"))
+
+        // Empty, whitespace-only, and NUL-byte strings are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("   \t\n ", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("/tmp/flux\0.gguf", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~/Models/flux\0.gguf", homeDirectory: "/Users/alice"))
+
+        // Non-absolute or NUL-containing homeDirectory rejects "~/" paths without breaking absolute paths.
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~/Models/flux.gguf", homeDirectory: "relative/home"))
+        XCTAssertNil(StudioCLI.resolvedLocalModelFileURL("~/Models/flux.gguf", homeDirectory: "/Users/al\0ice"))
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalModelFileURL("/tmp/models/flux.gguf", homeDirectory: "relative/home"),
+            URL(fileURLWithPath: "/tmp/models/flux.gguf")
+        )
     }
 
     // MARK: - 10. Background Orphan Child Reaping (Zero Zombie Leaks)

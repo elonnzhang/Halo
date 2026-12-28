@@ -1923,6 +1923,36 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
     }
 
+    func test_slotRefreshPolicy_shouldDeferActivationRefresh_exhaustive8CombinationTruthTable() {
+        let cases: [(inFlight: Bool, gridMode: Bool, wheelVisible: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  true),
+            (false, true,  false, true),
+            (false, true,  true,  true),
+            (true,  false, false, true),
+            (true,  false, true,  true),
+            (true,  true,  false, true),
+            (true,  true,  true,  true),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.inFlight ? 4 : 0) | (c.gridMode ? 2 : 0) | (c.wheelVisible ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSlotRefreshPolicy.shouldDeferActivationRefresh(
+                    isLaunchCommitInFlight: c.inFlight,
+                    isGridMode: c.gridMode,
+                    isWheelVisible: c.wheelVisible
+                ),
+                c.expected,
+                "Mismatch for isLaunchCommitInFlight=\(c.inFlight), isGridMode=\(c.gridMode), isWheelVisible=\(c.wheelVisible)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - LauncherOnboardingTransitionPolicy
 
     func test_onboardingTransitionPolicy_dismissesOnlyWhenEnteringGridMode() {

@@ -211,9 +211,60 @@ public enum StudioCLI {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// True when both the local image tool path and model file path contain non-whitespace characters.
+    /// Resolves a user-configured local image model file path (supporting `~/`
+    /// expansion matching `validateExecutablePath`) into a standardized file URL.
+    ///
+    /// Rejects empty/whitespace-only strings, NUL bytes, other-user tilde prefixes
+    /// (`~other/...`), bare `"~"` / trailing-slash directory paths, and relative paths.
+    public static func resolvedLocalModelFileURL(
+        _ rawPath: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> URL? {
+        guard let trimmed = trimmedNonEmpty(rawPath),
+              !trimmed.contains("\0")
+        else {
+            return nil
+        }
+        if trimmed == "~" || trimmed == "~/" {
+            return nil
+        }
+        let expanded: String
+        if trimmed.hasPrefix("~/") {
+            guard !homeDirectory.contains("\0") else { return nil }
+            let trimmedHome = homeDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmedHome.hasPrefix("/") else { return nil }
+            var normalizedHome = trimmedHome
+            while normalizedHome.count > 1 && normalizedHome.hasSuffix("/") {
+                normalizedHome.removeLast()
+            }
+            expanded = normalizedHome == "/"
+                ? String(trimmed.dropFirst())
+                : expandTilde(trimmed, homeDirectory: normalizedHome)
+        } else {
+            expanded = trimmed
+        }
+        guard expanded.hasPrefix("/"),
+              !expanded.hasSuffix("/"),
+              !expanded.hasSuffix("/."),
+              !expanded.hasSuffix("/..")
+        else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: expanded, isDirectory: false).standardizedFileURL
+        guard url.isFileURL,
+              url.path.hasPrefix("/"),
+              url.path != "/",
+              !url.path.contains("\0")
+        else {
+            return nil
+        }
+        return url
+    }
+
+    /// True when the local image tool path is non-empty and the model file path
+    /// resolves to a valid absolute or `~/`-rooted local file URL.
     public static func hasUsableImageTool(imageTool: String, modelFile: String) -> Bool {
-        trimmedNonEmpty(imageTool) != nil && trimmedNonEmpty(modelFile) != nil
+        trimmedNonEmpty(imageTool) != nil && resolvedLocalModelFileURL(modelFile) != nil
     }
 
     /// Detect a local CLI binary and probe its `--version` / `--help` under total network denial.

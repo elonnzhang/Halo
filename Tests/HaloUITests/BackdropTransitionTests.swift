@@ -1488,4 +1488,193 @@ final class BackdropTransitionTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Multi-display Wheel -> ALL screen parity (HaloGridWindow.resolveTargetScreenIndex)
+
+    func test_gridWindow_resolveTargetScreenIndex_preferredScreenWinsOverCursorAndMain() {
+        let displayA = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let displayB = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let screens = [displayA, displayB]
+
+        // Wheel is on Display A while cursor moved across onto Display B (which is also main).
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: displayA,
+                cursor: CGPoint(x: 2100, y: 500),
+                screenFrames: screens,
+                mainScreenFrame: displayB
+            ),
+            0
+        )
+
+        // Wheel is on Display B while cursor moved onto Display A.
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: displayB,
+                cursor: CGPoint(x: 400, y: 400),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            1
+        )
+
+        // Sub-point rounding drift (<= 0.5pt) on preferredScreenFrame still matches Display B.
+        let slightlyShiftedB = CGRect(x: 1440.25, y: -0.25, width: 1920.25, height: 1079.75)
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: slightlyShiftedB,
+                cursor: CGPoint(x: 200, y: 200),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            1
+        )
+    }
+
+    func test_gridWindow_resolveTargetScreenIndex_disconnectedOrInvalidPreferredFallsBackToCursor() {
+        let displayA = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let displayB = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let disconnectedC = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let screens = [displayA, displayB]
+
+        // Disconnected preferred screen falls back to Display B containing cursor.
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: disconnectedC,
+                cursor: CGPoint(x: 2000, y: 400),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            1
+        )
+
+        // Invalid / non-finite preferred frames also fall back cleanly to cursor screen.
+        let invalidRects: [CGRect] = [
+            .null,
+            .zero,
+            .infinite,
+            CGRect(x: CGFloat.nan, y: 0, width: 1440, height: 900),
+            CGRect(x: 0, y: 0, width: 0, height: 900),
+        ]
+        for invalid in invalidRects {
+            XCTAssertEqual(
+                HaloGridWindow.resolveTargetScreenIndex(
+                    preferredScreenFrame: invalid,
+                    cursor: CGPoint(x: 2000, y: 400),
+                    screenFrames: screens,
+                    mainScreenFrame: displayA
+                ),
+                1
+            )
+        }
+
+        // Shared border (x == 1440) preserves RadialPanelFrame half-open ownership (Display B).
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: 1440, y: 450),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            1
+        )
+
+        // Outer top-right inclusive edge of Display B resolves to Display B.
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: 3360, y: 1080),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            1
+        )
+    }
+
+    func test_gridWindow_resolveTargetScreenIndex_offScreenCursorFallsBackToMainThenZeroThenNil() {
+        let displayA = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let displayB = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let disconnectedMain = CGRect(x: 5000, y: 0, width: 1280, height: 800)
+        let screens = [displayA, displayB]
+
+        // Off-screen finite cursor (even though closer to Display A) falls back to mainScreenFrame (Display B).
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: -500, y: -500),
+                screenFrames: screens,
+                mainScreenFrame: displayB
+            ),
+            1
+        )
+
+        // Off-screen finite cursor closer to Display B still falls back to mainScreenFrame (Display A).
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: 9999, y: 9999),
+                screenFrames: screens,
+                mainScreenFrame: displayA
+            ),
+            0
+        )
+
+        // Non-finite cursor falls back to mainScreenFrame.
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: CGFloat.nan, y: 200),
+                screenFrames: screens,
+                mainScreenFrame: displayB
+            ),
+            1
+        )
+
+        // Missing or unmatched mainScreenFrame falls back to index 0.
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: 9999, y: 9999),
+                screenFrames: screens,
+                mainScreenFrame: nil
+            ),
+            0
+        )
+        XCTAssertEqual(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: nil,
+                cursor: CGPoint(x: 9999, y: 9999),
+                screenFrames: screens,
+                mainScreenFrame: disconnectedMain
+            ),
+            0
+        )
+
+        // Empty screenFrames returns nil regardless of preferred/cursor/main inputs.
+        XCTAssertNil(
+            HaloGridWindow.resolveTargetScreenIndex(
+                preferredScreenFrame: displayA,
+                cursor: CGPoint(x: 200, y: 200),
+                screenFrames: [],
+                mainScreenFrame: displayA
+            )
+        )
+    }
+
+    @MainActor
+    func test_gridWindow_summonWithPreferredScreen_coversPreferredScreenFrame() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+
+        gridWindow.summon(preferredScreen: screen)
+        XCTAssertEqual(gridWindow.panel.frame.minX, screen.frame.minX, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.minY, screen.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.width, screen.frame.width, accuracy: 0.5)
+        XCTAssertEqual(gridWindow.panel.frame.height, screen.frame.height, accuracy: 0.5)
+    }
 }

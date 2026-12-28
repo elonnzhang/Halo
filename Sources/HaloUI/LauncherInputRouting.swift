@@ -284,7 +284,8 @@ public enum LauncherReopenPolicy {
 }
 
 /// Pure deferral policy for wheel slot refreshes while a cold-launch
-/// `.committing` dwell is in flight or while fullscreen ALL Launchpad is open.
+/// `.committing` dwell is in flight, while fullscreen ALL Launchpad is open,
+/// or while the Wheel itself is visible during an external app activation.
 ///
 /// Rebuilding slots (`refreshSlots()`) or recomputing run states during a
 /// cold-launch dwell would overwrite the committing petal's `.launching`
@@ -293,12 +294,24 @@ public enum LauncherReopenPolicy {
 /// (`⌘P` pin/unpin, `⌘Q` quit, background app launches/exits, usage resets)
 /// must defer with `pendingSlotRefresh = true` rather than being dropped, so
 /// they replay on every exit path (including `dismissForExternalAction()`).
+/// While the Wheel is visible (`isWheelVisible`), external app activations
+/// that do not dismiss the Wheel must also defer `refreshSlots()` so unpinned
+/// slots do not silently reshuffle underneath the user's hovered/previewed
+/// index before release.
 public enum LauncherSlotRefreshPolicy {
     public static func shouldDeferRefresh(
         isLaunchCommitInFlight: Bool,
         isGridMode: Bool = false
     ) -> Bool {
         isLaunchCommitInFlight || isGridMode
+    }
+
+    public static func shouldDeferActivationRefresh(
+        isLaunchCommitInFlight: Bool,
+        isGridMode: Bool,
+        isWheelVisible: Bool
+    ) -> Bool {
+        isLaunchCommitInFlight || isGridMode || isWheelVisible
     }
 }
 

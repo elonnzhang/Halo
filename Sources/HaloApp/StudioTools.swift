@@ -105,7 +105,7 @@ final class StudioTools: ObservableObject {
             return nil
         case .picture, .texture:
             let hasTool = StudioCLI.trimmedNonEmpty(imageTool) != nil
-            let hasModel = StudioCLI.trimmedNonEmpty(modelFile) != nil
+            let hasModel = StudioCLI.resolvedLocalModelFileURL(modelFile) != nil
             if !hasTool && !hasModel {
                 return NSLocalizedString(
                     "Choose local sd-cli and a model file in Local tools, or import an image on the right.",

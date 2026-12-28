@@ -157,10 +157,7 @@ public enum StudioThemePackage {
             }
             for key in map.keys.sorted() {
                 guard let b64 = map[key] as? String,
-                      !b64.isEmpty,
-                      b64.utf8.count <= Self.maxImageBase64UTF8Bytes,
-                      let raw = Data(base64Encoded: b64),
-                      (1...Self.maxImageBytes).contains(raw.count)
+                      let raw = Self.decodeBase64Image(b64)
                 else {
                     throw StudioError.invalidImage
                 }
@@ -199,6 +196,50 @@ public enum StudioThemePackage {
     }
 
     // MARK: - Internal Validation & JSON Helpers
+
+    private static func isASCIIBase64Whitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func decodeBase64Image(_ b64: String) -> Data? {
+        let utf8 = b64.utf8
+        guard !utf8.isEmpty, utf8.count <= Self.maxImageBase64UTF8Bytes else {
+            return nil
+        }
+
+        let decoded: Data?
+        if !utf8.contains(where: isASCIIBase64Whitespace) {
+            decoded = Data(base64Encoded: b64)
+        } else {
+            var cleaned = Data()
+            cleaned.reserveCapacity(utf8.count)
+            var sliceStart = utf8.startIndex
+            var cursor = sliceStart
+            while cursor < utf8.endIndex {
+                if isASCIIBase64Whitespace(utf8[cursor]) {
+                    if sliceStart < cursor {
+                        cleaned.append(contentsOf: utf8[sliceStart..<cursor])
+                    }
+                    utf8.formIndex(after: &cursor)
+                    sliceStart = cursor
+                } else {
+                    utf8.formIndex(after: &cursor)
+                }
+            }
+            if sliceStart < utf8.endIndex {
+                cleaned.append(contentsOf: utf8[sliceStart..<utf8.endIndex])
+            }
+            guard !cleaned.isEmpty else {
+                return nil
+            }
+            decoded = Data(base64Encoded: cleaned)
+        }
+
+        guard let raw = decoded, (1...Self.maxImageBytes).contains(raw.count) else {
+            return nil
+        }
+        return raw
+    }
 
     private static func parseVersionedRoot(_ data: Data, allowedKeys: Set<String>) throws -> [String: Any] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
