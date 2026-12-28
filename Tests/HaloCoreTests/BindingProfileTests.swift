@@ -781,4 +781,87 @@ final class BindingProfileTests: XCTestCase {
         XCTAssertEqual(swapped.pinnedBundleIDs, [nil, "com.a", nil, "com.d"])
         XCTAssertEqual(swapped.overflowPinnedBundleIDs, ["com.z", "com.e"])
     }
+
+    // MARK: - PinPickerSessionPolicy.reconcile (Wave-93 Batch 215)
+
+    func test_pinPickerSessionPolicy_reconcile_tracksProfileLifecycleAndPinnability() {
+        let workID = UUID()
+        let personalID = UUID()
+        var work = BindingProfile(
+            id: workID,
+            name: "Work",
+            pinnedBundleIDs: Array(repeating: nil, count: 6),
+            slotCount: 6,
+            slotSource: .usageAndPins
+        )
+        let personal = BindingProfile(
+            id: personalID,
+            name: "Personal",
+            pinnedBundleIDs: Array(repeating: nil, count: 8),
+            slotCount: 8,
+            slotSource: .usageAndPins
+        )
+
+        // 1. Single profile valid -> .keep(profileName: nil).
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [work]),
+            .keep(profileName: nil)
+        )
+
+        // 2. Multi-profile valid -> .keep(profileName: profile.name).
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [work, personal]),
+            .keep(profileName: "Work")
+        )
+
+        // 3. Profile renamed -> .keep(profileName: newName).
+        work.name = "Deep Work"
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [work, personal]),
+            .keep(profileName: "Deep Work")
+        )
+
+        // 4. Sibling deleted down to 1 -> .keep(profileName: nil).
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [work]),
+            .keep(profileName: nil)
+        )
+
+        // 5. Target profile deleted -> .dismiss.
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [personal]),
+            .dismiss
+        )
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: []),
+            .dismiss
+        )
+
+        // 6. Profile switched to .runningDockApps -> .dismiss.
+        var dockWork = work
+        dockWork.slotSource = .runningDockApps
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 2, profiles: [dockWork, personal]),
+            .dismiss
+        )
+
+        // 7. Profile slotCount shrunk so slot >= slotCount (and negative slot) -> .dismiss.
+        let shrunkWork = work.resizing(slotCount: 4)
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 3, profiles: [shrunkWork, personal]),
+            .keep(profileName: "Deep Work")
+        )
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 4, profiles: [shrunkWork, personal]),
+            .dismiss
+        )
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: 5, profiles: [shrunkWork, personal]),
+            .dismiss
+        )
+        XCTAssertEqual(
+            PinPickerSessionPolicy.reconcile(profileID: workID, slot: -1, profiles: [shrunkWork, personal]),
+            .dismiss
+        )
+    }
 }

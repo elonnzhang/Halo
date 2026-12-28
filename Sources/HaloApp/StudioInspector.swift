@@ -433,6 +433,13 @@ struct StudioInspector: View {
             Color.black.opacity(theme.dim).overlay { Image(systemName: "moon.fill").foregroundStyle(.white) }
         case .blur:
             Image(systemName: backdropBlurSymbolName).font(.title2)
+        case .image where model.artwork.image == nil:
+            ZStack {
+                Color.secondary.opacity(0.16)
+                Image(systemName: "photo")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+            }
         default:
             StudioBackground(artwork: backdropArtwork(style), opacityOverride: 1.0)
         }

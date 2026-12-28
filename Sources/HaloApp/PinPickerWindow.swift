@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HaloCore
 import HaloUI
 
 /// Tiny modal-ish picker that appears when the user commits onto an empty slot.
@@ -11,8 +12,21 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
 
     nonisolated(unsafe) private var window: NSWindow?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    private var activeSession: (profileID: UUID, slot: Int)?
     private var completion: ((String?) -> Void)?
     private var sessionToken: UInt64 = 0
+
+    private static func formattedTitle(slot: Int, profileName: String?) -> String {
+        let baseTitle = String.localizedStringWithFormat(
+            NSLocalizedString("Pin to slot %d", comment: "Pin picker window title"),
+            slot + 1
+        )
+        if let profileName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !profileName.isEmpty {
+            return "\(baseTitle) · \(profileName)"
+        }
+        return baseTitle
+    }
 
     private struct WindowHandle: @unchecked Sendable {
         let window: NSWindow
@@ -44,9 +58,15 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func show(forSlot slot: Int, profileName: String? = nil, completion: @escaping (String?) -> Void) {
+    func show(
+        forSlot slot: Int,
+        profileID: UUID,
+        profileName: String? = nil,
+        completion: @escaping (String?) -> Void
+    ) {
         sessionToken &+= 1
         let token = sessionToken
+        activeSession = nil
         if let priorWindow = window {
             removeScreenObserver()
             priorWindow.delegate = nil
@@ -69,6 +89,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
 
         self.completion = completion
+        self.activeSession = (profileID: profileID, slot: slot)
         let host = NSHostingController(rootView: PinPickerView { [weak self] picked in
             self?.finish(with: picked, token: token)
         })
@@ -80,16 +101,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        let baseTitle = String.localizedStringWithFormat(
-            NSLocalizedString("Pin to slot %d", comment: "Pin picker window title"),
-            slot + 1
-        )
-        if let profileName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !profileName.isEmpty {
-            w.title = "\(baseTitle) · \(profileName)"
-        } else {
-            w.title = baseTitle
-        }
+        w.title = Self.formattedTitle(slot: slot, profileName: profileName)
         w.contentViewController = host
         w.setContentSize(Self.preferredContentSize)
         w.isReleasedWhenClosed = false
@@ -130,6 +142,39 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Reconcile an open picker against live `prefs.profiles` mutations:
+    /// dismiss if its target profile was deleted, switched to
+    /// `.runningDockApps`, or shrunk past `session.slot`; otherwise keep the
+    /// window title aligned with profile renames and single/multi-profile count.
+    func reconcile(profiles: [BindingProfile]) {
+        guard let session = activeSession, let window else { return }
+        switch PinPickerSessionPolicy.reconcile(
+            profileID: session.profileID,
+            slot: session.slot,
+            profiles: profiles
+        ) {
+        case .dismiss:
+            dismiss()
+        case .keep(let profileName):
+            let updatedTitle = Self.formattedTitle(slot: session.slot, profileName: profileName)
+            if window.title != updatedTitle {
+                window.title = updatedTitle
+            }
+        }
+    }
+
+    /// Cleanly close any open Pin picker window and cancel its pending
+    /// completion at most once.
+    func dismiss() {
+        guard window != nil || completion != nil || activeSession != nil else { return }
+        sessionToken &+= 1
+        let pendingCompletion = completion
+        completion = nil
+        activeSession = nil
+        close()
+        pendingCompletion?(nil)
+    }
+
     private func installScreenObserver() {
         guard screenObserver == nil else { return }
         screenObserver = NotificationCenter.default.addObserver(
@@ -163,6 +208,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         removeScreenObserver()
         closingWindow.delegate = nil
         window = nil
+        activeSession = nil
         let pendingCompletion = completion
         completion = nil
         restoreActivationPolicyIfNeeded(excluding: closingWindow)
@@ -173,6 +219,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         guard token == sessionToken else { return }
         let pendingCompletion = completion
         completion = nil
+        activeSession = nil
         close()
         pendingCompletion?(picked)
     }
@@ -182,6 +229,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         let closingWindow = window
         closingWindow?.delegate = nil
         window = nil
+        activeSession = nil
         completion = nil
         closingWindow?.close()
         if let closingWindow {
@@ -194,7 +242,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
                 NSColorPanel.shared.orderOut(nil)
             }
-            NSApp.setActivationPolicy(.accessory)
+            NSApp?.setActivationPolicy(.accessory)
         }
     }
 }

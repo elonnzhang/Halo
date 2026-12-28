@@ -400,6 +400,8 @@ extension RadialView {
                     iconSize: effectiveIconSize,
                     highContrast: isHighContrast,
                     showsPin: showsPin,
+                    slotSource: resolvedSlotSource,
+                    isPracticeMode: practice != nil,
                     onActivate: slotActivate
                 )
                     .frame(width: effectiveIconSize,
@@ -782,6 +784,37 @@ extension RadialView {
     internal static func monogramUsesLightInk(for identityColor: IdentityColor) -> Bool {
         identityColor.prefersLightForeground
     }
+
+    internal struct EmptySlotAccessibility: Equatable {
+        let labelKey: String
+        let allowsActivate: Bool
+    }
+
+    /// Resolves the VoiceOver label key and activation capability for an empty
+    /// wheel slot across live `.usageAndPins`, live `.runningDockApps`, and
+    /// embedded Practice / Onboarding wheels.
+    internal static func emptySlotAccessibility(
+        slotSource: ProfileSlotSource,
+        isPracticeMode: Bool,
+        isInteractive: Bool
+    ) -> EmptySlotAccessibility {
+        if !isPracticeMode && slotSource == .usageAndPins {
+            return EmptySlotAccessibility(
+                labelKey: "Empty slot — tap to pin an app",
+                allowsActivate: isInteractive
+            )
+        }
+        if !isPracticeMode && slotSource == .runningDockApps {
+            return EmptySlotAccessibility(
+                labelKey: "Empty slot",
+                allowsActivate: false
+            )
+        }
+        return EmptySlotAccessibility(
+            labelKey: "Empty slot",
+            allowsActivate: isInteractive
+        )
+    }
 }
 
 private struct SlotContent: View {
@@ -795,6 +828,8 @@ private struct SlotContent: View {
     let iconSize: CGFloat
     let highContrast: Bool
     let showsPin: Bool
+    let slotSource: ProfileSlotSource
+    let isPracticeMode: Bool
     var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -830,8 +865,8 @@ private struct SlotContent: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))
             .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
-            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-            .modifier(OptionalAccessibilityActivate(action: onActivate))
+            .accessibilityAddTraits(accessibilityTraits)
+            .modifier(OptionalAccessibilityActivate(action: effectiveActivate))
     }
 
     @ViewBuilder
@@ -911,9 +946,39 @@ private struct SlotContent: View {
         }
     }
 
+    private var emptyAccessibility: RadialView.EmptySlotAccessibility {
+        RadialView.emptySlotAccessibility(
+            slotSource: slotSource,
+            isPracticeMode: isPracticeMode,
+            isInteractive: onActivate != nil
+        )
+    }
+
+    private var effectiveActivate: (() -> Void)? {
+        if slot.app == nil && !emptyAccessibility.allowsActivate {
+            return nil
+        }
+        return onActivate
+    }
+
+    private var accessibilityTraits: AccessibilityTraits {
+        let isButton = slot.app != nil || emptyAccessibility.allowsActivate
+        switch (isButton, isActive) {
+        case (true, true):   return [.isButton, .isSelected]
+        case (true, false):  return .isButton
+        case (false, true):  return .isSelected
+        case (false, false): return []
+        }
+    }
+
     private var accessibilityLabel: String {
         guard let app = slot.app else {
-            return NSLocalizedString("Empty slot — tap to pin an app", comment: "Slot a11y label")
+            switch emptyAccessibility.labelKey {
+            case "Empty slot — tap to pin an app":
+                return NSLocalizedString("Empty slot — tap to pin an app", comment: "Slot a11y label")
+            default:
+                return NSLocalizedString("Empty slot", comment: "Slot a11y label")
+            }
         }
         switch slot.runState {
         case .running:

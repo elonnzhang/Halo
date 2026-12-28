@@ -135,6 +135,78 @@ public enum StudioError: Error, Equatable {
     case invalidTheme, invalidImage, invalidResponse, unknownSlot, missingAsset
 }
 
+/// Pure hydration decision produced by `StudioArtworkHydrationPolicy` describing
+/// which image assets must be decoded for a `StudioTheme`.
+public struct StudioArtworkHydrationPlan: Equatable, Sendable {
+    public let pictureToLoad: UUID?
+    public let textureToLoad: UUID?
+    public var needsLoad: Bool { pictureToLoad != nil || textureToLoad != nil }
+
+    public init(pictureToLoad: UUID?, textureToLoad: UUID?) {
+        self.pictureToLoad = pictureToLoad
+        self.textureToLoad = textureToLoad
+    }
+}
+
+/// Pure policy gating Studio artwork reuse and decoding on backdrop visibility
+/// and known-failed asset IDs so unused photo bitmaps are not decoded/retained
+/// and missing assets do not trigger repeated disk retries during slider drags.
+public enum StudioArtworkHydrationPolicy {
+    public static func shouldReuseCachedPicture(
+        for theme: StudioTheme,
+        cachedPictureID: UUID?,
+        hasCachedPicture: Bool
+    ) -> Bool {
+        theme.backdrop == .image
+            && theme.picture != nil
+            && cachedPictureID == theme.picture
+            && hasCachedPicture
+    }
+
+    public static func shouldReuseCachedTexture(
+        for theme: StudioTheme,
+        cachedTextureID: UUID?,
+        hasCachedTexture: Bool
+    ) -> Bool {
+        theme.texture != nil
+            && cachedTextureID == theme.texture
+            && hasCachedTexture
+    }
+
+    public static func plan(
+        for theme: StudioTheme,
+        cachedPictureID: UUID?,
+        hasCachedPicture: Bool,
+        cachedTextureID: UUID?,
+        hasCachedTexture: Bool,
+        failedAssetIDs: Set<UUID>
+    ) -> StudioArtworkHydrationPlan {
+        let pictureToLoad: UUID?
+        if theme.backdrop == .image,
+           let id = theme.picture,
+           !(cachedPictureID == id && hasCachedPicture),
+           !failedAssetIDs.contains(id) {
+            pictureToLoad = id
+        } else {
+            pictureToLoad = nil
+        }
+
+        let textureToLoad: UUID?
+        if let id = theme.texture,
+           !(cachedTextureID == id && hasCachedTexture),
+           !failedAssetIDs.contains(id) {
+            textureToLoad = id
+        } else {
+            textureToLoad = nil
+        }
+
+        return StudioArtworkHydrationPlan(
+            pictureToLoad: pictureToLoad,
+            textureToLoad: textureToLoad
+        )
+    }
+}
+
 /// One editor session per profile. Locks apply to generation only. History
 /// contains asset IDs rather than image data, even for continuous drags.
 public struct StudioDraft: Sendable {

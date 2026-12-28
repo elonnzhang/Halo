@@ -175,6 +175,32 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
+/// Resolution produced when reconciling an open empty-slot Pin picker window
+/// against the live `AppPreferences.profiles` array.
+public enum PinPickerSessionResolution: Equatable, Sendable {
+    case keep(profileName: String?)
+    case dismiss
+}
+
+/// Pure policy deciding whether an open Pin picker window targeting
+/// `(profileID, slot)` stays open (with an updated title when profile count or
+/// name changed) or must dismiss because the profile or slot is no longer
+/// pinnable.
+public enum PinPickerSessionPolicy {
+    public static func reconcile(
+        profileID: UUID,
+        slot: Int,
+        profiles: [BindingProfile]
+    ) -> PinPickerSessionResolution {
+        guard let profile = profiles.first(where: { $0.id == profileID }),
+              profile.canPinEmptySlot(at: slot)
+        else {
+            return .dismiss
+        }
+        return .keep(profileName: profiles.count > 1 ? profile.name : nil)
+    }
+}
+
 extension BindingProfile {
     /// Preset profile whose unpinned slots live-mirror the user's currently
     /// open Dock apps.

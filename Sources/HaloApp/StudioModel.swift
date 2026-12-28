@@ -19,7 +19,7 @@ extension StudioStorage {
     func loadArtwork(for theme: StudioTheme) -> LoadedArtwork {
         var picture: CGImage?
         var missingPicture = false
-        if let id = theme.picture {
+        if theme.backdrop == .image, let id = theme.picture {
             if let loaded = try? image(id) {
                 picture = loaded
             } else {
@@ -281,6 +281,9 @@ final class StudioModel: ObservableObject {
     private var runningDockScanGeneration: UInt64 = 0
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
+    private var failedAssetIDs: Set<UUID> = []
+    private var loadedPictureID: UUID?
+    private var loadedTextureID: UUID?
 
     @Published private(set) var profileID: UUID
     @Published private(set) var draft = Draft(theme: .init()) {
@@ -363,6 +366,35 @@ final class StudioModel: ObservableObject {
         assetTask = nil
         inFlightAssetRequest = nil
         assetTaskGeneration &+= 1
+    }
+
+    private func setArtwork(
+        _ next: StudioArtwork,
+        pictureID: UUID?,
+        textureID: UUID?
+    ) {
+        loadedPictureID = next.image != nil ? pictureID : nil
+        loadedTextureID = next.texture != nil ? textureID : nil
+        artwork = next
+        wheel.artwork = next
+    }
+
+    private func syncFailedAssetIDs(for loaded: StudioStorage.LoadedArtwork) {
+        let loadedTheme = loaded.artwork.theme
+        if loadedTheme.backdrop == .image, let picID = loadedTheme.picture {
+            if loaded.missingPicture {
+                failedAssetIDs.insert(picID)
+            } else {
+                failedAssetIDs.remove(picID)
+            }
+        }
+        if let texID = loadedTheme.texture {
+            if loaded.missingTexture {
+                failedAssetIDs.insert(texID)
+            } else {
+                failedAssetIDs.remove(texID)
+            }
+        }
     }
 
     private func cancelColorWarmup() {
@@ -460,13 +492,26 @@ final class StudioModel: ObservableObject {
 
     func open(activeProfileID id: UUID) {
         tools.resumeCancelledProbes()
+        failedAssetIDs.removeAll()
         if loadedProfiles.contains(id), profileID == id, !loading {
             if let profile = prefs.profiles.first(where: { $0.id == id }) {
                 refreshSlots(profile)
             }
-            let needsPicture = draft.theme.picture != nil && artwork.image == nil
-            let needsTexture = draft.theme.texture != nil && artwork.texture == nil
-            if needsPicture || needsTexture {
+            let plan = StudioArtworkHydrationPolicy.plan(
+                for: draft.theme,
+                cachedPictureID: loadedPictureID,
+                hasCachedPicture: artwork.image != nil,
+                cachedTextureID: loadedTextureID,
+                hasCachedTexture: artwork.texture != nil,
+                failedAssetIDs: failedAssetIDs
+            )
+            let dropUnusedPicture = artwork.image != nil
+                && !StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                    for: draft.theme,
+                    cachedPictureID: loadedPictureID,
+                    hasCachedPicture: artwork.image != nil
+                )
+            if plan.needsLoad || dropUnusedPicture {
                 hydrateArtwork(for: id, theme: draft.theme)
             }
             activity.selectProfile(id)
@@ -487,6 +532,7 @@ final class StudioModel: ObservableObject {
         cancelAssetTask()
         cancelColorWarmup()
         clearPulse()
+        failedAssetIDs.removeAll()
         showHandles = false
         profileID = id
         previewCount = 0
@@ -524,13 +570,17 @@ final class StudioModel: ObservableObject {
             }
             let loaded = await storage.loadArtwork(for: value)
             guard let self, !Task.isCancelled, self.profileID == id else { return }
+            self.syncFailedAssetIDs(for: loaded)
             let loadedDraft = Draft(theme: value)
             self.draft = loadedDraft
             self.drafts[id] = loadedDraft
             self.loadedProfiles.insert(id)
             self.syncHandlesVisibility(for: loadedDraft.theme.shape)
-            self.artwork = loaded.artwork
-            self.wheel.artwork = loaded.artwork
+            self.setArtwork(
+                loaded.artwork,
+                pictureID: value.backdrop == .image ? value.picture : nil,
+                textureID: value.texture
+            )
             self.loading = false
             self.syncActivityForCurrentDraft()
             if loaded.hasVisibleMissingAssets {
@@ -572,10 +622,10 @@ final class StudioModel: ObservableObject {
                 cancelRunningDockScan()
                 cancelAssetTask()
                 clearPulse()
+                failedAssetIDs.removeAll()
                 profileID = prefs.activeProfileID
                 draft = Draft(theme: .init())
-                artwork = StudioArtwork()
-                wheel.artwork = StudioArtwork()
+                setArtwork(StudioArtwork(), pictureID: nil, textureID: nil)
                 selectedAppID = nil
                 showHandles = false
                 loading = true
@@ -906,8 +956,7 @@ final class StudioModel: ObservableObject {
         drafts[id] = fresh
         loadedProfiles.insert(id)
         syncHandlesVisibility(for: fresh.theme.shape)
-        artwork = StudioArtwork()
-        wheel.artwork = artwork
+        setArtwork(StudioArtwork(), pictureID: nil, textureID: nil)
         loading = false
         syncActivityForCurrentDraft(clearingFailed: true)
         message = NSLocalizedString("Could not load this theme. Using the built-in style.", comment: "")
@@ -918,23 +967,40 @@ final class StudioModel: ObservableObject {
     /// `StudioStorage`'s single bounded cache in the background without restarting
     /// an identical in-flight decode during high-frequency slider drags.
     private func hydrateArtwork(for targetProfile: UUID, theme targetTheme: StudioTheme) {
-        let reusePicture = targetTheme.picture != nil && targetTheme.picture == artwork.theme.picture ? artwork.image : nil
-        let reuseTexture = targetTheme.texture != nil && targetTheme.texture == artwork.theme.texture ? artwork.texture : nil
+        let reusePicture = StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+            for: targetTheme,
+            cachedPictureID: loadedPictureID,
+            hasCachedPicture: artwork.image != nil
+        ) ? artwork.image : nil
+        let reuseTexture = StudioArtworkHydrationPolicy.shouldReuseCachedTexture(
+            for: targetTheme,
+            cachedTextureID: loadedTextureID,
+            hasCachedTexture: artwork.texture != nil
+        ) ? artwork.texture : nil
         let immediate = StudioArtwork(theme: targetTheme, image: reusePicture, texture: reuseTexture)
-        artwork = immediate
-        wheel.artwork = immediate
+        setArtwork(
+            immediate,
+            pictureID: reusePicture != nil ? targetTheme.picture : nil,
+            textureID: reuseTexture != nil ? targetTheme.texture : nil
+        )
 
-        let needsPicture = targetTheme.picture != nil && reusePicture == nil
-        let needsTexture = targetTheme.texture != nil && reuseTexture == nil
-        guard needsPicture || needsTexture else {
+        let plan = StudioArtworkHydrationPolicy.plan(
+            for: targetTheme,
+            cachedPictureID: loadedPictureID,
+            hasCachedPicture: artwork.image != nil,
+            cachedTextureID: loadedTextureID,
+            hasCachedTexture: artwork.texture != nil,
+            failedAssetIDs: failedAssetIDs
+        )
+        guard plan.needsLoad else {
             cancelAssetTask()
             return
         }
 
         let request = InFlightAssetRequest(
             profileID: targetProfile,
-            picture: needsPicture ? targetTheme.picture : nil,
-            texture: needsTexture ? targetTheme.texture : nil
+            picture: plan.pictureToLoad,
+            texture: plan.textureToLoad
         )
         if assetTask != nil, inFlightAssetRequest == request {
             return
@@ -962,29 +1028,51 @@ final class StudioModel: ObservableObject {
             }
             guard let self, !Task.isCancelled,
                   self.assetTaskGeneration == generation,
-                  self.profileID == targetProfile,
-                  request.picture == nil || self.theme.picture == request.picture,
+                  self.profileID == targetProfile
+            else { return }
+            if let id = request.picture {
+                if missingPicture {
+                    self.failedAssetIDs.insert(id)
+                } else {
+                    self.failedAssetIDs.remove(id)
+                }
+            }
+            if let id = request.texture {
+                if missingTexture {
+                    self.failedAssetIDs.insert(id)
+                } else {
+                    self.failedAssetIDs.remove(id)
+                }
+            }
+            guard request.picture == nil || (self.theme.backdrop == .image && self.theme.picture == request.picture),
                   request.texture == nil || self.theme.texture == request.texture
             else { return }
             let resolvedPicture: CGImage?
             if request.picture != nil {
                 resolvedPicture = pic
             } else {
-                resolvedPicture = self.theme.picture != nil && self.theme.picture == self.artwork.theme.picture
-                    ? self.artwork.image
-                    : nil
+                resolvedPicture = StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                    for: self.theme,
+                    cachedPictureID: self.loadedPictureID,
+                    hasCachedPicture: self.artwork.image != nil
+                ) ? self.artwork.image : nil
             }
             let resolvedTexture: CGImage?
             if request.texture != nil {
                 resolvedTexture = tex
             } else {
-                resolvedTexture = self.theme.texture != nil && self.theme.texture == self.artwork.theme.texture
-                    ? self.artwork.texture
-                    : nil
+                resolvedTexture = StudioArtworkHydrationPolicy.shouldReuseCachedTexture(
+                    for: self.theme,
+                    cachedTextureID: self.loadedTextureID,
+                    hasCachedTexture: self.artwork.texture != nil
+                ) ? self.artwork.texture : nil
             }
             let hydrated = StudioArtwork(theme: self.theme, image: resolvedPicture, texture: resolvedTexture)
-            self.artwork = hydrated
-            self.wheel.artwork = hydrated
+            self.setArtwork(
+                hydrated,
+                pictureID: resolvedPicture != nil ? self.theme.picture : nil,
+                textureID: resolvedTexture != nil ? self.theme.texture : nil
+            )
             if missingTexture || (self.theme.backdrop == .image && missingPicture) {
                 self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
             }
@@ -1042,13 +1130,16 @@ final class StudioModel: ObservableObject {
                 let loaded = await storage.loadArtwork(for: targetTheme)
                 var themeToSave = targetTheme
                 // Clear a dangling unused picture reference when a non-image
-                // backdrop is active so switching away from a missing PNG saves cleanly.
-                if themeToSave.backdrop != .image, loaded.missingPicture {
+                // backdrop is active so switching away from a missing PNG saves
+                // cleanly without decoding valid photos or evicting the LRU cache.
+                if themeToSave.backdrop != .image,
+                   let picID = themeToSave.picture,
+                   !(await storage.assetExists(picID)) {
                     themeToSave.picture = nil
                 }
                 let freshArtwork = StudioArtwork(
                     theme: themeToSave,
-                    image: themeToSave.picture != nil ? loaded.artwork.image : nil,
+                    image: themeToSave.backdrop == .image ? loaded.artwork.image : nil,
                     texture: loaded.artwork.texture
                 )
                 let stillMissingAssets = (themeToSave.backdrop == .image && loaded.missingPicture)
@@ -1063,8 +1154,13 @@ final class StudioModel: ObservableObject {
                 guard liveProfileIDs.contains(targetProfile) else { return }
                 guard self.profileID == targetProfile else { return }
                 self.cancelAssetTask()
-                self.artwork = freshArtwork
-                self.wheel.artwork = freshArtwork
+                self.failedAssetIDs.removeAll()
+                self.syncFailedAssetIDs(for: loaded)
+                self.setArtwork(
+                    freshArtwork,
+                    pictureID: themeToSave.backdrop == .image ? themeToSave.picture : nil,
+                    textureID: themeToSave.texture
+                )
                 let reviewTool = self.pendingReview[targetProfile].flatMap {
                     $0.theme == targetTheme ? $0.tool : nil
                 }
@@ -1192,7 +1288,7 @@ final class StudioModel: ObservableObject {
                 guard !Task.isCancelled,
                       self?.isCurrentMutation(profile: targetProfile, revision: token) == true
                 else { return }
-                let importedArtwork = try await storage.artwork(for: next)
+                let imported = await storage.loadArtwork(for: next)
                 guard let self, !Task.isCancelled,
                       self.isCurrentMutation(profile: targetProfile, revision: token)
                 else { return }
@@ -1201,8 +1297,15 @@ final class StudioModel: ObservableObject {
                 committedToDraft = true
                 self.syncHandlesVisibility(for: next.shape)
                 self.cancelAssetTask()
-                self.artwork = importedArtwork
-                self.wheel.artwork = importedArtwork
+                if kind == .theme {
+                    self.failedAssetIDs.removeAll()
+                }
+                self.syncFailedAssetIDs(for: imported)
+                self.setArtwork(
+                    imported.artwork,
+                    pictureID: next.backdrop == .image ? next.picture : nil,
+                    textureID: next.texture
+                )
                 self.syncActivityForCurrentDraft(clearingFailed: true)
                 self.message = NSLocalizedString("Imported into preview. Apply when ready.", comment: "")
             } catch {
@@ -1354,7 +1457,7 @@ final class StudioModel: ObservableObject {
                           self?.isCurrentMutation(profile: targetProfile, revision: requestID) == true
                     else { return }
                 }
-                let generatedArtwork = !test ? try await storage.artwork(for: value) : nil
+                let generated = !test ? await storage.loadArtwork(for: value) : nil
                 guard let self, !Task.isCancelled,
                       self.isCurrentMutation(profile: targetProfile, revision: requestID)
                 else { return }
@@ -1370,10 +1473,14 @@ final class StudioModel: ObservableObject {
                     self.drafts[targetProfile] = self.draft
                     committedToDraft = true
                     self.syncHandlesVisibility(for: value.shape)
-                    if let generatedArtwork {
+                    if let generated {
                         self.cancelAssetTask()
-                        self.artwork = generatedArtwork
-                        self.wheel.artwork = generatedArtwork
+                        self.syncFailedAssetIDs(for: generated)
+                        self.setArtwork(
+                            generated.artwork,
+                            pictureID: value.backdrop == .image ? value.picture : nil,
+                            textureID: value.texture
+                        )
                     } else {
                         self.hydrateArtwork(for: targetProfile, theme: value)
                     }

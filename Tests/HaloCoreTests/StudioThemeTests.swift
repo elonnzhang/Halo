@@ -472,4 +472,276 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertNil(resetRes.theme.petals[app.bundleID])
         XCTAssertEqual(resetRes.theme, StudioTheme())
     }
+
+    func testArtworkHydrationPolicySkipsPictureForNonImageBackdropsWhileLoadingTexture() {
+        let picID = UUID()
+        let texID = UUID()
+        let nonImageBackdrops = StudioTheme.Backdrop.allCases.filter { $0 != .image }
+
+        for backdrop in nonImageBackdrops {
+            var theme = StudioTheme()
+            theme.backdrop = backdrop
+            theme.picture = picID
+            theme.texture = texID
+
+            XCTAssertFalse(
+                StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                    for: theme,
+                    cachedPictureID: picID,
+                    hasCachedPicture: true
+                ),
+                "non-image backdrop \(backdrop) must not retain cached photo bitmap"
+            )
+            XCTAssertTrue(
+                StudioArtworkHydrationPolicy.shouldReuseCachedTexture(
+                    for: theme,
+                    cachedTextureID: texID,
+                    hasCachedTexture: true
+                ),
+                "matching cached texture should be reused on backdrop \(backdrop)"
+            )
+            XCTAssertFalse(
+                StudioArtworkHydrationPolicy.shouldReuseCachedTexture(
+                    for: theme,
+                    cachedTextureID: texID,
+                    hasCachedTexture: false
+                )
+            )
+
+            let uncachedPlan = StudioArtworkHydrationPolicy.plan(
+                for: theme,
+                cachedPictureID: nil,
+                hasCachedPicture: false,
+                cachedTextureID: nil,
+                hasCachedTexture: false,
+                failedAssetIDs: []
+            )
+            XCTAssertNil(uncachedPlan.pictureToLoad, "backdrop \(backdrop) should not decode picture")
+            XCTAssertEqual(uncachedPlan.textureToLoad, texID, "backdrop \(backdrop) should still decode uncached texture")
+            XCTAssertTrue(uncachedPlan.needsLoad)
+
+            let cachedTexturePlan = StudioArtworkHydrationPolicy.plan(
+                for: theme,
+                cachedPictureID: nil,
+                hasCachedPicture: false,
+                cachedTextureID: texID,
+                hasCachedTexture: true,
+                failedAssetIDs: []
+            )
+            XCTAssertEqual(cachedTexturePlan, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil))
+            XCTAssertFalse(cachedTexturePlan.needsLoad)
+        }
+    }
+
+    func testArtworkHydrationPolicyLoadsAndReusesPictureForImageBackdrop() {
+        let picID = UUID()
+        let otherPicID = UUID()
+        var theme = StudioTheme()
+        theme.backdrop = .image
+        theme.picture = picID
+
+        // Uncached picture must be loaded.
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: theme,
+                cachedPictureID: nil,
+                hasCachedPicture: false
+            )
+        )
+        let uncached = StudioArtworkHydrationPolicy.plan(
+            for: theme,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertEqual(uncached, StudioArtworkHydrationPlan(pictureToLoad: picID, textureToLoad: nil))
+        XCTAssertTrue(uncached.needsLoad)
+
+        // Matching cached picture is reused with zero disk load.
+        XCTAssertTrue(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: theme,
+                cachedPictureID: picID,
+                hasCachedPicture: true
+            )
+        )
+        let cached = StudioArtworkHydrationPolicy.plan(
+            for: theme,
+            cachedPictureID: picID,
+            hasCachedPicture: true,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertEqual(cached, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil))
+        XCTAssertFalse(cached.needsLoad)
+
+        // Matching ID without actual bitmap, or mismatched cached ID, still schedules load.
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: theme,
+                cachedPictureID: picID,
+                hasCachedPicture: false
+            )
+        )
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: theme,
+                cachedPictureID: otherPicID,
+                hasCachedPicture: true
+            )
+        )
+        let staleCache = StudioArtworkHydrationPolicy.plan(
+            for: theme,
+            cachedPictureID: otherPicID,
+            hasCachedPicture: true,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertEqual(staleCache.pictureToLoad, picID)
+
+        // `.image` backdrop with `picture == nil` neither reuses nor loads any picture.
+        var nilPictureImageTheme = StudioTheme()
+        nilPictureImageTheme.backdrop = .image
+        nilPictureImageTheme.picture = nil
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: nilPictureImageTheme,
+                cachedPictureID: picID,
+                hasCachedPicture: true
+            )
+        )
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: nilPictureImageTheme,
+                cachedPictureID: nil,
+                hasCachedPicture: true
+            )
+        )
+        let nilPicturePlan = StudioArtworkHydrationPolicy.plan(
+            for: nilPictureImageTheme,
+            cachedPictureID: picID,
+            hasCachedPicture: true,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertEqual(nilPicturePlan, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil))
+        XCTAssertFalse(nilPicturePlan.needsLoad)
+    }
+
+    func testArtworkHydrationPolicySuppressesFailedAssetsWhileLoadingUnfailedUUIDs() {
+        let failedPic = UUID()
+        let failedTex = UUID()
+        let freshPic = UUID()
+        let freshTex = UUID()
+
+        var bothFailedTheme = StudioTheme()
+        bothFailedTheme.backdrop = .image
+        bothFailedTheme.picture = failedPic
+        bothFailedTheme.texture = failedTex
+
+        let suppressedBoth = StudioArtworkHydrationPolicy.plan(
+            for: bothFailedTheme,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: [failedPic, failedTex]
+        )
+        XCTAssertEqual(suppressedBoth, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil))
+        XCTAssertFalse(suppressedBoth.needsLoad)
+
+        // Failed picture still allows loading an unfailed texture.
+        var failedPicFreshTex = bothFailedTheme
+        failedPicFreshTex.texture = freshTex
+        let partialTex = StudioArtworkHydrationPolicy.plan(
+            for: failedPicFreshTex,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: [failedPic, failedTex]
+        )
+        XCTAssertEqual(partialTex, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: freshTex))
+        XCTAssertTrue(partialTex.needsLoad)
+
+        // Failed texture still allows loading a different unfailed picture.
+        var freshPicFailedTex = bothFailedTheme
+        freshPicFailedTex.picture = freshPic
+        let partialPic = StudioArtworkHydrationPolicy.plan(
+            for: freshPicFailedTex,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: [failedPic, failedTex]
+        )
+        XCTAssertEqual(partialPic, StudioArtworkHydrationPlan(pictureToLoad: freshPic, textureToLoad: nil))
+        XCTAssertTrue(partialPic.needsLoad)
+    }
+
+    func testArtworkHydrationPolicySwitchingGradientBackToImageRespectsFailedAssetSet() {
+        let picID = UUID()
+        var gradientTheme = StudioTheme()
+        gradientTheme.backdrop = .gradient
+        gradientTheme.picture = picID
+
+        // Switching to gradient drops cached picture and plans no load.
+        XCTAssertFalse(
+            StudioArtworkHydrationPolicy.shouldReuseCachedPicture(
+                for: gradientTheme,
+                cachedPictureID: picID,
+                hasCachedPicture: true
+            )
+        )
+        let onGradient = StudioArtworkHydrationPolicy.plan(
+            for: gradientTheme,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertFalse(onGradient.needsLoad)
+
+        // Switching back to .image reloads a valid picture when not in failedAssetIDs.
+        var imageTheme = gradientTheme
+        imageTheme.backdrop = .image
+        let backToValid = StudioArtworkHydrationPolicy.plan(
+            for: imageTheme,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: []
+        )
+        XCTAssertEqual(backToValid, StudioArtworkHydrationPlan(pictureToLoad: picID, textureToLoad: nil))
+        XCTAssertTrue(backToValid.needsLoad)
+
+        // Switching back to .image suppresses reload when picture is in failedAssetIDs.
+        let backToFailed = StudioArtworkHydrationPolicy.plan(
+            for: imageTheme,
+            cachedPictureID: nil,
+            hasCachedPicture: false,
+            cachedTextureID: nil,
+            hasCachedTexture: false,
+            failedAssetIDs: [picID]
+        )
+        XCTAssertEqual(backToFailed, StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil))
+        XCTAssertFalse(backToFailed.needsLoad)
+    }
+
+    func testArtworkHydrationPlanNeedsLoadTruthTable() {
+        let picID = UUID()
+        let texID = UUID()
+
+        XCTAssertFalse(StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: nil).needsLoad)
+        XCTAssertTrue(StudioArtworkHydrationPlan(pictureToLoad: picID, textureToLoad: nil).needsLoad)
+        XCTAssertTrue(StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: texID).needsLoad)
+        XCTAssertTrue(StudioArtworkHydrationPlan(pictureToLoad: picID, textureToLoad: texID).needsLoad)
+    }
 }

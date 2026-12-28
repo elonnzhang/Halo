@@ -438,4 +438,84 @@ final class RadialViewInteractionGuardTests: XCTestCase {
         XCTAssertEqual(committingState.phase, .committing(3))
         XCTAssertEqual(sectorCalls, 0)
     }
+
+    func test_emptySlotAccessibility_resolvesLabelAndActivationAcrossSourcesAndModes() {
+        // Live .usageAndPins: promises pin picker and allows activation when interactive.
+        XCTAssertEqual(
+            RadialView.emptySlotAccessibility(
+                slotSource: .usageAndPins,
+                isPracticeMode: false,
+                isInteractive: true
+            ),
+            RadialView.EmptySlotAccessibility(
+                labelKey: "Empty slot — tap to pin an app",
+                allowsActivate: true
+            )
+        )
+        XCTAssertEqual(
+            RadialView.emptySlotAccessibility(
+                slotSource: .usageAndPins,
+                isPracticeMode: false,
+                isInteractive: false
+            ),
+            RadialView.EmptySlotAccessibility(
+                labelKey: "Empty slot — tap to pin an app",
+                allowsActivate: false
+            )
+        )
+
+        // Live .runningDockApps: neutral "Empty slot" label and never activatable.
+        XCTAssertEqual(
+            RadialView.emptySlotAccessibility(
+                slotSource: .runningDockApps,
+                isPracticeMode: false,
+                isInteractive: true
+            ),
+            RadialView.EmptySlotAccessibility(
+                labelKey: "Empty slot",
+                allowsActivate: false
+            )
+        )
+        XCTAssertEqual(
+            RadialView.emptySlotAccessibility(
+                slotSource: .runningDockApps,
+                isPracticeMode: false,
+                isInteractive: false
+            ),
+            RadialView.EmptySlotAccessibility(
+                labelKey: "Empty slot",
+                allowsActivate: false
+            )
+        )
+
+        // Practice / Onboarding interactive: neutral "Empty slot" label while keeping activation intact.
+        for source in ProfileSlotSource.allCases {
+            XCTAssertEqual(
+                RadialView.emptySlotAccessibility(
+                    slotSource: source,
+                    isPracticeMode: true,
+                    isInteractive: true
+                ),
+                RadialView.EmptySlotAccessibility(
+                    labelKey: "Empty slot",
+                    allowsActivate: true
+                )
+            )
+        }
+
+        // Practice / Onboarding non-interactive: neutral "Empty slot" label and non-activatable.
+        for source in ProfileSlotSource.allCases {
+            XCTAssertEqual(
+                RadialView.emptySlotAccessibility(
+                    slotSource: source,
+                    isPracticeMode: true,
+                    isInteractive: false
+                ),
+                RadialView.EmptySlotAccessibility(
+                    labelKey: "Empty slot",
+                    allowsActivate: false
+                )
+            )
+        }
+    }
 }

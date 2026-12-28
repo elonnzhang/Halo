@@ -426,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         prefsObserver = nil
         phaseObserver?.cancel()
         phaseObserver = nil
+        pinPickerController?.dismiss()
         input?.uninstall()
         doubleTapMonitor?.stop()
         hotkey?.unregister()
@@ -519,6 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !removedProfileIDs.isEmpty {
             StudioModel.requestAssetPrune(storage: studioStorage, prefs: prefs)
         }
+        pinPickerController?.reconcile(profiles: prefs.profiles)
         if artworkProfileID != prefs.activeProfileID { loadArtwork(for: prefs.activeProfileID) }
         // Push the active profile's ambient tint through to the wheel so
         // a profile switch or tint-picker edit lights the idle halo
@@ -2139,7 +2141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if pinPickerController == nil {
             pinPickerController = PinPickerWindowController()
         }
-        pinPickerController?.show(forSlot: slot, profileName: targetProfileName) { [weak self] picked in
+        pinPickerController?.show(forSlot: slot, profileID: targetProfileID, profileName: targetProfileName) { [weak self] picked in
             guard let self = self, let id = picked else { return }
             guard let liveProfile = self.prefs.profiles.first(where: { $0.id == targetProfileID }),
                   liveProfile.canPinEmptySlot(at: slot)
