@@ -1950,6 +1950,67 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
         XCTAssertEqual(seenFullRefresh.count, 8, "Truth table must cover all 8 combinations")
 
+        // shouldProcessBackgroundRefresh & shouldRunWarmup with isSystemSuspended (exhaustive 8-combination truth tables)
+        var seenSuspendRefresh = Set<Int>()
+        var seenSuspendWarmup = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0) | (isMiniaturized ? 2 : 0) | (isSystemSuspended ? 1 : 0)
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    seenSuspendRefresh.insert(mask)
+                    seenSuspendWarmup.insert(mask)
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldProcessBackgroundRefresh mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldRunWarmup mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenSuspendRefresh.count, 8, "Truth table must cover all 8 combinations")
+        XCTAssertEqual(seenSuspendWarmup.count, 8, "Truth table must cover all 8 combinations")
+
+        // shouldProcessBackgroundRefresh(isWindowOpen:isMiniaturized:isSystemSuspended:matchesSlotSource:) 16-combination truth table
+        var seenSuspendSlotRefresh = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for matchesSlotSource in [false, true] {
+                        let mask = (isWindowOpen ? 8 : 0)
+                            | (isMiniaturized ? 4 : 0)
+                            | (isSystemSuspended ? 2 : 0)
+                            | (matchesSlotSource ? 1 : 0)
+                        seenSuspendSlotRefresh.insert(mask)
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                                isWindowOpen: isWindowOpen,
+                                isMiniaturized: isMiniaturized,
+                                isSystemSuspended: isSystemSuspended,
+                                matchesSlotSource: matchesSlotSource
+                            ),
+                            isWindowOpen && !isMiniaturized && !isSystemSuspended && matchesSlotSource,
+                            "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) matches=\(matchesSlotSource)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenSuspendSlotRefresh.count, 16, "Truth table must cover all 16 combinations")
+
         // shouldPresentToast (2-case truth table)
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: false))
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: true))

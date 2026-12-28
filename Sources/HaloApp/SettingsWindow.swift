@@ -9,11 +9,15 @@ import HaloUI
 final class SettingsWindowLifecycle: ObservableObject {
     @Published private(set) var isOpen = false
     @Published private(set) var isMiniaturized = false
+    @Published private(set) var isSystemSuspended = false
     @Published private(set) var closeRevision: UInt64 = 0
 
     func markOpened() {
         if isMiniaturized {
             isMiniaturized = false
+        }
+        if isSystemSuspended {
+            isSystemSuspended = false
         }
         guard !isOpen else { return }
         isOpen = true
@@ -29,9 +33,22 @@ final class SettingsWindowLifecycle: ObservableObject {
         isMiniaturized = false
     }
 
+    func markSystemSuspended() {
+        guard isOpen, !isSystemSuspended else { return }
+        isSystemSuspended = true
+    }
+
+    func markSystemResumed() {
+        guard isSystemSuspended else { return }
+        isSystemSuspended = false
+    }
+
     func markClosed() {
         if isMiniaturized {
             isMiniaturized = false
+        }
+        if isSystemSuspended {
+            isSystemSuspended = false
         }
         guard isOpen else { return }
         isOpen = false
@@ -56,6 +73,13 @@ final class SettingsWindowController {
     nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var miniaturizeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var deminiaturizeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
+
+    private struct SystemObserverTeardownHandles: @unchecked Sendable {
+        let workspace: [NSObjectProtocol]
+        let distributed: [NSObjectProtocol]
+    }
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -99,6 +123,29 @@ final class SettingsWindowController {
         }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
+        }
+        let handles = SystemObserverTeardownHandles(
+            workspace: workspaceSystemObservers,
+            distributed: distributedSystemObservers
+        )
+        if !handles.workspace.isEmpty || !handles.distributed.isEmpty {
+            let cleanup: @MainActor () -> Void = {
+                let workspaceCenter = NSWorkspace.shared.notificationCenter
+                for observer in handles.workspace {
+                    workspaceCenter.removeObserver(observer)
+                }
+                let distributedCenter = DistributedNotificationCenter.default()
+                for observer in handles.distributed {
+                    distributedCenter.removeObserver(observer)
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(cleanup)
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated(cleanup)
+                }
+            }
         }
         if let keyMonitor {
             if Thread.isMainThread {
@@ -287,10 +334,87 @@ final class SettingsWindowController {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.lifecycle.markDeminiaturized()
+                    self?.lifecycle.markSystemResumed()
                     self?.clampToScreenIfNeeded()
                 }
             }
         }
+        installSystemLifecycleObservers()
+    }
+
+    private func installSystemLifecycleObservers() {
+        if workspaceSystemObservers.isEmpty {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for name in [
+                NSWorkspace.willSleepNotification,
+                NSWorkspace.screensDidSleepNotification,
+                NSWorkspace.sessionDidResignActiveNotification,
+            ] {
+                let token = workspaceCenter.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.lifecycle.markSystemSuspended()
+                    }
+                }
+                workspaceSystemObservers.append(token)
+            }
+            for name in [
+                NSWorkspace.didWakeNotification,
+                NSWorkspace.screensDidWakeNotification,
+                NSWorkspace.sessionDidBecomeActiveNotification,
+            ] {
+                let token = workspaceCenter.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.lifecycle.markSystemResumed()
+                    }
+                }
+                workspaceSystemObservers.append(token)
+            }
+        }
+        if distributedSystemObservers.isEmpty {
+            let distributedCenter = DistributedNotificationCenter.default()
+            let lockedToken = distributedCenter.addObserver(
+                forName: NSNotification.Name("com.apple.screenIsLocked"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.lifecycle.markSystemSuspended()
+                }
+            }
+            distributedSystemObservers.append(lockedToken)
+
+            let unlockedToken = distributedCenter.addObserver(
+                forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.lifecycle.markSystemResumed()
+                }
+            }
+            distributedSystemObservers.append(unlockedToken)
+        }
+    }
+
+    private func removeSystemLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceSystemObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceSystemObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for observer in distributedSystemObservers {
+            distributedCenter.removeObserver(observer)
+        }
+        distributedSystemObservers.removeAll()
     }
 
     private func removeCloseObserver() {
@@ -306,6 +430,7 @@ final class SettingsWindowController {
             NotificationCenter.default.removeObserver(deminiaturizeObserver)
             self.deminiaturizeObserver = nil
         }
+        removeSystemLifecycleObservers()
     }
 
     private func clampToScreenIfNeeded() {
@@ -486,11 +611,21 @@ struct SettingsRootView: View {
         switch selection {
         case .controls:   ControlsSettings(prefs: prefs)
         case .appearance: AppearanceSettings(prefs: prefs)
-        case .apps:       AppsTab(prefs: prefs, isWindowOpen: lifecycle.isOpen, isWindowMiniaturized: lifecycle.isMiniaturized)
+        case .apps:       AppsTab(
+            prefs: prefs,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
         case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID, isWindowOpen: lifecycle.isOpen)
         case .whitelist:  WhitelistTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
         case .system:     SystemSettings(prefs: prefs, isWindowOpen: lifecycle.isOpen)
-        case .about:      AboutTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
+        case .about:      AboutTab(
+            prefs: prefs,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
         }
     }
 }
@@ -529,6 +664,11 @@ struct AppsTab: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
     var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
+
+    private var isWindowPaused: Bool {
+        isWindowMiniaturized || isSystemSuspended
+    }
 
     private struct CacheFingerprint: Equatable {
         let activeProfileID: UUID
@@ -548,6 +688,7 @@ struct AppsTab: View {
     private struct AsyncWarmupKey: Equatable {
         let isWindowOpen: Bool
         let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let activeProfileID: UUID
         let slotSource: ProfileSlotSource
         let runningAppsRevision: Int
@@ -558,6 +699,7 @@ struct AppsTab: View {
     private struct OverflowWarmupKey: Equatable {
         let isWindowOpen: Bool
         let isWindowMiniaturized: Bool
+        let isSystemSuspended: Bool
         let overflowPinnedBundleIDs: [String]
     }
 
@@ -617,7 +759,7 @@ struct AppsTab: View {
     @State private var overflowDisplayNames: [String: String] = [:]
     @State private var missingOverflowIconBundleIDs: Set<String> = []
     @State private var overflowIconCacheVersion: UInt64 = 0
-    @State private var needsRefreshOnDeminiaturize = false
+    @State private var needsRefreshOnResume = false
     @State private var inFlightWarmupCount = 0
     @State private var suppressNextKeyRefreshUptime: TimeInterval?
     @Environment(\.controlActiveState) private var controlActiveState
@@ -647,6 +789,7 @@ struct AppsTab: View {
         let warmupKey = AsyncWarmupKey(
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
             activeProfileID: prefs.activeProfileID,
             slotSource: prefs.slotSource,
             runningAppsRevision: runningAppsRevision,
@@ -656,9 +799,15 @@ struct AppsTab: View {
         let overflowKey = OverflowWarmupKey(
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
             overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
         )
-        ProfileBar(prefs: prefs, isWindowOpen: isWindowOpen) {
+        ProfileBar(
+            prefs: prefs,
+            isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) {
             wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
 
@@ -697,14 +846,14 @@ struct AppsTab: View {
                 refreshAppsTabCaches()
             }
         }
-        .compatOnChange(of: isWindowMiniaturized) { miniaturized in
-            if miniaturized {
+        .compatOnChange(of: isWindowPaused) { paused in
+            if paused {
                 suppressNextKeyRefreshUptime = nil
                 if isWindowOpen && inFlightWarmupCount > 0 {
-                    needsRefreshOnDeminiaturize = true
+                    needsRefreshOnResume = true
                 }
-            } else if isWindowOpen && needsRefreshOnDeminiaturize {
-                needsRefreshOnDeminiaturize = false
+            } else if isWindowOpen && needsRefreshOnResume {
+                needsRefreshOnResume = false
                 if controlActiveState != .key {
                     suppressNextKeyRefreshUptime = ProcessInfo.processInfo.systemUptime + 1.0
                 }
@@ -717,17 +866,19 @@ struct AppsTab: View {
         .task(id: overflowKey) {
             guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
                 isWindowOpen: overflowKey.isWindowOpen,
-                isMiniaturized: overflowKey.isWindowMiniaturized
+                isMiniaturized: overflowKey.isWindowMiniaturized,
+                isSystemSuspended: overflowKey.isSystemSuspended
             ) else { return }
             await loadOverflowPinMetadata(for: overflowKey.overflowPinnedBundleIDs)
         }
         .compatOnChange(of: cacheFingerprint) { newFingerprint in
             guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
                 isWindowOpen: isWindowOpen,
-                isMiniaturized: isWindowMiniaturized
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
             ) else {
-                if isWindowOpen && isWindowMiniaturized {
-                    needsRefreshOnDeminiaturize = true
+                if isWindowOpen && isWindowPaused {
+                    needsRefreshOnResume = true
                 }
                 return
             }
@@ -755,7 +906,8 @@ struct AppsTab: View {
                 }
                 if SettingsWindowVisibilityPolicy.shouldRunWarmup(
                     isWindowOpen: isWindowOpen,
-                    isMiniaturized: isWindowMiniaturized
+                    isMiniaturized: isWindowMiniaturized,
+                    isSystemSuspended: isSystemSuspended
                 ) {
                     refreshAppsTabCaches()
                 }
@@ -769,10 +921,11 @@ struct AppsTab: View {
             guard prefs.slotSource == .runningDockApps else { return }
             guard SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
                 isWindowOpen: isWindowOpen,
-                isMiniaturized: isWindowMiniaturized
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
             ) else {
-                if isWindowOpen && isWindowMiniaturized {
-                    needsRefreshOnDeminiaturize = true
+                if isWindowOpen && isWindowPaused {
+                    needsRefreshOnResume = true
                 }
                 return
             }
@@ -782,10 +935,11 @@ struct AppsTab: View {
             guard prefs.slotSource == .usageAndPins else { return }
             guard SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
                 isWindowOpen: isWindowOpen,
-                isMiniaturized: isWindowMiniaturized
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
             ) else {
-                if isWindowOpen && isWindowMiniaturized {
-                    needsRefreshOnDeminiaturize = true
+                if isWindowOpen && isWindowPaused {
+                    needsRefreshOnResume = true
                 }
                 return
             }
@@ -1127,7 +1281,7 @@ struct AppsTab: View {
 
     private func teardownTransientState() {
         confirmingClearProfileID = nil
-        needsRefreshOnDeminiaturize = false
+        needsRefreshOnResume = false
         inFlightWarmupCount = 0
         suppressNextKeyRefreshUptime = nil
         snapshotCache.invalidate()
@@ -1135,7 +1289,7 @@ struct AppsTab: View {
     }
 
     private func refreshAppsTabCaches() {
-        needsRefreshOnDeminiaturize = false
+        needsRefreshOnResume = false
         runningAppsRevision &+= 1
         snapshotCache.refresh(for: cacheFingerprint) {
             computeWheelSnapshot()
@@ -1145,7 +1299,8 @@ struct AppsTab: View {
     private func warmupAppsTabAsync(for key: AsyncWarmupKey) async {
         guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
             isWindowOpen: key.isWindowOpen,
-            isMiniaturized: key.isWindowMiniaturized
+            isMiniaturized: key.isWindowMiniaturized,
+            isSystemSuspended: key.isSystemSuspended
         ) else { return }
         inFlightWarmupCount += 1
         defer { inFlightWarmupCount = max(0, inFlightWarmupCount - 1) }

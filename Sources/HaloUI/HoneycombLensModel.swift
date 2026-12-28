@@ -407,24 +407,42 @@ public final class HoneycombLensModel: ObservableObject {
     private func glide(to target: CGPoint) {
         guard target.x.isFinite, target.y.isFinite else { return }
         cancelActiveScrollIdle()
+        zoomAnchorOffset = .zero
+        settlePinchIfNeeded()
+        let clampedTarget = cells.isEmpty ? target : HoneycombLensGeometry.clamp(target, to: bounds)
         if reduceMotion {
+            if let pendingZoom = zoomTarget {
+                let settled: CGFloat
+                if pendingZoom.isFinite {
+                    settled = min(max(pendingZoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+                } else if zoom.isFinite {
+                    settled = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+                } else {
+                    settled = 1.0
+                }
+                zoomTarget = nil
+                zoomVelocity = 0
+                zoom = settled
+                rawPinchZoom = settled
+                noteZoomOverscrollIfNeeded()
+            }
             cancelPanMotion()
-            at = target
+            at = clampedTarget
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
-        if hypot(at.x - target.x, at.y - target.y) < 0.25 && hypot(panVelocity.x, panVelocity.y) < 2 {
+        if hypot(at.x - clampedTarget.x, at.y - clampedTarget.y) < 0.25 && hypot(panVelocity.x, panVelocity.y) < 2 {
             cancelPanMotion()
-            at = target
+            at = clampedTarget
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
         isCoasting = false
-        panTarget = target
+        panTarget = clampedTarget
         wakeDisplay()
     }
 

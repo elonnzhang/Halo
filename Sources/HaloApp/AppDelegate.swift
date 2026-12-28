@@ -456,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displaySwitchTask = nil
         allWarmupTask?.cancel()
         allWarmupTask = nil
+        state.gridState.cancelBackgroundWork()
         cancelPendingRunningIDsPrefetch()
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
@@ -1335,6 +1336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window?.dismiss(animated: false, restorePreviousFront: false)
             }
         }
+        state.gridState.cancelBackgroundWork()
         accessibilityGuide.cancel()
         doubleTapMonitor?.resetState()
         syncDoubleTapMonitorRunningState()

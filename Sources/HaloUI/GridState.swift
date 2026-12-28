@@ -1754,6 +1754,26 @@ public final class GridState: ObservableObject {
         cancelAllIdentityColorTasks(bumpGeneration: true)
     }
 
+    /// Cancels all in-flight background work (catalog scan, staleness refresh,
+    /// icon decode queue, and identity-color extraction) while preserving
+    /// already-loaded `apps`, `lastCatalogFingerprint`, and warm caches so
+    /// post-wake ALL re-entry stays instant. An interrupted cold scan
+    /// (`apps.isEmpty`) clears `isLoading` so the next `loadApps()` or
+    /// `warmUpIfNeeded()` restarts cleanly.
+    public func cancelBackgroundWork() {
+        loadGeneration &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        refreshIfStaleTask?.cancel()
+        refreshIfStaleTask = nil
+        if isLoading {
+            isLoading = false
+        }
+        pendingForceRescan = false
+        cancelIconDecodeQueue()
+        cancelAllIdentityColorTasks(bumpGeneration: true)
+    }
+
     // MARK: - Keyboard selection & search helpers
 
     public func neighbourBundleID(

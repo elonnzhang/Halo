@@ -9,6 +9,8 @@ struct AboutTab: View {
 
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @State private var showingDiagnostics = false
     @State private var exportLogTask: Task<Void, Never>?
     @State private var exportLogTaskID = UUID()
@@ -111,7 +113,9 @@ struct AboutTab: View {
             DiagnosticViewerSheet(
                 prefs: prefs,
                 usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore,
-                isWindowOpen: isWindowOpen
+                isWindowOpen: isWindowOpen,
+                isWindowMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended
             )
         }
     }

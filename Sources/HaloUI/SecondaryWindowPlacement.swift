@@ -669,24 +669,27 @@ public enum SettingsModalPresentationPolicy {
 public enum SettingsWindowVisibilityPolicy {
     public static func shouldProcessBackgroundRefresh(
         isWindowOpen: Bool,
-        isMiniaturized: Bool = false
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        isWindowOpen && !isMiniaturized
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     public static func shouldProcessBackgroundRefresh(
         isWindowOpen: Bool,
         isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
         matchesSlotSource: Bool
     ) -> Bool {
-        isWindowOpen && !isMiniaturized && matchesSlotSource
+        isWindowOpen && !isMiniaturized && !isSystemSuspended && matchesSlotSource
     }
 
     public static func shouldRunWarmup(
         isWindowOpen: Bool,
-        isMiniaturized: Bool = false
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        isWindowOpen && !isMiniaturized
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     public static func shouldTeardownTransientState(

@@ -61,18 +61,20 @@ public struct ProfileCardModel: Equatable, Sendable {
     /// app snapshot and re-scan when open Dock apps change.
     public static func shouldRefreshRunningDockSnapshot(
         slotSource: ProfileSlotSource,
-        isVisible: Bool
+        isVisible: Bool,
+        isPaused: Bool = false
     ) -> Bool {
-        isVisible && slotSource == .runningDockApps
+        isVisible && !isPaused && slotSource == .runningDockApps
     }
 
     /// Whether the Share Profile Card sheet should rebuild its cached snapshot
     /// when 7-day usage history is cleared.
     public static func shouldRefreshUsageSnapshot(
         slotSource: ProfileSlotSource,
-        isVisible: Bool
+        isVisible: Bool,
+        isPaused: Bool = false
     ) -> Bool {
-        isVisible && slotSource == .usageAndPins
+        isVisible && !isPaused && slotSource == .usageAndPins
     }
 
     /// Whether the Share Profile Card sheet should remain open for `profileID`

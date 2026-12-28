@@ -10,6 +10,8 @@ struct DiagnosticViewerSheet: View {
     @ObservedObject var prefs: AppPreferences
     var usageStore: UsageStore? = nil
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -99,9 +101,27 @@ struct DiagnosticViewerSheet: View {
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
     @State private var isHostWindowOpen = true
+    @State private var needsInsightsRefreshOnResume = false
 
     private var isWindowCurrentlyOpen: Bool {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
+
+    private var canRunLiveInsights: Bool {
+        isSheetVisible && SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private func cancelInFlightInsightsWork() {
+        insightsTask?.cancel()
+        insightsTask = nil
+        insightsGeneration &+= 1
+        constellationColorTask?.cancel()
+        constellationColorTask = nil
+        constellationGeneration &+= 1
     }
 
     private var isExportBusy: Bool {
@@ -207,17 +227,13 @@ struct DiagnosticViewerSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            needsInsightsRefreshOnResume = false
             pendingLogSearchFocus = false
             pendingCacheReset = false
-            insightsTask?.cancel()
-            insightsTask = nil
-            insightsGeneration &+= 1
+            cancelInFlightInsightsWork()
             logLoadTask?.cancel()
             logLoadTask = nil
             logLoadGeneration &+= 1
-            constellationColorTask?.cancel()
-            constellationColorTask = nil
-            constellationGeneration &+= 1
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
             isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
@@ -233,7 +249,22 @@ struct DiagnosticViewerSheet: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                needsInsightsRefreshOnResume = false
+                cancelInFlightInsightsWork()
                 cancelInFlightExports()
+            }
+        }
+        .compatOnChange(of: canRunLiveInsights) { canRun in
+            if !canRun {
+                cancelInFlightInsightsWork()
+                if isSheetVisible && isWindowOpen {
+                    needsInsightsRefreshOnResume = true
+                } else {
+                    needsInsightsRefreshOnResume = false
+                }
+            } else if needsInsightsRefreshOnResume {
+                needsInsightsRefreshOnResume = false
+                refreshInsights()
             }
         }
         .compatOnChange(of: selectedTab) { tab in
@@ -252,11 +283,24 @@ struct DiagnosticViewerSheet: View {
                 selectedConstellationBundleID = nil
             }
         }
-        .compatOnChange(of: insightsFingerprint) { _ in refreshInsights() }
-        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
-            if prefs.slotSource == .runningDockApps {
-                refreshInsights()
+        .compatOnChange(of: insightsFingerprint) { _ in
+            guard canRunLiveInsights else {
+                if isSheetVisible && isWindowOpen {
+                    needsInsightsRefreshOnResume = true
+                }
+                return
             }
+            refreshInsights()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            guard prefs.slotSource == .runningDockApps else { return }
+            guard canRunLiveInsights else {
+                if isSheetVisible && isWindowOpen {
+                    needsInsightsRefreshOnResume = true
+                }
+                return
+            }
+            refreshInsights()
         }
         .alert("Clear 7-day usage history?", isPresented: $confirmingClearUsage) {
             Button("Cancel", role: .cancel) {}
@@ -1135,6 +1179,17 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func refreshInsights(resetNameCache: Bool = false) {
+        guard canRunLiveInsights else {
+            cancelInFlightInsightsWork()
+            if resetNameCache {
+                pendingCacheReset = true
+            }
+            if isSheetVisible && isWindowOpen {
+                needsInsightsRefreshOnResume = true
+            }
+            return
+        }
+        needsInsightsRefreshOnResume = false
         insightsTask?.cancel()
         insightsTask = nil
         insightsGeneration &+= 1
@@ -1272,6 +1327,12 @@ struct DiagnosticViewerSheet: View {
             await MainActor.run {
                 guard !Task.isCancelled, insightsGeneration == generation else { return }
                 insightsTask = nil
+                guard canRunLiveInsights else {
+                    if isSheetVisible && isWindowOpen {
+                        needsInsightsRefreshOnResume = true
+                    }
+                    return
+                }
 
                 let previousCache = appNameCache
                 if shouldReset {
@@ -1447,6 +1508,12 @@ struct DiagnosticViewerSheet: View {
             await MainActor.run {
                 guard !Task.isCancelled, constellationGeneration == generation else { return }
                 constellationColorTask = nil
+                guard canRunLiveInsights else {
+                    if isSheetVisible && isWindowOpen {
+                        needsInsightsRefreshOnResume = true
+                    }
+                    return
+                }
                 probedIconBundleIDs.formUnion(resolvedProbed)
                 if didWarmAnyIcon {
                     iconCacheVersion &+= 1

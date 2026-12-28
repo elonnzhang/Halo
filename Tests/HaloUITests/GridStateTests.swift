@@ -4780,4 +4780,187 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.pendingUrgentIconCount, 0)
         XCTAssertEqual(state.pendingPrefetchIconCount, 0)
     }
+
+    // MARK: - Batch 253 / Wave-112: cancelBackgroundWork() for system suspend / terminate
+
+    func test_cancelBackgroundWork_cancelsColdLoadBlocksStaleCompletionAndAllowsFreshLoad() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        let scanCancelled = CancellationFlag()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let alpha = app("com.test.suspend.alpha", "Alpha")
+        let beta = app("com.test.suspend.beta", "Beta")
+        let state = GridState()
+        state.appScannerOverride = {
+            let result = await scanner.scan()
+            if Task.isCancelled {
+                await scanCancelled.markCancelled()
+            }
+            return result
+        }
+        let coldFingerprint = fakeFingerprint(tag: "cold", timestamp: 1000)
+        state.catalogFingerprintOverride = { coldFingerprint }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+        // 1. Start a cold scan with an unresolved running app (which would trigger both icon
+        //    prefetch and a follow-up staleness rescan if stale completion leaked through).
+        state.loadApps(force: false, runningBundleIDs: ["com.test.suspend.unresolved"])
+        await scanner.waitForScanCount(1)
+        XCTAssertTrue(state.isLoading)
+        XCTAssertTrue(state.apps.isEmpty)
+
+        // 2. System suspend/lock cancels all background work immediately.
+        state.cancelBackgroundWork()
+        XCTAssertFalse(state.isLoading, "cancelBackgroundWork() must clear isLoading for an interrupted cold scan")
+        XCTAssertTrue(state.apps.isEmpty)
+        XCTAssertFalse(state.isDecodingIcons)
+        XCTAssertFalse(state.isCheckingCatalogStaleness)
+
+        // 3. Stale cold scan completes after cancelBackgroundWork(): must NOT populate apps,
+        //    spawn icon prefetch batches, or start a background staleness refresh.
+        let revisionBeforeStale = state.iconCacheRevision
+        await scanner.resumeScan(at: 0, with: [alpha, beta])
+        let wasCancelled = await scanCancelled.waitUntilCancelled()
+        XCTAssertTrue(wasCancelled, "loadTask must observe task cancellation")
+        try? await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertTrue(state.apps.isEmpty, "stale cancelled cold scan must not repopulate apps")
+        XCTAssertFalse(state.isLoading)
+        XCTAssertFalse(state.isDecodingIcons, "stale cancelled cold scan must not start icon prefetch")
+        XCTAssertFalse(state.isCheckingCatalogStaleness, "stale cancelled cold scan must not start refreshIfStaleTask")
+        XCTAssertEqual(state.iconCacheRevision, revisionBeforeStale)
+        let batchesAfterStale = await decoder.receivedBatches
+        XCTAssertTrue(batchesAfterStale.isEmpty)
+
+        // 4. Subsequent loadApps() after wake starts a clean fresh cold scan and succeeds.
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isLoading)
+        await scanner.resumeScan(at: 1, with: [alpha, beta])
+        await waitUntil { !state.isLoading }
+
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID])
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 2, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+    }
+
+    func test_cancelBackgroundWork_cancelsRefreshIconDecodeAndIdentityColorTasksWhilePreservingWarmState() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        let extractor = CancellationTrackingIdentityColorExtractor()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let alpha = app("com.test.warm.alpha", "Alpha")
+        let beta = app("com.test.warm.beta", "Beta")
+        let gamma = app("com.test.warm.gamma", "Gamma")
+        let cachedColor = IdentityColor(lightness: 0.65, chroma: 0.18, hue: 210)
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "w1", timestamp: 1000))
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        // 1. Complete initial cold load, prefetch, and one cached identity color.
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha, beta])
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 2, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        let colorRev0 = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: alpha.bundleID))
+        await extractor.waitForStartCount(1)
+        await extractor.resumeFirst(for: alpha.bundleID, color: cachedColor)
+        await waitUntil { state.identityColorRevision == colorRev0 + 1 }
+        XCTAssertEqual(state.identityColor(for: alpha.bundleID), cachedColor)
+
+        // 2. Put all three background task families in flight simultaneously:
+        //    (a) refreshIfStaleTask (with pendingForceRescan also armed)
+        fingerprintBox.set(fakeFingerprint(tag: "w2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+        state.loadApps(force: false, runningBundleIDs: ["com.test.warm.unresolved"])
+
+        //    (b) iconDecodeTask + queued urgent items
+        for i in 0..<(GridState.iconDecodeBatchSize + 2) {
+            state.requestIconDecode(bundleID: "com.test.warm.urgent.\(i)", url: nil)
+        }
+        await decoder.waitForBatchCount(2)
+        XCTAssertTrue(state.isDecodingIcons)
+        XCTAssertGreaterThan(state.pendingUrgentIconCount, 0)
+        XCTAssertGreaterThan(state.inFlightUrgentIconCount, 0)
+
+        //    (c) identityColorTasks
+        XCTAssertNil(state.identityColor(for: beta.bundleID))
+        await extractor.waitForStartCount(2)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1)
+
+        // 3. cancelBackgroundWork() cancels all background tasks while preserving warm apps,
+        //    cached identity colors, and lastCatalogFingerprint.
+        let iconRevBeforeCancel = state.iconCacheRevision
+        let colorGenBeforeCancel = state.currentIdentityColorGeneration
+        state.cancelBackgroundWork()
+
+        XCTAssertFalse(state.isCheckingCatalogStaleness)
+        XCTAssertFalse(state.isDecodingIcons)
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+        XCTAssertEqual(state.currentIdentityColorGeneration, colorGenBeforeCancel + 1)
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID], "warm apps must be preserved")
+        XCTAssertEqual(state.identityColor(for: alpha.bundleID), cachedColor, "cached identity colors must be preserved")
+
+        await extractor.waitForCancellation(of: beta.bundleID)
+        let betaWasCancelled = await extractor.isCancelled(beta.bundleID)
+        XCTAssertTrue(betaWasCancelled, "in-flight identityColorTasks must be cancelled")
+
+        // 4. Stale completions from the cancelled refresh and icon decode batch are ignored
+        //    and do not mutate apps, poison iconDecodeFailed, or chain pendingForceRescan.
+        await scanner.resumeScan(at: 1, with: [gamma])
+        await decoder.resumeBatch(at: 1, with: (decoded: 2, failed: [alpha.bundleID]))
+        try? await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID])
+        XCTAssertFalse(state.isCheckingCatalogStaleness, "pendingForceRescan must not chain after cancelBackgroundWork()")
+        XCTAssertFalse(state.isDecodingIcons)
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+        XCTAssertEqual(state.iconCacheRevision, iconRevBeforeCancel)
+
+        // 5. Because lastCatalogFingerprint was preserved (w1 != w2), the next warm re-entry
+        //    still detects staleness and runs a fresh background refresh cleanly.
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(3)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+        await scanner.resumeScan(at: 2, with: [alpha, beta, gamma])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID, beta.bundleID, gamma.bundleID])
+
+        // Drain the fresh prefetch batch for newly added gamma cleanly.
+        await decoder.waitForBatchCount(3)
+        await decoder.resumeBatch(at: 2, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+    }
 }

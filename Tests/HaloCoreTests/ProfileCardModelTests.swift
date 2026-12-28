@@ -681,6 +681,28 @@ final class ProfileCardModelTests: XCTestCase {
         }
     }
 
+    func test_shouldRefreshRunningDockSnapshot_allSlotSourcesVisibilityAndPausedStates() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for isVisible in [false, true] {
+                for isPaused in [false, true] {
+                    combinationsChecked += 1
+                    let expected = isVisible && !isPaused && slotSource == .runningDockApps
+                    XCTAssertEqual(
+                        ProfileCardModel.shouldRefreshRunningDockSnapshot(
+                            slotSource: slotSource,
+                            isVisible: isVisible,
+                            isPaused: isPaused
+                        ),
+                        expected,
+                        "slotSource=\(slotSource) isVisible=\(isVisible) isPaused=\(isPaused)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 4)
+    }
+
     func test_shouldRefreshUsageSnapshot_allSlotSourcesAndVisibilityStates() {
         var combinationsChecked = 0
         for slotSource in ProfileSlotSource.allCases {
@@ -698,6 +720,28 @@ final class ProfileCardModelTests: XCTestCase {
             }
         }
         XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 2)
+    }
+
+    func test_shouldRefreshUsageSnapshot_allSlotSourcesVisibilityAndPausedStates() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for isVisible in [false, true] {
+                for isPaused in [false, true] {
+                    combinationsChecked += 1
+                    let expected = isVisible && !isPaused && slotSource == .usageAndPins
+                    XCTAssertEqual(
+                        ProfileCardModel.shouldRefreshUsageSnapshot(
+                            slotSource: slotSource,
+                            isVisible: isVisible,
+                            isPaused: isPaused
+                        ),
+                        expected,
+                        "slotSource=\(slotSource) isVisible=\(isVisible) isPaused=\(isPaused)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 4)
     }
 
     func test_shouldKeepSheetOpen_exhaustiveCombinations() {

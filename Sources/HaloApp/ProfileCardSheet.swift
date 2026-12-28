@@ -12,6 +12,8 @@ struct ProfileCardSheet: View {
     let profile: BindingProfile
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -20,6 +22,7 @@ struct ProfileCardSheet: View {
         let slotSource: ProfileSlotSource
         let slotBundleIDs: [Int: String]
         let runningDockRevision: Int
+        let isPaused: Bool
     }
 
     private struct ExportSnapshot {
@@ -55,11 +58,17 @@ struct ProfileCardSheet: View {
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
     @State private var isHostWindowOpen = true
+    @State private var needsSnapshotRefreshOnResume = false
+    @State private var inFlightWarmupCount = 0
 
     private var isExportBusy: Bool { isCopying || isSaving }
 
     private var isWindowCurrentlyOpen: Bool {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
+
+    private var isWindowPaused: Bool {
+        isWindowMiniaturized || isSystemSuspended
     }
 
     private let previewWidth: CGFloat = 672
@@ -70,10 +79,18 @@ struct ProfileCardSheet: View {
         ProfileCardCanvas.cardSize.height * previewScale
     }
 
-    init(profile: BindingProfile, prefs: AppPreferences, isWindowOpen: Bool = true) {
+    init(
+        profile: BindingProfile,
+        prefs: AppPreferences,
+        isWindowOpen: Bool = true,
+        isWindowMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) {
         self.profile = profile
         self.prefs = prefs
         self.isWindowOpen = isWindowOpen
+        self.isWindowMiniaturized = isWindowMiniaturized
+        self.isSystemSuspended = isSystemSuspended
         _isHostWindowOpen = State(initialValue: isWindowOpen)
         let initialTheme: ProfileCardTheme
         switch prefs.appearanceMode {
@@ -97,7 +114,8 @@ struct ProfileCardSheet: View {
             profileID: currentProfile.id,
             slotSource: currentProfile.slotSource,
             slotBundleIDs: slotBundleIDs,
-            runningDockRevision: runningDockRevision
+            runningDockRevision: runningDockRevision,
+            isPaused: isWindowPaused
         )
     }
 
@@ -186,7 +204,11 @@ struct ProfileCardSheet: View {
         .onAppear {
             isSheetVisible = true
             isHostWindowOpen = isWindowOpen
-            rebuildCardSnapshot()
+            if isWindowOpen && !isWindowPaused {
+                rebuildCardSnapshot()
+            } else if isWindowOpen && isWindowPaused {
+                needsSnapshotRefreshOnResume = true
+            }
         }
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
@@ -194,10 +216,25 @@ struct ProfileCardSheet: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                needsSnapshotRefreshOnResume = false
                 cancelInFlightExports()
             }
         }
+        .compatOnChange(of: isWindowPaused) { paused in
+            if paused {
+                if isSheetVisible && isWindowOpen && inFlightWarmupCount > 0 {
+                    needsSnapshotRefreshOnResume = true
+                }
+            } else if isSheetVisible && isWindowOpen && needsSnapshotRefreshOnResume {
+                needsSnapshotRefreshOnResume = false
+                rebuildCardSnapshot()
+                runningDockRevision &+= 1
+            }
+        }
         .task(id: cardWarmupKey) {
+            guard isSheetVisible && isWindowOpen && !isWindowPaused else { return }
+            inFlightWarmupCount += 1
+            defer { inFlightWarmupCount = max(0, inFlightWarmupCount - 1) }
             await warmupMissingSlotIcons(for: cardWarmupKey.slotBundleIDs)
         }
         .compatOnChange(of: currentProfile) { updated in
@@ -205,24 +242,48 @@ struct ProfileCardSheet: View {
                 cachedRunningDockIDs = nil
                 scannedRunningDockRevision = nil
             }
+            if isSheetVisible && isWindowOpen && isWindowPaused {
+                needsSnapshotRefreshOnResume = true
+                return
+            }
             rebuildCardSnapshot()
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             guard ProfileCardModel.shouldRefreshRunningDockSnapshot(
                 slotSource: currentProfile.slotSource,
-                isVisible: isSheetVisible && isWindowOpen
-            ) else { return }
+                isVisible: isSheetVisible && isWindowOpen,
+                isPaused: isWindowPaused
+            ) else {
+                if currentProfile.slotSource == .runningDockApps
+                    && isSheetVisible
+                    && isWindowOpen
+                    && isWindowPaused {
+                    needsSnapshotRefreshOnResume = true
+                }
+                return
+            }
             runningDockRevision &+= 1
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
             guard ProfileCardModel.shouldRefreshUsageSnapshot(
                 slotSource: currentProfile.slotSource,
-                isVisible: isSheetVisible && isWindowOpen
-            ) else { return }
+                isVisible: isSheetVisible && isWindowOpen,
+                isPaused: isWindowPaused
+            ) else {
+                if currentProfile.slotSource == .usageAndPins
+                    && isSheetVisible
+                    && isWindowOpen
+                    && isWindowPaused {
+                    needsSnapshotRefreshOnResume = true
+                }
+                return
+            }
             rebuildCardSnapshot()
         }
         .onDisappear {
             isSheetVisible = false
+            needsSnapshotRefreshOnResume = false
+            inFlightWarmupCount = 0
             isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
             copiedResetTask?.cancel()
             copiedResetTask = nil
@@ -413,10 +474,11 @@ struct ProfileCardSheet: View {
     }
 
     private func warmupMissingSlotIcons(for bundleIDsBySlot: [Int: String]) async {
+        guard isSheetVisible && isWindowOpen && !isWindowPaused else { return }
         if needsRunningDockScan {
             let targetRevision = runningDockRevision
             let scanned = await Self.scanRunningDockBundleIDsOffMain()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isSheetVisible, isWindowOpen, !isWindowPaused else { return }
             guard runningDockRevision == targetRevision,
                   currentProfile.slotSource == .runningDockApps
             else { return }
@@ -446,7 +508,7 @@ struct ProfileCardSheet: View {
             coldIconBundleIDs: coldBundleIDs,
             missingColorBundleIDs: missingColors
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isSheetVisible, isWindowOpen, !isWindowPaused else { return }
 
         var updatedIcons = slotIcons
         var iconsChanged = false

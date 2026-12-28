@@ -253,6 +253,8 @@ private final class ProfileExportCoordinator: ObservableObject {
 struct ProfileBar<Page: View>: View {
     @ObservedObject var prefs: AppPreferences
     var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     /// The page's cards, laid out below the chips.
     @ViewBuilder let pageContent: () -> Page
 
@@ -410,7 +412,13 @@ struct ProfileBar<Page: View>: View {
                     }
                 )
             case .shareCard(let profile):
-                ProfileCardSheet(profile: profile, prefs: prefs, isWindowOpen: isWindowOpen)
+                ProfileCardSheet(
+                    profile: profile,
+                    prefs: prefs,
+                    isWindowOpen: isWindowOpen,
+                    isWindowMiniaturized: isWindowMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                )
             }
         }
         .alert(
