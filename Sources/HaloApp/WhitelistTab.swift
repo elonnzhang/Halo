@@ -242,7 +242,7 @@ struct WhitelistTab: View {
                 let worker = Task.detached(priority: .userInitiated) { () -> [String] in
                     WhitelistSuggestions.filtered { bundleID in
                         guard !Task.isCancelled else { return false }
-                        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+                        return AppIconResolver.liveApplicationURL(for: bundleID) != nil
                     }
                 }
                 let recommended = await withTaskCancellationHandler {
@@ -456,7 +456,7 @@ struct WhitelistTab: View {
             }
             let worker = Task.detached(priority: .userInitiated) { () -> RevealResolution? in
                 guard !Task.isCancelled else { return nil }
-                if let liveURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                if let liveURL = AppIconResolver.liveApplicationURL(for: id) {
                     guard !Task.isCancelled else { return nil }
                     AppIconResolver.invalidateMissing(for: id)
                     let name = AppIconResolver.localizedAppName(for: liveURL)

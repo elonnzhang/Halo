@@ -39,11 +39,11 @@ enum ProfileTransferUI {
     }
 
     nonisolated static func isAppInstalled(_ bundleID: String) -> Bool {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
+        AppIconResolver.liveApplicationURL(for: bundleID) != nil
     }
 
     nonisolated static func displayName(for bundleID: String) -> String {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+        if let url = AppIconResolver.liveApplicationURL(for: bundleID) {
             return AppIconResolver.localizedAppName(for: url)
         }
         return bundleID
@@ -452,7 +452,7 @@ struct ProfileImportPreviewSheet: View {
             installedIDs.reserveCapacity(uniqueBundleIDs.count)
             for bundleID in uniqueBundleIDs {
                 if Task.isCancelled { return ([:], []) }
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                if let url = AppIconResolver.liveApplicationURL(for: bundleID) {
                     names[bundleID] = AppIconResolver.localizedAppName(for: url)
                     AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
                     installedIDs.append(bundleID)

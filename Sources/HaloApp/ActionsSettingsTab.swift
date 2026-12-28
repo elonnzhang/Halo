@@ -370,7 +370,7 @@ struct ActionsTab: View {
             }
             let worker = Task.detached(priority: .userInitiated) { () -> RevealResult? in
                 guard !Task.isCancelled else { return nil }
-                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+                guard let url = AppIconResolver.liveApplicationURL(for: id) else {
                     return nil
                 }
                 guard !Task.isCancelled else { return nil }

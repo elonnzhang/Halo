@@ -2456,4 +2456,69 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Finder"), [finderAction])
         XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Notes"), [notesAction])
     }
+
+    // MARK: - Batch 217 / Wave-94: HTTP(S) /users/ web paths vs sensitive user paths
+
+    func test_sanitizedActionsForExport_preservesLegitimateHTTPURLsContainingUsersSegment() throws {
+        let bundle = "com.apple.Safari"
+        let preservedActions: [HaloAction] = [
+            HaloAction(label: "GitHub user", kind: .openURL, payload: "https://github.com/users/octocat"),
+            HaloAction(label: "Docs guide", kind: .openURL, payload: "http://docs.example.com/users/guide?tab=1"),
+            HaloAction(label: "StackOverflow profile", kind: .openURL, payload: "https://stackoverflow.com/users/12345/dev"),
+            HaloAction(label: "Uppercase HTTPS", kind: .openURL, payload: "HTTPS://GITHUB.COM/USERS/OCTOCAT"),
+        ]
+
+        for action in preservedActions {
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: "/Users/alice"
+                ),
+                "legitimate web URL '\(action.label)' (\(action.payload)) must be preserved on export"
+            )
+            XCTAssertEqual(sanitized[bundle], [action])
+        }
+    }
+
+    func test_sanitizedActionsForExport_stripsExporterHomeHTTPQueryFragmentPrivateUsersFileAndDeepLinks() {
+        let bundle = "com.apple.Safari"
+        let strippedActions: [HaloAction] = [
+            // Exporter's own home path even in HTTP(S) web path
+            HaloAction(label: "Own home HTTP", kind: .openURL, payload: "https://example.com/users/alice/notes"),
+            HaloAction(label: "Own home uppercase", kind: .openURL, payload: "HTTPS://EXAMPLE.COM/USERS/ALICE/NOTES"),
+            HaloAction(label: "Own home double slash", kind: .openURL, payload: "https://example.com//Users//alice/notes"),
+            HaloAction(label: "Own home encoded", kind: .openURL, payload: "https://example.com/users/%61lice/notes"),
+
+            // HTTP(S) query and fragment carrying /Users/ paths (raw, single-, and double-encoded)
+            HaloAction(label: "HTTP raw query", kind: .openURL, payload: "https://example.com/open?path=/Users/bob/Vault"),
+            HaloAction(label: "HTTP single-encoded query", kind: .openURL, payload: "https://example.com/open?path=%2FUsers%2Fbob%2FVault"),
+            HaloAction(label: "HTTP double-encoded query", kind: .openURL, payload: "https://example.com/open?path=%252FUsers%252Fbob%252FVault"),
+            HaloAction(label: "HTTP bare fragment", kind: .openURL, payload: "https://example.com/page#/Users/bob"),
+            HaloAction(label: "HTTP key-value fragment", kind: .openURL, payload: "https://example.com/page#file=/Users/bob/notes"),
+            HaloAction(label: "HTTP encoded query+fragment", kind: .openURL, payload: "https://example.com/open%3Fpath%3D%2FUsers%2Fbob%2FVault"),
+
+            // /private/users, nested file:///, top-level file://, and non-HTTP deep links
+            HaloAction(label: "HTTP private users path", kind: .openURL, payload: "https://example.com/private/users/bob"),
+            HaloAction(label: "HTTP private users query", kind: .openURL, payload: "https://example.com/open?p=/private/users/bob"),
+            HaloAction(label: "HTTP nested file URL", kind: .openURL, payload: "https://example.com/open?target=file:///Applications/Calculator.app"),
+            HaloAction(label: "HTTP nested encoded file URL", kind: .openURL, payload: "https://example.com/open?target=file%3A%2F%2F%2Fetc%2Fhosts"),
+            HaloAction(label: "HTTP nested double-encoded file URL", kind: .openURL, payload: "https://example.com/open?target=file%253A%252F%252F%252Fetc%252Fhosts"),
+            HaloAction(label: "Top-level file URL", kind: .openURL, payload: "file:///Users/bob/notes.md"),
+            HaloAction(label: "Obsidian deep link", kind: .openURL, payload: "obsidian://open?path=/Users/bob"),
+            HaloAction(label: "VSCode deep link", kind: .openURL, payload: "vscode://file/Users/bob/proj"),
+        ]
+
+        for action in strippedActions {
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: "/Users/alice"
+            )
+            XCTAssertNil(
+                sanitized,
+                "sensitive URL '\(action.label)' (\(action.payload)) must be stripped on export"
+            )
+        }
+    }
 }

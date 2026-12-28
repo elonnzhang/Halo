@@ -1368,5 +1368,116 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertEqual(AppIconResolver.localizedAppName(for: finderURL), resolved)
         XCTAssertEqual(AppIconResolver._nameCacheCountForTests(), 1)
     }
+
+    // MARK: - Live running-instance URL resolution
+
+    func test_resolvedApplicationURL_prefersExistingRunningURLAndShortCircuitsWorkspaceLookup() {
+        let runningURL = URL(fileURLWithPath: "/Users/test/Desktop/RelocatedApp.app")
+        let workspaceOtherURL = URL(fileURLWithPath: "/Applications/OldApp.app")
+
+        // When workspaceURL would return nil, existing runningURL wins and workspaceURL is never invoked.
+        var workspaceCallsWhenNil = 0
+        let resolvedWhenNil = AppIconResolver.resolvedApplicationURL(
+            runningURL: runningURL,
+            workspaceURL: {
+                workspaceCallsWhenNil += 1
+                return nil
+            },
+            fileExists: { $0 == runningURL.path }
+        )
+        XCTAssertEqual(resolvedWhenNil, runningURL)
+        XCTAssertEqual(workspaceCallsWhenNil, 0, "Existing runningURL must short-circuit workspaceURL()")
+
+        // When workspaceURL would return a different path, existing runningURL still wins and short-circuits.
+        var workspaceCallsWhenDifferent = 0
+        let resolvedWhenDifferent = AppIconResolver.resolvedApplicationURL(
+            runningURL: runningURL,
+            workspaceURL: {
+                workspaceCallsWhenDifferent += 1
+                return workspaceOtherURL
+            },
+            fileExists: { $0 == runningURL.path }
+        )
+        XCTAssertEqual(resolvedWhenDifferent, runningURL)
+        XCTAssertEqual(workspaceCallsWhenDifferent, 0, "Existing runningURL must short-circuit workspaceURL()")
+    }
+
+    func test_resolvedApplicationURL_fallsBackToWorkspaceURLWhenRunningURLIsNilNonFileOrMissingOnDisk() {
+        let workspaceURL = URL(fileURLWithPath: "/Applications/FallbackApp.app")
+
+        // 1. runningURL is nil.
+        var calls = 0
+        let fromNil = AppIconResolver.resolvedApplicationURL(
+            runningURL: nil,
+            workspaceURL: {
+                calls += 1
+                return workspaceURL
+            },
+            fileExists: { _ in
+                XCTFail("fileExists should not be called when runningURL is nil")
+                return false
+            }
+        )
+        XCTAssertEqual(fromNil, workspaceURL)
+        XCTAssertEqual(calls, 1)
+
+        // 2. runningURL is a non-file URL.
+        let remoteURL = URL(string: "https://example.com/App.app")!
+        let fromNonFile = AppIconResolver.resolvedApplicationURL(
+            runningURL: remoteURL,
+            workspaceURL: {
+                calls += 1
+                return workspaceURL
+            },
+            fileExists: { _ in
+                XCTFail("fileExists should not be called for non-file URLs")
+                return true
+            }
+        )
+        XCTAssertEqual(fromNonFile, workspaceURL)
+        XCTAssertEqual(calls, 2)
+
+        // 3. runningURL is deleted on disk (fileExists == false).
+        let deletedURL = URL(fileURLWithPath: "/Applications/DeletedWhileRunning.app")
+        var checkedPaths: [String] = []
+        let fromDeleted = AppIconResolver.resolvedApplicationURL(
+            runningURL: deletedURL,
+            workspaceURL: {
+                calls += 1
+                return workspaceURL
+            },
+            fileExists: { path in
+                checkedPaths.append(path)
+                return false
+            }
+        )
+        XCTAssertEqual(fromDeleted, workspaceURL)
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(checkedPaths, [deletedURL.path])
+
+        // 4. Both runningURL (missing on disk) and workspaceURL (nil) return nil cleanly.
+        let bothMissing = AppIconResolver.resolvedApplicationURL(
+            runningURL: deletedURL,
+            workspaceURL: {
+                calls += 1
+                return nil
+            },
+            fileExists: { _ in false }
+        )
+        XCTAssertNil(bothMissing)
+        XCTAssertEqual(calls, 4)
+    }
+
+    func test_liveApplicationURL_returnsNilForEmptyAndWhitespaceBundleIDsWithoutCachingNegative() {
+        for blank in ["", " ", "   \t\n  "] {
+            XCTAssertNil(AppIconResolver.liveApplicationURL(for: blank))
+            XCTAssertFalse(AppIconResolver._isMissingCachedForTests(blank))
+        }
+
+        // Live lookups never populate missingCache even when an app is absent.
+        let probe = "com.halo.tests.liveURL.absent.\(UUID().uuidString)"
+        XCTAssertNil(AppIconResolver.liveApplicationURL(for: probe))
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+    }
 }
 

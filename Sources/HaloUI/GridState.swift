@@ -294,6 +294,8 @@ public final class GridState: ObservableObject {
     nonisolated(unsafe) private var refreshIfStaleTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var lastCatalogFingerprint: CatalogFingerprint?
+    private var lastCheckedRunningBundleIDs: Set<String> = []
+    private var pendingForceRescan: Bool = false
     private var latestUsageRecords: [UsageRecord] = []
     /// Test seam allowing unit tests to inject a deterministic async scanner
     /// instead of touching the filesystem. Defaults to `Self.scanInstalledApps()`.
@@ -886,6 +888,37 @@ public final class GridState: ObservableObject {
 
     // MARK: - App loading & ordering
 
+    nonisolated private static func normalizedBundleIDs(_ ids: Set<String>) -> Set<String> {
+        var result: Set<String> = []
+        result.reserveCapacity(ids.count)
+        for rawID in ids {
+            let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                result.insert(trimmed)
+            }
+        }
+        return result
+    }
+
+    /// Returns `true` when at least one non-empty running bundle ID (excluding
+    /// `excludingBundleID`) is neither indexed in `appsByID` nor already
+    /// accounted for in `lastCheckedRunningBundleIDs`.
+    internal func hasUnresolvedRunningApps(
+        _ runningBundleIDs: Set<String>,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        for rawID in runningBundleIDs {
+            let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { continue }
+            if let excluded, !excluded.isEmpty, id == excluded { continue }
+            if appsByID[id] == nil && !lastCheckedRunningBundleIDs.contains(id) {
+                return true
+            }
+        }
+        return false
+    }
+
     public func loadApps(
         force: Bool = false,
         usageRecords: [UsageRecord] = [],
@@ -902,7 +935,8 @@ public final class GridState: ObservableObject {
                     applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
                 }
                 reconcileSearchSelection()
-                scheduleBackgroundRefreshIfStale()
+                let needsRunningDiscovery = hasUnresolvedRunningApps(runningBundleIDs)
+                scheduleBackgroundRefreshIfStale(forceRescan: needsRunningDiscovery)
                 return
             }
             if isLoading && loadTask != nil {
@@ -915,6 +949,8 @@ public final class GridState: ObservableObject {
             loadTask?.cancel()
             loadTask = nil
             lastCatalogFingerprint = nil
+            lastCheckedRunningBundleIDs.removeAll()
+            pendingForceRescan = false
             cancelIconDecodeQueue()
             identityColorGeneration &+= 1
             identityColorCache.removeAll()
@@ -924,6 +960,7 @@ public final class GridState: ObservableObject {
 
         refreshIfStaleTask?.cancel()
         refreshIfStaleTask = nil
+        pendingForceRescan = false
         loadGeneration &+= 1
         let generation = loadGeneration
         isLoading = true
@@ -931,6 +968,7 @@ public final class GridState: ObservableObject {
         iconDecodeFailed.removeAll()
         resetViewport()
 
+        let checkedRunning = Self.normalizedBundleIDs(runningBundleIDs)
         let scanner = appScannerOverride
         let fingerprintProvider = catalogFingerprintOverride
         loadTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -960,6 +998,7 @@ public final class GridState: ObservableObject {
                     runningBundleIDs: self.runningBundleIDs
                 )
                 self.lastCatalogFingerprint = scannedFingerprint
+                self.lastCheckedRunningBundleIDs = checkedRunning
                 self.apps = ordered
                 self.isLoading = false
                 self.loadTask = nil
@@ -971,15 +1010,21 @@ public final class GridState: ObservableObject {
     }
 
     /// Deduplicated background staleness check run on warm ALL re-entry.
-    /// Keeps the warm path 100% synchronous and non-blocking: only rescans off
-    /// `@MainActor` when watched application directory timestamps actually differ
-    /// from the fingerprint captured on the last scan.
-    private func scheduleBackgroundRefreshIfStale() {
-        guard refreshIfStaleTask == nil,
-              let previousFingerprint = lastCatalogFingerprint
-        else { return }
+    /// Keeps the warm path 100% synchronous and non-blocking: rescans off
+    /// `@MainActor` when watched application directory timestamps differ from
+    /// the fingerprint captured on the last scan, or when `forceRescan` is
+    /// requested to discover newly launched external running apps.
+    private func scheduleBackgroundRefreshIfStale(forceRescan: Bool = false) {
+        guard let previousFingerprint = lastCatalogFingerprint else { return }
+        if refreshIfStaleTask != nil {
+            if forceRescan {
+                pendingForceRescan = true
+            }
+            return
+        }
 
         let generation = loadGeneration
+        let checkedRunning = Self.normalizedBundleIDs(runningBundleIDs)
         let scanner = appScannerOverride
         let fingerprintProvider = catalogFingerprintOverride
         refreshIfStaleTask = Task.detached(priority: .utility) { [weak self] in
@@ -989,10 +1034,16 @@ public final class GridState: ObservableObject {
             } else {
                 currentFingerprint = Self.catalogModificationFingerprint()
             }
-            guard !Task.isCancelled, currentFingerprint != previousFingerprint else {
+            guard !Task.isCancelled, forceRescan || currentFingerprint != previousFingerprint else {
                 await MainActor.run { [weak self] in
                     guard let self, self.loadGeneration == generation else { return }
                     self.refreshIfStaleTask = nil
+                    if self.pendingForceRescan {
+                        self.pendingForceRescan = false
+                        if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                            self.scheduleBackgroundRefreshIfStale(forceRescan: true)
+                        }
+                    }
                 }
                 return
             }
@@ -1009,14 +1060,25 @@ public final class GridState: ObservableObject {
                 guard let self, self.loadGeneration == generation else { return }
                 self.refreshIfStaleTask = nil
                 guard !Task.isCancelled else { return }
-                self.applyBackgroundCatalogRefresh(scanned, fingerprint: currentFingerprint)
+                self.applyBackgroundCatalogRefresh(
+                    scanned,
+                    fingerprint: currentFingerprint,
+                    checkedRunningBundleIDs: checkedRunning
+                )
+                if self.pendingForceRescan {
+                    self.pendingForceRescan = false
+                    if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                        self.scheduleBackgroundRefreshIfStale(forceRescan: true)
+                    }
+                }
             }
         }
     }
 
     private func applyBackgroundCatalogRefresh(
         _ scanned: [GridApp],
-        fingerprint: CatalogFingerprint
+        fingerprint: CatalogFingerprint,
+        checkedRunningBundleIDs: Set<String>
     ) {
         let oldAppsByID = appsByID
         let oldIDs = Set(apps.map(\.bundleID))
@@ -1069,6 +1131,7 @@ public final class GridState: ObservableObject {
         }
 
         lastCatalogFingerprint = fingerprint
+        lastCheckedRunningBundleIDs = checkedRunningBundleIDs
         let ordered = Self.orderApps(
             scanned,
             usageRecords: latestUsageRecords,
@@ -1241,10 +1304,46 @@ public final class GridState: ObservableObject {
         )
     }
 
+    /// Returns bundle URLs for currently running, non-terminated `.regular`
+    /// macOS apps (excluding `excludingBundleID`) whose `.app` bundle exists on
+    /// disk. Deduplicated by bundle identifier (keeping first) and sorted
+    /// deterministically by `(bundleID, url.path)`.
+    nonisolated internal static func runningRegularAppURLs(
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> [URL] {
+        let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fm = FileManager.default
+        var seen: Set<String> = []
+        var pairs: [(bundleID: String, url: URL)] = []
+
+        for app in NSWorkspace.shared.runningApplications {
+            guard !app.isTerminated,
+                  app.activationPolicy == .regular,
+                  let rawID = app.bundleIdentifier
+            else { continue }
+            let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if let excluded, !excluded.isEmpty, bundleID == excluded { continue }
+            guard let url = app.bundleURL,
+                  url.isFileURL,
+                  url.pathExtension.lowercased() == "app",
+                  fm.fileExists(atPath: url.path)
+            else { continue }
+            guard seen.insert(bundleID).inserted else { continue }
+            pairs.append((bundleID, url))
+        }
+
+        pairs.sort { lhs, rhs in
+            if lhs.bundleID != rhs.bundleID { return lhs.bundleID < rhs.bundleID }
+            return lhs.url.path < rhs.url.path
+        }
+        return pairs.map(\.url)
+    }
+
     nonisolated public static func scanInstalledApps() -> [GridApp] {
         return scanInstalledApps(
             in: defaultSearchPaths(),
-            additionalAppURLs: defaultAdditionalAppURLs
+            additionalAppURLs: defaultAdditionalAppURLs + runningRegularAppURLs()
         )
     }
 

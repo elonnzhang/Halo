@@ -597,8 +597,11 @@ public enum ProfileTransfer {
     /// - `.appleScript` is always dropped so shared files never carry scripts;
     /// - `.openFolder` paths under `homeDirectoryPath` fold to `~`; paths
     ///   still naming a user folder (`/Users/<name>`) and empty payloads are dropped;
-    /// - `.openURL` links that embed the home path or any `/Users/` segment
-    ///   (e.g. `vscode://file/Users/<name>/…`) are dropped;
+    /// - `.openURL` links that embed the home path, `/private/users`, `file://`,
+    ///   any `/Users/` segment in an HTTP(S) query/fragment, or any `/Users/`
+    ///   segment in a non-HTTP deep link (e.g. `vscode://file/Users/<name>/…`)
+    ///   are dropped; regular `http://`/`https://` web paths containing `/users/`
+    ///   (e.g. `https://github.com/users/octocat`) are preserved;
     /// - every remaining action must pass `ActionExecutor.validate(kind:payload:)`
     ///   (matching `importSafeActions` on import).
     /// Returns `nil` when nothing is left, keeping the JSON free of empty keys.
@@ -657,13 +660,15 @@ public enum ProfileTransfer {
             // Inspect raw and iteratively percent-decoded forms (catches single- and
             // multi-encoded deep links like `obsidian://open?path=%252FUsers%252F<name>%252FNotes`
             // and `vscode://open?target=file%253A%252F%252F%252FUsers%252F<name>%252Frepo`).
+            let optionalLowerHome = lowerHome.isEmpty ? nil : lowerHome
             for candidate in percentDecodingCandidates(for: payload) {
-                let normalized = normalizePathSlashes(candidate)
-                if !lowerHome.isEmpty, normalized.lowercased().contains(lowerHome) {
+                if candidate.lowercased().contains("file://") {
                     return nil
                 }
-                if containsUserHomeSegment(normalized) { return nil }
-                if ActionExecutor.hasBlockedURLScheme(normalized) { return nil }
+                let normalized = normalizePathSlashes(candidate).lowercased()
+                if containsSensitiveUserPathInURL(normalized, lowerHome: optionalLowerHome) {
+                    return nil
+                }
             }
             copy.payload = payload
         case .keyboardShortcut, .runShortcut:
@@ -814,6 +819,32 @@ public enum ProfileTransfer {
             result = result.replacingOccurrences(of: "//", with: "/")
         }
         return result
+    }
+
+    private static func containsSensitiveUserPathInURL(
+        _ normalized: String,
+        lowerHome: String?
+    ) -> Bool {
+        let lower = normalized.lowercased()
+        if ActionExecutor.hasBlockedURLScheme(lower) {
+            return true
+        }
+        if let lowerHome, !lowerHome.isEmpty, lower.contains(lowerHome) {
+            return true
+        }
+        if lower.contains("/private/users") || lower.contains("file://") {
+            return true
+        }
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            if let suffixStart = lower.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                let queryOrFragment = String(lower[suffixStart...])
+                if containsUserHomeSegment(queryOrFragment) {
+                    return true
+                }
+            }
+            return false
+        }
+        return containsUserHomeSegment(lower)
     }
 
     private static func containsUserHomeSegment(_ value: String) -> Bool {

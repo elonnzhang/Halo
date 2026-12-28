@@ -3778,4 +3778,169 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(state.selectedBundleID, "com.example.b")
         XCTAssertEqual(state.contextMenuClosedAt, 42.5)
     }
+
+    // MARK: - Batch 217 / Wave-94: External running app discovery & unresolved running rescan
+
+    func test_scanInstalledApps_discoversExternalAdditionalAppsWhileStandardDirWinsDuplicates() throws {
+        let standardDir = try makeTempScanRoot()
+        let externalDir = try makeTempScanRoot()
+
+        let canonicalSafari = standardDir.appendingPathComponent("Safari.app", isDirectory: true)
+        try createFakeAppBundle(at: canonicalSafari, bundleID: "com.test.shared.safari", displayName: "Safari")
+
+        let duplicateSafari = externalDir.appendingPathComponent("SafariCopy.app", isDirectory: true)
+        try createFakeAppBundle(at: duplicateSafari, bundleID: "com.test.shared.safari", displayName: "Safari Copy")
+
+        let externalSim = externalDir.appendingPathComponent("Simulator.app", isDirectory: true)
+        try createFakeAppBundle(at: externalSim, bundleID: "com.test.external.simulator", displayName: "Simulator")
+
+        let excludedSelf = externalDir.appendingPathComponent("Halo.app", isDirectory: true)
+        try createFakeAppBundle(at: excludedSelf, bundleID: "com.test.halo.self", displayName: "Halo")
+
+        let scanned = GridState.scanInstalledApps(
+            in: [standardDir],
+            additionalAppURLs: [duplicateSafari, externalSim, excludedSelf],
+            excludingBundleID: "com.test.halo.self"
+        )
+
+        XCTAssertEqual(
+            scanned.map(\.bundleID),
+            ["com.test.shared.safari", "com.test.external.simulator"]
+        )
+        XCTAssertEqual(
+            scanned.first(where: { $0.bundleID == "com.test.shared.safari" })?.url.standardizedFileURL,
+            canonicalSafari.standardizedFileURL,
+            "standard application directory URL must win over duplicate external URL"
+        )
+        XCTAssertEqual(
+            scanned.first(where: { $0.bundleID == "com.test.external.simulator" })?.url.standardizedFileURL,
+            externalSim.standardizedFileURL,
+            "external app passed via additionalAppURLs must be discovered"
+        )
+    }
+
+    func test_hasUnresolvedRunningApps_excludesSelfIndexedCheckedAndBlankIDs() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "root", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let alpha = app("com.test.indexed.alpha", "Alpha")
+        let checkedGhostID = "com.test.checked.ghost"
+        let selfID = "com.test.halo.self"
+
+        // Cold scan records alpha in appsByID and checkedGhostID in lastCheckedRunningBundleIDs.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID, checkedGhostID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps([], excludingBundleID: selfID),
+            "empty running set has no unresolved apps"
+        )
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps(["", "   ", "\n\t"], excludingBundleID: selfID),
+            "blank/whitespace bundle IDs must be ignored"
+        )
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps([selfID], excludingBundleID: selfID),
+            "self bundleID must be excluded"
+        )
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps([alpha.bundleID], excludingBundleID: selfID),
+            "already-indexed app must not be treated as unresolved"
+        )
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps([checkedGhostID], excludingBundleID: selfID),
+            "already-checked running bundleID must not be treated as unresolved"
+        )
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps(
+                ["", "  ", selfID, alpha.bundleID, checkedGhostID],
+                excludingBundleID: selfID
+            )
+        )
+        XCTAssertTrue(
+            state.hasUnresolvedRunningApps(
+                [selfID, alpha.bundleID, checkedGhostID, "com.test.external.new"],
+                excludingBundleID: selfID
+            ),
+            "newly launched external bundleID must be flagged as unresolved"
+        )
+    }
+
+    func test_loadAppsWarmReentry_rescansForUnresolvedRunningAppWithUnchangedFingerprintWithoutThrashing() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let unchangedFingerprint = fakeFingerprint(tag: "static", timestamp: 1000)
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { unchangedFingerprint }
+
+        let alpha = app("com.test.warm.alpha", "Alpha")
+        let externalSim = GridState.GridApp(
+            bundleID: "com.test.external.sim",
+            name: "Simulator",
+            url: URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app")
+        )
+        let nonAppProcessID = "com.test.noapp.daemon"
+
+        // 1. Cold scan populates only [alpha] with unchanged fingerprint.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+        XCTAssertEqual(state.apps.map(\.bundleID), [alpha.bundleID])
+
+        // 2. Warm re-entry with UNCHANGED fingerprint when externalSim & nonAppProcessID launch:
+        //    must silently rescan even though directory fingerprint did not change.
+        state.loadApps(
+            force: false,
+            usageRecords: [],
+            runningBundleIDs: [alpha.bundleID, externalSim.bundleID, nonAppProcessID]
+        )
+        XCTAssertFalse(state.isLoading, "warm running-app discovery must stay non-blocking")
+        await scanner.waitForScanCount(2)
+        // Scan #2 discovers externalSim while nonAppProcessID has no .app bundle and stays absent.
+        await scanner.resumeScan(at: 1, with: [alpha, externalSim])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertEqual(
+            Set(state.apps.map(\.bundleID)),
+            Set([alpha.bundleID, externalSim.bundleID])
+        )
+        XCTAssertNotNil(state.app(forBundleID: externalSim.bundleID))
+        XCTAssertNil(state.app(forBundleID: nonAppProcessID))
+
+        // 3. Subsequent warm re-entries with the SAME running set (including unresolved nonAppProcessID)
+        //    must NOT thrash-rescan because nonAppProcessID is now recorded in lastCheckedRunningBundleIDs.
+        state.loadApps(
+            force: false,
+            usageRecords: [],
+            runningBundleIDs: [alpha.bundleID, externalSim.bundleID, nonAppProcessID]
+        )
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        let countAfterRepeat = await scanner.scanCount
+        XCTAssertEqual(
+            countAfterRepeat,
+            2,
+            "unresolved non-app process must not trigger repeated rescan thrashing"
+        )
+
+        // 4. Forced reload clears lastCheckedRunningBundleIDs so future checks start fresh.
+        state.loadApps(force: true, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(3)
+        await scanner.resumeScan(at: 2, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        XCTAssertTrue(
+            state.hasUnresolvedRunningApps([nonAppProcessID], excludingBundleID: nil),
+            "loadApps(force: true) must reset lastCheckedRunningBundleIDs"
+        )
+    }
 }

@@ -251,7 +251,7 @@ public enum AppIconResolver {
         var ttl: TimeInterval = AppIconResolver.defaultMissingTTL
         var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var urlResolver: @Sendable (String) -> URL? = {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+            AppIconResolver.liveApplicationURL(for: $0)
         }
     }
 
@@ -300,6 +300,32 @@ public enum AppIconResolver {
         }
         missingCache.removeValue(forKey: key)
         return url
+    }
+
+    /// Pure helper that prefers an on-disk running instance's bundle URL
+    /// over a LaunchServices lookup so relocated or unregistered running apps
+    /// resolve cleanly without querying LaunchServices unnecessarily.
+    internal static func resolvedApplicationURL(
+        runningURL: URL?,
+        workspaceURL: () -> URL?,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL? {
+        if let runningURL, runningURL.isFileURL, fileExists(runningURL.path) {
+            return runningURL
+        }
+        return workspaceURL()
+    }
+
+    /// Live, uncached application bundle URL lookup. Prefers a currently
+    /// running instance's on-disk `bundleURL` before falling back to
+    /// LaunchServices so relocated or unregistered running apps are still
+    /// recognized. Does not consult or write `missingCache`.
+    public static func liveApplicationURL(for bundleID: String) -> URL? {
+        guard let trimmed = normalizedBundleID(bundleID) else { return nil }
+        return resolvedApplicationURL(
+            runningURL: NSRunningApplication.haloLiveInstance(forBundleID: trimmed)?.bundleURL,
+            workspaceURL: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed) }
+        )
     }
 
     /// Resolve an application bundle URL through the shared bounded monotonic
@@ -572,7 +598,7 @@ public enum AppIconResolver {
         ttl: TimeInterval = defaultMissingTTL,
         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         urlResolver: @escaping @Sendable (String) -> URL? = {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+            AppIconResolver.liveApplicationURL(for: $0)
         }
     ) {
         negativeConfigLock.withLock { config in
