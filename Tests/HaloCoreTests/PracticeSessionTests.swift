@@ -1367,4 +1367,190 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertTrue(PracticeSession.shouldAnnounce(isPaused: false))
         XCTAssertFalse(PracticeSession.shouldAnnounce(isPaused: true))
     }
+
+    // MARK: Color warmup planning & Color Memory hydration
+
+    func test_planColorWarmup_allCachedTriggersHydrationWithNoMissingExtraction() {
+        let targets = [
+            PracticeTarget(slotIndex: 0, appName: "Safari", bundleID: "com.apple.Safari", color: nil),
+            PracticeTarget(slotIndex: 1, appName: "Notes", bundleID: "com.apple.Notes", color: nil),
+            PracticeTarget(slotIndex: 2, appName: "Empty", bundleID: nil, color: nil),
+        ]
+        let plan = PracticeSession.planColorWarmup(
+            targets: targets,
+            overrideBundleIDs: [],
+            cachedChromaticBundleIDs: ["com.apple.Safari", "com.apple.Notes"],
+            cachedMonochromeBundleIDs: []
+        )
+        XCTAssertEqual(
+            plan,
+            PracticeColorWarmupPlan(hasNewlyCachedColors: true, missingBundleIDs: [])
+        )
+    }
+
+    func test_planColorWarmup_monochromeCachedEntriesDoNotTriggerRedundantHydrationOrExtraction() {
+        let warmColor = IdentityColor(lightness: 0.7, chroma: 0.16, hue: 210)
+        let targets = [
+            // Already colored chromatic app on the wheel.
+            PracticeTarget(slotIndex: 0, appName: "Safari", bundleID: "com.apple.Safari", color: warmColor),
+            // Monochrome/greyscale apps cached as `.some(nil)` in identityColorCache keep `target.color == nil`.
+            PracticeTarget(slotIndex: 1, appName: "Terminal", bundleID: "com.apple.Terminal", color: nil),
+            PracticeTarget(slotIndex: 2, appName: "Console", bundleID: "com.apple.Console", color: nil),
+            PracticeTarget(slotIndex: 3, appName: "Empty", bundleID: nil, color: nil),
+        ]
+
+        // Only monochrome entries cached -> neither cache hydration nor background extraction should fire.
+        let monochromeOnlyPlan = PracticeSession.planColorWarmup(
+            targets: targets,
+            overrideBundleIDs: [],
+            cachedChromaticBundleIDs: ["com.apple.Safari"],
+            cachedMonochromeBundleIDs: ["com.apple.Terminal", "com.apple.Console"]
+        )
+        XCTAssertEqual(
+            monochromeOnlyPlan,
+            PracticeColorWarmupPlan(hasNewlyCachedColors: false, missingBundleIDs: [])
+        )
+
+        // Adding one newly cached chromatic app alongside monochrome apps flips `hasNewlyCachedColors = true`
+        // while still excluding the monochrome apps from `missingBundleIDs`.
+        let mixedTargets = targets + [
+            PracticeTarget(slotIndex: 4, appName: "Notes", bundleID: "com.apple.Notes", color: nil),
+            PracticeTarget(slotIndex: 5, appName: "Mail", bundleID: "com.apple.mail", color: nil),
+        ]
+        let mixedPlan = PracticeSession.planColorWarmup(
+            targets: mixedTargets,
+            overrideBundleIDs: [],
+            cachedChromaticBundleIDs: ["com.apple.Safari", "com.apple.Notes"],
+            cachedMonochromeBundleIDs: ["com.apple.Terminal", "com.apple.Console"]
+        )
+        XCTAssertEqual(
+            mixedPlan,
+            PracticeColorWarmupPlan(hasNewlyCachedColors: true, missingBundleIDs: ["com.apple.mail"])
+        )
+    }
+
+    func test_planColorWarmup_partialCachedAndMissingSkipsOverridesColoredAndEmptyAndDeduplicatesInOrder() {
+        let warmColor = IdentityColor(lightness: 0.7, chroma: 0.16, hue: 120)
+        let targets = [
+            // Already colored -> skipped (even if also in cachedChromaticBundleIDs or not).
+            PracticeTarget(slotIndex: 0, appName: "Finder", bundleID: "com.apple.finder", color: warmColor),
+            // Empty slot -> skipped.
+            PracticeTarget(slotIndex: 1, appName: "Slot 2", bundleID: nil, color: nil),
+            // Empty bundleID -> skipped.
+            PracticeTarget(slotIndex: 2, appName: "Blank", bundleID: "", color: nil),
+            // User override -> skipped even though color == nil.
+            PracticeTarget(slotIndex: 3, appName: "OverrideApp", bundleID: "com.example.override", color: nil),
+            // Cached monochrome -> skipped (neither newly cached chromatic nor missing).
+            PracticeTarget(slotIndex: 4, appName: "MonochromeApp", bundleID: "com.example.mono", color: nil),
+            // Uncolored and not cached -> first missing entry.
+            PracticeTarget(slotIndex: 5, appName: "Mail", bundleID: "com.apple.mail", color: nil),
+            // Uncolored and newly cached chromatic -> flips hasNewlyCachedColors = true.
+            PracticeTarget(slotIndex: 6, appName: "Safari", bundleID: "com.apple.Safari", color: nil),
+            // Duplicate missing bundleID -> deduplicated, preserving original order.
+            PracticeTarget(slotIndex: 7, appName: "Mail Copy", bundleID: "com.apple.mail", color: nil),
+            // Second unique missing bundleID -> preserved after Mail.
+            PracticeTarget(slotIndex: 8, appName: "Terminal", bundleID: "com.apple.Terminal", color: nil),
+        ]
+
+        let plan = PracticeSession.planColorWarmup(
+            targets: targets,
+            overrideBundleIDs: ["com.example.override"],
+            cachedChromaticBundleIDs: ["com.apple.finder", "com.apple.Safari"],
+            cachedMonochromeBundleIDs: ["com.example.mono"]
+        )
+        XCTAssertEqual(
+            plan,
+            PracticeColorWarmupPlan(
+                hasNewlyCachedColors: true,
+                missingBundleIDs: ["com.apple.mail", "com.apple.Terminal"]
+            )
+        )
+
+        // When all uncolored apps are skipped (already colored, empty, overridden, or cached monochrome),
+        // plan requires neither cache hydration nor background extraction.
+        let noWorkTargets = [
+            PracticeTarget(slotIndex: 0, appName: "Finder", bundleID: "com.apple.finder", color: warmColor),
+            PracticeTarget(slotIndex: 1, appName: "Slot 2", bundleID: nil, color: nil),
+            PracticeTarget(slotIndex: 2, appName: "OverrideApp", bundleID: "com.example.override", color: nil),
+            PracticeTarget(slotIndex: 3, appName: "MonochromeApp", bundleID: "com.example.mono", color: nil),
+        ]
+        XCTAssertEqual(
+            PracticeSession.planColorWarmup(
+                targets: noWorkTargets,
+                overrideBundleIDs: ["com.example.override"],
+                cachedChromaticBundleIDs: ["com.apple.finder", "com.example.override"],
+                cachedMonochromeBundleIDs: ["com.example.mono"]
+            ),
+            PracticeColorWarmupPlan(hasNewlyCachedColors: false, missingBundleIDs: [])
+        )
+    }
+
+    func test_shouldHydrateColorMemorySession_coversAllStateCombinations() {
+        var combinationsChecked = 0
+        for resolvedColorCount in [-1, 0, 1, 4] {
+            for isMidRound in [false, true] {
+                for attemptCount in [0, 1, 3] {
+                    for showsSummary in [false, true] {
+                        for hasFeedback in [false, true] {
+                            combinationsChecked += 1
+                            let expected = resolvedColorCount > 0
+                                && !isMidRound
+                                && attemptCount == 0
+                                && !showsSummary
+                                && !hasFeedback
+                            XCTAssertEqual(
+                                PracticeSession.shouldHydrateColorMemorySession(
+                                    resolvedColorCount: resolvedColorCount,
+                                    isMidRound: isMidRound,
+                                    attemptCount: attemptCount,
+                                    showsSummary: showsSummary,
+                                    hasFeedback: hasFeedback
+                                ),
+                                expected,
+                                "resolved=\(resolvedColorCount) midRound=\(isMidRound) attempts=\(attemptCount) summary=\(showsSummary) feedback=\(hasFeedback)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 96)
+    }
+
+    func test_newlyCachedColors_planAndHydrationClearInsufficientColoredApps() {
+        // Simulate starting Color Memory with all cold apps (cachedColorsOnly -> color == nil).
+        let coldSlots = makeSlots(4, pinned: 4, colored: 0)
+        let unavailable = PracticeSession(mode: .colorMemory, slots: coldSlots, seed: 21)
+        XCTAssertEqual(unavailable.unavailableReason, .insufficientColoredApps(required: 2, available: 0))
+
+        // While Practice was minimized, all 4 apps entered the shared identityColorCache as chromatic entries.
+        let cachedIDs = Set(coldSlots.compactMap(\.bundleID))
+        let plan = PracticeSession.planColorWarmup(
+            targets: coldSlots,
+            overrideBundleIDs: [],
+            cachedChromaticBundleIDs: cachedIDs,
+            cachedMonochromeBundleIDs: []
+        )
+        XCTAssertTrue(plan.hasNewlyCachedColors)
+        XCTAssertTrue(plan.missingBundleIDs.isEmpty)
+
+        // Hydrating from the newly cached colors satisfies the Color Memory gate
+        // and clears `.insufficientColoredApps`.
+        let hydratedSlots = makeSlots(4, pinned: 4, colored: 4)
+        XCTAssertTrue(
+            PracticeSession.shouldHydrateColorMemorySession(
+                resolvedColorCount: hydratedSlots.count,
+                isMidRound: false,
+                attemptCount: unavailable.attempts.count,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+        let playable = unavailable.hydratingSlots(hydratedSlots, seed: 22)
+        XCTAssertNil(playable.unavailableReason)
+        XCTAssertEqual(playable.state, .inProgress(round: 0))
+        XCTAssertEqual(playable.targets.count, PracticeMode.colorMemory.roundCount)
+        XCTAssertTrue(playable.targets.allSatisfy(\.hasChromaticColor))
+        assertNoConsecutiveRepeats(playable.targets)
+    }
 }

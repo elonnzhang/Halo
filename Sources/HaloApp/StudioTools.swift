@@ -104,7 +104,7 @@ final class StudioTools: ObservableObject {
             }
             return nil
         case .picture, .texture:
-            let hasTool = StudioCLI.trimmedNonEmpty(imageTool) != nil
+            let hasTool = StudioCLI.resolvedLocalExecutableURL(imageTool) != nil
             let hasModel = StudioCLI.resolvedLocalModelFileURL(modelFile) != nil
             if !hasTool && !hasModel {
                 return NSLocalizedString(

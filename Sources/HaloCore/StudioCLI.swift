@@ -259,6 +259,19 @@ public enum StudioCLI {
         return url
     }
 
+    /// Resolves a user-configured local executable path (supporting `~/`
+    /// expansion matching `validateExecutablePath`) into a standardized file URL.
+    ///
+    /// Rejects empty/whitespace-only strings, NUL bytes, other-user tilde prefixes
+    /// (`~other/...`), bare `"~"` / trailing-slash / `"/."` / `"/.."` directory
+    /// paths, and relative paths.
+    public static func resolvedLocalExecutableURL(
+        _ rawPath: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> URL? {
+        resolveLocalFilePath(rawPath, homeDirectory: homeDirectory)
+    }
+
     /// Resolves a user-configured local image model file path (supporting `~/`
     /// expansion matching `validateExecutablePath`) into a standardized file URL.
     ///
@@ -271,10 +284,15 @@ public enum StudioCLI {
         resolveLocalFilePath(rawPath, homeDirectory: homeDirectory)
     }
 
-    /// True when the local image tool path is non-empty and the model file path
-    /// resolves to a valid absolute or `~/`-rooted local file URL.
-    public static func hasUsableImageTool(imageTool: String, modelFile: String) -> Bool {
-        trimmedNonEmpty(imageTool) != nil && resolvedLocalModelFileURL(modelFile) != nil
+    /// True when both the local image tool path and the model file path resolve
+    /// to valid absolute or `~/`-rooted local file URLs.
+    public static func hasUsableImageTool(
+        imageTool: String,
+        modelFile: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> Bool {
+        resolvedLocalExecutableURL(imageTool, homeDirectory: homeDirectory) != nil
+            && resolvedLocalModelFileURL(modelFile, homeDirectory: homeDirectory) != nil
     }
 
     /// Detect a local CLI binary and probe its `--version` / `--help` under total network denial.

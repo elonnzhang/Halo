@@ -53,6 +53,19 @@ public struct PracticeTarget: Equatable, Sendable {
     }
 }
 
+/// Plan describing how Practice Arena should warm missing app identity colours
+/// for the current wheel snapshot: either hydrating directly from newly cached
+/// shared colours, extracting missing bundle IDs off-main, or both.
+public struct PracticeColorWarmupPlan: Equatable, Sendable {
+    public let hasNewlyCachedColors: Bool
+    public let missingBundleIDs: [String]
+
+    public init(hasNewlyCachedColors: Bool, missingBundleIDs: [String]) {
+        self.hasNewlyCachedColors = hasNewlyCachedColors
+        self.missingBundleIDs = missingBundleIDs
+    }
+}
+
 /// Reason why a practice mode cannot build a valid quiz from the current wheel
 /// snapshot (for example, when fewer than 2 real apps are present — empty slots
 /// never masquerade as apps).
@@ -862,5 +875,65 @@ public struct PracticeSession: Equatable, Sendable {
             return true
         }
         return false
+    }
+
+    /// Plans icon-color warmup work for the current wheel targets.
+    ///
+    /// Inspects app targets that currently have no resolved identity color
+    /// (`target.color == nil`) and no user color override:
+    /// - If the bundle ID is present in `cachedChromaticBundleIDs`, sets
+    ///   `hasNewlyCachedColors = true` so the UI can hydrate directly from the
+    ///   shared cache without running background extraction.
+    /// - Else if the bundle ID is present in `cachedMonochromeBundleIDs`, skips
+    ///   it cleanly (already known monochrome — triggers neither cache hydration
+    ///   nor redundant background extraction).
+    /// - Otherwise appends the bundle ID to `missingBundleIDs` (deduplicated,
+    ///   preserving slot order) for off-main extraction.
+    public static func planColorWarmup(
+        targets: [PracticeTarget],
+        overrideBundleIDs: Set<String>,
+        cachedChromaticBundleIDs: Set<String>,
+        cachedMonochromeBundleIDs: Set<String> = []
+    ) -> PracticeColorWarmupPlan {
+        var hasNewlyCachedColors = false
+        var missingBundleIDs: [String] = []
+        var seenMissing = Set<String>()
+        for target in targets {
+            guard target.isApp,
+                  let bundleID = target.bundleID,
+                  !bundleID.isEmpty,
+                  target.color == nil,
+                  !overrideBundleIDs.contains(bundleID)
+            else { continue }
+            if cachedChromaticBundleIDs.contains(bundleID) {
+                hasNewlyCachedColors = true
+            } else if cachedMonochromeBundleIDs.contains(bundleID) {
+                continue
+            } else if seenMissing.insert(bundleID).inserted {
+                missingBundleIDs.append(bundleID)
+            }
+        }
+        return PracticeColorWarmupPlan(
+            hasNewlyCachedColors: hasNewlyCachedColors,
+            missingBundleIDs: missingBundleIDs
+        )
+    }
+
+    /// Whether newly resolved identity colors (from off-main extraction or the
+    /// shared identity-color cache) may hydrate an active Color Memory session.
+    /// Allowed only before any round is answered (`!isMidRound && attemptCount == 0`),
+    /// while neither the summary screen nor answer feedback is visible.
+    public static func shouldHydrateColorMemorySession(
+        resolvedColorCount: Int,
+        isMidRound: Bool,
+        attemptCount: Int,
+        showsSummary: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        resolvedColorCount > 0
+            && !isMidRound
+            && attemptCount == 0
+            && !showsSummary
+            && !hasFeedback
     }
 }

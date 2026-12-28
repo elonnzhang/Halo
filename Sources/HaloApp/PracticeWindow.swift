@@ -1013,33 +1013,50 @@ final class PracticeArenaModel: ObservableObject {
             guard seenCold.insert(bundleID).inserted else { return nil }
             return bundleID
         }
-        let missingColorBundleIDs: [String]
+        let colorPlan: PracticeColorWarmupPlan
         if snapshotProvider == nil {
             let delegate = NSApp?.delegate as? AppDelegate
-            let overrides = appliedProfile.identityOverrides
-            var seenMissingColor = Set<String>()
-            missingColorBundleIDs = wheelState.slots.compactMap { slot -> String? in
-                guard let bundleID = slot.app?.bundleID,
-                      !bundleID.isEmpty,
-                      overrides[bundleID] == nil,
-                      delegate?.hasCachedIdentityColor(for: bundleID) != true,
-                      seenMissingColor.insert(bundleID).inserted
-                else { return nil }
-                return bundleID
+            let targets = visuals.map(\.target)
+            let overrideBundleIDs = Set(appliedProfile.identityOverrides.keys)
+            var cachedChromaticBundleIDs = Set<String>()
+            var cachedMonochromeBundleIDs = Set<String>()
+            if let delegate {
+                for target in targets {
+                    guard let bundleID = target.bundleID, !bundleID.isEmpty else { continue }
+                    if delegate.hasCachedChromaticIdentityColor(for: bundleID) {
+                        cachedChromaticBundleIDs.insert(bundleID)
+                    } else if delegate.hasCachedIdentityColor(for: bundleID) {
+                        cachedMonochromeBundleIDs.insert(bundleID)
+                    }
+                }
             }
+            colorPlan = PracticeSession.planColorWarmup(
+                targets: targets,
+                overrideBundleIDs: overrideBundleIDs,
+                cachedChromaticBundleIDs: cachedChromaticBundleIDs,
+                cachedMonochromeBundleIDs: cachedMonochromeBundleIDs
+            )
         } else {
-            missingColorBundleIDs = []
+            colorPlan = PracticeColorWarmupPlan(hasNewlyCachedColors: false, missingBundleIDs: [])
         }
+        let missingColorBundleIDs = colorPlan.missingBundleIDs
 
         guard isLiveRefreshAllowed else {
-            if hasCachedColdIcon || !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
+            if hasCachedColdIcon
+                || !coldBundleIDs.isEmpty
+                || colorPlan.hasNewlyCachedColors
+                || !missingColorBundleIDs.isEmpty {
                 pendingIconOrColorWarmup = true
             }
             return
         }
 
-        if hasCachedColdIcon {
-            applyWarmedIconsAndColors(extracted: [:], profileID: targetProfileID)
+        if hasCachedColdIcon || colorPlan.hasNewlyCachedColors {
+            applyWarmedIconsAndColors(
+                extracted: [:],
+                refreshCachedColors: colorPlan.hasNewlyCachedColors,
+                profileID: targetProfileID
+            )
         }
         guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
 
@@ -1084,6 +1101,7 @@ final class PracticeArenaModel: ObservableObject {
             }
             self.applyWarmedIconsAndColors(
                 extracted: extracted,
+                refreshCachedColors: false,
                 profileID: targetProfileID
             )
         }
@@ -1091,12 +1109,15 @@ final class PracticeArenaModel: ObservableObject {
 
     private func applyWarmedIconsAndColors(
         extracted: [String: IdentityColor?],
+        refreshCachedColors: Bool = false,
         profileID targetProfileID: UUID
     ) {
         let delegate = NSApp?.delegate as? AppDelegate
         var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
         if !extracted.isEmpty {
             delegate?.seedIdentityColorCache(extracted)
+        }
+        if !extracted.isEmpty || refreshCachedColors {
             if let delegate,
                let profile = prefs.profiles.first(where: { $0.id == targetProfileID }) {
                 let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
@@ -1175,11 +1196,13 @@ final class PracticeArenaModel: ObservableObject {
         }
 
         if mode == .colorMemory,
-           !extracted.isEmpty,
-           !isMidRound,
-           session.attempts.isEmpty,
-           !showsSummary,
-           feedback == nil {
+           PracticeSession.shouldHydrateColorMemorySession(
+               resolvedColorCount: resolvedBySlot.count,
+               isMidRound: isMidRound,
+               attemptCount: session.attempts.count,
+               showsSummary: showsSummary,
+               hasFeedback: feedback != nil
+           ) {
             let hydratedTargets = visuals.map(\.target)
             if hydratedTargets != session.slots {
                 let wasUnavailable = session.unavailableReason != nil

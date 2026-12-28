@@ -1623,6 +1623,114 @@ final class StudioCLITests: XCTestCase {
         XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~"))
         XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "~/"))
         XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd-cli", modelFile: "/models/sd\0.gguf"))
+
+        // Invalid `imageTool` paths are rejected even when `modelFile` is valid.
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "./sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "../sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "bin/sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "~other/sd-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "~", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "~/", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/.", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/..", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "/usr/local/bin/sd\0-cli", modelFile: "/models/sd.gguf"))
+        XCTAssertFalse(StudioCLI.hasUsableImageTool(imageTool: "~/bin/sd\0-cli", modelFile: "/models/sd.gguf"))
+
+        // Custom `homeDirectory` support for `~/`-rooted executable and model paths.
+        XCTAssertTrue(
+            StudioCLI.hasUsableImageTool(
+                imageTool: "~/bin/sd-cli",
+                modelFile: "~/Models/flux.gguf",
+                homeDirectory: "/Users/alice"
+            )
+        )
+        XCTAssertFalse(
+            StudioCLI.hasUsableImageTool(
+                imageTool: "~/bin/sd-cli",
+                modelFile: "/models/sd.gguf",
+                homeDirectory: "relative/home"
+            )
+        )
+        XCTAssertFalse(
+            StudioCLI.hasUsableImageTool(
+                imageTool: "~/bin/sd-cli",
+                modelFile: "/models/sd.gguf",
+                homeDirectory: "/Users/al\0ice"
+            )
+        )
+    }
+
+    func test_resolvedLocalExecutableURL_expandsTildeAndRejectsRelativeOrInvalidPaths() {
+        // Valid absolute paths + whitespace trimming + lexical standardization.
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("/opt/homebrew/bin/sd-cli", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/sd-cli")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("  \t/usr/local/bin/sd-cli\n ", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/usr/local/bin/sd-cli")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("/usr/local/bin/../bin/sd-cli", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/usr/local/bin/sd-cli")
+        )
+
+        // Valid `~/...` paths with custom homeDirectory (trailing slashes & root home).
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("~/bin/sd-cli", homeDirectory: "/Users/alice"),
+            URL(fileURLWithPath: "/Users/alice/bin/sd-cli")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("  ~/bin/sd-cli \n", homeDirectory: "/Users/alice/"),
+            URL(fileURLWithPath: "/Users/alice/bin/sd-cli")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("~/bin/sd-cli", homeDirectory: "/Users/alice///"),
+            URL(fileURLWithPath: "/Users/alice/bin/sd-cli")
+        )
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("~/bin/sd-cli", homeDirectory: "/"),
+            URL(fileURLWithPath: "/bin/sd-cli")
+        )
+
+        // Relative paths are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("sd-cli", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("./sd-cli", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("../sd-cli", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("bin/sd-cli", homeDirectory: "/Users/alice"))
+
+        // Other-user tilde prefixes are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~other/sd-cli", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~root/bin/sd-cli", homeDirectory: "/Users/alice"))
+
+        // Bare "~", "~/", root "/", and directory suffixes "/", "/.", "/.." are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("  ~  ", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("/usr/local/bin/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("/usr/local/bin/.", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("/usr/local/bin/..", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/.", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/..", homeDirectory: "/Users/alice"))
+
+        // Empty, whitespace-only, and NUL-byte paths are rejected.
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("   \t\n ", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("/usr/local/bin/sd\0-cli", homeDirectory: "/Users/alice"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/sd\0-cli", homeDirectory: "/Users/alice"))
+
+        // Invalid homeDirectory rejects `~/` paths without affecting absolute paths.
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/sd-cli", homeDirectory: "relative/home"))
+        XCTAssertNil(StudioCLI.resolvedLocalExecutableURL("~/bin/sd-cli", homeDirectory: "/Users/al\0ice"))
+        XCTAssertEqual(
+            StudioCLI.resolvedLocalExecutableURL("/opt/homebrew/bin/sd-cli", homeDirectory: "relative/home"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/sd-cli")
+        )
     }
 
     func test_resolvedLocalModelFileURL_expandsTildeAndRejectsRelativeOrInvalidPaths() {

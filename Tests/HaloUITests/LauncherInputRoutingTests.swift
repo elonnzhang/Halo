@@ -1953,6 +1953,36 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
 
+    func test_slotRefreshPolicy_shouldDeferPreferencesRefresh_exhaustive16CombinationTruthTable() {
+        var seen = Set<Int>()
+        for slotsPrefsChanged in [false, true] {
+            for inFlight in [false, true] {
+                for gridMode in [false, true] {
+                    for wheelVisible in [false, true] {
+                        let mask = (slotsPrefsChanged ? 8 : 0)
+                            | (inFlight ? 4 : 0)
+                            | (gridMode ? 2 : 0)
+                            | (wheelVisible ? 1 : 0)
+                        seen.insert(mask)
+
+                        let expected = inFlight || gridMode || (!slotsPrefsChanged && wheelVisible)
+                        XCTAssertEqual(
+                            LauncherSlotRefreshPolicy.shouldDeferPreferencesRefresh(
+                                slotsPrefsChanged: slotsPrefsChanged,
+                                isLaunchCommitInFlight: inFlight,
+                                isGridMode: gridMode,
+                                isWheelVisible: wheelVisible
+                            ),
+                            expected,
+                            "Mismatch for slotsPrefsChanged=\(slotsPrefsChanged) inFlight=\(inFlight) gridMode=\(gridMode) wheelVisible=\(wheelVisible)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+    }
+
     func test_slotRefreshPolicy_runningAppsRefreshAction_exhaustive32CombinationTruthTable() {
         var seen = Set<Int>()
         for inFlight in [false, true] {

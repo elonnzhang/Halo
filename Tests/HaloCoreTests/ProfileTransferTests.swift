@@ -2522,6 +2522,76 @@ final class ProfileTransferTests: XCTestCase {
         }
     }
 
+    // MARK: - Batch 261 / Wave-116: Home path-segment boundary check in URL export sanitization
+
+    func test_sanitizedActionsForExport_preservesPublicURLsWithHomeUsernamePrefix() throws {
+        let bundle = "com.apple.Safari"
+        let cases: [(home: String, action: HaloAction)] = [
+            ("/Users/elon", HaloAction(label: "GitHub prefix clash", kind: .openURL, payload: "https://github.com/users/elonnzhang/Halo")),
+            ("/Users/elon/", HaloAction(label: "GitHub prefix clash trailing slash", kind: .openURL, payload: "https://github.com/users/elonnzhang/Halo")),
+            ("/Users/alice", HaloAction(label: "Numeric suffix", kind: .openURL, payload: "https://example.com/users/alice2/profile")),
+            ("/Users/alice", HaloAction(label: "Hyphen suffix", kind: .openURL, payload: "https://example.com/users/alice-dev")),
+            ("/Users/alice", HaloAction(label: "Underscore suffix", kind: .openURL, payload: "https://example.com/users/alice_bot")),
+            ("/Users/alice", HaloAction(label: "Percent-encoded suffix", kind: .openURL, payload: "https://example.com/users/alice%2Ddev")),
+            ("/Volumes/Work/alice", HaloAction(label: "Custom home prefix clash", kind: .openURL, payload: "https://example.com/volumes/work/alice2/docs")),
+        ]
+
+        for entry in cases {
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [entry.action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: entry.home
+                ),
+                "public URL '\(entry.action.label)' (\(entry.action.payload)) must be preserved for home \(entry.home)"
+            )
+            XCTAssertEqual(sanitized[bundle], [entry.action])
+        }
+    }
+
+    func test_sanitizedActionsForExport_stripsExactHomePathSegmentsAtAllBoundariesAndAfterPrefixClash() {
+        let bundle = "com.apple.Safari"
+        let cases: [(home: String, action: HaloAction)] = [
+            // Exact end-of-string and path/URL delimiter boundaries
+            ("/Users/alice", HaloAction(label: "Exact end of string", kind: .openURL, payload: "https://example.com/users/alice")),
+            ("/Users/alice/", HaloAction(label: "Exact end with trailing home slash", kind: .openURL, payload: "https://example.com/users/alice")),
+            ("/Users/alice", HaloAction(label: "Slash boundary", kind: .openURL, payload: "https://example.com/users/alice/docs")),
+            ("/Users/alice", HaloAction(label: "Query start boundary", kind: .openURL, payload: "https://example.com/users/alice?tab=1")),
+            ("/Users/alice", HaloAction(label: "Fragment start boundary", kind: .openURL, payload: "https://example.com/users/alice#top")),
+            ("/Users/alice", HaloAction(label: "Ampersand boundary", kind: .openURL, payload: "https://example.com/open?path=/Users/alice&mode=1")),
+            ("/Users/alice", HaloAction(label: "Equals boundary", kind: .openURL, payload: "https://example.com/users/alice=1")),
+            ("/Users/alice", HaloAction(label: "Semicolon boundary", kind: .openURL, payload: "https://example.com/users/alice;v=1")),
+            ("/Users/alice", HaloAction(label: "Colon boundary", kind: .openURL, payload: "https://example.com/users/alice:42")),
+            ("/Users/alice", HaloAction(label: "Fragment end boundary", kind: .openURL, payload: "https://example.com/open#/Users/alice")),
+            ("/Users/alice", HaloAction(label: "Encoded space boundary", kind: .openURL, payload: "https://example.com/users/alice%20notes")),
+            ("/Users/alice", HaloAction(label: "Encoded backslash boundary", kind: .openURL, payload: "https://example.com/users/alice%5Cnotes")),
+
+            // Prefix clash followed later by a real home path occurrence (must keep scanning!)
+            ("/Users/alice", HaloAction(label: "Second occurrence in query", kind: .openURL, payload: "https://example.com/users/alice2?dir=/Users/alice")),
+            ("/Users/alice", HaloAction(label: "Second occurrence in path", kind: .openURL, payload: "https://example.com/users/alice2/mirror/users/alice/docs")),
+            ("/Volumes/Work/alice", HaloAction(label: "Custom home second occurrence", kind: .openURL, payload: "https://example.com/volumes/work/alice2?dir=/Volumes/Work/alice&mode=1")),
+            ("/Volumes/Work/alice", HaloAction(label: "Custom home fragment", kind: .openURL, payload: "https://example.com/open#/Volumes/Work/alice")),
+
+            // Single- and double-percent-encoded home paths
+            ("/Users/alice", HaloAction(label: "Single-encoded subpath", kind: .openURL, payload: "https://example.com/open?path=%2FUsers%2Falice%2Fnotes")),
+            ("/Users/alice", HaloAction(label: "Double-encoded exact", kind: .openURL, payload: "https://example.com/open?path=%252FUsers%252Falice")),
+            ("/Volumes/Work/alice", HaloAction(label: "Custom home single-encoded", kind: .openURL, payload: "https://example.com/open?path=%2FVolumes%2FWork%2Falice%2Fnotes")),
+            ("/Volumes/Work/alice", HaloAction(label: "Custom home double-encoded", kind: .openURL, payload: "https://example.com/open?path=%252FVolumes%252FWork%252Falice")),
+        ]
+
+        for entry in cases {
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [entry.action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: entry.home
+            )
+            XCTAssertNil(
+                sanitized,
+                "sensitive URL '\(entry.action.label)' (\(entry.action.payload)) must be stripped for home \(entry.home)"
+            )
+        }
+    }
+
     // MARK: - Batch 245 / Wave-108: ProfileTransferGate token-scoped mutual exclusion
 
     func test_profileTransferGate_initialState_isIdle() {

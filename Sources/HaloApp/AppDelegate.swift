@@ -665,10 +665,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBar.setPresenterMode(prefs.presenterModeEnabled)
         let slotsFingerprint = SlotsPrefsFingerprint(prefs: prefs)
-        if slotsFingerprint != lastSlotsPrefsFingerprint || pendingSlotRefresh {
-            if LauncherSlotRefreshPolicy.shouldDeferRefresh(
-                isLaunchCommitInFlight: launchCommitTask != nil,
-                isGridMode: state.isGridMode
+        let slotsPrefsChanged = slotsFingerprint != lastSlotsPrefsFingerprint
+        if slotsPrefsChanged || pendingSlotRefresh {
+            let isCommittingPhase: Bool
+            if case .committing = state.phase {
+                isCommittingPhase = true
+            } else {
+                isCommittingPhase = false
+            }
+            let isWheelVisible = state.phase != .hidden && !state.isGridMode
+            if LauncherSlotRefreshPolicy.shouldDeferPreferencesRefresh(
+                slotsPrefsChanged: slotsPrefsChanged,
+                isLaunchCommitInFlight: launchCommitTask != nil || isCommittingPhase,
+                isGridMode: state.isGridMode,
+                isWheelVisible: isWheelVisible
             ) {
                 pendingSlotRefresh = true
             } else {
@@ -1708,6 +1718,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a cached `nil` for greyscale icons) for `bundleID`.
     func hasCachedIdentityColor(for bundleID: String) -> Bool {
         identityColorCache[bundleID] != nil
+    }
+
+    /// True when `identityColorCache` holds a non-nil chromatic colour (not a cached greyscale `nil`).
+    func hasCachedChromaticIdentityColor(for bundleID: String) -> Bool {
+        if case .some(.some) = identityColorCache[bundleID] { return true }
+        return false
     }
 
     /// Merge off-main extracted identity colours into `identityColorCache`

@@ -913,7 +913,8 @@ public enum ProfileTransfer {
         if ActionExecutor.hasBlockedURLScheme(lower) {
             return true
         }
-        if let lowerHome, !lowerHome.isEmpty, lower.contains(lowerHome) {
+        if let lowerHome, !lowerHome.isEmpty,
+           containsHomePathSegment(in: lower, lowerHome: lowerHome) {
             return true
         }
         if lower.contains("/private/users") || lower.contains("file://") {
@@ -929,6 +930,34 @@ public enum ProfileTransfer {
             return false
         }
         return containsUserHomeSegment(lower)
+    }
+
+    private static func containsHomePathSegment(in lower: String, lowerHome: String) -> Bool {
+        var target = lowerHome.lowercased()
+        while target.hasSuffix("/") {
+            target.removeLast()
+        }
+        guard !target.isEmpty else { return false }
+
+        var searchStart = lower.startIndex
+        while searchStart < lower.endIndex,
+              let range = lower.range(of: target, range: searchStart..<lower.endIndex) {
+            if range.upperBound == lower.endIndex
+                || isHomePathBoundaryDelimiter(lower[range.upperBound]) {
+                return true
+            }
+            searchStart = lower.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    private static func isHomePathBoundaryDelimiter(_ character: Character) -> Bool {
+        switch character {
+        case "/", "?", "#", "&", "=", ";", ":", "\\":
+            return true
+        default:
+            return character.isWhitespace
+        }
     }
 
     private static func containsUserHomeSegment(_ value: String) -> Bool {

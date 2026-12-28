@@ -297,7 +297,10 @@ public enum LauncherReopenPolicy {
 /// While the Wheel is visible (`isWheelVisible`), external app activations
 /// that do not dismiss the Wheel must also defer `refreshSlots()` so unpinned
 /// slots do not silently reshuffle underneath the user's hovered/previewed
-/// index before release.
+/// index before release. Similarly, unrelated preference changes while the
+/// live Wheel is visible must keep an already-pending slot refresh deferred
+/// until the Wheel hides, while explicit slot edits (`slotsPrefsChanged`)
+/// still refresh immediately.
 public enum LauncherSlotRefreshPolicy {
     public enum RunningAppsRefreshAction: Equatable, Sendable {
         case deferRefresh
@@ -320,6 +323,15 @@ public enum LauncherSlotRefreshPolicy {
         isWheelVisible: Bool
     ) -> Bool {
         isLaunchCommitInFlight || isGridMode || isWheelVisible
+    }
+
+    public static func shouldDeferPreferencesRefresh(
+        slotsPrefsChanged: Bool,
+        isLaunchCommitInFlight: Bool,
+        isGridMode: Bool,
+        isWheelVisible: Bool
+    ) -> Bool {
+        isLaunchCommitInFlight || isGridMode || (!slotsPrefsChanged && isWheelVisible)
     }
 
     public static func runningAppsRefreshAction(
