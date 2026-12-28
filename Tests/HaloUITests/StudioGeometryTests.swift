@@ -768,4 +768,310 @@ final class StudioGeometryTests: XCTestCase {
         XCTAssertEqual(fallbackSettled.x, 0.5)
         XCTAssertEqual(fallbackSettled.y, 0.5)
     }
+
+    // MARK: - StudioWidgetDragPolicy (interrupted drag Undo & post-close settlement)
+
+    func testWidgetDragPolicyDistinguishesWidgetAndNonWidgetGesturesOnImmersiveChange() {
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+        let agentsKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
+
+        XCTAssertTrue(StudioWidgetDragPolicy.isWidgetMoveGestureKey(clockKey))
+        XCTAssertTrue(StudioWidgetDragPolicy.isWidgetMoveGestureKey(agentsKey))
+        XCTAssertFalse(StudioWidgetDragPolicy.isWidgetMoveGestureKey(nil))
+        XCTAssertFalse(StudioWidgetDragPolicy.isWidgetMoveGestureKey(""))
+        XCTAssertFalse(StudioWidgetDragPolicy.isWidgetMoveGestureKey("dim"))
+        XCTAssertFalse(StudioWidgetDragPolicy.isWidgetMoveGestureKey("petal-shape-edge"))
+        XCTAssertFalse(StudioWidgetDragPolicy.isWidgetMoveGestureKey("move-widget-"))
+
+        // Exiting immersive never ends gestures.
+        for key in [nil, "dim", "petal-shape-edge", clockKey, agentsKey] {
+            XCTAssertFalse(
+                StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                    isImmersive: false,
+                    activeGestureKey: key
+                )
+            )
+        }
+
+        // Entering immersive ends non-widget gestures (sliders, petal handles) immediately,
+        // while keeping widget drag gestures open so interrupted settlement stays one Undo step.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: nil
+            )
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: "dim"
+            )
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: "petal-shape-edge"
+            )
+        )
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: clockKey
+            )
+        )
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: agentsKey
+            )
+        )
+
+        // Interactive moves disable both on Immersive entry and after window close.
+        XCTAssertTrue(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: false, isWindowOpen: true))
+        XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: true, isWindowOpen: true))
+        XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: false, isWindowOpen: false))
+        XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: true, isWindowOpen: false))
+    }
+
+    func testWidgetDragPolicyGuardsCrossProfileAndBusyStatesAndDistinguishesLiveVsClosedSettle() {
+        let profileA = UUID()
+        let profileB = UUID()
+
+        // Same loaded profile while open settles live.
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldAcceptMove(
+                targetProfileID: profileA,
+                currentProfileID: profileA,
+                isProfileLoaded: true,
+                isLoading: false,
+                isSaving: false
+            )
+        )
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.interruptedSettleAction(
+                targetProfileID: profileA,
+                currentProfileID: profileA,
+                isProfileLoaded: true,
+                isLoading: false,
+                isSaving: false,
+                isWindowOpen: true
+            ),
+            .settleLive
+        )
+
+        // Same loaded profile after prepareForClose() settles in place without hydrating bitmaps.
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.interruptedSettleAction(
+                targetProfileID: profileA,
+                currentProfileID: profileA,
+                isProfileLoaded: true,
+                isLoading: false,
+                isSaving: false,
+                isWindowOpen: false
+            ),
+            .settleClosedInPlace
+        )
+
+        // Cross-profile callback must never write into a different profile's draft.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldAcceptMove(
+                targetProfileID: profileA,
+                currentProfileID: profileB,
+                isProfileLoaded: true,
+                isLoading: false,
+                isSaving: false
+            )
+        )
+        for isWindowOpen in [true, false] {
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileA,
+                    currentProfileID: profileB,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: isWindowOpen
+                ),
+                .ignore
+            )
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileA,
+                    currentProfileID: profileA,
+                    isProfileLoaded: false,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: isWindowOpen
+                ),
+                .ignore
+            )
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileA,
+                    currentProfileID: profileA,
+                    isProfileLoaded: true,
+                    isLoading: true,
+                    isSaving: false,
+                    isWindowOpen: isWindowOpen
+                ),
+                .ignore
+            )
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileA,
+                    currentProfileID: profileA,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: true,
+                    isWindowOpen: isWindowOpen
+                ),
+                .ignore
+            )
+        }
+    }
+
+    func testWidgetDragPolicyKeepsSingleUndoStepAcrossNormalImmersiveAndCloseInterruptions() throws {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)
+        let clockSize = CGSize(width: 166, height: 72)
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+        let profileID = UUID()
+
+        var initialTheme = StudioTheme()
+        initialTheme.clock = StudioTheme.Widget(x: 0.04, y: 0.06)
+        initialTheme.clock.visible = true
+        initialTheme.clock.scale = 1.0
+        var midDragTheme = initialTheme
+        midDragTheme.clock = StudioTheme.Widget(x: 0.5, y: 0.5)
+        midDragTheme.clock.visible = true
+        midDragTheme.clock.scale = 1.0
+        let settledClock = StudioGeometry.settledWidget(
+            midDragTheme.clock,
+            size: clockSize,
+            in: area,
+            avoiding: [wheel]
+        )
+        var settledTheme = initialTheme
+        settledTheme.clock = settledClock
+        XCTAssertNotEqual(settledTheme.clock, midDragTheme.clock)
+        let settledFrame = try XCTUnwrap(
+            StudioGeometry.widget(settledClock, size: clockSize, in: area, avoiding: [wheel])
+        )
+        XCTAssertFalse(settledFrame.intersects(wheel))
+
+        // Path A: Drag interrupted by entering Immersive preview keeps exactly 1 Undo step.
+        do {
+            var history = StudioHistory<StudioTheme>()
+            var current = initialTheme
+            var continuousKey: String? = nil
+
+            // 1. Live drag overlaps wheel -> records initialTheme once.
+            if !StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                phase: .dragging,
+                gestureKey: clockKey,
+                activeGestureKey: continuousKey
+            ) {
+                history.record(current)
+            }
+            continuousKey = clockKey
+            current = midDragTheme
+
+            // 2. Immersive turns true -> policy preserves widget drag gesture key.
+            if StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+                isImmersive: true,
+                activeGestureKey: continuousKey
+            ) {
+                continuousKey = nil
+            }
+            XCTAssertEqual(continuousKey, clockKey)
+            XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: true, isWindowOpen: true))
+
+            // 3. Interrupted settle updates in place without adding a second Undo step and ends gesture.
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileID,
+                    currentProfileID: profileID,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: true
+                ),
+                .settleLive
+            )
+            XCTAssertTrue(
+                StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                    phase: .interrupted,
+                    gestureKey: clockKey,
+                    activeGestureKey: continuousKey
+                )
+            )
+            current = settledTheme
+            continuousKey = nil
+
+            XCTAssertEqual(history.allSnapshots, [initialTheme])
+            XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+            XCTAssertEqual(history.undo(current: current), initialTheme)
+            XCTAssertFalse(history.canUndo)
+        }
+
+        // Path B: Drag interrupted by closing Studio after prepareForClose() clears continuousKey
+        // still settles in place with 1 Undo step and no illegal wheel-overlapping snapshot.
+        do {
+            var history = StudioHistory<StudioTheme>()
+            var current = initialTheme
+            var continuousKey: String? = nil
+
+            // 1. Live drag overlaps wheel -> records initialTheme once.
+            history.record(current)
+            continuousKey = clockKey
+            current = midDragTheme
+
+            // 2. prepareForClose() ends gesture and marks window closed.
+            continuousKey = nil
+            XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: false, isWindowOpen: false))
+
+            // 3. Post-close settle runs with continuousKey == nil -> .settleClosedInPlace coalesces without history.
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileID,
+                    currentProfileID: profileID,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: false
+                ),
+                .settleClosedInPlace
+            )
+            XCTAssertTrue(
+                StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                    phase: .interrupted,
+                    gestureKey: clockKey,
+                    activeGestureKey: continuousKey
+                )
+            )
+            current = settledTheme
+
+            XCTAssertEqual(history.allSnapshots, [initialTheme])
+            XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+            XCTAssertEqual(history.undo(current: current), initialTheme)
+            XCTAssertFalse(history.canUndo)
+        }
+
+        // Normal discrete .finished move without an active drag (e.g. keyboard arrow) records a new Undo step.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                phase: .finished,
+                gestureKey: clockKey,
+                activeGestureKey: nil
+            )
+        )
+        // Normal drag release .finished with matching continuousKey coalesces into the drag's single Undo step.
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                phase: .finished,
+                gestureKey: clockKey,
+                activeGestureKey: clockKey
+            )
+        )
+    }
 }

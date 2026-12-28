@@ -526,7 +526,14 @@ public final class StudioActivity: ObservableObject {
 }
 
 public struct StudioWidgets: View {
-    public enum Kind: Hashable { case clock, agents }
+    public enum Kind: Hashable, Sendable { case clock, agents }
+
+    /// Lifecycle phase of a widget position update emitted by `StudioWidgets`.
+    public enum MovePhase: Equatable, Sendable {
+        case dragging
+        case finished
+        case interrupted
+    }
 
     /// High Contrast chrome tokens for `StudioWidgets`'s Clock dwell widget.
     internal struct ClockChromeStyle: Equatable, Sendable {
@@ -650,18 +657,18 @@ public struct StudioWidgets: View {
     let focusReset: Int
     let live: Bool
     public var clockActive: Bool
-    let onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)?
+    let onMove: ((Kind, StudioTheme.Widget, MovePhase) -> Void)?
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
     @State private var draggingProfileID: UUID?
-    @State private var activeMoveCallback: ((Kind, StudioTheme.Widget, Bool) -> Void)?
+    @State private var activeMoveCallback: ((Kind, StudioTheme.Widget, MovePhase) -> Void)?
     @GestureState private var activeDrag: Kind? = nil
     @FocusState private var focus: Kind?
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
                 avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0, live: Bool = false,
                 clockActive: Bool = true,
-                onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)? = nil) {
+                onMove: ((Kind, StudioTheme.Widget, MovePhase) -> Void)? = nil) {
         self.theme = theme
         self.activity = activity
         self.profileID = profileID
@@ -764,7 +771,7 @@ public struct StudioWidgets: View {
             activeMoveCallback = nil
             return
         }
-        guard let commit = onMove ?? activeMoveCallback, draggingProfileID == profileID else {
+        guard let commit = activeMoveCallback ?? onMove, draggingProfileID == profileID else {
             origin = nil
             dragging = nil
             draggingProfileID = nil
@@ -784,7 +791,7 @@ public struct StudioWidgets: View {
         dragging = nil
         draggingProfileID = nil
         activeMoveCallback = nil
-        commit(cancelled, settled, true)
+        commit(cancelled, settled, .interrupted)
     }
 
     private var agentPill: some View {
@@ -873,7 +880,7 @@ public struct StudioWidgets: View {
                 let start = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
                 let moved = StudioGeometry.moved(start, by: step, size: frame.size, area: area.size)
                 let settled = StudioGeometry.settledWidget(moved, size: frame.size, in: area, avoiding: avoiding)
-                onMove?(kind, settled, true)
+                onMove?(kind, settled, .finished)
             }
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named("studio-widgets"))
@@ -896,7 +903,7 @@ public struct StudioWidgets: View {
                             focus = kind
                         }
                         let next = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
-                        onMove?(kind, next, false)
+                        (activeMoveCallback ?? onMove)?(kind, next, .dragging)
                     }
                     .onEnded { drag in
                         guard isInteractive, dragging == kind, draggingProfileID == profileID, let anchor = origin else {
@@ -906,13 +913,14 @@ public struct StudioWidgets: View {
                             activeMoveCallback = nil
                             return
                         }
+                        let commit = activeMoveCallback ?? onMove
                         let dragged = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
                         let settled = StudioGeometry.settledWidget(dragged, size: frame.size, in: area, avoiding: avoiding)
                         origin = nil
                         dragging = nil
                         draggingProfileID = nil
                         activeMoveCallback = nil
-                        onMove?(kind, settled, true)
+                        commit?(kind, settled, .finished)
                     }
             )
             .onTapGesture {
@@ -1027,5 +1035,91 @@ private struct StudioAgentPill: View {
                 .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
                 .allowsHitTesting(false)
         )
+    }
+}
+
+/// Pure gesture-coalescing and interrupted-drag settlement policy shared
+/// between `StudioWidgets`, `StudioStage`, and `StudioModel`.
+public enum StudioWidgetDragPolicy {
+    public enum InterruptedSettleAction: Equatable, Sendable {
+        case ignore
+        case settleLive
+        case settleClosedInPlace
+    }
+
+    /// True when `gestureKey` identifies an active Studio widget drag gesture.
+    nonisolated public static func isWidgetMoveGestureKey(_ gestureKey: String?) -> Bool {
+        guard let gestureKey else { return false }
+        return gestureKey == StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+            || gestureKey == StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
+    }
+
+    /// Whether entering Immersive preview should immediately end the active
+    /// continuous gesture. Non-widget gestures (sliders, petal handles) end
+    /// immediately; active widget drags remain open until `StudioWidgets`
+    /// settles outside the wheel safe area so drag + settle stay one Undo step.
+    nonisolated public static func shouldEndGestureOnImmersiveChange(
+        isImmersive: Bool,
+        activeGestureKey: String?
+    ) -> Bool {
+        isImmersive && activeGestureKey != nil && !isWidgetMoveGestureKey(activeGestureKey)
+    }
+
+    /// Whether `StudioStage` should vend an interactive move callback.
+    /// Returning `false` on Immersive entry or window close ensures
+    /// `StudioWidgets` settles any in-flight clock or agent drag.
+    nonisolated public static func isInteractiveMoveEnabled(
+        isImmersive: Bool,
+        isWindowOpen: Bool
+    ) -> Bool {
+        !isImmersive && isWindowOpen
+    }
+
+    /// Guards widget moves against cross-profile writes and busy editor states.
+    nonisolated public static func shouldAcceptMove(
+        targetProfileID: UUID,
+        currentProfileID: UUID,
+        isProfileLoaded: Bool,
+        isLoading: Bool,
+        isSaving: Bool
+    ) -> Bool {
+        !isLoading && !isSaving && isProfileLoaded && targetProfileID == currentProfileID
+    }
+
+    /// Determines how `StudioModel` commits an interrupted widget drag
+    /// settlement depending on profile validity and window open state.
+    nonisolated public static func interruptedSettleAction(
+        targetProfileID: UUID,
+        currentProfileID: UUID,
+        isProfileLoaded: Bool,
+        isLoading: Bool,
+        isSaving: Bool,
+        isWindowOpen: Bool
+    ) -> InterruptedSettleAction {
+        guard shouldAcceptMove(
+            targetProfileID: targetProfileID,
+            currentProfileID: currentProfileID,
+            isProfileLoaded: isProfileLoaded,
+            isLoading: isLoading,
+            isSaving: isSaving
+        ) else {
+            return .ignore
+        }
+        return isWindowOpen ? .settleLive : .settleClosedInPlace
+    }
+
+    /// Whether a widget move update may replace the active theme without
+    /// recording a new Undo snapshot.
+    nonisolated public static func shouldCoalesceWithoutNewUndoStep(
+        phase: StudioWidgets.MovePhase,
+        gestureKey: String,
+        activeGestureKey: String?
+    ) -> Bool {
+        switch phase {
+        case .interrupted:
+            return true
+        case .dragging, .finished:
+            return activeGestureKey == gestureKey
+        }
     }
 }

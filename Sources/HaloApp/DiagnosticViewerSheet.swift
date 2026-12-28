@@ -92,6 +92,7 @@ struct DiagnosticViewerSheet: View {
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportLogTaskID = UUID()
     @State private var exportSnapshotTask: Task<Void, Never>?
     @State private var exportSnapshotTaskID = UUID()
     @State private var isExportingSnapshot = false
@@ -108,8 +109,11 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func cancelInFlightExports() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportLogTaskID)
         exportLogTask?.cancel()
         exportLogTask = nil
+        exportLogTaskID = UUID()
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportSnapshotTaskID)
         exportSnapshotTask?.cancel()
         exportSnapshotTask = nil
         exportSnapshotTaskID = UUID()
@@ -225,7 +229,7 @@ struct DiagnosticViewerSheet: View {
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
-                wasWindowOpen: true,
+                wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
                 cancelInFlightExports()
@@ -1510,60 +1514,80 @@ struct DiagnosticViewerSheet: View {
 
     private func exportFullLog() {
         guard isWindowCurrentlyOpen, !isExportBusy, !confirmingClearUsage else { return }
-        exportLogTask = SettingsDiagnostics.runExport { result in
-            exportLogTask = nil
-            guard !Task.isCancelled else { return }
-            switch result {
-            case .success(let url):
-                if isSheetVisible && isWindowCurrentlyOpen {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else if isWindowCurrentlyOpen {
-                    SettingsToastCenter.shared.show(
-                        NSLocalizedString(
-                            "Diagnostic log exported",
-                            comment: "Toast message shown after exporting diagnostic log"
-                        ),
-                        systemImage: "checkmark.circle.fill",
-                        tone: .success,
-                        duration: 3.5
-                    )
+        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
+        let taskID = UUID()
+        guard let task = SettingsDiagnostics.runExport(
+            onCleanup: {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+                if exportLogTaskID == taskID {
+                    exportLogTask = nil
                 }
-            case .failure(let error):
-                let nsError = error as NSError
-                HaloLog.settings.error(
-                    "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
-                )
-                if !confirmingClearUsage
-                    && ModalAlertPresentationPolicy.shouldPresentModalAlert(
-                        isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
-                        isPresentingSavePanel: isPresentingSavePanel,
-                        hasActiveModalWindow: NSApp?.modalWindow != nil
-                    ) {
-                    let alert = NSAlert()
-                    alert.messageText = NSLocalizedString(
-                        "Could not export diagnostic log",
-                        comment: "Alert title shown when log export fails"
+            },
+            completion: { result in
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: exportLogTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                ) else { return }
+                switch result {
+                case .success(let url):
+                    if isSheetVisible {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } else {
+                        SettingsToastCenter.shared.show(
+                            NSLocalizedString(
+                                "Diagnostic log exported",
+                                comment: "Toast message shown after exporting diagnostic log"
+                            ),
+                            systemImage: "checkmark.circle.fill",
+                            tone: .success,
+                            duration: 3.5
+                        )
+                    }
+                case .failure(let error):
+                    let nsError = error as NSError
+                    HaloLog.settings.error(
+                        "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                     )
-                    alert.informativeText = error.localizedDescription
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-                    alert.runModal()
-                } else if isWindowCurrentlyOpen {
-                    let message = String(
-                        format: NSLocalizedString(
-                            "Could not export diagnostic log: %@",
-                            comment: "Toast message shown when diagnostic log export fails"
-                        ),
-                        error.localizedDescription
-                    )
-                    SettingsToastCenter.shared.show(
-                        message,
-                        systemImage: "exclamationmark.triangle.fill",
-                        tone: .warning,
-                        duration: 5.0
-                    )
+                    if !confirmingClearUsage
+                        && ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                            isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
+                            isPresentingSavePanel: isPresentingSavePanel,
+                            hasActiveModalWindow: NSApp?.modalWindow != nil
+                        ) {
+                        let alert = NSAlert()
+                        alert.messageText = NSLocalizedString(
+                            "Could not export diagnostic log",
+                            comment: "Alert title shown when log export fails"
+                        )
+                        alert.informativeText = error.localizedDescription
+                        alert.alertStyle = .warning
+                        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+                        alert.runModal()
+                    } else {
+                        let message = String(
+                            format: NSLocalizedString(
+                                "Could not export diagnostic log: %@",
+                                comment: "Toast message shown when diagnostic log export fails"
+                            ),
+                            error.localizedDescription
+                        )
+                        SettingsToastCenter.shared.show(
+                            message,
+                            systemImage: "exclamationmark.triangle.fill",
+                            tone: .warning,
+                            duration: 5.0
+                        )
+                    }
                 }
             }
+        ) else { return }
+        exportLogTaskID = taskID
+        exportLogTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
+            task.cancel()
         }
     }
 
@@ -1578,6 +1602,7 @@ struct DiagnosticViewerSheet: View {
                   hasActiveModalWindow: NSApp?.modalWindow != nil
               ) else { return }
         isExportingSnapshot = true
+        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
 
         let panel = NSSavePanel()
         panel.title = NSLocalizedString("Export Debug Snapshot", comment: "Save panel title")
@@ -1595,7 +1620,14 @@ struct DiagnosticViewerSheet: View {
             return panel.runModal()
         }()
 
-        guard response == .OK, let url = panel.url, isWindowCurrentlyOpen else {
+        guard response == .OK,
+              let url = panel.url,
+              SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                  isWindowOpen: isWindowCurrentlyOpen,
+                  isTaskCancelled: false,
+                  startEpoch: startEpoch,
+                  currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+              ) else {
             isExportingSnapshot = false
             return
         }
@@ -1607,16 +1639,26 @@ struct DiagnosticViewerSheet: View {
         let usageStore = resolvedUsageStore
         let now = Date()
 
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportSnapshotTaskID)
         exportSnapshotTask?.cancel()
         let currentID = UUID()
         exportSnapshotTaskID = currentID
-        exportSnapshotTask = Task { @MainActor in
+        let task = Task { @MainActor in
             defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
                 if exportSnapshotTaskID == currentID {
                     isExportingSnapshot = false
                     exportSnapshotTask = nil
                 }
             }
+
+            guard exportSnapshotTaskID == currentID,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: isWindowCurrentlyOpen,
+                      isTaskCancelled: Task.isCancelled,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
 
             let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
                 try Task.checkCancellation()
@@ -1651,7 +1693,9 @@ struct DiagnosticViewerSheet: View {
                 guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: exportSnapshotTaskID == currentID,
-                    isWindowOpen: isWindowCurrentlyOpen
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 if isSheetVisible {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1676,7 +1720,9 @@ struct DiagnosticViewerSheet: View {
                 guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: exportSnapshotTaskID == currentID,
-                    isWindowOpen: isWindowCurrentlyOpen
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 let nsError = error as NSError
                 HaloLog.settings.error(
@@ -1684,6 +1730,10 @@ struct DiagnosticViewerSheet: View {
                 )
                 presentDebugSnapshotError(error)
             }
+        }
+        exportSnapshotTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: currentID) {
+            task.cancel()
         }
     }
 

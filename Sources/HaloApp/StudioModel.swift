@@ -130,7 +130,7 @@ final class StudioModel: ObservableObject {
         private(set) var applied: StudioTheme
         var locks: Set<StudioTheme.Layer> = []
         private(set) var history = StudioHistory<StudioTheme>()
-        private var continuousKey: String?
+        private(set) var continuousKey: String?
 
         var canUndo: Bool { history.canUndo }
         var canRedo: Bool { history.canRedo }
@@ -151,6 +151,16 @@ final class StudioModel: ObservableObject {
         }
 
         mutating func endGesture() { continuousKey = nil }
+
+        /// Replaces `theme` in place without recording an additional Undo
+        /// snapshot and clears `continuousKey`, used when settling an
+        /// interrupted widget drag so temporary wheel-overlapping coordinates
+        /// never split Undo history.
+        mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) {
+            endGesture()
+            guard theme != next else { return }
+            theme = next
+        }
 
         mutating func undo() {
             guard let previous = history.undo(current: theme) else { return }
@@ -1015,6 +1025,76 @@ final class StudioModel: ObservableObject {
     func endGesture() {
         draft.endGesture()
         if !loading, loadedProfiles.contains(profileID) { drafts[profileID] = draft }
+    }
+
+    func endNonWidgetGesture() {
+        guard StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
+            isImmersive: true,
+            activeGestureKey: draft.continuousKey
+        ) else { return }
+        endGesture()
+    }
+
+    func moveWidget(
+        _ kind: StudioWidgets.Kind,
+        to value: StudioTheme.Widget,
+        finished: Bool,
+        for targetProfileID: UUID
+    ) {
+        guard StudioWidgetDragPolicy.shouldAcceptMove(
+            targetProfileID: targetProfileID,
+            currentProfileID: profileID,
+            isProfileLoaded: loadedProfiles.contains(targetProfileID),
+            isLoading: loading,
+            isSaving: saving
+        ) else { return }
+        var next = theme
+        if kind == .clock { next.clock = value } else { next.agents = value }
+        set(next, gesture: StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: kind == .clock))
+        if finished { endGesture() }
+    }
+
+    func settleInterruptedWidgetMove(
+        _ kind: StudioWidgets.Kind,
+        to value: StudioTheme.Widget,
+        for targetProfileID: UUID
+    ) {
+        let action = StudioWidgetDragPolicy.interruptedSettleAction(
+            targetProfileID: targetProfileID,
+            currentProfileID: profileID,
+            isProfileLoaded: loadedProfiles.contains(targetProfileID),
+            isLoading: loading,
+            isSaving: saving,
+            isWindowOpen: isWindowOpen
+        )
+        guard action != .ignore else { return }
+
+        var next = theme
+        if kind == .clock { next.clock = value } else { next.agents = value }
+        let changed = next != theme
+
+        switch action {
+        case .ignore:
+            return
+        case .settleLive:
+            if changed {
+                cancelInFlightOperations(clearMessage: true)
+                draft.replaceCurrentWithoutHistory(next)
+                drafts[targetProfileID] = draft
+                syncHandlesVisibility(for: next.shape)
+                hydrateArtwork(for: targetProfileID, theme: next)
+                syncActivityForCurrentDraft(clearingFailed: true)
+            } else {
+                endGesture()
+            }
+        case .settleClosedInPlace:
+            draft.replaceCurrentWithoutHistory(next)
+            drafts[targetProfileID] = draft
+            if changed {
+                setArtwork(StudioArtwork(theme: next), pictureID: nil, textureID: nil)
+                syncActivityForCurrentDraft()
+            }
+        }
     }
 
     func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) {

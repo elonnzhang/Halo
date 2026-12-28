@@ -367,6 +367,50 @@ public enum SettingsFocusTransitionPolicy {
     }
 }
 
+/// Pure transition policy governing how `ActionsTab.applyFocusBundleID(_:)`
+/// reconciles an incoming external app focus request (such as Action Arc's
+/// `+ Add` chip or an Undo toast) with any active picker/editor sheet,
+/// queued picker-to-editor handoff, or in-flight Finder reveal task.
+public enum ActionsFocusTransitionPolicy {
+    public struct Decision: Equatable, Sendable {
+        public let shouldDismissSheet: Bool
+        public let shouldClearPendingEditor: Bool
+        public let shouldCancelRevealTask: Bool
+
+        public init(
+            shouldDismissSheet: Bool,
+            shouldClearPendingEditor: Bool,
+            shouldCancelRevealTask: Bool
+        ) {
+            self.shouldDismissSheet = shouldDismissSheet
+            self.shouldClearPendingEditor = shouldClearPendingEditor
+            self.shouldCancelRevealTask = shouldCancelRevealTask
+        }
+    }
+
+    public static func resolve(
+        hasActiveSheet: Bool,
+        hasPendingEditor: Bool,
+        hasActiveRevealTask: Bool,
+        revealingBundleID: String? = nil,
+        targetBundleID: String? = nil
+    ) -> Decision {
+        let shouldCancelReveal: Bool
+        if !hasActiveRevealTask {
+            shouldCancelReveal = false
+        } else if let revealingBundleID, let targetBundleID {
+            shouldCancelReveal = revealingBundleID != targetBundleID
+        } else {
+            shouldCancelReveal = true
+        }
+        return Decision(
+            shouldDismissSheet: hasActiveSheet,
+            shouldClearPendingEditor: hasPendingEditor,
+            shouldCancelRevealTask: shouldCancelReveal
+        )
+    }
+}
+
 /// Pure lifecycle policy helpers for Halo Studio's reusable window, fullscreen
 /// framing, generation cancellation, modal open/save panels, color panel
 /// dismissal, and widget drag gesture isolation.
@@ -607,6 +651,33 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen: Bool
     ) -> Bool {
         !isTaskCancelled && isMatchingTaskID && isWindowOpen
+    }
+
+    public static func shouldDeliverExportFeedback(
+        isWindowOpen: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        isWindowOpen && startEpoch == currentEpoch
+    }
+
+    public static func shouldDeliverExportFeedback(
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        isWindowOpen: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        !isTaskCancelled && isMatchingTaskID && isWindowOpen && startEpoch == currentEpoch
+    }
+
+    public static func shouldApplyWindowScopedSideEffect(
+        isWindowOpen: Bool,
+        isTaskCancelled: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        isWindowOpen && !isTaskCancelled && startEpoch == currentEpoch
     }
 
     public static func shouldCancelExportOnSheetDisappear(isWindowOpen: Bool) -> Bool {

@@ -367,6 +367,11 @@ public final class GridState: ObservableObject {
     private var iconDecodeFailed: Set<String> = []
     /// Remaining usage-ordered warm-up requests from `scheduleGentleIconPrefetch`.
     private var prefetchIconQueue: [IconRequest] = []
+    /// Requests currently executing in `iconDecodeTask` so cancelling an
+    /// invalidated batch can re-queue surviving requests without stranding
+    /// `urgentIconInFlight`.
+    private var activeUrgentIconRequests: [IconRequest] = []
+    private var activePrefetchIconRequests: [IconRequest] = []
     nonisolated(unsafe) private var iconDecodeTask: Task<Void, Never>?
     private var iconDecodeGeneration: UInt64 = 0
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
@@ -385,6 +390,9 @@ public final class GridState: ObservableObject {
     /// Test seam allowing unit tests to inject a deterministic async icon batch
     /// decoder instead of touching `AppIconResolver`.
     internal var iconBatchDecoderOverride: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
+    /// Optional test seam invoked before each icon batch executes with its
+    /// `(bundleID, url)` pairs so tests can verify refreshed URLs.
+    internal var iconBatchRequestObserver: (@Sendable ([(bundleID: String, url: URL?)]) -> Void)?
     internal var isCheckingCatalogStaleness: Bool { refreshIfStaleTask != nil }
     static let iconDecodeBatchSize = 6
 
@@ -407,6 +415,8 @@ public final class GridState: ObservableObject {
         iconDecodeGeneration &+= 1
         iconDecodeTask?.cancel()
         iconDecodeTask = nil
+        activeUrgentIconRequests.removeAll()
+        activePrefetchIconRequests.removeAll()
         urgentIconQueue.removeAll()
         prefetchIconQueue.removeAll()
         urgentIconInFlight.removeAll()
@@ -420,8 +430,14 @@ public final class GridState: ObservableObject {
     var inFlightUrgentIconCount: Int { urgentIconInFlight.count }
     var failedIconDecodeCount: Int { iconDecodeFailed.count }
 
-    private func nextIconBatch() -> (requests: [IconRequest], urgentIDs: Set<String>) {
+    private func nextIconBatch() -> (
+        requests: [IconRequest],
+        urgentRequests: [IconRequest],
+        prefetchRequests: [IconRequest]
+    ) {
         var batch: [IconRequest] = []
+        var urgentRequests: [IconRequest] = []
+        var prefetchRequests: [IconRequest] = []
         var urgentIDs: Set<String> = []
         var seenInBatch: Set<String> = []
         while batch.count < Self.iconDecodeBatchSize, !urgentIconQueue.isEmpty {
@@ -436,6 +452,7 @@ public final class GridState: ObservableObject {
                 continue
             }
             batch.append(request)
+            urgentRequests.append(request)
             urgentIDs.insert(request.bundleID)
         }
         while batch.count < Self.iconDecodeBatchSize, !prefetchIconQueue.isEmpty {
@@ -446,8 +463,9 @@ public final class GridState: ObservableObject {
                   seenInBatch.insert(request.bundleID).inserted
             else { continue }
             batch.append(request)
+            prefetchRequests.append(request)
         }
-        return (batch, urgentIDs)
+        return (batch, urgentRequests, prefetchRequests)
     }
 
     private func startIconDecodeLoopIfNeeded() {
@@ -455,19 +473,30 @@ public final class GridState: ObservableObject {
         let generation = iconDecodeGeneration
         iconDecodeTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let batch: (requests: [IconRequest], urgentIDs: Set<String>)
+                let batch: (
+                    requests: [IconRequest],
+                    urgentRequests: [IconRequest],
+                    prefetchRequests: [IconRequest]
+                )
                 let decoder: (@Sendable ([String]) async -> (decoded: Int, failed: [String]))?
+                let observer: (@Sendable ([(bundleID: String, url: URL?)]) -> Void)?
                 do {
                     guard let self, self.iconDecodeGeneration == generation else { return }
                     batch = self.nextIconBatch()
                     guard !batch.requests.isEmpty else {
+                        self.activeUrgentIconRequests.removeAll()
+                        self.activePrefetchIconRequests.removeAll()
                         self.iconDecodeTask = nil
                         return
                     }
+                    self.activeUrgentIconRequests = batch.urgentRequests
+                    self.activePrefetchIconRequests = batch.prefetchRequests
                     decoder = self.iconBatchDecoderOverride
+                    observer = self.iconBatchRequestObserver
                 }
                 let requests = batch.requests
                 let worker = Task.detached(priority: .utility) {
+                    observer?(requests.map { ($0.bundleID, $0.url) })
                     if let decoder {
                         return await decoder(requests.map(\.bundleID))
                     }
@@ -483,8 +512,10 @@ public final class GridState: ObservableObject {
                 guard let self, !Task.isCancelled, self.iconDecodeGeneration == generation else {
                     break
                 }
-                for id in batch.urgentIDs {
-                    self.urgentIconInFlight.remove(id)
+                self.activeUrgentIconRequests.removeAll()
+                self.activePrefetchIconRequests.removeAll()
+                for request in batch.urgentRequests {
+                    self.urgentIconInFlight.remove(request.bundleID)
                 }
                 for failedID in result.failed {
                     self.iconDecodeFailed.insert(failedID)
@@ -494,6 +525,8 @@ public final class GridState: ObservableObject {
                 }
             }
             if let self, self.iconDecodeGeneration == generation {
+                self.activeUrgentIconRequests.removeAll()
+                self.activePrefetchIconRequests.removeAll()
                 self.iconDecodeTask = nil
             }
         }
@@ -1180,6 +1213,54 @@ public final class GridState: ObservableObject {
 
         let refreshedIDs = addedIDs.union(updatedIDs)
         let invalidatedIDs = removedIDs.union(refreshedIDs)
+        if !invalidatedIDs.isEmpty {
+            let cancelledUrgent = activeUrgentIconRequests
+            let cancelledPrefetch = activePrefetchIconRequests
+            iconDecodeGeneration &+= 1
+            iconDecodeTask?.cancel()
+            iconDecodeTask = nil
+            activeUrgentIconRequests.removeAll()
+            activePrefetchIconRequests.removeAll()
+
+            for bundleID in invalidatedIDs {
+                urgentIconInFlight.remove(bundleID)
+            }
+            urgentIconQueue.removeAll { invalidatedIDs.contains($0.bundleID) }
+            prefetchIconQueue.removeAll { invalidatedIDs.contains($0.bundleID) }
+
+            var queuedUrgentIDs = Set(urgentIconQueue.map(\.bundleID))
+            var requeuedUrgent: [IconRequest] = []
+            for request in cancelledUrgent where !invalidatedIDs.contains(request.bundleID) {
+                if AppIconResolver.cachedCGIcon(for: request.bundleID) != nil
+                    || iconDecodeFailed.contains(request.bundleID)
+                {
+                    urgentIconInFlight.remove(request.bundleID)
+                    continue
+                }
+                if queuedUrgentIDs.insert(request.bundleID).inserted {
+                    urgentIconInFlight.insert(request.bundleID)
+                    requeuedUrgent.append(request)
+                }
+            }
+            if !requeuedUrgent.isEmpty {
+                urgentIconQueue.insert(contentsOf: requeuedUrgent, at: 0)
+            }
+
+            var queuedPrefetchIDs = Set(prefetchIconQueue.map(\.bundleID))
+            var requeuedPrefetch: [IconRequest] = []
+            for request in cancelledPrefetch where !invalidatedIDs.contains(request.bundleID) {
+                guard AppIconResolver.cachedCGIcon(for: request.bundleID) == nil,
+                      !iconDecodeFailed.contains(request.bundleID),
+                      !urgentIconInFlight.contains(request.bundleID),
+                      queuedPrefetchIDs.insert(request.bundleID).inserted
+                else { continue }
+                requeuedPrefetch.append(request)
+            }
+            if !requeuedPrefetch.isEmpty {
+                prefetchIconQueue.insert(contentsOf: requeuedPrefetch, at: 0)
+            }
+        }
+
         var identityColorAffected = false
         for bundleID in invalidatedIDs {
             iconDecodeFailed.remove(bundleID)
@@ -1206,15 +1287,6 @@ public final class GridState: ObservableObject {
             identityColorRevision &+= 1
         }
 
-        let queueCleanupIDs = removedIDs.union(updatedIDs)
-        if !queueCleanupIDs.isEmpty {
-            for bundleID in queueCleanupIDs {
-                urgentIconInFlight.remove(bundleID)
-            }
-            urgentIconQueue.removeAll { queueCleanupIDs.contains($0.bundleID) }
-            prefetchIconQueue.removeAll { queueCleanupIDs.contains($0.bundleID) }
-        }
-
         lastCatalogFingerprint = fingerprint
         lastCheckedRunningBundleIDs = checkedRunningBundleIDs
         let ordered = Self.orderApps(
@@ -1233,6 +1305,9 @@ public final class GridState: ObservableObject {
             if !appsToPrefetch.isEmpty {
                 enqueueGentleIconPrefetch(appsToPrefetch)
             }
+        }
+        if !urgentIconQueue.isEmpty || !prefetchIconQueue.isEmpty {
+            startIconDecodeLoopIfNeeded()
         }
     }
 

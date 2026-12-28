@@ -12,9 +12,15 @@ struct StudioStage: View {
         self._prefs = ObservedObject(wrappedValue: model.prefs)
     }
 
-    private var mover: ((StudioWidgets.Kind, StudioTheme.Widget, Bool) -> Void)? {
-        if model.immersive { return nil }
-        return moveWidget
+    private var mover: ((StudioWidgets.Kind, StudioTheme.Widget, StudioWidgets.MovePhase) -> Void)? {
+        guard StudioWidgetDragPolicy.isInteractiveMoveEnabled(
+            isImmersive: model.immersive,
+            isWindowOpen: model.isWindowOpen
+        ) else { return nil }
+        let targetProfileID = model.profileID
+        return { kind, value, phase in
+            moveWidget(kind, value, phase, for: targetProfileID)
+        }
     }
 
     var body: some View {
@@ -89,7 +95,7 @@ struct StudioStage: View {
         }
         .compatOnChange(of: model.immersive) { isImmersive in
             if isImmersive {
-                model.endGesture()
+                model.endNonWidgetGesture()
             }
         }
         .compatOnChange(of: model.profileID) { _ in
@@ -137,11 +143,20 @@ struct StudioStage: View {
         }
     }
 
-    private func moveWidget(_ kind: StudioWidgets.Kind, _ value: StudioTheme.Widget, _ finished: Bool) {
-        var next = model.theme
-        if kind == .clock { next.clock = value } else { next.agents = value }
-        model.set(next, gesture: StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: kind == .clock))
-        if finished { model.endGesture() }
+    private func moveWidget(
+        _ kind: StudioWidgets.Kind,
+        _ value: StudioTheme.Widget,
+        _ phase: StudioWidgets.MovePhase,
+        for targetProfileID: UUID
+    ) {
+        switch phase {
+        case .dragging:
+            model.moveWidget(kind, to: value, finished: false, for: targetProfileID)
+        case .finished:
+            model.moveWidget(kind, to: value, finished: true, for: targetProfileID)
+        case .interrupted:
+            model.settleInterruptedWidgetMove(kind, to: value, for: targetProfileID)
+        }
     }
 }
 

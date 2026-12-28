@@ -4594,4 +4594,190 @@ final class GridStateTests: XCTestCase {
         XCTAssertFalse(GridState.isLiveRegularRunningApp(apps[6], excludingBundleID: "com.halo.launcher"))
         XCTAssertTrue(GridState.isLiveRegularRunningApp(apps[0], excludingBundleID: "com.halo.launcher"))
     }
+
+    // MARK: - Batch 237 / Wave-104: Background catalog refresh stale iconDecodeTask cancellation
+
+    private final class RecordedIconBatchRequestsBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var batches: [[(bundleID: String, url: URL?)]] = []
+
+        func append(_ batch: [(bundleID: String, url: URL?)]) {
+            lock.lock()
+            batches.append(batch)
+            lock.unlock()
+        }
+
+        func snapshot() -> [[(bundleID: String, url: URL?)]] {
+            lock.lock()
+            defer { lock.unlock() }
+            return batches
+        }
+    }
+
+    func test_backgroundCatalogRefresh_cancelsStaleInFlightIconBatchWithoutPoisoningFailedSetAndRequeuesSurvivingUrgent() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        let recordedRequests = RecordedIconBatchRequestsBox()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let oldURL = URL(fileURLWithPath: "/Applications/OldLocation/Updated.app")
+        let newURL = URL(fileURLWithPath: "/Applications/NewLocation/Updated.app")
+        let survivingURL = URL(fileURLWithPath: "/Applications/Surviving.app")
+        let idleURL = URL(fileURLWithPath: "/Applications/Idle.app")
+
+        let updatedOld = GridState.GridApp(bundleID: "com.test.race.updated", name: "Updated", url: oldURL)
+        let updatedNew = GridState.GridApp(bundleID: "com.test.race.updated", name: "Updated", url: newURL)
+        let surviving = GridState.GridApp(bundleID: "com.test.race.surviving", name: "Surviving", url: survivingURL)
+        let idle = GridState.GridApp(bundleID: "com.test.race.idle", name: "Idle", url: idleURL)
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+        state.iconBatchRequestObserver = { batch in recordedRequests.append(batch) }
+
+        // 1. Cold scan populates initial catalog and finishes initial prefetch (Batch 0).
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [updatedOld, surviving, idle])
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 3, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        // 2. Request urgent decodes for both updatedOld (old URL) and surviving (valid URL);
+        //    suspend Batch 1 mid-flight while the app moves on disk.
+        state.requestIconDecode(bundleID: updatedOld.bundleID, url: oldURL)
+        state.requestIconDecode(bundleID: surviving.bundleID, url: survivingURL)
+        await decoder.waitForBatchCount(2)
+        XCTAssertTrue(state.isDecodingIcons)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 2)
+
+        let requestsBeforeRefresh = recordedRequests.snapshot()
+        XCTAssertEqual(requestsBeforeRefresh.count, 2)
+        XCTAssertEqual(requestsBeforeRefresh[1].map(\.bundleID), [updatedOld.bundleID, surviving.bundleID])
+        XCTAssertEqual(requestsBeforeRefresh[1].first?.url, oldURL)
+
+        // 3. Warm re-entry detects changed fingerprint and runs background catalog refresh
+        //    delivering updatedNew (moved to newURL) while Batch 1 is still suspended.
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        await scanner.resumeScan(at: 1, with: [updatedNew, surviving, idle])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        // 4. Refresh must cancel Batch 1's generation and immediately start a fresh Batch 2
+        //    covering surviving (re-queued urgently) and updatedNew with its newURL.
+        await decoder.waitForBatchCount(3)
+        XCTAssertTrue(state.isDecodingIcons)
+        XCTAssertEqual(state.app(forBundleID: updatedNew.bundleID)?.url, newURL)
+
+        let requestsAfterRefresh = recordedRequests.snapshot()
+        XCTAssertEqual(requestsAfterRefresh.count, 3)
+        let freshBatch = requestsAfterRefresh[2]
+        XCTAssertEqual(freshBatch.map(\.bundleID), [surviving.bundleID, updatedNew.bundleID])
+        XCTAssertEqual(freshBatch[0].url, survivingURL)
+        XCTAssertEqual(freshBatch[1].url, newURL, "fresh decode batch must use the updated app's new URL")
+
+        // 5. Stale Batch 1 now completes with a failure for the vanished oldURL and a stale decoded hit:
+        //    must be completely ignored — never poisoning iconDecodeFailed, bumping revision, or niling Batch 2.
+        let revisionBeforeStaleReturn = state.iconCacheRevision
+        await decoder.resumeBatch(at: 1, with: (decoded: 1, failed: [updatedOld.bundleID]))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(
+            state.failedIconDecodeCount,
+            0,
+            "stale cancelled batch failure must not permanently poison iconDecodeFailed"
+        )
+        XCTAssertEqual(
+            state.iconCacheRevision,
+            revisionBeforeStaleReturn,
+            "stale cancelled batch must not bump iconCacheRevision"
+        )
+        XCTAssertTrue(
+            state.isDecodingIcons,
+            "stale cancelled batch exit must not clobber active new iconDecodeTask"
+        )
+
+        // 6. Fresh Batch 2 finishes cleanly and drains urgentIconInFlight to 0.
+        await decoder.resumeBatch(at: 2, with: (decoded: 2, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+        XCTAssertEqual(state.iconCacheRevision, revisionBeforeStaleReturn + 1)
+    }
+
+    func test_backgroundCatalogRefresh_removedOnlyCancelsStaleBatchAndRestartsSurvivingUrgentDecode() async {
+        AppIconResolver._resetCacheForTests()
+        let scanner = ControlledScanner()
+        let decoder = ControlledIconBatchDecoder()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await decoder.resumeAllPending()
+            }
+        }
+
+        let removed = app("com.test.removeonly.removed", "Removed")
+        let surviving = app("com.test.removeonly.surviving", "Surviving")
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "r1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.iconBatchDecoderOverride = { ids in await decoder.decode(ids) }
+
+        // 1. Cold scan populates [removed, surviving] and drains initial prefetch (Batch 0).
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [removed, surviving])
+        await waitUntil { !state.isLoading }
+        await decoder.waitForBatchCount(1)
+        await decoder.resumeBatch(at: 0, with: (decoded: 2, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+
+        // 2. Suspend urgent Batch 1 decoding both removed and surviving.
+        state.requestIconDecode(bundleID: removed.bundleID, url: removed.url)
+        state.requestIconDecode(bundleID: surviving.bundleID, url: surviving.url)
+        await decoder.waitForBatchCount(2)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 2)
+
+        // 3. Background refresh removes `removed` only (empty addedIDs and updatedIDs):
+        //    cancels stale Batch 1 and MUST still restart decoding for surviving (not strand it).
+        fingerprintBox.set(fakeFingerprint(tag: "r2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(2)
+        await scanner.resumeScan(at: 1, with: [surviving])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        await decoder.waitForBatchCount(3)
+        let batches = await decoder.receivedBatches
+        XCTAssertEqual(batches[2], [surviving.bundleID])
+        XCTAssertEqual(state.inFlightUrgentIconCount, 1)
+
+        // 4. Stale Batch 1 fails both IDs -> completely ignored.
+        await decoder.resumeBatch(at: 1, with: (decoded: 0, failed: [removed.bundleID, surviving.bundleID]))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+        XCTAssertTrue(state.isDecodingIcons)
+
+        // 5. Fresh Batch 2 succeeds for surviving and drains cleanly.
+        await decoder.resumeBatch(at: 2, with: (decoded: 1, failed: []))
+        await waitUntil { !state.isDecodingIcons }
+        XCTAssertEqual(state.failedIconDecodeCount, 0)
+        XCTAssertEqual(state.inFlightUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingUrgentIconCount, 0)
+        XCTAssertEqual(state.pendingPrefetchIconCount, 0)
+    }
 }

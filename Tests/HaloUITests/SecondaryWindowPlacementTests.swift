@@ -1897,6 +1897,229 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenTransition.count, 4)
     }
 
+    func test_settingsWindowVisibilityPolicy_epochAwareExportGuards_truthTablesAndCloseReopen() {
+        // shouldDeliverExportFeedback(isWindowOpen:startEpoch:currentEpoch:)
+        let epochPairs: [(start: UInt64, current: UInt64, matches: Bool)] = [
+            (0, 0, true),
+            (3, 3, true),
+            (3, 4, false),
+            (4, 3, false),
+            (UInt64.max, UInt64.max, true),
+            (UInt64.max, 0, false),
+        ]
+        for isWindowOpen in [false, true] {
+            for pair in epochPairs {
+                let expected = isWindowOpen && pair.matches
+                XCTAssertEqual(
+                    SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                        isWindowOpen: isWindowOpen,
+                        startEpoch: pair.start,
+                        currentEpoch: pair.current
+                    ),
+                    expected,
+                    "Mismatch for isWindowOpen=\(isWindowOpen) start=\(pair.start) current=\(pair.current)"
+                )
+            }
+        }
+
+        // shouldApplyWindowScopedSideEffect(isWindowOpen:isTaskCancelled:startEpoch:currentEpoch:)
+        var sideEffectCases = 0
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for sameEpoch in [false, true] {
+                    sideEffectCases += 1
+                    let startEpoch: UInt64 = 7
+                    let currentEpoch: UInt64 = sameEpoch ? 7 : 8
+                    let expected = isWindowOpen && !isTaskCancelled && sameEpoch
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                            isWindowOpen: isWindowOpen,
+                            isTaskCancelled: isTaskCancelled,
+                            startEpoch: startEpoch,
+                            currentEpoch: currentEpoch
+                        ),
+                        expected,
+                        "Mismatch for isWindowOpen=\(isWindowOpen) isTaskCancelled=\(isTaskCancelled) sameEpoch=\(sameEpoch)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(sideEffectCases, 8)
+
+        // 5-arg shouldDeliverExportFeedback exhaustive 16-case truth table
+        var fullFeedbackCases = 0
+        for isTaskCancelled in [false, true] {
+            for isMatchingTaskID in [false, true] {
+                for isWindowOpen in [false, true] {
+                    for sameEpoch in [false, true] {
+                        fullFeedbackCases += 1
+                        let startEpoch: UInt64 = 12
+                        let currentEpoch: UInt64 = sameEpoch ? 12 : 13
+                        let expected = !isTaskCancelled && isMatchingTaskID && isWindowOpen && sameEpoch
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                                isTaskCancelled: isTaskCancelled,
+                                isMatchingTaskID: isMatchingTaskID,
+                                isWindowOpen: isWindowOpen,
+                                startEpoch: startEpoch,
+                                currentEpoch: currentEpoch
+                            ),
+                            expected,
+                            "Mismatch for cancelled=\(isTaskCancelled) matching=\(isMatchingTaskID) open=\(isWindowOpen) sameEpoch=\(sameEpoch)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(fullFeedbackCases, 16)
+
+        // Scenario: sheet dismissed while Settings stays open -> same session completes cleanly.
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: true))
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: true,
+                isTaskCancelled: false,
+                startEpoch: 5,
+                currentEpoch: 5
+            )
+        )
+
+        // Scenario: Settings closed (epoch 5 -> 6) and immediately reopened (isWindowOpen == true, epoch 6)
+        // before a stale detached worker finishes. Even if cancellation were missed, epoch mismatch blocks it.
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: true,
+                isTaskCancelled: false,
+                startEpoch: 5,
+                currentEpoch: 6
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                isTaskCancelled: false,
+                isMatchingTaskID: true,
+                isWindowOpen: true,
+                startEpoch: 5,
+                currentEpoch: 6
+            )
+        )
+    }
+
+    // MARK: - ActionsFocusTransitionPolicy
+
+    func test_actionsFocusTransitionPolicy_exhaustiveTruthTableAndRevealScenarios() {
+        // Exhaustive 8-case truth table without bundle IDs (nil bundle IDs => cancel any active reveal task)
+        var baseCases = 0
+        for hasActiveSheet in [false, true] {
+            for hasPendingEditor in [false, true] {
+                for hasActiveRevealTask in [false, true] {
+                    baseCases += 1
+                    let decision = ActionsFocusTransitionPolicy.resolve(
+                        hasActiveSheet: hasActiveSheet,
+                        hasPendingEditor: hasPendingEditor,
+                        hasActiveRevealTask: hasActiveRevealTask
+                    )
+                    XCTAssertEqual(
+                        decision,
+                        ActionsFocusTransitionPolicy.Decision(
+                            shouldDismissSheet: hasActiveSheet,
+                            shouldClearPendingEditor: hasPendingEditor,
+                            shouldCancelRevealTask: hasActiveRevealTask
+                        ),
+                        "Mismatch for sheet=\(hasActiveSheet) pending=\(hasPendingEditor) reveal=\(hasActiveRevealTask)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(baseCases, 8)
+
+        // Scenario 1: `.editor(AppA)` is open while deep link focuses `AppB` -> dismiss sheet & cancel AppA reveal.
+        XCTAssertEqual(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: true,
+                hasPendingEditor: false,
+                hasActiveRevealTask: true,
+                revealingBundleID: "com.example.AppA",
+                targetBundleID: "com.example.AppB"
+            ),
+            ActionsFocusTransitionPolicy.Decision(
+                shouldDismissSheet: true,
+                shouldClearPendingEditor: false,
+                shouldCancelRevealTask: true
+            )
+        )
+
+        // Scenario 2: `.picker` open with queued `pendingEditorBundleID` -> clear pending & dismiss picker.
+        XCTAssertEqual(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: true,
+                hasPendingEditor: true,
+                hasActiveRevealTask: false,
+                revealingBundleID: nil,
+                targetBundleID: "com.example.AppB"
+            ),
+            ActionsFocusTransitionPolicy.Decision(
+                shouldDismissSheet: true,
+                shouldClearPendingEditor: true,
+                shouldCancelRevealTask: false
+            )
+        )
+
+        // Scenario 3: `.editor(AppA)` open while focusing same `AppA` (e.g. Undo toast) -> still dismiss stale editor,
+        // while keeping an in-flight Finder reveal for the same `AppA`.
+        XCTAssertEqual(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: true,
+                hasPendingEditor: false,
+                hasActiveRevealTask: true,
+                revealingBundleID: "com.example.AppA",
+                targetBundleID: "com.example.AppA"
+            ),
+            ActionsFocusTransitionPolicy.Decision(
+                shouldDismissSheet: true,
+                shouldClearPendingEditor: false,
+                shouldCancelRevealTask: false
+            )
+        )
+
+        // Scenario 4: `.picker` already dismissed (`hasActiveSheet == false`) while `pendingEditorBundleID`
+        // is still queued waiting for `onDismiss` handoff -> clear pending editor so it doesn't pop over AppB.
+        XCTAssertEqual(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: false,
+                hasPendingEditor: true,
+                hasActiveRevealTask: false,
+                revealingBundleID: nil,
+                targetBundleID: "com.example.AppB"
+            ),
+            ActionsFocusTransitionPolicy.Decision(
+                shouldDismissSheet: false,
+                shouldClearPendingEditor: true,
+                shouldCancelRevealTask: false
+            )
+        )
+
+        // Scenario 5: Active reveal task with missing revealingBundleID (or targetBundleID) defensively cancels.
+        XCTAssertTrue(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: false,
+                hasPendingEditor: false,
+                hasActiveRevealTask: true,
+                revealingBundleID: nil,
+                targetBundleID: "com.example.AppB"
+            ).shouldCancelRevealTask
+        )
+        XCTAssertTrue(
+            ActionsFocusTransitionPolicy.resolve(
+                hasActiveSheet: false,
+                hasPendingEditor: false,
+                hasActiveRevealTask: true,
+                revealingBundleID: "com.example.AppA",
+                targetBundleID: nil
+            ).shouldCancelRevealTask
+        )
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

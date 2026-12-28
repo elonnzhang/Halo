@@ -209,6 +209,27 @@ struct ActionsTab: View {
     }
 
     private func applyFocusBundleID(_ id: String) {
+        let decision = ActionsFocusTransitionPolicy.resolve(
+            hasActiveSheet: sheet != nil,
+            hasPendingEditor: pendingEditorBundleID != nil,
+            hasActiveRevealTask: revealTask != nil,
+            revealingBundleID: revealingBundleID,
+            targetBundleID: id
+        )
+        // Clear pending handoff before dismissing the sheet so `.sheet`'s
+        // `onDismiss` never opens a stale app's editor over the focused target.
+        if decision.shouldClearPendingEditor {
+            pendingEditorBundleID = nil
+        }
+        if decision.shouldDismissSheet {
+            sheet = nil
+        }
+        if decision.shouldCancelRevealTask {
+            revealRequestID = UUID()
+            revealTask?.cancel()
+            revealTask = nil
+            revealingBundleID = nil
+        }
         draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
         selectedBundleID = id
         focusBundleID = nil

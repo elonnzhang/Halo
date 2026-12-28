@@ -525,18 +525,29 @@ enum SettingsDiagnostics {
     /// while still releasing the shared lock.
     @discardableResult
     static func runExport(
+        onCleanup: (@MainActor () -> Void)? = nil,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> Task<Void, Never>? {
         guard !isExporting else { return nil }
         isExporting = true
 
         return Task { @MainActor in
-            defer { isExporting = false }
-            let result = await Task.detached(priority: .userInitiated) {
+            defer {
+                isExporting = false
+                onCleanup?()
+            }
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) {
                 Result<URL, Error> {
-                    try DiagnosticLog.export()
+                    try Task.checkCancellation()
+                    return try DiagnosticLog.export()
                 }
-            }.value
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard !Task.isCancelled else { return }
             completion(result)
         }
@@ -547,38 +558,54 @@ enum SettingsDiagnostics {
     /// inline toast feedback.
     @discardableResult
     static func export(toastCenter: SettingsToastCenter = .shared) -> Task<Void, Never>? {
-        runExport { result in
-            guard !Task.isCancelled else { return }
-            switch result {
-            case .success(let url):
-                if toastCenter.isHostVisible {
+        guard toastCenter.isHostVisible else { return nil }
+        let startEpoch = toastCenter.hostSessionEpoch
+        let registrationID = UUID()
+        guard let task = runExport(
+            onCleanup: {
+                toastCenter.unregisterWindowScopedTask(id: registrationID)
+            },
+            completion: { result in
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: true,
+                    isWindowOpen: toastCenter.isHostVisible,
+                    startEpoch: startEpoch,
+                    currentEpoch: toastCenter.hostSessionEpoch
+                ) else { return }
+                switch result {
+                case .success(let url):
                     NSWorkspace.shared.activateFileViewerSelecting([url])
+                    toastCenter.show(
+                        NSLocalizedString(
+                            "Diagnostic log exported",
+                            comment: "Toast message shown after exporting diagnostic log"
+                        ),
+                        systemImage: "checkmark.circle.fill",
+                        tone: .success,
+                        duration: 3.5
+                    )
+                case .failure(let error):
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Could not export diagnostic log: %@",
+                            comment: "Toast message shown when diagnostic log export fails"
+                        ),
+                        error.localizedDescription
+                    )
+                    toastCenter.show(
+                        message,
+                        systemImage: "exclamationmark.triangle.fill",
+                        tone: .warning,
+                        duration: 5.0
+                    )
                 }
-                toastCenter.show(
-                    NSLocalizedString(
-                        "Diagnostic log exported",
-                        comment: "Toast message shown after exporting diagnostic log"
-                    ),
-                    systemImage: "checkmark.circle.fill",
-                    tone: .success,
-                    duration: 3.5
-                )
-            case .failure(let error):
-                let message = String(
-                    format: NSLocalizedString(
-                        "Could not export diagnostic log: %@",
-                        comment: "Toast message shown when diagnostic log export fails"
-                    ),
-                    error.localizedDescription
-                )
-                toastCenter.show(
-                    message,
-                    systemImage: "exclamationmark.triangle.fill",
-                    tone: .warning,
-                    duration: 5.0
-                )
             }
+        ) else { return nil }
+        toastCenter.registerWindowScopedTask(id: registrationID) {
+            task.cancel()
         }
+        return task
     }
 }
 
@@ -629,14 +656,47 @@ final class SettingsToastCenter: ObservableObject {
 
     @Published private(set) var current: SettingsToastItem?
     private(set) var isHostVisible: Bool = false
+    private(set) var hostSessionEpoch: UInt64 = 0
     private var dismissTask: Task<Void, Never>?
+    private var windowScopedTasks: [UUID: @MainActor () -> Void] = [:]
 
     private init() {}
 
     func setHostVisible(_ visible: Bool) {
         isHostVisible = visible
         if !visible {
+            hostSessionEpoch &+= 1
             dismiss()
+            cancelWindowScopedTasks()
+        }
+    }
+
+    /// Registers a cancellation closure for an async task that may outlive its
+    /// presenting sheet while the Settings window remains open, ensuring the
+    /// task is cancelled immediately if the Settings window closes.
+    @discardableResult
+    func registerWindowScopedTask(
+        id: UUID = UUID(),
+        cancel: @escaping @MainActor () -> Void
+    ) -> UUID {
+        guard isHostVisible else {
+            cancel()
+            return id
+        }
+        windowScopedTasks[id] = cancel
+        return id
+    }
+
+    func unregisterWindowScopedTask(id: UUID) {
+        windowScopedTasks.removeValue(forKey: id)
+    }
+
+    private func cancelWindowScopedTasks() {
+        guard !windowScopedTasks.isEmpty else { return }
+        let tasks = windowScopedTasks
+        windowScopedTasks.removeAll()
+        for cancel in tasks.values {
+            cancel()
         }
     }
 

@@ -527,10 +527,12 @@ struct ProfileCardSheet: View {
     }
 
     private func cancelInFlightExports() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
         copyTask?.cancel()
         copyTask = nil
         copyTaskID = UUID()
         isCopying = false
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: saveTaskID)
         saveTask?.cancel()
         saveTask = nil
         saveTaskID = UUID()
@@ -742,22 +744,43 @@ struct ProfileCardSheet: View {
         // colors off-main, then complete the user-initiated copy onto
         // NSPasteboard while Settings remains open, or cancel cleanly if
         // Settings closes.
+        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
         copyTask?.cancel()
         let taskID = UUID()
         copyTaskID = taskID
         isCopying = true
-        copyTask = Task { @MainActor in
+        let task = Task { @MainActor in
             defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
                 if copyTaskID == taskID {
                     isCopying = false
                     copyTask = nil
                 }
             }
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: copyTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
+
             let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
             guard ProfileCardModel.shouldApplyExportSideEffect(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: copyTaskID == taskID,
                 isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
@@ -765,6 +788,12 @@ struct ProfileCardSheet: View {
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: copyTaskID == taskID,
                     isWindowOpen: isWindowCurrentlyOpen
+                ),
+                SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    isTaskCancelled: Task.isCancelled,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
                 presentErrorAlert(
@@ -778,11 +807,21 @@ struct ProfileCardSheet: View {
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: copyTaskID == taskID,
                 isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
             writeRenderedCardToPasteboard(rendered)
             if isSheetVisible {
                 showCopiedConfirmation()
             }
+        }
+        copyTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
+            task.cancel()
         }
     }
 
@@ -817,6 +856,7 @@ struct ProfileCardSheet: View {
                   hasActiveModalWindow: NSApp?.modalWindow != nil
               ) else { return }
         isSaving = true
+        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
 
         let panel = NSSavePanel()
         panel.title = NSLocalizedString("Save Profile Card", comment: "")
@@ -833,7 +873,12 @@ struct ProfileCardSheet: View {
             isSaving = false
             return
         }
-        guard isWindowCurrentlyOpen else {
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isTaskCancelled: false,
+            startEpoch: startEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ) else {
             isSaving = false
             return
         }
@@ -845,21 +890,41 @@ struct ProfileCardSheet: View {
         // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
         // write finish cleanly while Settings remains open, or cancel cleanly
         // if Settings closes; gate in-sheet UI updates with `isSheetVisible`.
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: saveTaskID)
         saveTask?.cancel()
         let taskID = UUID()
         saveTaskID = taskID
-        saveTask = Task { @MainActor in
+        let task = Task { @MainActor in
             defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
                 if saveTaskID == taskID {
                     isSaving = false
                     saveTask = nil
                 }
             }
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: saveTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
+
             let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
             guard ProfileCardModel.shouldApplyExportSideEffect(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: saveTaskID == taskID,
                 isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
@@ -867,6 +932,12 @@ struct ProfileCardSheet: View {
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: saveTaskID == taskID,
                     isWindowOpen: isWindowCurrentlyOpen
+                ),
+                SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    isTaskCancelled: Task.isCancelled,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 HaloLog.settings.error("Failed to render profile card PNG")
                 presentErrorAlert(
@@ -880,6 +951,12 @@ struct ProfileCardSheet: View {
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: saveTaskID == taskID,
                 isWindowOpen: isWindowCurrentlyOpen
+            ),
+            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
 
             let pngData = rendered.pngData
@@ -903,7 +980,9 @@ struct ProfileCardSheet: View {
                 SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 if isSheetVisible {
                     showSavedConfirmation()
@@ -933,7 +1012,9 @@ struct ProfileCardSheet: View {
                 SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    startEpoch: startEpoch,
+                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
                 let nsError = error as NSError
                 HaloLog.settings.error(
@@ -944,6 +1025,10 @@ struct ProfileCardSheet: View {
                     message: error.localizedDescription
                 )
             }
+        }
+        saveTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
+            task.cancel()
         }
     }
 
