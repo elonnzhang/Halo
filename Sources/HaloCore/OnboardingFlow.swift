@@ -287,6 +287,29 @@ public struct OnboardingFlow: Equatable, Sendable {
             && !hasInteractiveChild
     }
 
+    /// Whether onboarding's 25 Hz `DoubleTapMonitor` should actively poll.
+    /// Runs only while onboarding is active, the system is awake/unlocked,
+    /// and the current step listens for double-tap gestures (`.summon`, `.aim`).
+    public static func shouldRunDoubleTapMonitor(
+        isRunning: Bool,
+        step: OnboardingStep,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isRunning && !isSystemSuspended && step.usesDoubleTapMonitor
+    }
+
+    /// Whether onboarding's 1 Hz Accessibility trust polling timer should run.
+    /// Runs only while onboarding is active, the system is awake/unlocked,
+    /// the user is on `.permission`, and Accessibility is not yet granted.
+    public static func shouldRunAXPolling(
+        isRunning: Bool,
+        step: OnboardingStep,
+        accessibilityGranted: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isRunning && !isSystemSuspended && step == .permission && !accessibilityGranted
+    }
+
     /// Whether leaving the permission step should raise the fullscreen welcome
     /// overlay back to `.modalPanel`. Returns `false` once dismissal has begun
     /// so the fading overlay never flashes back over System Settings.

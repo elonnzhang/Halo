@@ -84,7 +84,8 @@ struct StudioStage: View {
                     unit: model.immersive ? 1 : min(0.88, max(0.58, proxy.size.width / 1020)),
                     focusReset: model.stageFocusReset,
                     clockActive: StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
-                        isWindowOpen: model.isWindowOpen
+                        isWindowOpen: model.isWindowOpen,
+                        isMiniaturized: model.isMiniaturized
                     ),
                     onMove: mover
                 )

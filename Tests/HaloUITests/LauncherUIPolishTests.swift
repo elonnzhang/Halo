@@ -1716,6 +1716,114 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(reducedPulsing.opacity, 0.85, accuracy: 0.0001)
     }
 
+    // MARK: - Batch 250 / Wave-110: Pause PracticeGuidedPulse & embedded EmptySlotMark when window is inactive
+
+    func test_practiceGuidedPulse_shouldAnimateAndResolvedAppearance_exhaustiveTruthTables() {
+        var animateCases = 0
+        var appearanceCases = 0
+        for reduceMotion in [false, true] {
+            for isWindowActive in [false, true] {
+                animateCases += 1
+                let expectedAnimate = !reduceMotion && isWindowActive
+                XCTAssertEqual(
+                    PracticeGuidedPulse.shouldAnimate(
+                        reduceMotion: reduceMotion,
+                        isWindowActive: isWindowActive
+                    ),
+                    expectedAnimate,
+                    "shouldAnimate mismatch for reduceMotion=\(reduceMotion) isWindowActive=\(isWindowActive)"
+                )
+
+                for pulsing in [false, true] {
+                    appearanceCases += 1
+                    let appearance = PracticeGuidedPulse.resolvedAppearance(
+                        reduceMotion: reduceMotion,
+                        isWindowActive: isWindowActive,
+                        pulsing: pulsing
+                    )
+                    if expectedAnimate {
+                        XCTAssertEqual(
+                            appearance.shadowRadius,
+                            pulsing ? 14 : 4,
+                            accuracy: 0.0001,
+                            "shadowRadius mismatch for reduceMotion=\(reduceMotion) isWindowActive=\(isWindowActive) pulsing=\(pulsing)"
+                        )
+                        XCTAssertEqual(
+                            appearance.opacity,
+                            pulsing ? 0.95 : 0.35,
+                            accuracy: 0.0001,
+                            "opacity mismatch for reduceMotion=\(reduceMotion) isWindowActive=\(isWindowActive) pulsing=\(pulsing)"
+                        )
+                    } else {
+                        XCTAssertEqual(
+                            appearance.shadowRadius,
+                            10,
+                            accuracy: 0.0001,
+                            "Static shadowRadius expected when paused (reduceMotion=\(reduceMotion) isWindowActive=\(isWindowActive) pulsing=\(pulsing))"
+                        )
+                        XCTAssertEqual(
+                            appearance.opacity,
+                            0.85,
+                            accuracy: 0.0001,
+                            "Static opacity expected when paused (reduceMotion=\(reduceMotion) isWindowActive=\(isWindowActive) pulsing=\(pulsing))"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(animateCases, 4)
+        XCTAssertEqual(appearanceCases, 8)
+    }
+
+    func test_emptySlotMark_shouldBreathe_exhaustive16CombinationTruthTable() {
+        var seen = Set<Int>()
+        for active in [false, true] {
+            for reduceMotion in [false, true] {
+                for isPracticeMode in [false, true] {
+                    for isWindowActive in [false, true] {
+                        let mask = (active ? 8 : 0)
+                            | (reduceMotion ? 4 : 0)
+                            | (isPracticeMode ? 2 : 0)
+                            | (isWindowActive ? 1 : 0)
+                        seen.insert(mask)
+                        let expected = active && !reduceMotion && (!isPracticeMode || isWindowActive)
+                        XCTAssertEqual(
+                            EmptySlotMark.shouldBreathe(
+                                active: active,
+                                reduceMotion: reduceMotion,
+                                isPracticeMode: isPracticeMode,
+                                isWindowActive: isWindowActive
+                            ),
+                            expected,
+                            "Mismatch for active=\(active) reduceMotion=\(reduceMotion) isPracticeMode=\(isPracticeMode) isWindowActive=\(isWindowActive)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+
+        // Critical invariant: live floating non-activating HaloWindow reports controlActiveState == .inactive,
+        // so live Wheel (`isPracticeMode: false`) must still breathe when hovered and Reduce Motion is off.
+        XCTAssertTrue(
+            EmptySlotMark.shouldBreathe(
+                active: true,
+                reduceMotion: false,
+                isPracticeMode: false,
+                isWindowActive: false
+            )
+        )
+        // Embedded windows (`isPracticeMode: true` — Practice Arena, Studio, Onboarding) pause while inactive.
+        XCTAssertFalse(
+            EmptySlotMark.shouldBreathe(
+                active: true,
+                reduceMotion: false,
+                isPracticeMode: true,
+                isWindowActive: false
+            )
+        )
+    }
+
     // MARK: - Batch 141 / Wave-56: Color Memory feedback keeps unrevealed slots hidden
 
     func test_isSlotIdentityHidden_respectsHideIdentitiesRegardlessOfInteractiveState() {

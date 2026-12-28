@@ -399,6 +399,13 @@ public enum LauncherSuspendPolicy {
     ) -> Bool {
         isLauncherHidden && !isGridMode && (hasPendingSlotRefresh || hasDeferredActivation)
     }
+
+    public static func shouldRunDoubleTapMonitor(
+        isSystemSuspended: Bool,
+        triggersPaused: Bool
+    ) -> Bool {
+        !isSystemSuspended && !triggersPaused
+    }
 }
 
 /// Pure deferral, preservation, and replay policy for frontmost-app profile

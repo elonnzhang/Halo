@@ -1271,12 +1271,45 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertFalse(agentsKey.isEmpty)
         XCTAssertNotEqual(clockKey, agentsKey)
 
-        // shouldRunWidgetClockTimer
+        // shouldRunWidgetClockTimer (default arg + exhaustive 4-combination truth table)
         XCTAssertFalse(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: false))
         XCTAssertTrue(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: true))
 
         // shouldReleaseDecodedArtworkOnClose
         XCTAssertTrue(StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose())
+    }
+
+    func test_studioWindowLifecyclePolicy_miniaturizeIdleSuspensionTruthTables() {
+        let cases: [(isWindowOpen: Bool, isMiniaturized: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  false),
+            (true,  false, true),
+            (true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isWindowOpen ? 2 : 0) | (c.isMiniaturized ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
+                    isWindowOpen: c.isWindowOpen,
+                    isMiniaturized: c.isMiniaturized
+                ),
+                c.expected,
+                "shouldRunWidgetClockTimer mismatch for isWindowOpen=\(c.isWindowOpen) isMiniaturized=\(c.isMiniaturized)"
+            )
+            XCTAssertEqual(
+                StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                    isWindowOpen: c.isWindowOpen,
+                    isMiniaturized: c.isMiniaturized
+                ),
+                c.expected,
+                "shouldProcessLiveRefresh mismatch for isWindowOpen=\(c.isWindowOpen) isMiniaturized=\(c.isMiniaturized)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
     }
 
     func test_studioWindowLifecyclePolicy_toolSheetAndProfileFilePanelTruthTables() {

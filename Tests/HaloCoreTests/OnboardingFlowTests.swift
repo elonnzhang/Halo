@@ -676,6 +676,60 @@ final class OnboardingFlowTests: XCTestCase {
         }
     }
 
+    func testShouldRunDoubleTapMonitorExhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for step in OnboardingStep.allCases {
+            for isRunning in bools {
+                for isSystemSuspended in bools {
+                    let expected = isRunning && !isSystemSuspended && step.usesDoubleTapMonitor
+                    let actual = OnboardingFlow.shouldRunDoubleTapMonitor(
+                        isRunning: isRunning,
+                        step: step,
+                        isSystemSuspended: isSystemSuspended
+                    )
+                    XCTAssertEqual(
+                        actual,
+                        expected,
+                        "step=\(step) isRunning=\(isRunning) isSystemSuspended=\(isSystemSuspended)"
+                    )
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, OnboardingStep.allCases.count * 4)
+    }
+
+    func testShouldRunAXPollingExhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for step in OnboardingStep.allCases {
+            for isRunning in bools {
+                for accessibilityGranted in bools {
+                    for isSystemSuspended in bools {
+                        let expected = isRunning
+                            && !isSystemSuspended
+                            && step == .permission
+                            && !accessibilityGranted
+                        let actual = OnboardingFlow.shouldRunAXPolling(
+                            isRunning: isRunning,
+                            step: step,
+                            accessibilityGranted: accessibilityGranted,
+                            isSystemSuspended: isSystemSuspended
+                        )
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "step=\(step) isRunning=\(isRunning) accessibilityGranted=\(accessibilityGranted) isSystemSuspended=\(isSystemSuspended)"
+                        )
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, OnboardingStep.allCases.count * 8)
+    }
+
     func testShouldRestoreOverlayLevelBlocksRestorationWhileDismissing() {
         XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
         XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))

@@ -932,7 +932,12 @@ private struct SlotContent: View {
             // Match the on-screen size of real app icons (iconCanvas above
             // draws into `iconSize - 6`) so the dashed placeholder shares
             // the wheel's visual rhythm.
-            EmptySlotMark(active: wheelHovered, highContrast: highContrast, drawnSize: drawnIconSize)
+            EmptySlotMark(
+                active: wheelHovered,
+                highContrast: highContrast,
+                drawnSize: drawnIconSize,
+                isPracticeMode: isPracticeMode
+            )
                 .frame(width: drawnIconSize,
                        height: drawnIconSize)
         }
@@ -1090,10 +1095,29 @@ internal struct EmptySlotMark: View {
     let active: Bool
     let highContrast: Bool
     var drawnSize: CGFloat = 42
+    var isPracticeMode: Bool = false
 
     @State private var animating = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var isWindowActive: Bool {
+        controlActiveState != .inactive
+    }
+
+    private var isBreathingSuspended: Bool {
+        reduceMotion || (isPracticeMode && !isWindowActive)
+    }
+
+    internal static func shouldBreathe(
+        active: Bool,
+        reduceMotion: Bool,
+        isPracticeMode: Bool,
+        isWindowActive: Bool
+    ) -> Bool {
+        active && !reduceMotion && (!isPracticeMode || isWindowActive)
+    }
 
     internal static func strokeWidth(highContrast: Bool) -> CGFloat {
         highContrast ? 1.35 : 1.0
@@ -1119,7 +1143,14 @@ internal struct EmptySlotMark: View {
 
     var body: some View {
         let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
-        let highlighted = reduceMotion ? active : animating
+        let suspended = isBreathingSuspended
+        let shouldBreathe = Self.shouldBreathe(
+            active: active,
+            reduceMotion: reduceMotion,
+            isPracticeMode: isPracticeMode,
+            isWindowActive: isWindowActive
+        )
+        let highlighted = reduceMotion ? active : (!suspended && animating)
         let cornerRadius = Self.cornerRadius(forDrawnSize: drawnSize)
         let plusFontSize = Self.plusFontSize(forDrawnSize: drawnSize)
         return ZStack {
@@ -1132,29 +1163,36 @@ internal struct EmptySlotMark: View {
                 .font(.system(size: plusFontSize, weight: .light, design: .rounded))
                 .foregroundStyle(highlighted ? chrome.emptyMarkTextActive : chrome.emptyMarkText)
         }
-        .id(reduceMotion)
-        .onAppear { syncBreathing(to: active) }
-        .compatOnChange(of: active) { syncBreathing(to: $0) }
-        .compatOnChange(of: reduceMotion) { _ in syncBreathing(to: active) }
+        .id(suspended)
+        .onAppear { syncBreathing(to: shouldBreathe, suspended: suspended) }
+        .compatOnChange(of: shouldBreathe) { syncBreathing(to: $0, suspended: isBreathingSuspended) }
+        .compatOnChange(of: suspended) { newSuspended in
+            syncBreathing(
+                to: Self.shouldBreathe(
+                    active: active,
+                    reduceMotion: reduceMotion,
+                    isPracticeMode: isPracticeMode,
+                    isWindowActive: isWindowActive
+                ),
+                suspended: newSuspended
+            )
+        }
     }
 
-    private func syncBreathing(to shouldBreathe: Bool) {
-        guard !reduceMotion else {
-            // Reduce Motion: never animate. Reset `animating` to `false` so
-            // returning to normal motion can restart the breathing loop; the
-            // static active cue is carried by `highlighted = reduceMotion ? active : animating`.
-            withAnimation(.linear(duration: 0)) {
-                animating = false
-            }
-            return
-        }
+    private func syncBreathing(to shouldBreathe: Bool, suspended: Bool) {
         if shouldBreathe {
             withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
                 animating = true
             }
+        } else if suspended {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                animating = false
+            }
         } else {
             // A short non-repeating ease-out lets the dashed border settle
-            // back to idle without snapping mid-cycle.
+            // smoothly back to idle on hover exit without recreating the view.
             withAnimation(.easeOut(duration: 0.20)) {
                 animating = false
             }
@@ -1168,30 +1206,45 @@ internal struct PracticeGuidedPulse: View {
     let sector: StudioSector
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var isWindowActive: Bool {
+        controlActiveState != .inactive
+    }
+
+    internal static func shouldAnimate(reduceMotion: Bool, isWindowActive: Bool) -> Bool {
+        !reduceMotion && isWindowActive
+    }
 
     internal static func resolvedAppearance(
         reduceMotion: Bool,
+        isWindowActive: Bool = true,
         pulsing: Bool
     ) -> (shadowRadius: CGFloat, opacity: Double) {
-        if reduceMotion {
+        if !shouldAnimate(reduceMotion: reduceMotion, isWindowActive: isWindowActive) {
             return (10, 0.85)
         }
         return (pulsing ? 14 : 4, pulsing ? 0.95 : 0.35)
     }
 
     var body: some View {
-        let appearance = Self.resolvedAppearance(reduceMotion: reduceMotion, pulsing: pulse)
+        let shouldAnimate = Self.shouldAnimate(reduceMotion: reduceMotion, isWindowActive: isWindowActive)
+        let appearance = Self.resolvedAppearance(
+            reduceMotion: reduceMotion,
+            isWindowActive: isWindowActive,
+            pulsing: pulse
+        )
         return sector
             .stroke(Color.accentColor, lineWidth: 3)
             .shadow(color: Color.accentColor.opacity(0.8), radius: appearance.shadowRadius)
             .opacity(appearance.opacity)
-            .id(reduceMotion)
-            .onAppear { syncPulse(for: reduceMotion) }
-            .compatOnChange(of: reduceMotion) { syncPulse(for: $0) }
+            .id(shouldAnimate)
+            .onAppear { syncPulse(shouldAnimate: shouldAnimate) }
+            .compatOnChange(of: shouldAnimate) { syncPulse(shouldAnimate: $0) }
     }
 
-    private func syncPulse(for reduceMotion: Bool) {
-        if reduceMotion {
+    private func syncPulse(shouldAnimate: Bool) {
+        if !shouldAnimate {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {

@@ -310,6 +310,8 @@ final class StudioModel: ObservableObject {
     }
     @Published private(set) var artwork = StudioArtwork()
     @Published private(set) var isWindowOpen = false
+    @Published private(set) var isMiniaturized = false
+    private var needsSlotRefreshOnDeminiaturize = false
     @Published private(set) var loading = true
     @Published private(set) var saving = false
     @Published private(set) var generating = false
@@ -337,7 +339,11 @@ final class StudioModel: ObservableObject {
             if oldValue, !isPresentingModalPanel, isWindowOpen,
                !saving,
                !prefs.profiles.contains(where: { $0.id == profileID }) {
-                selectProfile(prefs.activeProfileID)
+                if isMiniaturized {
+                    noteBackgroundRefreshWhileMiniaturized()
+                } else {
+                    selectProfile(prefs.activeProfileID)
+                }
             }
         }
     }
@@ -526,6 +532,10 @@ final class StudioModel: ObservableObject {
         if !isWindowOpen {
             isWindowOpen = true
         }
+        if isMiniaturized {
+            isMiniaturized = false
+        }
+        needsSlotRefreshOnDeminiaturize = false
         tools.resumeCancelledProbes()
         failedAssetIDs.removeAll()
         if loadedProfiles.contains(id), profileID == id, !loading {
@@ -579,6 +589,12 @@ final class StudioModel: ObservableObject {
         showHandles = false
         profileID = id
         previewCount = 0
+        if StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized
+        ) {
+            needsSlotRefreshOnDeminiaturize = false
+        }
         refreshSlots(profile)
         selectedAppID = selectedApps[id].flatMap { saved in
             profileUniqueApps.contains(where: { $0.bundleID == saved }) ? saved : nil
@@ -634,7 +650,58 @@ final class StudioModel: ObservableObject {
             if loaded.hasVisibleMissingAssets {
                 self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
             }
+            if self.needsSlotRefreshOnDeminiaturize,
+               StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                   isWindowOpen: self.isWindowOpen,
+                   isMiniaturized: self.isMiniaturized
+               ),
+               let latestProfile = self.prefs.profiles.first(where: { $0.id == id }) {
+                self.needsSlotRefreshOnDeminiaturize = false
+                self.refreshSlots(latestProfile)
+            }
         }
+    }
+
+    func setMiniaturized(_ miniaturized: Bool) {
+        if miniaturized {
+            if runningDockScanTask != nil || runningStateRefreshTask != nil || colorWarmupTask != nil {
+                needsSlotRefreshOnDeminiaturize = true
+            }
+            if !isMiniaturized {
+                isMiniaturized = true
+            }
+            cancelRunningDockScan()
+            cancelRunningStateRefresh()
+            cancelColorWarmup()
+            clearPulse()
+            return
+        }
+
+        if isMiniaturized {
+            isMiniaturized = false
+        }
+        guard isWindowOpen, needsSlotRefreshOnDeminiaturize else { return }
+
+        if !prefs.profiles.contains(where: { $0.id == profileID }) {
+            if StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: saving,
+                isPresentingModalPanel: isPresentingModalPanel
+            ) {
+                needsSlotRefreshOnDeminiaturize = false
+                selectProfile(prefs.activeProfileID)
+            }
+            return
+        }
+
+        guard !loading else { return }
+        needsSlotRefreshOnDeminiaturize = false
+        if let profile = prefs.profiles.first(where: { $0.id == profileID }) {
+            refreshSlots(profile)
+        }
+    }
+
+    func noteBackgroundRefreshWhileMiniaturized() {
+        needsSlotRefreshOnDeminiaturize = true
     }
 
     func prepareForClose() {
@@ -653,6 +720,10 @@ final class StudioModel: ObservableObject {
         if isWindowOpen {
             isWindowOpen = false
         }
+        if isMiniaturized {
+            isMiniaturized = false
+        }
+        needsSlotRefreshOnDeminiaturize = false
         loading = false
         toolSheet = false
         immersive = false
@@ -673,7 +744,11 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func syncProfiles(_ profiles: [BindingProfile], isWindowOpen: Bool = true) {
+    func syncProfiles(
+        _ profiles: [BindingProfile],
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false
+    ) {
         let liveIDs = Set(profiles.map(\.id))
 
         drafts = drafts.filter { liveIDs.contains($0.key) }
@@ -701,6 +776,15 @@ final class StudioModel: ObservableObject {
             return
         }
 
+        let effectiveMiniaturized = isMiniaturized || self.isMiniaturized
+        guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: effectiveMiniaturized
+        ) else {
+            noteBackgroundRefreshWhileMiniaturized()
+            return
+        }
+
         if let selected = profiles.first(where: { $0.id == profileID }) {
             refreshSlots(selected)
         } else {
@@ -711,11 +795,19 @@ final class StudioModel: ObservableObject {
     func refreshSlots(_ profile: BindingProfile, triggerDockScan: Bool = true) {
         cancelColorWarmup()
         cancelRunningStateRefresh()
+        let canRunLiveRefresh = StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized
+        )
         let current: WheelSlotSnapshot
         if profile.slotSource == .runningDockApps {
             current = snapshot(profile, cachedRunningDockBundleIDs ?? [])
             if triggerDockScan {
-                scheduleRunningDockScan(for: profile)
+                if canRunLiveRefresh {
+                    scheduleRunningDockScan(for: profile)
+                } else if isWindowOpen && isMiniaturized {
+                    noteBackgroundRefreshWhileMiniaturized()
+                }
             }
         } else {
             cancelRunningDockScan()
@@ -757,8 +849,19 @@ final class StudioModel: ObservableObject {
             selectedAppID = profileUniqueApps.first?.bundleID
         }
 
-        if !distinctSlotBundleIDs.isEmpty, isWindowOpen {
-            scheduleRunningStateRefresh(for: profile.id, bundleIDs: distinctSlotBundleIDs)
+        if !distinctSlotBundleIDs.isEmpty {
+            if canRunLiveRefresh {
+                scheduleRunningStateRefresh(for: profile.id, bundleIDs: distinctSlotBundleIDs)
+            } else if isWindowOpen && isMiniaturized {
+                noteBackgroundRefreshWhileMiniaturized()
+            }
+        }
+
+        guard canRunLiveRefresh else {
+            if isWindowOpen && isMiniaturized {
+                noteBackgroundRefreshWhileMiniaturized()
+            }
+            return
         }
 
         guard let delegate = NSApp?.delegate as? AppDelegate else { return }
@@ -792,6 +895,10 @@ final class StudioModel: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.colorWarmupGeneration == generation,
+                  StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                      isWindowOpen: self.isWindowOpen,
+                      isMiniaturized: self.isMiniaturized
+                  ),
                   self.profileID == targetProfileID
             else { return }
             self.colorWarmupTask = nil
@@ -822,6 +929,10 @@ final class StudioModel: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.runningDockScanGeneration == generation,
+                  StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                      isWindowOpen: self.isWindowOpen,
+                      isMiniaturized: self.isMiniaturized
+                  ),
                   self.profileID == targetProfileID
             else { return }
             self.runningDockScanTask = nil
@@ -838,7 +949,15 @@ final class StudioModel: ObservableObject {
     }
 
     func refreshRunningStatesForCurrentSlots() {
-        guard isWindowOpen else { return }
+        guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized
+        ) else {
+            if isWindowOpen && isMiniaturized {
+                noteBackgroundRefreshWhileMiniaturized()
+            }
+            return
+        }
         var seen = Set<String>()
         var distinctIDs: [String] = []
         for slot in sourceSlots {
@@ -874,7 +993,10 @@ final class StudioModel: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.runningStateRefreshGeneration == generation,
-                  self.isWindowOpen,
+                  StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                      isWindowOpen: self.isWindowOpen,
+                      isMiniaturized: self.isMiniaturized
+                  ),
                   self.profileID == targetProfileID
             else { return }
             self.runningStateRefreshTask = nil
@@ -1170,6 +1292,15 @@ final class StudioModel: ObservableObject {
         loading = false
         syncActivityForCurrentDraft(clearingFailed: true)
         message = NSLocalizedString("Could not load this theme. Using the built-in style.", comment: "")
+        if needsSlotRefreshOnDeminiaturize,
+           StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+               isWindowOpen: isWindowOpen,
+               isMiniaturized: isMiniaturized
+           ),
+           let latestProfile = prefs.profiles.first(where: { $0.id == id }) {
+            needsSlotRefreshOnDeminiaturize = false
+            refreshSlots(latestProfile)
+        }
     }
 
     /// Updates preview artwork immediately when image IDs are unchanged without
@@ -1323,7 +1454,11 @@ final class StudioModel: ObservableObject {
                 if let self {
                     self.saving = false
                     if !prefs.profiles.contains(where: { $0.id == self.profileID }) {
-                        self.selectProfile(prefs.activeProfileID)
+                        if self.isWindowOpen && self.isMiniaturized {
+                            self.noteBackgroundRefreshWhileMiniaturized()
+                        } else {
+                            self.selectProfile(prefs.activeProfileID)
+                        }
                     }
                 }
                 if shouldRequestPrune {

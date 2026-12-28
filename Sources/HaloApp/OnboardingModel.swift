@@ -88,6 +88,8 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var runningDockObserver: NSObjectProtocol?
     nonisolated(unsafe) private var usageHistoryObserver: NSObjectProtocol?
     nonisolated(unsafe) private var studioArtworkObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
     private var burstCounter = 0
     nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
@@ -104,6 +106,7 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var runningStateRefreshTask: Task<Void, Never>?
     private var runningStateRefreshGeneration: UInt64 = 0
     private var isRunning = false
+    private var isSystemSuspended = false
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -125,6 +128,8 @@ final class OnboardingModel: ObservableObject {
         let runningDockObserver: NSObjectProtocol?
         let usageHistoryObserver: NSObjectProtocol?
         let studioArtworkObserver: NSObjectProtocol?
+        let workspaceSystemObservers: [NSObjectProtocol]
+        let distributedSystemObservers: [NSObjectProtocol]
     }
 
     deinit {
@@ -141,7 +146,9 @@ final class OnboardingModel: ObservableObject {
             prefsCancellable: prefsCancellable,
             runningDockObserver: runningDockObserver,
             usageHistoryObserver: usageHistoryObserver,
-            studioArtworkObserver: studioArtworkObserver
+            studioArtworkObserver: studioArtworkObserver,
+            workspaceSystemObservers: workspaceSystemObservers,
+            distributedSystemObservers: distributedSystemObservers
         )
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -156,6 +163,14 @@ final class OnboardingModel: ObservableObject {
             }
             if let studioArtworkObserver = handles.studioArtworkObserver {
                 NotificationCenter.default.removeObserver(studioArtworkObserver)
+            }
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in handles.workspaceSystemObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            let distributedCenter = DistributedNotificationCenter.default()
+            for observer in handles.distributedSystemObservers {
+                distributedCenter.removeObserver(observer)
             }
         }
         if Thread.isMainThread {
@@ -203,7 +218,10 @@ final class OnboardingModel: ObservableObject {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        isSystemSuspended = false
         (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
+
+        installSystemLifecycleObservers()
 
         let monitor = DoubleTapMonitor(trigger: prefs.doubleTapTrigger, gap: prefs.cmdDoubleTapGap)
         monitor.suppressionGate = { [weak self] in
@@ -314,6 +332,8 @@ final class OnboardingModel: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
             studioArtworkObserver = nil
         }
+        removeSystemLifecycleObservers()
+        isSystemSuspended = false
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
         guard isRunning else { return }
@@ -356,7 +376,113 @@ final class OnboardingModel: ObservableObject {
         onFinish?()
     }
 
+    private func installSystemLifecycleObservers() {
+        removeSystemLifecycleObservers()
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemSuspendOrLock()
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+        for name in [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemResumeOrUnlock()
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSuspendOrLock()
+            }
+        }
+        distributedSystemObservers.append(screenLockedToken)
+
+        let screenUnlockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemResumeOrUnlock()
+            }
+        }
+        distributedSystemObservers.append(screenUnlockedToken)
+    }
+
+    private func removeSystemLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceSystemObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceSystemObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for observer in distributedSystemObservers {
+            distributedCenter.removeObserver(observer)
+        }
+        distributedSystemObservers.removeAll()
+    }
+
+    private func handleSystemSuspendOrLock() {
+        guard isRunning else { return }
+        isSystemSuspended = true
+        tapMonitor?.resetState()
+        syncDoubleTapMonitorForCurrentStep()
+        stopAXPolling()
+        if summonPhase == .holding {
+            summonPhase = flow.isCompleted(.summon) ? .done : .waiting
+            wheelState.phase = .idle
+            wheelState.scrollAnchor = nil
+        } else if flow.step == .aim, !isAimSettling {
+            wheelState.phase = .idle
+            wheelState.scrollAnchor = nil
+        }
+    }
+
+    private func handleSystemResumeOrUnlock() {
+        guard isRunning else { return }
+        isSystemSuspended = false
+        tapMonitor?.resetState()
+        syncDoubleTapMonitorForCurrentStep()
+        if flow.step == .permission {
+            pollAX()
+            syncAXPolling()
+        }
+    }
+
+    private func recoverFromSystemSuspendIfNeeded() {
+        guard isRunning, isSystemSuspended else { return }
+        handleSystemResumeOrUnlock()
+    }
+
     private func enter(_ step: OnboardingStep) {
+        recoverFromSystemSuspendIfNeeded()
         switch step {
         case .summon:
             summonPhase = flow.isCompleted(.summon) ? .done : .waiting
@@ -370,10 +496,8 @@ final class OnboardingModel: ObservableObject {
             accessibilityGranted = AXPermissionGate.isTrusted
             if accessibilityGranted {
                 flow.markCompleted(.permission)
-                stopAXPolling()
-            } else {
-                startAXPolling()
             }
+            syncAXPolling()
         case .finish:
             fireBurst(color: focusColor)
         case .intro, .trigger, .tour:
@@ -436,11 +560,12 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func syncDoubleTapMonitorForCurrentStep() {
-        guard isRunning, let tapMonitor else {
-            tapMonitor?.stop()
-            return
-        }
-        if flow.step.usesDoubleTapMonitor {
+        guard let tapMonitor else { return }
+        if OnboardingFlow.shouldRunDoubleTapMonitor(
+            isRunning: isRunning,
+            step: flow.step,
+            isSystemSuspended: isSystemSuspended
+        ) {
             tapMonitor.start()
         } else {
             tapMonitor.stop()
@@ -450,6 +575,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Trigger choice
 
     func setTrigger(_ trigger: DoubleTapTrigger) {
+        recoverFromSystemSuspendIfNeeded()
         guard prefs.doubleTapTrigger != trigger else { return }
         prefs.doubleTapTrigger = trigger
         tapMonitor?.trigger = trigger
@@ -522,6 +648,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Aim step
 
     func choose(slot: Int) {
+        recoverFromSystemSuspendIfNeeded()
         guard flow.step == .aim, let target = aimTarget, aimResetTask == nil, !isAimSettling else { return }
         if slot == target.slotIndex {
             clearAimMissHint()
@@ -654,12 +781,35 @@ final class OnboardingModel: ObservableObject {
     // MARK: Accessibility step
 
     func requestAccessibility() {
+        recoverFromSystemSuspendIfNeeded()
         onLowerForExternalFlow?()
         (NSApp.delegate as? AppDelegate)?.requestAccessibility()
     }
 
+    private func syncAXPolling() {
+        if OnboardingFlow.shouldRunAXPolling(
+            isRunning: isRunning,
+            step: flow.step,
+            accessibilityGranted: accessibilityGranted,
+            isSystemSuspended: isSystemSuspended
+        ) {
+            startAXPolling()
+        } else {
+            stopAXPolling()
+        }
+    }
+
     private func startAXPolling() {
-        stopAXPolling()
+        guard OnboardingFlow.shouldRunAXPolling(
+            isRunning: isRunning,
+            step: flow.step,
+            accessibilityGranted: accessibilityGranted,
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            stopAXPolling()
+            return
+        }
+        guard axPoll == nil else { return }
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollAX() }
         }
@@ -725,6 +875,7 @@ final class OnboardingModel: ObservableObject {
 
     /// Returns true when the key was consumed.
     private func handleKey(_ event: NSEvent) -> Bool {
+        recoverFromSystemSuspendIfNeeded()
         let code = Int(event.keyCode)
         let hasCommand = event.modifierFlags.contains(.command)
         let hasOtherModifiers = !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty

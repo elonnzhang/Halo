@@ -52,7 +52,10 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             positionOnCurrentScreen()
         }
         NSApp.setActivationPolicy(.regular)
-        if window.isMiniaturized { window.deminiaturize(nil) }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+            model.setMiniaturized(false)
+        }
         window.makeKeyAndOrderFront(nil)
         if wasOpen {
             clampToScreenIfNeeded()
@@ -124,6 +127,17 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
         }
     }
+    func windowDidMiniaturize(_ notification: Notification) {
+        model.endGesture()
+        model.setMiniaturized(true)
+        StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.setMiniaturized(false)
+        clampToScreenIfNeeded()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         StudioWindowLifecyclePolicy.canCloseWindow(
             isSaving: model.saving,
@@ -218,12 +232,23 @@ private struct StudioEditor: View {
             }
         }
         .compatOnChange(of: prefs.profiles) { profiles in
-            model.syncProfiles(profiles, isWindowOpen: isWindowOpen())
+            model.syncProfiles(
+                profiles,
+                isWindowOpen: isWindowOpen(),
+                isMiniaturized: model.isMiniaturized
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
-            guard isWindowOpen(),
-                  let profile = prefs.profiles.first(where: { $0.id == model.profileID })
-            else { return }
+            guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                isWindowOpen: model.isWindowOpen,
+                isMiniaturized: model.isMiniaturized
+            ) else {
+                if model.isWindowOpen && model.isMiniaturized {
+                    model.noteBackgroundRefreshWhileMiniaturized()
+                }
+                return
+            }
+            guard let profile = prefs.profiles.first(where: { $0.id == model.profileID }) else { return }
             switch StudioSlotRunStatePolicy.runningNotificationAction(for: profile.slotSource) {
             case .refreshSlotsAndDock:
                 model.refreshSlots(profile)
@@ -232,7 +257,18 @@ private struct StudioEditor: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
-            guard isWindowOpen() else { return }
+            guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                isWindowOpen: model.isWindowOpen,
+                isMiniaturized: model.isMiniaturized
+            ) else {
+                if model.isWindowOpen && model.isMiniaturized {
+                    let profile = prefs.profiles.first(where: { $0.id == model.profileID })
+                    if profile == nil || profile?.slotSource == .usageAndPins {
+                        model.noteBackgroundRefreshWhileMiniaturized()
+                    }
+                }
+                return
+            }
             if let profile = prefs.profiles.first(where: { $0.id == model.profileID }),
                profile.slotSource == .usageAndPins {
                 model.refreshSlots(profile)

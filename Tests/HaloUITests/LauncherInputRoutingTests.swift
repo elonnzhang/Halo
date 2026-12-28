@@ -2279,6 +2279,31 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
     }
 
+    func test_suspendPolicy_shouldRunDoubleTapMonitor_exhaustive4CombinationTruthTable() {
+        let cases: [(suspended: Bool, triggersPaused: Bool, expected: Bool)] = [
+            (false, false, true),
+            (false, true,  false),
+            (true,  false, false),
+            (true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.suspended ? 2 : 0) | (c.triggersPaused ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSuspendPolicy.shouldRunDoubleTapMonitor(
+                    isSystemSuspended: c.suspended,
+                    triggersPaused: c.triggersPaused
+                ),
+                c.expected,
+                "Mismatch for suspended=\(c.suspended) triggersPaused=\(c.triggersPaused)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
+    }
+
     // MARK: - LauncherSlotLookupPolicy
 
     func test_slotLookupPolicy_resolvesDenseSlotsAndHandlesEmptyOrMissing() {

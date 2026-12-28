@@ -400,10 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HaloLog.summon.debug("suppressed trigger=doubleTap frontmost=\(frontmost)")
             return true
         }
-        if !triggersPaused {
-            monitor.start()
-        }
         doubleTapMonitor = monitor
+        syncDoubleTapMonitorRunningState()
 
         // First-launch welcome card. Deferred one runloop tick so the menu
         // bar item finishes mounting and the user sees it referenced from
@@ -535,14 +533,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func suspendTriggers() {
         hotkey?.unregister()
-        doubleTapMonitor?.stop()
+        syncDoubleTapMonitorRunningState()
     }
 
     private func restoreTriggers() {
         if hotkey != nil {
             registerHotkey()
         }
-        doubleTapMonitor?.start()
+        syncDoubleTapMonitorRunningState()
+    }
+
+    private func syncDoubleTapMonitorRunningState() {
+        guard let doubleTapMonitor else { return }
+        if LauncherSuspendPolicy.shouldRunDoubleTapMonitor(
+            isSystemSuspended: isSystemSuspended,
+            triggersPaused: triggersPaused
+        ) {
+            doubleTapMonitor.start()
+        } else {
+            doubleTapMonitor.stop()
+        }
     }
 
     /// Onboarding's optional Accessibility step. Same PermissionFlow guide
@@ -631,6 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         doubleTapMonitor?.gap = prefs.cmdDoubleTapGap
         doubleTapMonitor?.trigger = prefs.doubleTapTrigger
+        syncDoubleTapMonitorRunningState()
         // Cache the whitelist as a Set so the hotkey/double-tap gates
         // don't decode JSON on every keypress. Prune session suppression
         // counts for any app removed from the exclusion list (whether via
@@ -1326,12 +1337,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         accessibilityGuide.cancel()
         doubleTapMonitor?.resetState()
+        syncDoubleTapMonitorRunningState()
         hotkey?.resetHoldState()
     }
 
     private func handleSystemResumeOrUnlock() {
         isSystemSuspended = false
         doubleTapMonitor?.resetState()
+        syncDoubleTapMonitorRunningState()
         hotkey?.resetHoldState()
         input?.syncShiftState()
         pendingDisplayTopologyCheck = false
@@ -1861,6 +1874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         HaloLog.summon.debug("summon source=\(source)")
         isSystemSuspended = false
+        syncDoubleTapMonitorRunningState()
         if pendingRunningAppsChangeNotification {
             pendingRunningAppsChangeNotification = false
             NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)

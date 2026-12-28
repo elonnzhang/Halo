@@ -530,8 +530,18 @@ public enum StudioWindowLifecyclePolicy {
         isClock ? "move-widget-clock" : "move-widget-agents"
     }
 
-    public static func shouldRunWidgetClockTimer(isWindowOpen: Bool) -> Bool {
-        isWindowOpen
+    public static func shouldRunWidgetClockTimer(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized
+    }
+
+    public static func shouldProcessLiveRefresh(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized
     }
 
     public static func shouldReleaseDecodedArtworkOnClose() -> Bool {
