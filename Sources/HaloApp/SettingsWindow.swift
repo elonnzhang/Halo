@@ -68,9 +68,11 @@ final class SettingsWindowController {
     private let window: NSWindow
     private let prefs: AppPreferences
     private let lifecycle = SettingsWindowLifecycle()
+    private var systemSuspendState = SystemSuspendState()
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var becomeKeyObserver: NSObjectProtocol?
     nonisolated(unsafe) private var miniaturizeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var deminiaturizeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
@@ -114,6 +116,9 @@ final class SettingsWindowController {
     deinit {
         if let closeObserver {
             NotificationCenter.default.removeObserver(closeObserver)
+        }
+        if let becomeKeyObserver {
+            NotificationCenter.default.removeObserver(becomeKeyObserver)
         }
         if let miniaturizeObserver {
             NotificationCenter.default.removeObserver(miniaturizeObserver)
@@ -172,7 +177,9 @@ final class SettingsWindowController {
         if wasOpen {
             clampToScreenIfNeeded()
         }
+        _ = systemSuspendState.clearAll()
         lifecycle.markOpened()
+        SettingsToastCenter.shared.setHostSystemSuspended(false)
         SettingsToastCenter.shared.setHostVisible(true)
         if SettingsFocusCoordinator.shared.pendingShowShortcuts {
             SettingsFocusCoordinator.shared.tick &+= 1
@@ -302,7 +309,9 @@ final class SettingsWindowController {
                     self?.removeKeyMonitor()
                     self?.removeScreenObserver()
                     self?.removeCloseObserver()
+                    _ = self?.systemSuspendState.clearAll()
                     self?.lifecycle.markClosed()
+                    SettingsToastCenter.shared.setHostSystemSuspended(false)
                     SettingsToastCenter.shared.setHostVisible(false)
                     window?.contentView?.layoutSubtreeIfNeeded()
                     if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
@@ -311,6 +320,17 @@ final class SettingsWindowController {
                         }
                         NSApp.setActivationPolicy(.accessory)
                     }
+                }
+            }
+        }
+        if becomeKeyObserver == nil {
+            becomeKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.clearSystemSuspendIfNeeded()
                 }
             }
         }
@@ -337,9 +357,8 @@ final class SettingsWindowController {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.lifecycle.markDeminiaturized()
-                    self.lifecycle.markSystemResumed()
+                    self.clearSystemSuspendIfNeeded()
                     SettingsToastCenter.shared.setHostMiniaturized(self.lifecycle.isMiniaturized)
-                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
                     self.clampToScreenIfNeeded()
                 }
             }
@@ -347,41 +366,60 @@ final class SettingsWindowController {
         installSystemLifecycleObservers()
     }
 
+    private func handleSystemSuspend(reason: SystemSuspendState) {
+        guard lifecycle.isOpen else { return }
+        guard systemSuspendState.suspend(reason) else { return }
+        lifecycle.markSystemSuspended()
+        SettingsToastCenter.shared.setHostSystemSuspended(systemSuspendState.isSuspended)
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard systemSuspendState.resume(reason) else { return }
+        lifecycle.markSystemResumed()
+        SettingsToastCenter.shared.setHostSystemSuspended(systemSuspendState.isSuspended)
+    }
+
+    private func clearSystemSuspendIfNeeded() {
+        let didResume = systemSuspendState.clearAll()
+        if didResume || lifecycle.isSystemSuspended {
+            lifecycle.markSystemResumed()
+            SettingsToastCenter.shared.setHostSystemSuspended(false)
+        }
+    }
+
     private func installSystemLifecycleObservers() {
         if workspaceSystemObservers.isEmpty {
             let workspaceCenter = NSWorkspace.shared.notificationCenter
-            for name in [
-                NSWorkspace.willSleepNotification,
-                NSWorkspace.screensDidSleepNotification,
-                NSWorkspace.sessionDidResignActiveNotification,
-            ] {
+            let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+                (NSWorkspace.willSleepNotification, .systemAsleep),
+                (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+                (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+            ]
+            for (name, reason) in suspendNotifications {
                 let token = workspaceCenter.addObserver(
                     forName: name,
                     object: nil,
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.lifecycle.markSystemSuspended()
-                        SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
+                        self?.handleSystemSuspend(reason: reason)
                     }
                 }
                 workspaceSystemObservers.append(token)
             }
-            for name in [
-                NSWorkspace.didWakeNotification,
-                NSWorkspace.screensDidWakeNotification,
-                NSWorkspace.sessionDidBecomeActiveNotification,
-            ] {
+            let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+                (NSWorkspace.didWakeNotification, .systemAsleep),
+                (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+                (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+            ]
+            for (name, reason) in resumeNotifications {
                 let token = workspaceCenter.addObserver(
                     forName: name,
                     object: nil,
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.lifecycle.markSystemResumed()
-                        SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
+                        self?.handleSystemResume(reason: reason)
                     }
                 }
                 workspaceSystemObservers.append(token)
@@ -395,9 +433,7 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.lifecycle.markSystemSuspended()
-                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
+                    self?.handleSystemSuspend(reason: .screenLocked)
                 }
             }
             distributedSystemObservers.append(lockedToken)
@@ -408,9 +444,7 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.lifecycle.markSystemResumed()
-                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
+                    self?.handleSystemResume(reason: .screenLocked)
                 }
             }
             distributedSystemObservers.append(unlockedToken)
@@ -434,6 +468,10 @@ final class SettingsWindowController {
         if let closeObserver {
             NotificationCenter.default.removeObserver(closeObserver)
             self.closeObserver = nil
+        }
+        if let becomeKeyObserver {
+            NotificationCenter.default.removeObserver(becomeKeyObserver)
+            self.becomeKeyObserver = nil
         }
         if let miniaturizeObserver {
             NotificationCenter.default.removeObserver(miniaturizeObserver)

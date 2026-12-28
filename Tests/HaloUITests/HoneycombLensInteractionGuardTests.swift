@@ -813,4 +813,213 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
         XCTAssertEqual(commitCount, 1)
         XCTAssertEqual(gridState.selectedBundleID, "com.example.app3")
     }
+
+    // MARK: - Magnify zero-delta filtering & pinch idle watchdog (F4)
+
+    func test_magnify_zeroDeltaMayBeginAndStationaryOrEmptyWhenNotPinching_areNoOpsAndPreserveActiveMotion() {
+        // Pure helper matrix.
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .mayBegin, isPinching: false))
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .mayBegin, isPinching: true))
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .stationary, isPinching: false))
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: [], isPinching: false))
+        XCTAssertFalse(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .stationary, isPinching: true))
+        XCTAssertFalse(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: [], isPinching: true))
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .ended, isPinching: false))
+        XCTAssertTrue(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .cancelled, isPinching: false))
+        XCTAssertFalse(HoneycombLensModel.shouldIgnoreMagnify(delta: 0, phase: .began, isPinching: false))
+        XCTAssertFalse(HoneycombLensModel.shouldIgnoreMagnify(delta: 0.15, phase: .changed, isPinching: false))
+
+        let gridState = makeGridState()
+        let lens = gridState.lens
+        lens.reduceMotionOverride = false
+        let center = viewportCenter
+
+        // 1. Idle lens: zero-delta .mayBegin, .stationary, [], .ended, .cancelled are complete no-ops.
+        let idleRev = lens.inputRevision
+        for phase: NSEvent.Phase in [.mayBegin, .stationary, [], .ended, .cancelled] {
+            lens.magnify(by: 0, phase: phase, anchorOffset: CGSize(width: 80, height: -40))
+            XCTAssertFalse(lens.isPinching, "phase \(phase.rawValue) with delta 0 must not start pinch")
+            XCTAssertFalse(lens.isMoving, "phase \(phase.rawValue) with delta 0 must not mark lens moving")
+            XCTAssertNil(lens.zoomBadgePercent)
+            XCTAssertTrue(lens._activeTasksForTests.isEmpty)
+            XCTAssertEqual(lens.inputRevision, idleRev)
+        }
+
+        // 2. Active glide (`panTarget != nil`): must not be cancelled by zero-delta .mayBegin/.stationary/[].
+        lens.centre(on: "com.example.app12")
+        let activePanTarget = lens.panTarget
+        XCTAssertNotNil(activePanTarget)
+        for phase: NSEvent.Phase in [.mayBegin, .stationary, [], .ended, .cancelled] {
+            lens.magnify(by: 0, phase: phase, anchorOffset: .zero)
+            XCTAssertFalse(lens.isPinching)
+            XCTAssertEqual(lens.panTarget, activePanTarget, "phase \(phase.rawValue) must not kill active pan/glide")
+        }
+        lens.stop()
+
+        // 3. Active drag: must not be cancelled by zero-delta .mayBegin/.stationary/[].
+        lens.drag(to: center)
+        lens.drag(to: CGPoint(x: center.x + 60, y: center.y + 10))
+        XCTAssertTrue(lens.isDragging)
+        for phase: NSEvent.Phase in [.mayBegin, .stationary, [], .ended, .cancelled] {
+            lens.magnify(by: 0, phase: phase, anchorOffset: .zero)
+            XCTAssertFalse(lens.isPinching)
+            XCTAssertTrue(lens.isDragging, "phase \(phase.rawValue) must not cancel active drag")
+        }
+        lens.cancelDrag()
+
+        // 4. Trailing zero-delta .stationary / [] after zoomBy cleared an active pinch must NOT re-enter pinching.
+        lens.magnify(by: 0.2, phase: .began, anchorOffset: .zero)
+        XCTAssertTrue(lens.isPinching)
+        lens.zoomBy(factor: 1.15, anchorOffset: .zero)
+        XCTAssertFalse(lens.isPinching)
+        let targetAfterZoomBy = lens.zoomTarget
+        XCTAssertNotNil(targetAfterZoomBy)
+        for phase: NSEvent.Phase in [.mayBegin, .stationary, [], .ended, .cancelled] {
+            lens.magnify(by: 0, phase: phase, anchorOffset: .zero)
+            XCTAssertFalse(lens.isPinching, "trailing phase \(phase.rawValue) after zoomBy must not re-enter pinch")
+            XCTAssertEqual(lens.zoomTarget, targetAfterZoomBy)
+        }
+        lens.stop()
+    }
+
+    func test_magnify_droppedEnded_pinchIdleWatchdogSettlesPinchOverscrollBadgeAndCleansTasks() async throws {
+        let anchor = CGSize(width: 200, height: -100)
+        let expectedMaxPercent = Int((HoneycombLensGeometry.maxZoom * 100).rounded())
+
+        // 1. In-bounds active pinch with dropped `.ended`: settles isPinching/isMoving and fades badge.
+        let inBoundsState = makeGridState()
+        let inBoundsLens = inBoundsState.lens
+        inBoundsLens.reduceMotionOverride = false
+        inBoundsLens.pinchIdleTimeoutNanoseconds = 40_000_000
+
+        inBoundsLens.magnify(by: 0.25, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(inBoundsLens.isPinching)
+        XCTAssertTrue(inBoundsLens.isMoving)
+        XCTAssertTrue(inBoundsState.isPointerSelectionPaused)
+        XCTAssertEqual(inBoundsLens.zoomBadgePercent, 125)
+        XCTAssertEqual(inBoundsLens._activeTasksForTests.count, 1)
+
+        let settledInBounds = try await waitUntil(timeoutSeconds: 1.0) { !inBoundsLens.isPinching }
+        XCTAssertTrue(settledInBounds, "pinchIdleTask must settle sticky pinch after timeout")
+        XCTAssertFalse(inBoundsLens.isMoving)
+        XCTAssertFalse(inBoundsState.isPointerSelectionPaused, "hover selection must resume after watchdog settles pinch")
+
+        let inBoundsBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { inBoundsLens.zoomBadgePercent == nil }
+        XCTAssertTrue(inBoundsBadgeHid, "zoom badge must fade out after watchdog settles pinch")
+        XCTAssertTrue(inBoundsLens._activeTasksForTests.isEmpty, "no tasks should remain after pinch settles and badge fades")
+        inBoundsLens.stop()
+
+        // 2. Overscrolled rubber-band zoom + pan with dropped `.ended` (normal motion):
+        //    watchdog settles pinch, arms zoomTarget clamp, snaps pan back to bounds, and fades badge.
+        let overState = makeGridState()
+        let overLens = overState.lens
+        overLens.reduceMotionOverride = false
+        overLens.pinchIdleTimeoutNanoseconds = 40_000_000
+        let overBounds = HoneycombLensGeometry.bounds(of: overLens.cells)
+
+        overLens.magnify(by: 1.5, phase: .began, anchorOffset: anchor)
+        XCTAssertTrue(overLens.isPinching)
+        XCTAssertTrue(overLens.isZoomOverscrolled)
+        XCTAssertGreaterThan(overLens.zoom, HoneycombLensGeometry.maxZoom)
+
+        let settledOver = try await waitUntil(timeoutSeconds: 1.0) { !overLens.isPinching }
+        XCTAssertTrue(settledOver)
+        XCTAssertEqual(overLens.zoomTarget ?? 0, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+        XCTAssertEqual(overLens.zoomBadgePercent, expectedMaxPercent)
+        XCTAssertTrue(overLens.needsDisplayTick)
+
+        for _ in 0..<240 { _ = overLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(overLens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.005)
+        XCTAssertEqual(HoneycombLensGeometry.clamp(overLens.at, to: overBounds), overLens.at)
+        XCTAssertFalse(overLens.isZoomOverscrolled)
+        XCTAssertFalse(overLens.isPanOverscrolled)
+        XCTAssertFalse(overLens.isMoving)
+
+        let overBadgeHid = try await waitUntil(timeoutSeconds: 1.6) { overLens.zoomBadgePercent == nil }
+        XCTAssertTrue(overBadgeHid)
+        overLens.stop()
+        XCTAssertTrue(overLens._activeTasksForTests.isEmpty)
+
+        // 3. In-bounds zoom with out-of-bounds pan (zoomTarget == nil) + dropped `.ended`:
+        //    watchdog snaps pan back into bounds cleanly.
+        let panOutState = makeGridState()
+        let panOutLens = panOutState.lens
+        panOutLens.reduceMotionOverride = false
+        panOutLens.pinchIdleTimeoutNanoseconds = 40_000_000
+        let panOutBounds = HoneycombLensGeometry.bounds(of: panOutLens.cells)
+
+        // Push `at` past bounds via scroll, then start an in-bounds anchored pinch whose `.ended` drops.
+        panOutLens.scroll(by: CGSize(width: -3000, height: 0), phase: .changed)
+        XCTAssertTrue(panOutLens.isPanOverscrolled)
+        panOutLens.magnify(by: 0.2, phase: .began, anchorOffset: .zero)
+        XCTAssertTrue(panOutLens.isPinching)
+        XCTAssertNil(panOutLens.zoomTarget)
+
+        let settledPanOut = try await waitUntil(timeoutSeconds: 1.0) { !panOutLens.isPinching }
+        XCTAssertTrue(settledPanOut)
+        XCTAssertNotNil(panOutLens.panTarget, "watchdog must arm boundary snap-back when zoomTarget is nil")
+        for _ in 0..<240 { _ = panOutLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(HoneycombLensGeometry.clamp(panOutLens.at, to: panOutBounds), panOutLens.at)
+        XCTAssertFalse(panOutLens.isPanOverscrolled)
+        XCTAssertFalse(panOutLens.isMoving)
+        panOutLens.stop()
+        XCTAssertTrue(panOutLens._activeTasksForTests.isEmpty)
+
+        // 4. Task cleanup on `stop()` and `deinit`.
+        let stopState = makeGridState()
+        let stopLens = stopState.lens
+        stopLens.pinchIdleTimeoutNanoseconds = 5_000_000_000
+        stopLens.magnify(by: 0.2, phase: .began, anchorOffset: .zero)
+        let stopTasks = stopLens._activeTasksForTests
+        XCTAssertEqual(stopTasks.count, 1)
+        stopLens.stop()
+        XCTAssertTrue(stopTasks[0].isCancelled)
+        XCTAssertTrue(stopLens._activeTasksForTests.isEmpty)
+
+        weak var weakLens: HoneycombLensModel?
+        var deinitTasks: [Task<Void, Never>] = []
+        do {
+            let tmpState = makeGridState()
+            let tmpLens = tmpState.lens
+            weakLens = tmpLens
+            tmpLens.pinchIdleTimeoutNanoseconds = 5_000_000_000
+            tmpLens.magnify(by: 0.2, phase: .began, anchorOffset: .zero)
+            deinitTasks = tmpLens._activeTasksForTests
+            XCTAssertEqual(deinitTasks.count, 1)
+            XCTAssertFalse(deinitTasks[0].isCancelled)
+        }
+        XCTAssertNil(weakLens)
+        XCTAssertTrue(deinitTasks.allSatisfy(\.isCancelled), "deinit must cancel pinchIdleTask")
+        for task in deinitTasks { await task.value }
+    }
+
+    func test_magnify_continuousChangedEventsResetPinchIdleWatchdog() async throws {
+        let gridState = makeGridState()
+        let lens = gridState.lens
+        lens.reduceMotionOverride = false
+        lens.pinchIdleTimeoutNanoseconds = 160_000_000
+
+        lens.magnify(by: 0.08, phase: .began, anchorOffset: .zero)
+        XCTAssertTrue(lens.isPinching)
+
+        // Keep sending `.changed` and active `.stationary` ticks faster than the 160ms watchdog
+        // for > 200ms total so the watchdog is repeatedly reset and never prematurely settles.
+        for step in 0..<6 {
+            try await Task.sleep(nanoseconds: 35_000_000)
+            XCTAssertTrue(lens.isPinching, "active pinch must not settle prematurely at step \(step)")
+            if step == 2 {
+                lens.magnify(by: 0, phase: .stationary, anchorOffset: .zero)
+            } else {
+                lens.magnify(by: 0.04, phase: .changed, anchorOffset: .zero)
+            }
+            XCTAssertTrue(lens.isPinching)
+        }
+
+        // Once events stop arriving, the watchdog settles the pinch cleanly.
+        let settled = try await waitUntil(timeoutSeconds: 1.0) { !lens.isPinching }
+        XCTAssertTrue(settled, "watchdog must settle pinch once event stream stops")
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+        XCTAssertTrue(lens._activeTasksForTests.isEmpty)
+    }
 }

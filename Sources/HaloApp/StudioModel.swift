@@ -747,18 +747,15 @@ final class StudioModel: ObservableObject {
 
     func setSystemSuspended(_ suspended: Bool) {
         if suspended {
-            guard isWindowOpen else { return }
-            if !isSystemSuspended {
-                endNonWidgetGesture()
-                isSystemSuspended = true
-            }
+            guard isWindowOpen, !isSystemSuspended else { return }
+            endNonWidgetGesture()
+            isSystemSuspended = true
             suspendDisplayOnlyWork()
             return
         }
 
-        if isSystemSuspended {
-            isSystemSuspended = false
-        }
+        guard isSystemSuspended else { return }
+        isSystemSuspended = false
         flushDeferredRefreshIfResumed()
     }
 

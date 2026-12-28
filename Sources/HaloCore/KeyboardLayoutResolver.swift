@@ -101,7 +101,11 @@ public enum KeyboardLayoutResolver {
     /// `characters` over `charactersIgnoringModifiers` (so `Dvorak - QWERTY ⌘`
     /// respects its QWERTY Command layer and never hijacks `⌘-` / `⌘=`) and
     /// falling back to physical US-ANSI `[` (`33`) and `]` (`30`) for European
-    /// layouts (QWERTZ / AZERTY) and non-ASCII input sources.
+    /// layouts (QWERTZ / AZERTY / Spanish / Nordic) and non-ASCII input sources.
+    /// Explicit conflicting ASCII command characters (`/` / `?` / `=` / `-` /
+    /// ASCII letters / ASCII digits) short-circuit to `nil` before keyCode
+    /// fallback so Standard Dvorak `⌘/` (keyCode `33`) and `⌘=` (keyCode `30`)
+    /// are never hijacked as profile cycling.
     public static func profileCycleDelta(
         characters: String? = nil,
         charactersIgnoringModifiers: String?,
@@ -114,7 +118,10 @@ public enum KeyboardLayoutResolver {
             switch chars {
             case "[": return -1
             case "]": return 1
-            default: break
+            default:
+                if isConflictingProfileCycleCommandCharacter(chars) {
+                    return nil
+                }
             }
         }
         switch keyCode {
@@ -233,6 +240,25 @@ public enum KeyboardLayoutResolver {
             return hasShift ? nil : .reset
         default:
             return nil
+        }
+    }
+
+    private static func isConflictingProfileCycleCommandCharacter(_ chars: String) -> Bool {
+        guard chars.unicodeScalars.count == 1,
+              let scalar = chars.unicodeScalars.first else {
+            return false
+        }
+        switch scalar.value {
+        case 0x2F, // "/"
+             0x3F, // "?"
+             0x3D, // "="
+             0x2D, // "-"
+             0x30...0x39, // "0"..."9"
+             0x41...0x5A, // "A"..."Z"
+             0x61...0x7A: // "a"..."z"
+            return true
+        default:
+            return false
         }
     }
 

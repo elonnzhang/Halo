@@ -14,6 +14,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var model: PracticeArenaModel?
+    private var systemSuspendState = SystemSuspendState()
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
@@ -87,37 +88,58 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func handleSystemSuspend(reason: SystemSuspendState) {
+        guard window != nil, let model else { return }
+        guard systemSuspendState.suspend(reason) else { return }
+        model.setSystemSuspended(true)
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard window != nil else { return }
+        guard systemSuspendState.resume(reason) else { return }
+        model?.setSystemSuspended(false)
+    }
+
+    @discardableResult
+    private func clearSystemSuspendIfNeeded() -> Bool {
+        let didResume = systemSuspendState.clearAll()
+        guard didResume || model?.isSystemSuspended == true else { return false }
+        return model?.setSystemSuspended(false) == true
+    }
+
     private func installSystemLifecycleObservers() {
         guard workspaceSystemObservers.isEmpty && distributedSystemObservers.isEmpty else { return }
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for name in [
-            NSWorkspace.willSleepNotification,
-            NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification,
-        ] {
+        let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.willSleepNotification, .systemAsleep),
+            (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in suspendNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.model?.setSystemSuspended(true)
+                    self?.handleSystemSuspend(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
         }
-        for name in [
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.sessionDidBecomeActiveNotification,
-        ] {
+        let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.didWakeNotification, .systemAsleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in resumeNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.model?.setSystemSuspended(false)
+                    self?.handleSystemResume(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
@@ -130,7 +152,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.model?.setSystemSuspended(true)
+                self?.handleSystemSuspend(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenLockedToken)
@@ -141,7 +163,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.model?.setSystemSuspended(false)
+                self?.handleSystemResume(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenUnlockedToken)
@@ -178,7 +200,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             }
             let refreshedOnResume = didRefreshOnDeminiaturize
                 || (model?.setMiniaturized(false) == true)
-                || (model?.setSystemSuspended(false) == true)
+                || clearSystemSuspendIfNeeded()
             didRefreshOnDeminiaturize = false
             if !refreshedOnResume {
                 // Reopening picks up latest wheel state unless a run, feedback, or summary is active.
@@ -255,6 +277,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             w.setFrame(fittedFrame, display: false)
         }
 
+        _ = systemSuspendState.clearAll()
         self.window = w
         self.model = model
         installMonitors(prefs: prefs)
@@ -288,7 +311,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) {
         guard let target = notification.object as? NSWindow, target === window else { return }
         let refreshedAfterDeminiaturize = model?.setMiniaturized(false) == true
-        let refreshedAfterResume = model?.setSystemSuspended(false) == true
+        let refreshedAfterResume = clearSystemSuspendIfNeeded()
         didRefreshOnDeminiaturize = refreshedAfterDeminiaturize || refreshedAfterResume
         clampToScreenIfNeeded()
     }
@@ -298,7 +321,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
               keyWindow === window
         else { return }
         let beforeAnnouncementCount = model?.announcementCount ?? 0
-        model?.setSystemSuspended(false)
+        _ = clearSystemSuspendIfNeeded()
         let flushed = model?.flushPendingAnnouncementOnResume() == true
         if flushed || (model?.announcementCount ?? 0) != beforeAnnouncementCount {
             pendingInitialAnnouncement = false
@@ -313,6 +336,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         pendingInitialAnnouncement = false
         didRefreshOnDeminiaturize = false
+        _ = systemSuspendState.clearAll()
         removeScreenObserver()
         removeSystemLifecycleObservers()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }

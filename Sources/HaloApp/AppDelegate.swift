@@ -130,7 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var slotIconWarmupTask: Task<Void, Never>?
     private var inFlightIconWarmupTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var allWarmupTask: Task<Void, Never>?
-    private var isSystemSuspended = false
+    private var systemSuspendState = SystemSuspendState()
+    private var isSystemSuspended: Bool { systemSuspendState.isSuspended }
     private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
 
@@ -485,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
         guard NSApp?.modalWindow == nil else { return }
+        handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(dismissWelcome: false)
         welcome.showAgain()
     }
@@ -796,6 +798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Launch every non-running pinned app in the currently active profile.
     private func launchActiveScene() {
         guard !isLaunchingScene else { return }
+        handleSystemForegroundRecoveryIfNeeded()
         let fallbackApp = dismissActiveLauncherForLocalWindow()
         let profile = prefs.activeProfile
         let pinned = profile.launchablePinnedBundleIDs
@@ -1219,35 +1222,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         workspaceObservers.append(terminateToken)
 
-        for name in [
-            NSWorkspace.willSleepNotification,
-            NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification,
-        ] {
+        let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.willSleepNotification, .systemAsleep),
+            (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in suspendNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleSystemSuspendOrLock()
+                    self?.handleSystemSuspend(reason: reason)
                 }
             }
             workspaceObservers.append(token)
         }
 
-        for name in [
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.sessionDidBecomeActiveNotification,
-        ] {
+        let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.didWakeNotification, .systemAsleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in resumeNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleSystemResumeOrUnlock()
+                    self?.handleSystemResume(reason: reason)
                 }
             }
             workspaceObservers.append(token)
@@ -1260,7 +1265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleSystemSuspendOrLock()
+                self?.handleSystemSuspend(reason: .screenLocked)
             }
         }
         distributedObservers.append(screenLockedToken)
@@ -1271,7 +1276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleSystemResumeOrUnlock()
+                self?.handleSystemResume(reason: .screenLocked)
             }
         }
         distributedObservers.append(screenUnlockedToken)
@@ -1307,8 +1312,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func handleSystemSuspendOrLock() {
-        isSystemSuspended = true
+    private func handleSystemSuspend(reason: SystemSuspendState) {
+        guard systemSuspendState.suspend(reason) else { return }
+        performSystemSuspend()
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard systemSuspendState.resume(reason) else { return }
+        performSystemResume()
+    }
+
+    /// Explicit foreground interaction clears all suspend flags so a dropped
+    /// macOS wake/unlock notification can never trap Halo in a suspended state.
+    private func handleSystemForegroundRecoveryIfNeeded() {
+        guard systemSuspendState.clearAll() else { return }
+        performSystemResume()
+    }
+
+    private func performSystemSuspend() {
         if displaySwitchTask != nil {
             displaySwitchTask?.cancel()
             displaySwitchTask = nil
@@ -1353,8 +1374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey?.resetHoldState()
     }
 
-    private func handleSystemResumeOrUnlock() {
-        isSystemSuspended = false
+    private func performSystemResume() {
         doubleTapMonitor?.resetState()
         syncDoubleTapMonitorRunningState()
         hotkey?.resetHoldState()
@@ -1925,8 +1945,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accessibilityGuide.cancel()
         }
         HaloLog.summon.debug("summon source=\(source)")
-        isSystemSuspended = false
+        let recoveredFromSuspend = systemSuspendState.clearAll()
         syncDoubleTapMonitorRunningState()
+        if recoveredFromSuspend {
+            pendingDisplayTopologyCheck = true
+        }
         if pendingRunningAppsChangeNotification {
             pendingRunningAppsChangeNotification = false
             NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
@@ -2123,6 +2146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func openStudio() {
         guard NSApp?.modalWindow == nil else { return }
+        handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
@@ -2157,12 +2181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func openPractice() {
         guard NSApp?.modalWindow == nil else { return }
+        handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {
         guard NSApp?.modalWindow == nil else { return }
+        handleSystemForegroundRecoveryIfNeeded()
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
         }

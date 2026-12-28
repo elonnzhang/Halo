@@ -92,8 +92,12 @@ public final class HoneycombLensModel: ObservableObject {
     private var pauseScheduled: Bool = false
     nonisolated(unsafe) private var pauseTask: Task<Void, Never>?
     nonisolated(unsafe) private var scrollIdleTask: Task<Void, Never>?
+    nonisolated(unsafe) private var pinchIdleTask: Task<Void, Never>?
     nonisolated(unsafe) private var zoomBadgeTask: Task<Void, Never>?
     internal private(set) var isScrollingActive: Bool = false
+    /// Idle watchdog duration for active trackpad pinches so a dropped
+    /// `.ended`/`.cancelled` event cannot strand `isPinching == true`.
+    internal var pinchIdleTimeoutNanoseconds: UInt64 = 240_000_000
 
     private var dragLast: CGPoint?
     private var dragTravel: CGFloat = 0
@@ -143,13 +147,14 @@ public final class HoneycombLensModel: ObservableObject {
     deinit {
         pauseTask?.cancel()
         scrollIdleTask?.cancel()
+        pinchIdleTask?.cancel()
         zoomBadgeTask?.cancel()
     }
 
     /// Test seam returning currently live task handles so unit tests can assert
     /// `deinit` cancels every scheduled timer/task deterministically.
     internal var _activeTasksForTests: [Task<Void, Never>] {
-        [pauseTask, scrollIdleTask, zoomBadgeTask].compactMap { $0 }
+        [pauseTask, scrollIdleTask, pinchIdleTask, zoomBadgeTask].compactMap { $0 }
     }
 
     /// Test seam to inject edge-case `zoomTarget` values (such as non-finite or
@@ -601,6 +606,25 @@ public final class HoneycombLensModel: ObservableObject {
 
     // MARK: - Digital Crown Continuous Zoom (Pinch + Scroll Wheel + Keyboard)
 
+    internal static func shouldIgnoreMagnify(
+        delta: CGFloat,
+        phase: NSEvent.Phase,
+        isPinching: Bool
+    ) -> Bool {
+        if delta == 0 {
+            if phase == .mayBegin {
+                return true
+            }
+            if !isPinching && (phase == .stationary || phase.isEmpty) {
+                return true
+            }
+        }
+        if !isPinching && (phase == .ended || phase == .cancelled) {
+            return true
+        }
+        return false
+    }
+
     public func magnify(
         by delta: CGFloat,
         phase: NSEvent.Phase,
@@ -610,6 +634,9 @@ public final class HoneycombLensModel: ObservableObject {
               delta.isFinite,
               anchorOffset.width.isFinite, anchorOffset.height.isFinite
         else { return }
+        guard !Self.shouldIgnoreMagnify(delta: delta, phase: phase, isPinching: isPinching) else {
+            return
+        }
         let isEnding = (phase == .ended || phase == .cancelled)
         if phase == .began || (!isPinching && !isEnding) {
             clearDragState()
@@ -624,6 +651,7 @@ public final class HoneycombLensModel: ObservableObject {
 
         if isEnding {
             guard isPinching else { return }
+            cancelActivePinchIdle()
             isPinching = false
             let clamped = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
             rawPinchZoom = clamped
@@ -663,6 +691,7 @@ public final class HoneycombLensModel: ObservableObject {
         applyZoom(nextZoom, anchorOffset: anchorOffset)
         bumpInput()
         bumpZoomBadge()
+        schedulePinchIdleWatchdog()
     }
 
     public func zoomBy(factor: CGFloat, anchorOffset: CGSize = .zero) {
@@ -746,6 +775,7 @@ public final class HoneycombLensModel: ObservableObject {
 
     public func stop() {
         cancelActiveScrollIdle()
+        cancelActivePinchIdle()
         zoomBadgeTask?.cancel()
         zoomBadgeTask = nil
         pauseTask?.cancel()
@@ -1156,7 +1186,28 @@ public final class HoneycombLensModel: ObservableObject {
         isScrollingActive = false
     }
 
+    private func cancelActivePinchIdle() {
+        pinchIdleTask?.cancel()
+        pinchIdleTask = nil
+    }
+
+    private func schedulePinchIdleWatchdog() {
+        let timeoutNs = pinchIdleTimeoutNanoseconds
+        pinchIdleTask?.cancel()
+        pinchIdleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: timeoutNs) }
+            catch { return }
+            guard !Task.isCancelled, let self, self.isPinching else { return }
+            self.pinchIdleTask = nil
+            self.settlePinchIfNeeded()
+            if self.zoomTarget == nil {
+                self.snapBackIfOutOfBounds()
+            }
+        }
+    }
+
     private func settlePinchIfNeeded() {
+        cancelActivePinchIdle()
         guard isPinching else { return }
         isPinching = false
         zoomAnchorOffset = .zero
@@ -1192,6 +1243,7 @@ public final class HoneycombLensModel: ObservableObject {
 
     private func cancelActiveGesturesForKeyboardZoom() {
         cancelActiveScrollIdle()
+        cancelActivePinchIdle()
         isPinching = false
         clearDragState()
         cancelPanMotion()
@@ -1232,10 +1284,15 @@ public final class HoneycombLensModel: ObservableObject {
             return
         }
         zoomBadgeTask?.cancel()
+        if isPinching {
+            zoomBadgeTask = nil
+            return
+        }
         zoomBadgeTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 850_000_000) }
             catch { return }
             guard !Task.isCancelled, let self, !self.isPinching else { return }
+            self.zoomBadgeTask = nil
             if self.reduceMotion {
                 self.zoomBadgePercent = nil
             } else {

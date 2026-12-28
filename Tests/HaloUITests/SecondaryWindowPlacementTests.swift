@@ -2627,6 +2627,43 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
     }
 
+    func test_modalAlertPresentationPolicy_canPresentSettingsModal_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for hasActiveModalWindow in [false, true] {
+            for isWindowVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasAttachedSheet in [false, true] {
+                            let mask = (hasActiveModalWindow ? 16 : 0)
+                                | (isWindowVisible ? 8 : 0)
+                                | (isMiniaturized ? 4 : 0)
+                                | (isSystemSuspended ? 2 : 0)
+                                | (hasAttachedSheet ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = !hasActiveModalWindow
+                                && isWindowVisible
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                                && !hasAttachedSheet
+                            XCTAssertEqual(
+                                ModalAlertPresentationPolicy.canPresentSettingsModal(
+                                    hasActiveModalWindow: hasActiveModalWindow,
+                                    isWindowVisible: isWindowVisible,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended,
+                                    hasAttachedSheet: hasAttachedSheet
+                                ),
+                                expected,
+                                "Mismatch for modal=\(hasActiveModalWindow) visible=\(isWindowVisible) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) sheet=\(hasAttachedSheet)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     func test_settingsWindowVisibilityPolicy_shouldRevealExportInFinder_exhaustive16TruthTableAndDefaults() {
         // Default arguments (`isSheetVisible: true`, `isMiniaturized: false`, `isSystemSuspended: false`)
         XCTAssertTrue(

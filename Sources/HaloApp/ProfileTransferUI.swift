@@ -427,15 +427,14 @@ enum ProfileTransferUI {
     }
 
     static var canPresentSettingsModal: Bool {
-        guard NSApp?.modalWindow == nil else { return false }
-        guard let window = settingsWindow,
-              window.isVisible,
-              !window.isMiniaturized,
-              window.attachedSheet == nil,
-              window.sheets.isEmpty else {
-            return false
-        }
-        return true
+        guard let window = settingsWindow else { return false }
+        return ModalAlertPresentationPolicy.canPresentSettingsModal(
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowVisible: window.isVisible,
+            isMiniaturized: window.isMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
+            hasAttachedSheet: window.attachedSheet != nil || !window.sheets.isEmpty
+        )
     }
 
     private static func presentErrorAlert(title: String, message: String) {

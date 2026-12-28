@@ -61,7 +61,12 @@ final class OnboardingModel: ObservableObject {
     /// Host panel wired by `WelcomeWindowController.present()`. When set,
     /// local `keyDown` events are only handled for this window while no
     /// interactive child popover covers it.
-    weak var hostWindow: NSWindow?
+    weak var hostWindow: NSWindow? {
+        didSet {
+            guard isRunning, oldValue !== hostWindow else { return }
+            installHostWindowBecomeKeyObserver()
+        }
+    }
 
     private struct WheelFingerprint: Equatable {
         let activeProfileID: UUID
@@ -85,6 +90,7 @@ final class OnboardingModel: ObservableObject {
     private var pendingRunningStateRefresh = false
     private var pendingArtworkProfileID: UUID?
     private var pendingIconWarmup = false
+    private var systemSuspendState = SystemSuspendState()
     nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var axPoll: Timer?
@@ -92,6 +98,7 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var runningDockObserver: NSObjectProtocol?
     nonisolated(unsafe) private var usageHistoryObserver: NSObjectProtocol?
     nonisolated(unsafe) private var studioArtworkObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var hostWindowBecomeKeyObserver: NSObjectProtocol?
     nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
     private var burstCounter = 0
@@ -138,6 +145,7 @@ final class OnboardingModel: ObservableObject {
         let runningDockObserver: NSObjectProtocol?
         let usageHistoryObserver: NSObjectProtocol?
         let studioArtworkObserver: NSObjectProtocol?
+        let hostWindowBecomeKeyObserver: NSObjectProtocol?
         let workspaceSystemObservers: [NSObjectProtocol]
         let distributedSystemObservers: [NSObjectProtocol]
     }
@@ -157,6 +165,7 @@ final class OnboardingModel: ObservableObject {
             runningDockObserver: runningDockObserver,
             usageHistoryObserver: usageHistoryObserver,
             studioArtworkObserver: studioArtworkObserver,
+            hostWindowBecomeKeyObserver: hostWindowBecomeKeyObserver,
             workspaceSystemObservers: workspaceSystemObservers,
             distributedSystemObservers: distributedSystemObservers
         )
@@ -173,6 +182,9 @@ final class OnboardingModel: ObservableObject {
             }
             if let studioArtworkObserver = handles.studioArtworkObserver {
                 NotificationCenter.default.removeObserver(studioArtworkObserver)
+            }
+            if let hostWindowBecomeKeyObserver = handles.hostWindowBecomeKeyObserver {
+                NotificationCenter.default.removeObserver(hostWindowBecomeKeyObserver)
             }
             let workspaceCenter = NSWorkspace.shared.notificationCenter
             for observer in handles.workspaceSystemObservers {
@@ -228,6 +240,7 @@ final class OnboardingModel: ObservableObject {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        _ = systemSuspendState.clearAll()
         isSystemSuspended = false
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
@@ -363,6 +376,7 @@ final class OnboardingModel: ObservableObject {
             studioArtworkObserver = nil
         }
         removeSystemLifecycleObservers()
+        _ = systemSuspendState.clearAll()
         isSystemSuspended = false
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
@@ -409,37 +423,57 @@ final class OnboardingModel: ObservableObject {
         onFinish?()
     }
 
+    private func installHostWindowBecomeKeyObserver() {
+        if let observer = hostWindowBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            hostWindowBecomeKeyObserver = nil
+        }
+        guard let hostWindow else { return }
+        hostWindowBecomeKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: hostWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.recoverFromSystemSuspendIfNeeded()
+            }
+        }
+    }
+
     private func installSystemLifecycleObservers() {
         removeSystemLifecycleObservers()
+        installHostWindowBecomeKeyObserver()
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for name in [
-            NSWorkspace.willSleepNotification,
-            NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification,
-        ] {
+        let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.willSleepNotification, .systemAsleep),
+            (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in suspendNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleSystemSuspendOrLock()
+                    self?.handleSystemSuspend(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
         }
-        for name in [
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.sessionDidBecomeActiveNotification,
-        ] {
+        let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.didWakeNotification, .systemAsleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in resumeNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleSystemResumeOrUnlock()
+                    self?.handleSystemResume(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
@@ -452,7 +486,7 @@ final class OnboardingModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleSystemSuspendOrLock()
+                self?.handleSystemSuspend(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenLockedToken)
@@ -463,13 +497,17 @@ final class OnboardingModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleSystemResumeOrUnlock()
+                self?.handleSystemResume(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenUnlockedToken)
     }
 
     private func removeSystemLifecycleObservers() {
+        if let observer = hostWindowBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            hostWindowBecomeKeyObserver = nil
+        }
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         for observer in workspaceSystemObservers {
             workspaceCenter.removeObserver(observer)
@@ -482,9 +520,21 @@ final class OnboardingModel: ObservableObject {
         distributedSystemObservers.removeAll()
     }
 
-    private func handleSystemSuspendOrLock() {
+    private func handleSystemSuspend(reason: SystemSuspendState) {
         guard isRunning else { return }
+        guard systemSuspendState.suspend(reason) else { return }
         isSystemSuspended = true
+        performSystemSuspend()
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard isRunning else { return }
+        guard systemSuspendState.resume(reason) else { return }
+        isSystemSuspended = false
+        performSystemResume()
+    }
+
+    private func performSystemSuspend() {
         tapMonitor?.resetState()
         syncDoubleTapMonitorForCurrentStep()
         stopAXPolling()
@@ -519,9 +569,7 @@ final class OnboardingModel: ObservableObject {
         }
     }
 
-    private func handleSystemResumeOrUnlock() {
-        guard isRunning else { return }
-        isSystemSuspended = false
+    private func performSystemResume() {
         if let tapMonitor {
             if tapMonitor.trigger != prefs.doubleTapTrigger {
                 tapMonitor.trigger = prefs.doubleTapTrigger
@@ -568,8 +616,11 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func recoverFromSystemSuspendIfNeeded() {
-        guard isRunning, isSystemSuspended else { return }
-        handleSystemResumeOrUnlock()
+        guard isRunning else { return }
+        let didResume = systemSuspendState.clearAll()
+        guard didResume || isSystemSuspended else { return }
+        isSystemSuspended = false
+        performSystemResume()
     }
 
     private func enter(_ step: OnboardingStep) {

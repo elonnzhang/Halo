@@ -609,6 +609,20 @@ public enum ModalAlertPresentationPolicy {
     ) -> Bool {
         !hasFinished && !isBusy && !isPresentingModalPanel
     }
+
+    public static func canPresentSettingsModal(
+        hasActiveModalWindow: Bool,
+        isWindowVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasAttachedSheet: Bool
+    ) -> Bool {
+        !hasActiveModalWindow
+            && isWindowVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasAttachedSheet
+    }
 }
 
 /// Pure presentation guards shared by Settings subviews (`ProfileBar`,

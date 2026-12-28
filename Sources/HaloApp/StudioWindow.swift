@@ -10,6 +10,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 
     private let window: NSWindow
     private let model: StudioModel
+    private var systemSuspendState = SystemSuspendState()
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
@@ -78,6 +79,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     func show() {
         let wasOpen = window.isVisible || window.isMiniaturized
         if !wasOpen {
+            _ = systemSuspendState.clearAll()
             model.open(activeProfileID: model.prefs.activeProfileID)
             positionOnCurrentScreen()
         }
@@ -86,7 +88,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             window.deminiaturize(nil)
             model.setMiniaturized(false)
         }
-        model.setSystemSuspended(false)
+        clearSystemSuspendIfNeeded()
         window.makeKeyAndOrderFront(nil)
         if wasOpen {
             clampToScreenIfNeeded()
@@ -138,37 +140,57 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func handleSystemSuspend(reason: SystemSuspendState) {
+        guard model.isWindowOpen else { return }
+        guard systemSuspendState.suspend(reason) else { return }
+        model.setSystemSuspended(true)
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard systemSuspendState.resume(reason) else { return }
+        model.setSystemSuspended(false)
+    }
+
+    private func clearSystemSuspendIfNeeded() {
+        let didResume = systemSuspendState.clearAll()
+        if didResume || model.isSystemSuspended {
+            model.setSystemSuspended(false)
+        }
+    }
+
     private func installSystemLifecycleObservers() {
         removeSystemLifecycleObservers()
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for name in [
-            NSWorkspace.willSleepNotification,
-            NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification,
-        ] {
+        let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.willSleepNotification, .systemAsleep),
+            (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in suspendNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.model.setSystemSuspended(true)
+                    self?.handleSystemSuspend(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
         }
-        for name in [
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.sessionDidBecomeActiveNotification,
-        ] {
+        let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.didWakeNotification, .systemAsleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in resumeNotifications {
             let token = workspaceCenter.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.model.setSystemSuspended(false)
+                    self?.handleSystemResume(reason: reason)
                 }
             }
             workspaceSystemObservers.append(token)
@@ -181,7 +203,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.model.setSystemSuspended(true)
+                self?.handleSystemSuspend(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenLockedToken)
@@ -192,7 +214,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.model.setSystemSuspended(false)
+                self?.handleSystemResume(reason: .screenLocked)
             }
         }
         distributedSystemObservers.append(screenUnlockedToken)
@@ -238,9 +260,14 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        clearSystemSuspendIfNeeded()
+    }
+
     func windowDidDeminiaturize(_ notification: Notification) {
         model.setMiniaturized(false)
-        model.setSystemSuspended(false)
+        clearSystemSuspendIfNeeded()
         clampToScreenIfNeeded()
     }
 
@@ -252,6 +279,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        _ = systemSuspendState.clearAll()
         removeScreenObserver()
         removeSystemLifecycleObservers()
         model.prepareForClose()

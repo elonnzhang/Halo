@@ -595,6 +595,111 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_profileCycleDelta_standardDvorakAndConflictingASCIICommandsNeverHijacked() {
+        // Standard Dvorak maps physical keyCode 33 (`[`) to `/` and keyCode 30 (`]`) to `=`.
+        // `⌘/` (Show Keyboard Shortcuts) and `⌘=` (Zoom In) must never be hijacked as profile cycle.
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "/",
+                charactersIgnoringModifiers: "/",
+                keyCode: 33
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "=",
+                charactersIgnoringModifiers: "=",
+                keyCode: 30
+            )
+        )
+        // Also guard via charactersIgnoringModifiers when `characters` is nil/empty.
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: nil,
+                charactersIgnoringModifiers: "/",
+                keyCode: 33
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "",
+                charactersIgnoringModifiers: "=",
+                keyCode: 30
+            )
+        )
+
+        // Other conflicting ASCII command characters (`?`, `-`, letters, digits) on keyCodes 33/30 return nil.
+        for conflicting in ["?", "-", "a", "Z", "p", "0", "1", "9"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.profileCycleDelta(
+                    characters: conflicting,
+                    charactersIgnoringModifiers: conflicting,
+                    keyCode: 33
+                ),
+                "Conflicting ASCII '\(conflicting)' on keyCode 33 must return nil"
+            )
+            XCTAssertNil(
+                KeyboardLayoutResolver.profileCycleDelta(
+                    characters: conflicting,
+                    charactersIgnoringModifiers: conflicting,
+                    keyCode: 30
+                ),
+                "Conflicting ASCII '\(conflicting)' on keyCode 30 must return nil"
+            )
+        }
+
+        // Preserve European / international fallback behavior on keyCodes 33 / 30:
+        // Spanish ISO (`` ` `` / `+`), Nordic (`å` / `¨`), and empty/nil IME characters.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "`",
+                charactersIgnoringModifiers: "`",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "+",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "å",
+                charactersIgnoringModifiers: "å",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "¨",
+                charactersIgnoringModifiers: "¨",
+                keyCode: 30
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: "",
+                charactersIgnoringModifiers: "",
+                keyCode: 33
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.profileCycleDelta(
+                characters: nil,
+                charactersIgnoringModifiers: nil,
+                keyCode: 30
+            ),
+            1
+        )
+    }
+
     // MARK: - digitSlotIndex
 
     func test_digitSlotIndex_allTwelveSlotsAndInvalidKeyCodes() {
