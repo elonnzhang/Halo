@@ -821,4 +821,27 @@ final class StudioThemeTests: XCTestCase {
             }
         }
     }
+
+    func testStudioExportFeedbackPolicyTruthTable() {
+        let bools = [false, true]
+        var checked = 0
+        for isWindowOpen in bools {
+            for isSameProfile in bools {
+                for isSameFeedbackEpoch in bools {
+                    checked += 1
+                    let expected = isWindowOpen && isSameProfile && isSameFeedbackEpoch
+                    XCTAssertEqual(
+                        StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
+                            isWindowOpen: isWindowOpen,
+                            isSameProfile: isSameProfile,
+                            isSameFeedbackEpoch: isSameFeedbackEpoch
+                        ),
+                        expected,
+                        "isWindowOpen=\(isWindowOpen) isSameProfile=\(isSameProfile) isSameFeedbackEpoch=\(isSameFeedbackEpoch)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(checked, 8)
+    }
 }

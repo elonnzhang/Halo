@@ -100,6 +100,9 @@ final class OnboardingModel: ObservableObject {
     private var cachedRunningDockBundleIDs: [String]?
     nonisolated(unsafe) private var runningDockScanTask: Task<Void, Never>?
     private var runningDockScanGeneration: UInt64 = 0
+    private var cachedRunningBundleIDs: Set<String> = []
+    nonisolated(unsafe) private var runningStateRefreshTask: Task<Void, Never>?
+    private var runningStateRefreshGeneration: UInt64 = 0
     private var isRunning = false
 
     init(prefs: AppPreferences) {
@@ -130,6 +133,7 @@ final class OnboardingModel: ObservableObject {
         artworkTask?.cancel()
         iconWarmupTask?.cancel()
         runningDockScanTask?.cancel()
+        runningStateRefreshTask?.cancel()
         let handles = TeardownHandles(
             axPoll: axPoll,
             keyMonitor: keyMonitor,
@@ -227,10 +231,13 @@ final class OnboardingModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isRunning,
-                      self.prefs.activeProfile.slotSource == .runningDockApps
-                else { return }
-                self.scheduleRunningDockScan()
+                guard let self, self.isRunning else { return }
+                switch StudioSlotRunStatePolicy.runningNotificationAction(for: self.prefs.activeProfile.slotSource) {
+                case .refreshSlotsAndDock:
+                    self.scheduleRunningDockScan()
+                case .refreshRunningStatesOnly:
+                    self.refreshRunningStatesForCurrentSlots()
+                }
             }
         }
 
@@ -277,6 +284,9 @@ final class OnboardingModel: ObservableObject {
            runningDockScanTask == nil {
             scheduleRunningDockScan()
         }
+        if runningStateRefreshTask == nil {
+            refreshRunningStatesForCurrentSlots()
+        }
         enter(flow.step)
     }
 
@@ -288,6 +298,7 @@ final class OnboardingModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
         cancelRunningDockScan()
+        cancelRunningStateRefresh()
         prefsCancellable?.cancel()
         prefsCancellable = nil
         if let observer = runningDockObserver {
@@ -809,6 +820,62 @@ final class OnboardingModel: ObservableObject {
         runningDockScanGeneration &+= 1
     }
 
+    private func cancelRunningStateRefresh() {
+        runningStateRefreshTask?.cancel()
+        runningStateRefreshTask = nil
+        runningStateRefreshGeneration &+= 1
+    }
+
+    private func refreshRunningStatesForCurrentSlots() {
+        cancelRunningStateRefresh()
+        guard isRunning else { return }
+        var seen = Set<String>()
+        var distinctIDs: [String] = []
+        for slot in wheelState.slots {
+            guard let bundleID = slot.app?.bundleID, !bundleID.isEmpty else { continue }
+            if seen.insert(bundleID).inserted {
+                distinctIDs.append(bundleID)
+            }
+        }
+        guard !distinctIDs.isEmpty else { return }
+        let bundleIDs = distinctIDs
+        let generation = runningStateRefreshGeneration
+        let targetProfileID = loadedProfileID
+        runningStateRefreshTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .utility) { () -> Set<String> in
+                var live = Set<String>()
+                live.reserveCapacity(bundleIDs.count)
+                for bundleID in bundleIDs {
+                    if Task.isCancelled { return live }
+                    if NSRunningApplication.haloLiveInstance(forBundleID: bundleID) != nil {
+                        live.insert(bundleID)
+                    }
+                }
+                return live
+            }
+            let liveInBatch = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.isRunning,
+                  self.runningStateRefreshGeneration == generation,
+                  self.loadedProfileID == targetProfileID
+            else { return }
+            self.runningStateRefreshTask = nil
+            self.cachedRunningBundleIDs.subtract(bundleIDs)
+            self.cachedRunningBundleIDs.formUnion(liveInBatch)
+            if let nextSlots = PracticeArenaModel.applyRunningBundleIDs(
+                self.cachedRunningBundleIDs,
+                to: self.wheelState.slots
+            ) {
+                self.wheelState.slots = nextSlots
+            }
+        }
+    }
+
     private func scheduleRunningDockScan() {
         guard prefs.activeProfile.slotSource == .runningDockApps else { return }
         cancelRunningDockScan()
@@ -959,6 +1026,7 @@ final class OnboardingModel: ObservableObject {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
+        cancelRunningStateRefresh()
 
         let activeProfile = prefs.activeProfile
         loadedProfileID = activeProfile.id
@@ -997,9 +1065,10 @@ final class OnboardingModel: ObservableObject {
         }
         loadArtwork(for: activeProfile.id)
         let previousSummonProgress = wheelState.summonProgress
-        let precomputedRunning = OnboardingFlow.precomputedRunningBundleIDs(
+        let precomputedRunning = OnboardingFlow.seededRunningBundleIDs(
             slotSource: activeProfile.slotSource,
-            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
+            cachedRunningBundleIDs: cachedRunningBundleIDs
         )
         let built = PracticeArenaModel.buildVisuals(
             from: snapshot,
@@ -1063,6 +1132,9 @@ final class OnboardingModel: ObservableObject {
             }
         }
         warmMissingIconsIfNeeded()
+        if isRunning {
+            refreshRunningStatesForCurrentSlots()
+        }
         if delegate != nil, activeProfile.slotSource == .runningDockApps, triggerDockScan {
             scheduleRunningDockScan()
         }

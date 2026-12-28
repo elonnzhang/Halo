@@ -467,12 +467,16 @@ final class PracticeArenaModel: ObservableObject {
     private var cachedRunningDockBundleIDs: [String]?
     private nonisolated(unsafe) var runningDockScanTask: Task<Void, Never>?
     private var runningDockScanGeneration: UInt64 = 0
+    private var cachedRunningBundleIDs: Set<String> = []
+    private nonisolated(unsafe) var runningStateRefreshTask: Task<Void, Never>?
+    private var runningStateRefreshGeneration: UInt64 = 0
 
     deinit {
         feedbackTask?.cancel()
         artworkTask?.cancel()
         iconWarmupTask?.cancel()
         runningDockScanTask?.cancel()
+        runningStateRefreshTask?.cancel()
     }
 
     /// Profile currently being practiced in this window (local to Practice
@@ -595,6 +599,7 @@ final class PracticeArenaModel: ObservableObject {
     ) {
         onRunStarted?()
         cancelFeedback()
+        cancelRunningStateRefresh()
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
@@ -611,12 +616,11 @@ final class PracticeArenaModel: ObservableObject {
             isAwaitingInitialDockScan = false
         }
         profileName = name
-        let precomputedRunning: Set<String>? = snapshotProvider == nil
-            ? OnboardingFlow.precomputedRunningBundleIDs(
-                slotSource: appliedProfile.slotSource,
-                cachedRunningDockBundleIDs: cachedRunningDockBundleIDs
-            )
-            : (appliedProfile.slotSource == .runningDockApps ? cachedRunningDockBundleIDs.map(Set.init) : nil)
+        let precomputedRunning = OnboardingFlow.seededRunningBundleIDs(
+            slotSource: appliedProfile.slotSource,
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
+            cachedRunningBundleIDs: cachedRunningBundleIDs
+        )
         let (targets, slotVisuals, haloSlots) = Self.buildVisuals(
             from: wheel,
             synchronousIcons: false,
@@ -686,6 +690,7 @@ final class PracticeArenaModel: ObservableObject {
         } else {
             isAwaitingInitialDockScan = false
         }
+        refreshRunningStatesForCurrentSlots()
 
         if !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
             isWarmingUpColors = !missingColorBundleIDs.isEmpty
@@ -906,29 +911,124 @@ final class PracticeArenaModel: ObservableObject {
     /// Auto-refresh a `.runningDockApps` practice wheel when open Dock apps
     /// change, without interrupting an active run, feedback animation, or
     /// summary, and skipping the restart if the wheel slots did not change.
+    /// For `.usageAndPins` profiles, refreshes running-dot indicators in place
+    /// off `@MainActor` without interrupting the active round or summary.
     func refreshForRunningDockChange() {
-        guard PracticeSession.shouldAutoRefreshRunningDock(
-            slotSource: practicedProfile.slotSource,
-            isMidRound: isMidRound,
-            showsSummary: showsSummary,
-            hasFeedback: feedback != nil
-        ) else { return }
-
-        if snapshotProvider != nil {
-            let resolved = resolveCurrentWheelSnapshot()
-            guard PracticeSession.shouldApplyRunningDockRefresh(
+        switch StudioSlotRunStatePolicy.runningNotificationAction(for: practicedProfile.slotSource) {
+        case .refreshSlotsAndDock:
+            guard PracticeSession.shouldAutoRefreshRunningDock(
                 slotSource: practicedProfile.slotSource,
-                previousBundleIDs: session.slots.map(\.bundleID),
-                updatedBundleIDs: resolved.snapshot.slots.map { $0.app?.bundleID },
                 isMidRound: isMidRound,
                 showsSummary: showsSummary,
                 hasFeedback: feedback != nil
             ) else { return }
-            start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
-            return
-        }
 
-        scheduleRunningDockScan(announceIfChanged: false)
+            if snapshotProvider != nil {
+                let resolved = resolveCurrentWheelSnapshot()
+                guard PracticeSession.shouldApplyRunningDockRefresh(
+                    slotSource: practicedProfile.slotSource,
+                    previousBundleIDs: session.slots.map(\.bundleID),
+                    updatedBundleIDs: resolved.snapshot.slots.map { $0.app?.bundleID },
+                    isMidRound: isMidRound,
+                    showsSummary: showsSummary,
+                    hasFeedback: feedback != nil
+                ) else { return }
+                start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
+                return
+            }
+
+            scheduleRunningDockScan(announceIfChanged: false)
+        case .refreshRunningStatesOnly:
+            refreshRunningStatesForCurrentSlots()
+        }
+    }
+
+    private func cancelRunningStateRefresh() {
+        runningStateRefreshTask?.cancel()
+        runningStateRefreshTask = nil
+        runningStateRefreshGeneration &+= 1
+    }
+
+    func refreshRunningStatesForCurrentSlots() {
+        cancelRunningStateRefresh()
+        var seen = Set<String>()
+        var distinctIDs: [String] = []
+        for slot in wheelState.slots {
+            guard let bundleID = slot.app?.bundleID, !bundleID.isEmpty else { continue }
+            if seen.insert(bundleID).inserted {
+                distinctIDs.append(bundleID)
+            }
+        }
+        guard !distinctIDs.isEmpty else { return }
+        let bundleIDs = distinctIDs
+        let generation = runningStateRefreshGeneration
+        let targetProfileID = practicedProfileID
+        runningStateRefreshTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .utility) { () -> Set<String> in
+                var live = Set<String>()
+                live.reserveCapacity(bundleIDs.count)
+                for bundleID in bundleIDs {
+                    if Task.isCancelled { return live }
+                    if NSRunningApplication.haloLiveInstance(forBundleID: bundleID) != nil {
+                        live.insert(bundleID)
+                    }
+                }
+                return live
+            }
+            let liveInBatch = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningStateRefreshGeneration == generation,
+                  self.practicedProfileID == targetProfileID
+            else { return }
+            self.runningStateRefreshTask = nil
+            self.cachedRunningBundleIDs.subtract(bundleIDs)
+            self.cachedRunningBundleIDs.formUnion(liveInBatch)
+            if let nextSlots = Self.applyRunningBundleIDs(self.cachedRunningBundleIDs, to: self.wheelState.slots) {
+                self.wheelState.slots = nextSlots
+            }
+        }
+    }
+
+    private static func policyRunState(_ state: HaloSlot.RunState) -> StudioSlotRunStatePolicy.RunState {
+        switch state {
+        case .empty: return .empty
+        case .running: return .running
+        case .launchable: return .launchable
+        case .launching: return .launching
+        case .failed: return .failed
+        }
+    }
+
+    private static func haloRunState(_ state: StudioSlotRunStatePolicy.RunState) -> HaloSlot.RunState {
+        switch state {
+        case .empty: return .empty
+        case .running: return .running
+        case .launchable: return .launchable
+        case .launching: return .launching
+        case .failed: return .failed
+        }
+    }
+
+    static func applyRunningBundleIDs(_ runningIDs: Set<String>, to slots: [HaloSlot]) -> [HaloSlot]? {
+        let entries = slots.map {
+            StudioSlotRunStatePolicy.SlotEntry(
+                bundleID: $0.app?.bundleID,
+                runState: policyRunState($0.runState)
+            )
+        }
+        guard let updated = StudioSlotRunStatePolicy.applyRunningBundleIDs(runningIDs, to: entries) else {
+            return nil
+        }
+        return zip(slots, updated).map { slot, entry in
+            var copy = slot
+            copy.runState = haloRunState(entry.runState)
+            return copy
+        }
     }
 
     /// Update the practiced wheel's Studio artwork in place when the user
@@ -1078,6 +1178,7 @@ final class PracticeArenaModel: ObservableObject {
         runningDockScanTask = nil
         runningDockScanGeneration &+= 1
         isAwaitingInitialDockScan = false
+        cancelRunningStateRefresh()
     }
 
     /// Clear the personal bests for the active mode only.
@@ -1358,23 +1459,14 @@ final class PracticeArenaModel: ObservableObject {
         let isRunning: (String) -> Bool
         if let precomputedRunningBundleIDs {
             isRunning = { precomputedRunningBundleIDs.contains($0) }
-        } else if snapshot.slots.count <= 12 {
+        } else {
             var runningCache: [String: Bool] = [:]
             isRunning = { bundleID in
                 if let cached = runningCache[bundleID] { return cached }
-                let active = NSRunningApplication
-                    .runningApplications(withBundleIdentifier: bundleID)
-                    .contains { !$0.isTerminated }
+                let active = NSRunningApplication.haloLiveInstance(forBundleID: bundleID) != nil
                 runningCache[bundleID] = active
                 return active
             }
-        } else {
-            let runningIDs = Set(
-                NSWorkspace.shared.runningApplications
-                    .filter { !$0.isTerminated }
-                    .compactMap(\.bundleIdentifier)
-            )
-            isRunning = { runningIDs.contains($0) }
         }
         let isMultiRing = n > 12
 

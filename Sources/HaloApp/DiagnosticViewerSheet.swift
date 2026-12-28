@@ -92,6 +92,8 @@ struct DiagnosticViewerSheet: View {
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportSnapshotTask: Task<Void, Never>?
+    @State private var exportSnapshotTaskID = UUID()
     @State private var isExportingSnapshot = false
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
@@ -102,7 +104,16 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var isExportBusy: Bool {
-        isExportingSnapshot || exportLogTask != nil
+        isExportingSnapshot || exportLogTask != nil || exportSnapshotTask != nil
+    }
+
+    private func cancelInFlightExports() {
+        exportLogTask?.cancel()
+        exportLogTask = nil
+        exportSnapshotTask?.cancel()
+        exportSnapshotTask = nil
+        exportSnapshotTaskID = UUID()
+        isExportingSnapshot = false
     }
 
     private static let tailLimit = 500
@@ -204,9 +215,11 @@ struct DiagnosticViewerSheet: View {
             constellationGeneration &+= 1
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
-            if !isWindowCurrentlyOpen {
-                exportLogTask?.cancel()
-                exportLogTask = nil
+            isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
+            if SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(
+                isWindowOpen: isWindowCurrentlyOpen
+            ) {
+                cancelInFlightExports()
             }
         }
         .compatOnChange(of: isWindowOpen) { open in
@@ -215,8 +228,7 @@ struct DiagnosticViewerSheet: View {
                 wasWindowOpen: true,
                 isWindowOpen: open
             ) {
-                exportLogTask?.cancel()
-                exportLogTask = nil
+                cancelInFlightExports()
             }
         }
         .compatOnChange(of: selectedTab) { tab in
@@ -1583,7 +1595,7 @@ struct DiagnosticViewerSheet: View {
             return panel.runModal()
         }()
 
-        guard response == .OK, let url = panel.url else {
+        guard response == .OK, let url = panel.url, isWindowCurrentlyOpen else {
             isExportingSnapshot = false
             return
         }
@@ -1595,43 +1607,55 @@ struct DiagnosticViewerSheet: View {
         let usageStore = resolvedUsageStore
         let now = Date()
 
-        Task { @MainActor in
-            let exportError: Error? = await Task.detached(priority: .userInitiated) {
-                do {
-                    let usageRecords = usageStore.allRecords().filter {
-                        !UsageInsights.systemBundleBlocklist.contains(
-                            $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        )
-                    }
-                    let snapshot = DebugSessionSnapshot.make(
-                        profiles: profiles,
-                        activeProfileID: activeProfileID,
-                        actions: actions,
-                        usageRecords: usageRecords,
-                        settings: settings,
-                        anonymize: true,
-                        now: now
-                    )
-                    let data = try snapshot.encodedJSON()
-                    try data.write(to: url, options: .atomic)
-                    return nil
-                } catch {
-                    return error
+        exportSnapshotTask?.cancel()
+        let currentID = UUID()
+        exportSnapshotTaskID = currentID
+        exportSnapshotTask = Task { @MainActor in
+            defer {
+                if exportSnapshotTaskID == currentID {
+                    isExportingSnapshot = false
+                    exportSnapshotTask = nil
                 }
-            }.value
-            isExportingSnapshot = false
-            guard !Task.isCancelled else { return }
-            if let exportError {
-                let nsError = exportError as NSError
-                HaloLog.settings.error(
-                    "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
+            }
+
+            let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
+                try Task.checkCancellation()
+                let usageRecords = usageStore.allRecords().filter {
+                    !UsageInsights.systemBundleBlocklist.contains(
+                        $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                }
+                try Task.checkCancellation()
+                let snapshot = DebugSessionSnapshot.make(
+                    profiles: profiles,
+                    activeProfileID: activeProfileID,
+                    actions: actions,
+                    usageRecords: usageRecords,
+                    settings: settings,
+                    anonymize: true,
+                    now: now
                 )
-                presentDebugSnapshotError(exportError)
-            } else {
+                try Task.checkCancellation()
+                let data = try snapshot.encodedJSON()
+                try Task.checkCancellation()
+                try data.write(to: url, options: .atomic)
+            }
+
+            do {
+                try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 HaloLog.settings.info("Debug snapshot exported")
-                if isSheetVisible && isWindowCurrentlyOpen {
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: exportSnapshotTaskID == currentID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
+                if isSheetVisible {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else if isWindowCurrentlyOpen {
+                } else {
                     let message = String(
                         format: NSLocalizedString(
                             "Exported “%@”.",
@@ -1646,6 +1670,19 @@ struct DiagnosticViewerSheet: View {
                         duration: 3.5
                     )
                 }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: exportSnapshotTaskID == currentID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
+                let nsError = error as NSError
+                HaloLog.settings.error(
+                    "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                presentDebugSnapshotError(error)
             }
         }
     }

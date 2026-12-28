@@ -58,6 +58,8 @@ struct ProfileBar<Page: View>: View {
     @State private var isExportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportTaskID = UUID()
     @State private var isLaunchingScene = false
     @State private var sceneLaunchTask: Task<Void, Never>?
     @State private var sceneLaunchTaskID = UUID()
@@ -81,6 +83,13 @@ struct ProfileBar<Page: View>: View {
         isImportingProfile = false
     }
 
+    private func cancelInFlightExport() {
+        exportTask?.cancel()
+        exportTask = nil
+        exportTaskID = UUID()
+        isExportingProfile = false
+    }
+
     private func cancelInFlightSceneLaunch() {
         sceneLaunchTask?.cancel()
         sceneLaunchTask = nil
@@ -92,6 +101,7 @@ struct ProfileBar<Page: View>: View {
         commitActiveRenameIfNeeded()
         clearDragState()
         cancelInFlightImport()
+        cancelInFlightExport()
         cancelInFlightSceneLaunch()
         activeSheet = nil
         deletingID = nil
@@ -721,10 +731,19 @@ struct ProfileBar<Page: View>: View {
             isBusy: isTransferBusy,
             canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
         ) else { return }
+        exportTask?.cancel()
+        let currentID = UUID()
+        exportTaskID = currentID
         isExportingProfile = true
         let actions = prefs.allActionBindings
-        Task { @MainActor in
-            defer { isExportingProfile = false }
+        exportTask = Task { @MainActor in
+            defer {
+                if exportTaskID == currentID {
+                    isExportingProfile = false
+                    exportTask = nil
+                }
+            }
+            guard !Task.isCancelled, exportTaskID == currentID else { return }
             await ProfileTransferUI.exportProfiles(
                 profiles,
                 suggestedFileName: suggestedFileName,

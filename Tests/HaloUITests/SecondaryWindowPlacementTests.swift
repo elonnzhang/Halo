@@ -1681,6 +1681,37 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: false))
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: true))
 
+        // shouldCancelExportOnSheetDisappear (2-case truth table)
+        XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: false))
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: true))
+
+        // shouldDeliverExportFeedback (exhaustive 8-combination truth table)
+        let exportFeedbackCases: [(isTaskCancelled: Bool, isMatchingTaskID: Bool, isWindowOpen: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  true),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+        var seenExportFeedback = Set<Int>()
+        for c in exportFeedbackCases {
+            let mask = (c.isTaskCancelled ? 4 : 0) | (c.isMatchingTaskID ? 2 : 0) | (c.isWindowOpen ? 1 : 0)
+            seenExportFeedback.insert(mask)
+            XCTAssertEqual(
+                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: c.isTaskCancelled,
+                    isMatchingTaskID: c.isMatchingTaskID,
+                    isWindowOpen: c.isWindowOpen
+                ),
+                c.expected,
+                "Mismatch for isTaskCancelled=\(c.isTaskCancelled) isMatchingTaskID=\(c.isMatchingTaskID) isWindowOpen=\(c.isWindowOpen)"
+            )
+        }
+        XCTAssertEqual(seenExportFeedback.count, 8, "Truth table must cover all 8 combinations")
+
         // shouldTeardownTransientState & shouldRefreshOnOpen (2x2 truth tables + mutual exclusivity)
         let transitionCases: [(wasWindowOpen: Bool, isWindowOpen: Bool, expectTeardown: Bool, expectRefresh: Bool)] = [
             (false, false, false, false),

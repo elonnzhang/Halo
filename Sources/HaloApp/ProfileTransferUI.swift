@@ -135,6 +135,7 @@ enum ProfileTransferUI {
         suggestedFileName: String,
         actions: [String: [HaloAction]]? = nil
     ) async {
+        guard !Task.isCancelled else { return }
         guard !isTransferBusy, canPresentSettingsModal else { return }
         guard !profiles.isEmpty else {
             presentErrorAlert(
@@ -156,29 +157,36 @@ enum ProfileTransferUI {
         panel.nameFieldStringValue = "\(sanitizedFilename(suggestedFileName)).\(ProfileTransfer.fileExtension)"
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard !Task.isCancelled else { return }
 
         // Snapshot Sendable value types on @MainActor after the save panel
         // confirms, then encode and perform atomic disk I/O off-main.
         let profilesSnapshot = profiles
         let actionsSnapshot = actions ?? AppPreferences.shared.allActionBindings
 
-        let worker = Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
-            do {
-                let data = try ProfileTransfer.encode(
-                    profiles: profilesSnapshot,
-                    actions: actionsSnapshot
-                )
-                try data.write(to: url, options: .atomic)
-                return .success(profilesSnapshot.count)
-            } catch {
-                return .failure(error)
-            }
+        let worker = Task.detached(priority: .userInitiated) { () throws -> Int in
+            try Task.checkCancellation()
+            let data = try ProfileTransfer.encode(
+                profiles: profilesSnapshot,
+                actions: actionsSnapshot
+            )
+            try Task.checkCancellation()
+            try data.write(to: url, options: .atomic)
+            return profilesSnapshot.count
         }
 
-        let outcome = await worker.value
-        switch outcome {
-        case .success(let exportedCount):
+        do {
+            let exportedCount = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             HaloLog.settings.info("Exported \(exportedCount) profile(s)")
+            guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: true,
+                isWindowOpen: SettingsToastCenter.shared.isHostVisible
+            ) else { return }
             let message = String(
                 format: NSLocalizedString(
                     "Exported “%@”.",
@@ -192,7 +200,14 @@ enum ProfileTransferUI {
                 tone: .success,
                 duration: 3.5
             )
-        case .failure(let error):
+        } catch is CancellationError {
+            return
+        } catch {
+            guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: true,
+                isWindowOpen: SettingsToastCenter.shared.isHostVisible
+            ) else { return }
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
                 message: localizedMessage(for: error)

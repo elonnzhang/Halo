@@ -711,4 +711,53 @@ final class OnboardingFlowTests: XCTestCase {
             )
         )
     }
+
+    func testSeededRunningBundleIDsCoversAllSlotSourcesWithoutNilFallback() {
+        let cachedRunning: Set<String> = ["com.apple.Safari", "com.apple.Notes"]
+        let dockApps = ["com.apple.finder", "com.apple.Safari"]
+
+        // `.runningDockApps` unions cached dock IDs with cached running IDs.
+        XCTAssertEqual(
+            OnboardingFlow.seededRunningBundleIDs(
+                slotSource: .runningDockApps,
+                cachedRunningDockBundleIDs: dockApps,
+                cachedRunningBundleIDs: cachedRunning
+            ),
+            ["com.apple.Safari", "com.apple.Notes", "com.apple.finder"]
+        )
+        XCTAssertEqual(
+            OnboardingFlow.seededRunningBundleIDs(
+                slotSource: .runningDockApps,
+                cachedRunningDockBundleIDs: nil,
+                cachedRunningBundleIDs: cachedRunning
+            ),
+            cachedRunning
+        )
+        XCTAssertEqual(
+            OnboardingFlow.seededRunningBundleIDs(
+                slotSource: .runningDockApps,
+                cachedRunningDockBundleIDs: nil,
+                cachedRunningBundleIDs: []
+            ),
+            []
+        )
+
+        // `.usageAndPins` returns only cached running IDs (ignoring stale dock cache).
+        XCTAssertEqual(
+            OnboardingFlow.seededRunningBundleIDs(
+                slotSource: .usageAndPins,
+                cachedRunningDockBundleIDs: dockApps,
+                cachedRunningBundleIDs: cachedRunning
+            ),
+            cachedRunning
+        )
+        XCTAssertEqual(
+            OnboardingFlow.seededRunningBundleIDs(
+                slotSource: .usageAndPins,
+                cachedRunningDockBundleIDs: dockApps,
+                cachedRunningBundleIDs: []
+            ),
+            []
+        )
+    }
 }

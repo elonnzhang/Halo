@@ -544,4 +544,16 @@ public enum SettingsWindowVisibilityPolicy {
     public static func shouldPresentToast(isWindowOpen: Bool) -> Bool {
         isWindowOpen
     }
+
+    public static func shouldDeliverExportFeedback(
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        isWindowOpen: Bool
+    ) -> Bool {
+        !isTaskCancelled && isMatchingTaskID && isWindowOpen
+    }
+
+    public static func shouldCancelExportOnSheetDisappear(isWindowOpen: Bool) -> Bool {
+        !isWindowOpen
+    }
 }

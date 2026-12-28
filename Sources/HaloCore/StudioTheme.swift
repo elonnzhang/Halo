@@ -279,6 +279,18 @@ public enum StudioSlotRunStatePolicy {
     }
 }
 
+/// Pure policy deciding whether an async Studio theme export completion may
+/// publish its status banner message to `StudioModel.message`.
+public enum StudioExportFeedbackPolicy {
+    public static func shouldPublishCompletionMessage(
+        isWindowOpen: Bool,
+        isSameProfile: Bool,
+        isSameFeedbackEpoch: Bool
+    ) -> Bool {
+        isWindowOpen && isSameProfile && isSameFeedbackEpoch
+    }
+}
+
 /// One editor session per profile. Locks apply to generation only. History
 /// contains asset IDs rather than image data, even for continuous drags.
 public struct StudioDraft: Sendable {

@@ -304,4 +304,19 @@ public struct OnboardingFlow: Equatable, Sendable {
     ) -> Set<String>? {
         slotSource == .runningDockApps ? Set(cachedRunningDockBundleIDs ?? []) : nil
     }
+
+    /// Seeded running bundle IDs to hand to `PracticeArenaModel.buildVisuals`
+    /// so neither `.runningDockApps` nor `.usageAndPins` falls back to
+    /// synchronous `NSRunningApplication` IPC on `@MainActor`.
+    public static func seededRunningBundleIDs(
+        slotSource: ProfileSlotSource,
+        cachedRunningDockBundleIDs: [String]?,
+        cachedRunningBundleIDs: Set<String>
+    ) -> Set<String> {
+        StudioSlotRunStatePolicy.seededRunningBundleIDs(
+            slotSource: slotSource,
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
+            cachedRunningBundleIDs: cachedRunningBundleIDs
+        )
+    }
 }

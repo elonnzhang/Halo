@@ -207,6 +207,7 @@ final class StudioModel: ObservableObject {
     private static var assetPrunePending = false
 
     private var activeExportAssets: [UUID: Set<UUID>] = [:]
+    private var exportFeedbackEpoch: UInt64 = 0
 
     private var isMutatingStorage: Bool {
         saving || importing || generating || !activeExportAssets.isEmpty
@@ -537,6 +538,7 @@ final class StudioModel: ObservableObject {
 
     func selectProfile(_ id: UUID) {
         guard !saving, let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
+        exportFeedbackEpoch &+= 1
         if !loading, loadedProfiles.contains(profileID) {
             draft.endGesture()
             drafts[profileID] = draft
@@ -605,6 +607,7 @@ final class StudioModel: ObservableObject {
     }
 
     func prepareForClose() {
+        exportFeedbackEpoch &+= 1
         if !loading, loadedProfiles.contains(profileID) {
             draft.endGesture()
             drafts[profileID] = draft
@@ -1420,6 +1423,7 @@ final class StudioModel: ObservableObject {
               ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
+        let feedbackEpoch = exportFeedbackEpoch
         let exportSource = theme
         let ids = profileApps.map { $0?.bundleID }
         var exportAssetIDs: Set<UUID> = []
@@ -1461,10 +1465,22 @@ final class StudioModel: ObservableObject {
             do {
                 await Self.waitForActiveAssetPrune()
                 try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages, to: url)
-                guard let self, self.profileID == targetProfile else { return }
+                guard let self,
+                      StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
+                          isWindowOpen: self.isWindowOpen,
+                          isSameProfile: self.profileID == targetProfile,
+                          isSameFeedbackEpoch: self.exportFeedbackEpoch == feedbackEpoch
+                      )
+                else { return }
                 self.message = NSLocalizedString("Theme exported.", comment: "")
             } catch {
-                guard let self, self.profileID == targetProfile else { return }
+                guard let self,
+                      StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
+                          isWindowOpen: self.isWindowOpen,
+                          isSameProfile: self.profileID == targetProfile,
+                          isSameFeedbackEpoch: self.exportFeedbackEpoch == feedbackEpoch
+                      )
+                else { return }
                 self.message = NSLocalizedString("Could not export theme.", comment: "")
             }
         }
