@@ -77,6 +77,49 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         return true
     }
 
+    internal static func shouldYieldHaloActivationOnKeystrokeAbort(
+        haloIsActive: Bool,
+        hasVisibleSecondaryWindow: Bool,
+        hasVisibleLauncherWindow: Bool = false
+    ) -> Bool {
+        haloIsActive && !hasVisibleSecondaryWindow && !hasVisibleLauncherWindow
+    }
+
+    /// Returns `true` when an interactive launcher overlay (Wheel or ALL grid)
+    /// is currently presented on screen. Fading-out overlays set
+    /// `ignoresMouseEvents = true` immediately on dismiss (while `isVisible`
+    /// remains `true` for the 180 ms fade), so checking `!ignoresMouseEvents`
+    /// ensures a just-dismissed Wheel does not block yielding Halo activation
+    /// when a keystroke aborts at 80–160 ms, while a freshly re-summoned Wheel
+    /// or ALL grid is preserved. Non-launcher windows (`NSStatusBarWindow`,
+    /// ripple/backdrop panels) are not `HaloOverlayPanel` and are excluded.
+    @MainActor
+    internal static func hasVisibleLauncherWindow(
+        in windows: [NSWindow] = NSApp?.windows ?? []
+    ) -> Bool {
+        windows.contains { window in
+            window is HaloOverlayPanel && window.isVisible && !window.ignoresMouseEvents
+        }
+    }
+
+    @MainActor
+    private static func yieldHaloActivationIfWindowless() {
+        let windows = NSApp?.windows ?? []
+        let haloIsActive = NSApp?.isActive == true
+        let hasSecondary = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            excluding: nil,
+            in: windows,
+            includeMiniaturized: false
+        )
+        let hasLauncher = hasVisibleLauncherWindow(in: windows)
+        guard shouldYieldHaloActivationOnKeystrokeAbort(
+            haloIsActive: haloIsActive,
+            hasVisibleSecondaryWindow: hasSecondary,
+            hasVisibleLauncherWindow: hasLauncher
+        ) else { return }
+        NSApp?.hide(nil)
+    }
+
     /// Activate the target app, then schedule a guarded key-down + key-up at
     /// the HID tap only when Accessibility is trusted and `bundleID` is
     /// verified frontmost. The 80 ms initial delay (with one +80 ms retry for
@@ -113,14 +156,28 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 HaloLog.switcher.info(
                     "action shortcut activation failed bundleID=\(trimmedBundleID) domain=\(nsError.domain) code=\(nsError.code)"
                 )
+                Task { @MainActor in
+                    Self.yieldHaloActivationIfWindowless()
+                }
                 return
             }
             guard let app else {
                 HaloLog.switcher.info("action shortcut activation returned nil app bundleID=\(trimmedBundleID)")
+                Task { @MainActor in
+                    Self.yieldHaloActivationIfWindowless()
+                }
                 return
             }
             let expectedBundleID = app.bundleIdentifier ?? trimmedBundleID
-            Self.scheduleKeystrokeIfFrontmost(shortcut, targetBundleID: expectedBundleID)
+            Self.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: expectedBundleID,
+                onAbort: {
+                    Task { @MainActor in
+                        Self.yieldHaloActivationIfWindowless()
+                    }
+                }
+            )
         }
         return true   // optimistic — the activate completion is async
     }
@@ -133,6 +190,7 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// - If not yet frontmost, waits one `retryDelay` for slow Space/activation
     ///   transitions and re-checks both conditions; aborts without posting if
     ///   still mismatched or untrusted.
+    /// - Invokes `onAbort` once on every abort path and never when `post` runs.
     internal static func scheduleKeystrokeIfFrontmost(
         _ shortcut: KeyboardShortcut,
         targetBundleID: String,
@@ -150,14 +208,19 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         },
         post: @escaping @Sendable (KeyboardShortcut) -> Void = {
             postKeystrokeNow($0)
-        }
+        },
+        onAbort: (@Sendable () -> Void)? = nil
     ) {
         let normalizedTarget = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedTarget.isEmpty else { return }
+        guard !normalizedTarget.isEmpty else {
+            onAbort?()
+            return
+        }
         guard isAXTrusted() else {
             HaloLog.switcher.info(
                 "action shortcut aborted: Accessibility untrusted bundleID=\(normalizedTarget)"
             )
+            onAbort?()
             return
         }
         let matchesTarget: @Sendable (String?) -> Bool = { actual in
@@ -171,6 +234,7 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 HaloLog.switcher.info(
                     "action shortcut aborted on initial check: Accessibility untrusted bundleID=\(normalizedTarget)"
                 )
+                onAbort?()
                 return
             }
             if matchesTarget(frontmostBundleID()) {
@@ -182,6 +246,7 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                     HaloLog.switcher.info(
                         "action shortcut aborted on retry: Accessibility untrusted bundleID=\(normalizedTarget)"
                     )
+                    onAbort?()
                     return
                 }
                 let actual = frontmostBundleID()
@@ -189,6 +254,7 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                     HaloLog.switcher.info(
                         "action shortcut aborted: frontmost app mismatch expected=\(normalizedTarget) actual=\(actual ?? "nil")"
                     )
+                    onAbort?()
                     return
                 }
                 post(shortcut)

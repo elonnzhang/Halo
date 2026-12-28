@@ -296,10 +296,12 @@ final class ActionArcController {
         let outcome = arcExecutor.execute(chip: chip, forBundleID: arc.bundleID)
         if outcome == .failed {
             HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
-            wheel.restoreFallbackFrontApp(
-                fallbackApp,
-                requireHaloActive: LauncherArcCommitPolicy.shouldRequireHaloActiveForFallbackRestore()
-            )
+            if !restorePreviousFront {
+                wheel.restoreFallbackFrontApp(
+                    fallbackApp,
+                    requireHaloActive: LauncherArcCommitPolicy.shouldRequireHaloActiveForFallbackRestore()
+                )
+            }
         }
         hideArc()
         if ArcExecutor.shouldYieldHaloActivation(

@@ -89,9 +89,20 @@ public final class HaloWindow {
     /// Test hook mirroring `StudioBackdropPanel.reduceMotionOverride` so unit
     /// tests can exercise both normal and Reduce Motion paths deterministically.
     internal var reduceMotionOverride: Bool?
+    /// Test hook mirroring `reduceMotionOverride` so unit tests can exercise
+    /// active/inactive activation-yield paths deterministically without
+    /// changing host app focus.
+    internal var isHaloActiveOverride: Bool?
+    /// Test hook for yielding app activation when no fallback frontmost app
+    /// can be reactivated. Defaults to `NSApp?.hide(nil)`.
+    internal var yieldActivation: @MainActor () -> Void = { NSApp?.hide(nil) }
 
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var isHaloCurrentlyActive: Bool {
+        isHaloActiveOverride ?? (NSApp?.isActive == true)
     }
 
     internal enum HiddenWindowRestoreAction: Equatable, Sendable {
@@ -515,28 +526,62 @@ public final class HaloWindow {
             && (!requireHaloActive || haloIsActive)
     }
 
+    /// Pure decision helper governing whether Halo should yield activation
+    /// (`NSApp.hide(nil)`) after cancel or failed-commit focus restoration
+    /// could not reactivate a fallback frontmost app, preventing a windowless
+    /// Halo process from staying active.
+    public static func shouldYieldActivationAfterRestoreFallback(
+        isLauncherHidden: Bool,
+        isGridMode: Bool,
+        haloIsActive: Bool,
+        hasVisibleSecondaryWindow: Bool,
+        didActivateTarget: Bool
+    ) -> Bool {
+        isLauncherHidden && !isGridMode && haloIsActive && !hasVisibleSecondaryWindow && !didActivateTarget
+    }
+
     /// Reactivate `app` after a failed switch/launch/action when Halo is
-    /// hidden and (if `requireHaloActive` is set) still the active app.
+    /// hidden and (if `requireHaloActive` is set) still the active app. If no
+    /// fallback app can be reactivated while Halo remains active with no
+    /// visible secondary window, yield activation so windowless Halo never
+    /// stays stuck frontmost.
     public func restoreFallbackFrontApp(
         _ app: NSRunningApplication?,
         isGridMode: Bool = false,
         requireHaloActive: Bool = false
     ) {
-        guard let app else { return }
+        let isLauncherHidden = state.phase == .hidden
+        let effectiveIsGridMode = isGridMode || state.isGridMode
+        let haloIsActive = isHaloCurrentlyActive
         let hasSecondaryWindow = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
-            excluding: nil,
+            excluding: panel,
             in: NSApp?.windows ?? [],
             includeMiniaturized: false
         )
-        guard Self.shouldRestoreFallbackFrontApp(
-            isLauncherHidden: state.phase == .hidden,
-            isGridMode: isGridMode || state.isGridMode,
-            targetTerminated: app.isTerminated,
-            requireHaloActive: requireHaloActive,
-            haloIsActive: NSApp?.isActive ?? false,
-            hasVisibleSecondaryWindow: hasSecondaryWindow
-        ) else { return }
-        app.activate(options: [])
+        let didActivate: Bool
+        if let app,
+           Self.shouldRestoreFallbackFrontApp(
+               isLauncherHidden: isLauncherHidden,
+               isGridMode: effectiveIsGridMode,
+               targetTerminated: app.isTerminated,
+               requireHaloActive: requireHaloActive,
+               haloIsActive: haloIsActive,
+               hasVisibleSecondaryWindow: hasSecondaryWindow
+           ) {
+            didActivate = app.activate(options: [])
+        } else {
+            didActivate = false
+        }
+        if !didActivate,
+           Self.shouldYieldActivationAfterRestoreFallback(
+               isLauncherHidden: isLauncherHidden,
+               isGridMode: effectiveIsGridMode,
+               haloIsActive: haloIsActive,
+               hasVisibleSecondaryWindow: hasSecondaryWindow,
+               didActivateTarget: false
+           ) {
+            yieldActivation()
+        }
     }
 
     @discardableResult
@@ -622,8 +667,24 @@ public final class HaloWindow {
             state.dismissProgress = 0
         }
 
-        if let app = restore, !app.isTerminated {
-            app.activate(options: [])
+        if restorePreviousFront {
+            let didActivate = restore.map { !$0.isTerminated && $0.activate(options: []) } ?? false
+            if !didActivate {
+                let hasSecondaryWindow = SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                    excluding: panel,
+                    in: NSApp?.windows ?? [],
+                    includeMiniaturized: false
+                )
+                if Self.shouldYieldActivationAfterRestoreFallback(
+                    isLauncherHidden: state.phase == .hidden,
+                    isGridMode: state.isGridMode,
+                    haloIsActive: isHaloCurrentlyActive,
+                    hasVisibleSecondaryWindow: hasSecondaryWindow,
+                    didActivateTarget: false
+                ) {
+                    yieldActivation()
+                }
+            }
         }
         return fallback
     }

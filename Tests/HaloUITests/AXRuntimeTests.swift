@@ -1568,6 +1568,229 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertTrue(revokePosted.items.isEmpty, "Revoked AX before retry must abort keystroke")
     }
 
+    func testShouldYieldHaloActivationOnKeystrokeAbortFullMatrix() {
+        let bools = [false, true]
+        for haloIsActive in bools {
+            for hasVisibleSecondaryWindow in bools {
+                // Default 2-argument form (hasVisibleLauncherWindow defaults to false).
+                XCTAssertEqual(
+                    NSWorkspaceActionRuntime.shouldYieldHaloActivationOnKeystrokeAbort(
+                        haloIsActive: haloIsActive,
+                        hasVisibleSecondaryWindow: hasVisibleSecondaryWindow
+                    ),
+                    haloIsActive && !hasVisibleSecondaryWindow,
+                    "active=\(haloIsActive) secondary=\(hasVisibleSecondaryWindow)"
+                )
+
+                for hasVisibleLauncherWindow in bools {
+                    let expected = haloIsActive
+                        && !hasVisibleSecondaryWindow
+                        && !hasVisibleLauncherWindow
+                    XCTAssertEqual(
+                        NSWorkspaceActionRuntime.shouldYieldHaloActivationOnKeystrokeAbort(
+                            haloIsActive: haloIsActive,
+                            hasVisibleSecondaryWindow: hasVisibleSecondaryWindow,
+                            hasVisibleLauncherWindow: hasVisibleLauncherWindow
+                        ),
+                        expected,
+                        "active=\(haloIsActive) secondary=\(hasVisibleSecondaryWindow) launcher=\(hasVisibleLauncherWindow)"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testHasVisibleLauncherWindowDistinguishesInteractiveFromFadingAndNonLauncherWindows() {
+        let app = NSApplication.shared
+        if app.activationPolicy() == .regular {
+            app.setActivationPolicy(.accessory)
+        }
+        let state = HaloState()
+        let wheel = HaloWindow(state: state)
+        let grid = HaloGridWindow(state: state)
+        let titled = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            wheel.panel.orderOut(nil)
+            wheel.ripplePanel.orderOut(nil)
+            grid.panel.orderOut(nil)
+            titled.orderOut(nil)
+        }
+
+        // Empty and hidden launcher panels -> false.
+        XCTAssertFalse(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: []))
+        XCTAssertFalse(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [wheel.panel, grid.panel]))
+
+        // Non-launcher windows (titled window, ripplePanel) -> false even when visible.
+        titled.orderBack(nil)
+        wheel.ripplePanel.orderBack(nil)
+        XCTAssertFalse(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [titled, wheel.ripplePanel]))
+
+        // Interactive visible Wheel overlay -> true.
+        wheel.panel.ignoresMouseEvents = false
+        wheel.panel.orderBack(nil)
+        XCTAssertTrue(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [titled, wheel.panel]))
+
+        // Dismissing fade-out Wheel sets `ignoresMouseEvents = true` while still visible -> false.
+        wheel.panel.ignoresMouseEvents = true
+        XCTAssertFalse(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [titled, wheel.panel]))
+        wheel.panel.orderOut(nil)
+
+        // Interactive visible ALL grid overlay -> true; dismissing fade-out -> false.
+        grid.panel.ignoresMouseEvents = false
+        grid.panel.orderBack(nil)
+        XCTAssertTrue(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [titled, grid.panel]))
+        grid.panel.ignoresMouseEvents = true
+        XCTAssertFalse(NSWorkspaceActionRuntime.hasVisibleLauncherWindow(in: [titled, grid.panel]))
+    }
+
+    func testScheduleKeystrokeIfFrontmostInvokesOnAbortExactlyOnceOnEveryAbortPathAndNeverOnSuccess() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+
+        // (a) Initial AX untrusted (pre-schedule): onAbort fires once, no timers, no post.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { false },
+                frontmostBundleID: { "com.example.target" },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertTrue(scheduler.delays.isEmpty)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
+
+        // (a2) Initial timer AX revoked (trusted pre-schedule, untrusted at 80ms): onAbort fires once.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let trustChecks = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { trustChecks.increment() == 1 },
+                frontmostBundleID: { "com.example.target" },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays.count, 1)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
+
+        // (b) Retry AX revoked (trusted pre-schedule and at 80ms miss, untrusted at 160ms retry): onAbort fires once.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let trustChecks = LockedCounter()
+            let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { trustChecks.increment() <= 2 },
+                frontmostBundleID: { frontmostChecks.next() },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays.count, 2)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
+
+        // (c) Retry frontmost mismatch: onAbort fires once.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.wrong"])
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { frontmostChecks.next() },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays.count, 2)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
+
+        // (c2) Blank target bundleID: onAbort fires once, no timers, no post.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "   \n ",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertTrue(scheduler.delays.isEmpty)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
+
+        // (d) Immediate frontmost match: onAbort fires zero times, post runs once.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays.count, 1)
+            XCTAssertEqual(posted.items, [shortcut])
+            XCTAssertEqual(aborts.value, 0)
+        }
+
+        // (e) Retry frontmost match: onAbort fires zero times, post runs once.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { frontmostChecks.next() },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays.count, 2)
+            XCTAssertEqual(posted.items, [shortcut])
+            XCTAssertEqual(aborts.value, 0)
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeSignalStream() -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {
@@ -1673,6 +1896,12 @@ private final class LockedCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         count += 1
+        return count
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
         return count
     }
 }

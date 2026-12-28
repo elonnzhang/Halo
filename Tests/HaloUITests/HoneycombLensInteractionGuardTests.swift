@@ -91,6 +91,8 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
             active: false,
             onCommit: { commitCount += 1 }
         )
+        XCTAssertFalse(gridState.lens.isDragging, "Inactive drag end must clear drag state")
+        XCTAssertFalse(gridState.lens.isMoving, "Inactive drag end must leave lens idle")
         XCTAssertFalse(gridState.lens.needsDisplayTick, "Inactive drag end must not restart coasting physics")
         XCTAssertEqual(commitCount, 0)
 
@@ -480,6 +482,245 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
 
         let badgeHid = try await waitUntil { lens.zoomBadgePercent == nil }
         XCTAssertTrue(badgeHid, "zoom badge must auto-fade under Reduce Motion after centre(on:) settles pinch")
+        lens.stop()
+    }
+
+    // MARK: - Drag interruption & cancellation cleanup (F3)
+
+    func test_scrollInterruptingActiveDrag_clearsIsDraggingAndRestoresHoverAndArrowNavigation() {
+        let gridState = makeGridState()
+        let lens = gridState.lens
+        lens.reduceMotionOverride = false
+        let center = viewportCenter
+
+        lens.drag(to: center)
+        lens.drag(to: CGPoint(x: center.x + 60, y: center.y))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertTrue(lens.isMoving)
+        XCTAssertTrue(gridState.isPointerSelectionPaused)
+
+        // Resting fingers (.mayBegin with zero delta) and idle .cancelled must not abort an active drag.
+        lens.scroll(by: .zero, phase: .mayBegin)
+        XCTAssertTrue(lens.isDragging)
+        lens.scroll(by: .zero, phase: .cancelled)
+        XCTAssertTrue(lens.isDragging)
+
+        // A real trackpad scroll interrupting the drag clears drag state and hands control to scroll.
+        lens.scroll(by: CGSize(width: 24, height: 0), phase: [], momentumPhase: .ended)
+        XCTAssertFalse(lens.isDragging, "scroll interrupting active drag must clear isDragging")
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(gridState.isPointerSelectionPaused)
+
+        // Hover selection resumes immediately.
+        var hitMetrics = lens.metrics
+        hitMetrics.topInset = topSafeInset
+        let app0Center = HoneycombLensGeometry.place(
+            cell: lens.cells[0],
+            at: lens.at,
+            viewSize: viewSize,
+            metrics: hitMetrics,
+            zoom: lens.zoom,
+            centre: center
+        ).center
+        gridState.hoverSelect(at: app0Center, viewSize: viewSize, topSafeInset: topSafeInset)
+        XCTAssertEqual(
+            gridState.hoveredBundleID,
+            "com.example.app0",
+            "hover selection must resume once drag is cleared by scroll"
+        )
+
+        // Arrow navigation (`centre(on:)`) is no longer blocked by `guard !isDragging`.
+        let targetID = "com.example.app8"
+        let targetIndex = lens.ids.firstIndex(of: targetID)!
+        let targetCell = lens.cells[targetIndex]
+        lens.centre(on: targetID)
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, targetCell.x, accuracy: 0.01)
+        XCTAssertEqual(lens.at.y, targetCell.y, accuracy: 0.01)
+        lens.stop()
+    }
+
+    func test_magnifyInterruptingActiveDrag_clearsIsDraggingAndRestoresHoverAndArrowNavigation() {
+        let gridState = makeGridState()
+        let lens = gridState.lens
+        lens.reduceMotionOverride = false
+        let center = viewportCenter
+
+        // 1. Pinch starting with `.began` interrupts active drag.
+        lens.drag(to: center)
+        lens.drag(to: CGPoint(x: center.x + 50, y: center.y))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertTrue(gridState.isPointerSelectionPaused)
+
+        // Spurious `.ended` without an active pinch must not disturb an active drag.
+        lens.magnify(by: 0, phase: .ended, anchorOffset: .zero)
+        XCTAssertTrue(lens.isDragging)
+
+        lens.magnify(by: 0.2, phase: .began, anchorOffset: .zero)
+        XCTAssertFalse(lens.isDragging, "magnify(.began) interrupting active drag must clear isDragging")
+        XCTAssertTrue(lens.isPinching)
+
+        lens.magnify(by: 0, phase: .ended, anchorOffset: .zero)
+        XCTAssertFalse(lens.isPinching)
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(gridState.isPointerSelectionPaused)
+
+        var hitMetrics = lens.metrics
+        hitMetrics.topInset = topSafeInset
+        let app0Center = HoneycombLensGeometry.place(
+            cell: lens.cells[0],
+            at: lens.at,
+            viewSize: viewSize,
+            metrics: hitMetrics,
+            zoom: lens.zoom,
+            centre: center
+        ).center
+        gridState.hoverSelect(at: app0Center, viewSize: viewSize, topSafeInset: topSafeInset)
+        XCTAssertEqual(gridState.hoveredBundleID, "com.example.app0")
+
+        let targetID = "com.example.app5"
+        let targetCell = lens.cells[lens.ids.firstIndex(of: targetID)!]
+        lens.centre(on: targetID)
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.at.x, targetCell.x, accuracy: 0.01)
+        XCTAssertEqual(lens.at.y, targetCell.y, accuracy: 0.01)
+
+        // 2. Pinch starting directly with `.changed` (no prior `.began`) also interrupts active drag.
+        lens.drag(to: center)
+        lens.drag(to: CGPoint(x: center.x + 30, y: center.y))
+        XCTAssertTrue(lens.isDragging)
+        lens.magnify(by: 0.1, phase: .changed, anchorOffset: .zero)
+        XCTAssertFalse(lens.isDragging, "magnify(.changed) starting a pinch must clear isDragging")
+        XCTAssertTrue(lens.isPinching)
+        lens.magnify(by: 0, phase: .cancelled, anchorOffset: .zero)
+        XCTAssertFalse(lens.isMoving)
+        lens.stop()
+    }
+
+    func test_cancelDrag_clearsDragWithoutInertiaOrCommit_andSnapsBackOnlyWhenUnowned() {
+        let center = viewportCenter
+
+        // 1. In-bounds high-velocity drag cancelled: clears drag state with zero inertia glide and no tap commit.
+        let inBoundsState = makeGridState()
+        let inBoundsLens = inBoundsState.lens
+        inBoundsLens.reduceMotionOverride = false
+        inBoundsLens.drag(to: center)
+        inBoundsLens.drag(to: CGPoint(x: center.x + 80, y: center.y))
+        let atBeforeCancel = inBoundsLens.at
+        XCTAssertTrue(inBoundsLens.isDragging)
+
+        inBoundsLens.cancelDrag()
+        XCTAssertFalse(inBoundsLens.isDragging)
+        XCTAssertFalse(inBoundsLens.isMoving)
+        XCTAssertFalse(inBoundsLens.needsDisplayTick, "cancelDrag inside bounds must not start inertia glide")
+        XCTAssertNil(inBoundsLens.panTarget)
+        XCTAssertEqual(inBoundsLens.at, atBeforeCancel)
+        XCTAssertFalse(inBoundsLens.endDrag(), "subsequent endDrag after cancelDrag must never report a tap commit")
+
+        // Calling cancelDrag again while idle is a safe no-op.
+        inBoundsLens.cancelDrag()
+        XCTAssertFalse(inBoundsLens.needsDisplayTick)
+        inBoundsLens.stop()
+
+        // 2. Overscrolled drag cancelled (normal motion): arms boundary snap-back without inertia coasting.
+        let overscrolledState = makeGridState()
+        let overscrolledLens = overscrolledState.lens
+        overscrolledLens.reduceMotionOverride = false
+        let bounds = HoneycombLensGeometry.bounds(of: overscrolledLens.cells)
+        overscrolledLens.drag(to: center)
+        overscrolledLens.drag(to: CGPoint(x: center.x + 600, y: center.y))
+        XCTAssertTrue(overscrolledLens.isDragging)
+        XCTAssertTrue(overscrolledLens.isPanOverscrolled)
+
+        overscrolledLens.cancelDrag()
+        XCTAssertFalse(overscrolledLens.isDragging)
+        XCTAssertNotNil(overscrolledLens.panTarget, "overscrolled cancelDrag must arm boundary snap-back")
+        XCTAssertTrue(overscrolledLens.needsDisplayTick)
+        for _ in 0..<240 { _ = overscrolledLens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(HoneycombLensGeometry.clamp(overscrolledLens.at, to: bounds), overscrolledLens.at)
+        XCTAssertFalse(overscrolledLens.isPanOverscrolled)
+        XCTAssertFalse(overscrolledLens.isMoving)
+        overscrolledLens.stop()
+
+        // 3. Overscrolled drag cancelled under Reduce Motion: snaps back synchronously with zero animation tick.
+        let rmState = makeGridState()
+        let rmLens = rmState.lens
+        rmLens.reduceMotionOverride = true
+        let rmBounds = HoneycombLensGeometry.bounds(of: rmLens.cells)
+        rmLens.drag(to: center)
+        rmLens.drag(to: CGPoint(x: center.x + 600, y: center.y))
+        XCTAssertTrue(rmLens.isPanOverscrolled)
+
+        rmLens.cancelDrag()
+        XCTAssertFalse(rmLens.isDragging)
+        XCTAssertFalse(rmLens.isPanOverscrolled)
+        XCTAssertFalse(rmLens.needsDisplayTick)
+        XCTAssertNil(rmLens.panTarget)
+        XCTAssertEqual(HoneycombLensGeometry.clamp(rmLens.at, to: rmBounds), rmLens.at)
+        rmLens.stop()
+
+        // 4. Overscrolled drag cancelled while zoom spring owns bounds settlement: clears drag without arming panTarget.
+        let springOwnedState = makeGridState()
+        let springOwnedLens = springOwnedState.lens
+        springOwnedLens.reduceMotionOverride = false
+        springOwnedLens.drag(to: center)
+        springOwnedLens.drag(to: CGPoint(x: center.x + 600, y: center.y))
+        XCTAssertTrue(springOwnedLens.isDragging)
+        XCTAssertTrue(springOwnedLens.isPanOverscrolled)
+        springOwnedLens._setZoomTargetForTests(1.25)
+
+        springOwnedLens.cancelDrag()
+        XCTAssertFalse(springOwnedLens.isDragging)
+        XCTAssertNil(springOwnedLens.panTarget, "cancelDrag must not arm snap-back while zoomTarget is active")
+        springOwnedLens.stop()
+    }
+
+    func test_handleDragEnded_whileInactiveOrCommitting_clearsIsDraggingWithoutCoastOrCommit() {
+        let gridState = makeGridState()
+        let lens = gridState.lens
+        lens.reduceMotionOverride = false
+        let center = viewportCenter
+        var commitCount = 0
+
+        // Case 1: Active drag becomes inactive (`active == false`) before `.onEnded` fires (tap distance).
+        HoneycombLensView.handleDragChanged(to: center, gridState: gridState, active: true)
+        XCTAssertTrue(lens.isDragging)
+        HoneycombLensView.handleDragEnded(
+            at: center,
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: false,
+            onCommit: { commitCount += 1 }
+        )
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.needsDisplayTick)
+        XCTAssertEqual(commitCount, 0)
+
+        // Case 2: Active drag is interrupted by a keyboard commit (`committingBundleID != nil`) before `.onEnded`.
+        HoneycombLensView.handleDragChanged(to: center, gridState: gridState, active: true)
+        HoneycombLensView.handleDragChanged(
+            to: CGPoint(x: center.x + 90, y: center.y),
+            gridState: gridState,
+            active: true
+        )
+        XCTAssertTrue(lens.isDragging)
+        gridState.committingBundleID = "com.example.app1"
+
+        HoneycombLensView.handleDragEnded(
+            at: CGPoint(x: center.x + 90, y: center.y),
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: true,
+            onCommit: { commitCount += 1 }
+        )
+        XCTAssertFalse(lens.isDragging, "committing drag end must clear drag state")
+        XCTAssertFalse(lens.isMoving)
+        XCTAssertFalse(lens.needsDisplayTick, "committing drag end must not trigger inertia coasting")
+        XCTAssertEqual(commitCount, 0)
         lens.stop()
     }
 }

@@ -62,13 +62,21 @@ public struct ArcExecutor: Sendable {
     /// Determines whether Halo should yield activation (`NSApp.hide(nil)`) after
     /// committing `chip` on the origin frontmost app.
     ///
-    /// When the user quits or hides the summon-origin app, `restorePreviousFront`
-    /// is `false` (so we don't reactivate an app that was just quit or hidden).
-    /// Without yielding activation, windowless Halo would remain the active
-    /// frontmost app. Yielding is skipped if the action failed, if focus is
-    /// already being restored to a different origin app, or if Halo has a
-    /// visible secondary window (Settings, Studio, Practice, etc.) that must
-    /// stay visible.
+    /// - `.builtin(.quit)` / `.builtin(.hide)`: when targeting the summon-origin
+    ///   app, `restorePreviousFront` is `false` (so we don't reactivate an app
+    ///   that was just quit or hidden). Without yielding activation, windowless
+    ///   Halo would remain the active frontmost app.
+    /// - `.custom(.appleScript)`: non-activating AppleScripts (`beep`,
+    ///   `display notification`, `do shell script`, Music `playpause`, etc.)
+    ///   dispatch asynchronously on `appleScriptQueue` without activating any
+    ///   external app; yielding activation avoids leaving windowless Halo stuck
+    ///   frontmost stealing the menu bar and keyboard input. If the script
+    ///   later activates an external app, macOS activates that target cleanly
+    ///   even after `NSApp.hide(nil)`.
+    ///
+    /// Yielding is skipped if the action failed, if focus is already being
+    /// restored to a different origin app, or if Halo has a visible secondary
+    /// window (Settings, Studio, Practice, etc.) that must stay visible.
     public static func shouldYieldHaloActivation(
         for chip: ArcChip,
         outcome: ActionOutcome,
@@ -81,6 +89,8 @@ public struct ArcExecutor: Sendable {
         else { return false }
         switch chip {
         case .builtin(.quit), .builtin(.hide):
+            return true
+        case .custom(let action) where action.kind == .appleScript:
             return true
         case .builtin(.fullscreenToggle), .custom, .emptyCustom:
             return false

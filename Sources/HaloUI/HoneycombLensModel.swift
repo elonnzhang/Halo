@@ -236,9 +236,7 @@ public final class HoneycombLensModel: ObservableObject {
         }
 
         if idsChanged {
-            dragLast = nil
-            dragTravel = 0
-            dragVelocity = .zero
+            clearDragState()
             cancelActiveScrollIdle()
             zoomAnchorOffset = .zero
             settlePinchIfNeeded()
@@ -492,9 +490,7 @@ public final class HoneycombLensModel: ObservableObject {
     @discardableResult
     public func endDrag() -> Bool {
         defer {
-            dragLast = nil
-            dragTravel = 0
-            dragVelocity = .zero
+            clearDragState()
         }
         guard dragLast != nil else { return false }
         if dragTravel < HoneycombLensGeometry.tapSlop {
@@ -524,6 +520,19 @@ public final class HoneycombLensModel: ObservableObject {
         return false
     }
 
+    /// Clears an active drag without applying inertia coasting or firing a tap
+    /// commit (for example when SwiftUI cancels `DragGesture` without invoking
+    /// `.onEnded`, or when a trailing `.onEnded` arrives while interaction is
+    /// disabled). Snaps back to bounds only when no other gesture or spring
+    /// owns viewport motion.
+    public func cancelDrag() {
+        guard dragLast != nil else { return }
+        clearDragState()
+        if !cells.isEmpty && !isScrollingActive && !isPinching && panTarget == nil && zoomTarget == nil {
+            snapBackIfOutOfBounds()
+        }
+    }
+
     // MARK: - Trackpad 2-finger pan scroll
 
     public func scroll(
@@ -537,6 +546,7 @@ public final class HoneycombLensModel: ObservableObject {
             return
         }
 
+        clearDragState()
         cancelPanMotion()
         zoomAnchorOffset = .zero
         settlePinchIfNeeded()
@@ -602,6 +612,7 @@ public final class HoneycombLensModel: ObservableObject {
         else { return }
         let isEnding = (phase == .ended || phase == .cancelled)
         if phase == .began || (!isPinching && !isEnding) {
+            clearDragState()
             cancelActiveScrollIdle()
             cancelPanMotion()
             isPinching = true
@@ -741,9 +752,7 @@ public final class HoneycombLensModel: ObservableObject {
         pauseTask = nil
         pauseScheduled = false
         lastDisplayDate = nil
-        dragLast = nil
-        dragTravel = 0
-        dragVelocity = .zero
+        clearDragState()
         isPinching = false
         if isReflowingCells && displayCells.count == cells.count {
             displayCells = cells
@@ -1129,6 +1138,12 @@ public final class HoneycombLensModel: ObservableObject {
         if overscrolled { HapticFeedback.boundaryBump() }
     }
 
+    private func clearDragState() {
+        dragLast = nil
+        dragTravel = 0
+        dragVelocity = .zero
+    }
+
     private func cancelPanMotion() {
         panTarget = nil
         isCoasting = false
@@ -1178,9 +1193,7 @@ public final class HoneycombLensModel: ObservableObject {
     private func cancelActiveGesturesForKeyboardZoom() {
         cancelActiveScrollIdle()
         isPinching = false
-        dragLast = nil
-        dragTravel = 0
-        dragVelocity = .zero
+        clearDragState()
         cancelPanMotion()
         if state?.hoveredBundleID != nil {
             state?.hoveredBundleID = nil

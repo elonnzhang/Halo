@@ -268,13 +268,14 @@ final class HaloWindowDismissTests: XCTestCase {
 
     private final class SpyRunningApplication: NSRunningApplication, @unchecked Sendable {
         var simulatedTerminated = false
+        var simulatedActivateResult = true
         var activateCalls = 0
 
         override var isTerminated: Bool { simulatedTerminated }
 
         override func activate(options: NSApplication.ActivationOptions = []) -> Bool {
             activateCalls += 1
-            return true
+            return simulatedActivateResult
         }
     }
 
@@ -811,5 +812,233 @@ final class HaloWindowDismissTests: XCTestCase {
         window.dismiss(animated: false)
         XCTAssertFalse(firstPanel.isVisible)
         XCTAssertFalse(window.hasActiveRippleDismissTask)
+    }
+
+    // MARK: - Activation yield when fallback frontmost app cannot be restored (F4)
+
+    func test_shouldYieldActivationAfterRestoreFallback_exhaustiveTruthTable() {
+        var checkedCount = 0
+        var trueCount = 0
+        for isLauncherHidden in [false, true] {
+            for isGridMode in [false, true] {
+                for haloIsActive in [false, true] {
+                    for hasVisibleSecondaryWindow in [false, true] {
+                        for didActivateTarget in [false, true] {
+                            checkedCount += 1
+                            let expected = isLauncherHidden
+                                && !isGridMode
+                                && haloIsActive
+                                && !hasVisibleSecondaryWindow
+                                && !didActivateTarget
+                            if expected { trueCount += 1 }
+                            XCTAssertEqual(
+                                HaloWindow.shouldYieldActivationAfterRestoreFallback(
+                                    isLauncherHidden: isLauncherHidden,
+                                    isGridMode: isGridMode,
+                                    haloIsActive: haloIsActive,
+                                    hasVisibleSecondaryWindow: hasVisibleSecondaryWindow,
+                                    didActivateTarget: didActivateTarget
+                                ),
+                                expected,
+                                "mismatch for hidden=\(isLauncherHidden) grid=\(isGridMode) active=\(haloIsActive) secondary=\(hasVisibleSecondaryWindow) activated=\(didActivateTarget)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checkedCount, 32)
+        XCTAssertEqual(trueCount, 1)
+    }
+
+    func test_dismissRestorePreviousFront_yieldsActivationOnlyWhenFallbackUnavailableAndGuardsPass() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.isHaloActiveOverride = true
+        var yieldCount = 0
+        window.yieldActivation = { yieldCount += 1 }
+
+        // 1. Nil previousFrontApp on cancel yields activation.
+        state.phase = .idle
+        state.isGridMode = false
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(yieldCount, 1)
+
+        // 2. Terminated previousFrontApp on cancel skips activate() and yields activation.
+        let terminatedApp = SpyRunningApplication()
+        terminatedApp.simulatedTerminated = true
+        state.phase = .idle
+        window.previousFrontApp = terminatedApp
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(terminatedApp.activateCalls, 0)
+        XCTAssertEqual(yieldCount, 2)
+
+        // 3. Target refusing activation (`activate() == false`) yields activation.
+        let refusingApp = SpyRunningApplication()
+        refusingApp.simulatedActivateResult = false
+        state.phase = .idle
+        window.previousFrontApp = refusingApp
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(refusingApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+
+        // 4. Live target activating cleanly does NOT yield.
+        let liveApp = SpyRunningApplication()
+        state.phase = .idle
+        window.previousFrontApp = liveApp
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(liveApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+
+        // 5. GridModeController.cancel() sets `state.phase = .hidden` BEFORE calling
+        // `wheel.dismiss(animated: false, restorePreviousFront: true)`: must still yield
+        // when the pre-summon app was quit via ⌘Q in ALL.
+        let quitInAllApp = SpyRunningApplication()
+        quitInAllApp.simulatedTerminated = true
+        state.phase = .hidden
+        state.isGridMode = false
+        window.previousFrontApp = quitInAllApp
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(quitInAllApp.activateCalls, 0)
+        XCTAssertEqual(yieldCount, 4)
+
+        // 6. Commit path (`restorePreviousFront: false`) never yields activation.
+        state.phase = .committing(0)
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: false)
+        XCTAssertEqual(yieldCount, 4)
+
+        // 7. Inactive Halo (`isHaloActiveOverride == false`) never yields.
+        window.isHaloActiveOverride = false
+        state.phase = .idle
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(yieldCount, 4)
+        window.isHaloActiveOverride = true
+
+        // 8. Active ALL grid (`state.isGridMode == true`) never yields.
+        state.phase = .idle
+        state.isGridMode = true
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(yieldCount, 4)
+        state.isGridMode = false
+
+        // 9. Visible Halo secondary window suppresses yield; closing it re-enables yield.
+        let secondaryWindow = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 220, height: 140),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        secondaryWindow.isReleasedWhenClosed = false
+        defer {
+            secondaryWindow.orderOut(nil)
+            secondaryWindow.close()
+        }
+        secondaryWindow.orderBack(nil)
+        XCTAssertTrue(secondaryWindow.isVisible)
+
+        state.phase = .idle
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(yieldCount, 4)
+
+        secondaryWindow.orderOut(nil)
+        XCTAssertFalse(secondaryWindow.isVisible)
+        state.phase = .idle
+        window.previousFrontApp = nil
+        window.dismiss(animated: false, restorePreviousFront: true)
+        XCTAssertEqual(yieldCount, 5)
+    }
+
+    func test_restoreFallbackFrontApp_yieldsActivationOnNilTerminatedOrFailedActivateAndRespectsGuards() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+        window.isHaloActiveOverride = true
+        var yieldCount = 0
+        window.yieldActivation = { yieldCount += 1 }
+        state.phase = .hidden
+        state.isGridMode = false
+
+        // 1. Nil fallback yields when Halo is active and hidden with no secondary window.
+        window.restoreFallbackFrontApp(nil, requireHaloActive: true)
+        XCTAssertEqual(yieldCount, 1)
+
+        // 2. Terminated fallback skips activate() and yields.
+        let terminatedApp = SpyRunningApplication()
+        terminatedApp.simulatedTerminated = true
+        window.restoreFallbackFrontApp(terminatedApp, requireHaloActive: true)
+        XCTAssertEqual(terminatedApp.activateCalls, 0)
+        XCTAssertEqual(yieldCount, 2)
+
+        // 3. Fallback whose activate() returns false yields.
+        let refusingApp = SpyRunningApplication()
+        refusingApp.simulatedActivateResult = false
+        window.restoreFallbackFrontApp(refusingApp, requireHaloActive: true)
+        XCTAssertEqual(refusingApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+
+        // 4. Fallback whose activate() succeeds does NOT yield.
+        let liveApp = SpyRunningApplication()
+        window.restoreFallbackFrontApp(liveApp, requireHaloActive: true)
+        XCTAssertEqual(liveApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+
+        // 5. Launcher visible suppresses both activate and yield.
+        state.phase = .idle
+        window.restoreFallbackFrontApp(nil, requireHaloActive: true)
+        window.restoreFallbackFrontApp(refusingApp, requireHaloActive: true)
+        XCTAssertEqual(refusingApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+        state.phase = .hidden
+
+        // 6. Active grid mode (parameter or state) suppresses both activate and yield.
+        window.restoreFallbackFrontApp(nil, isGridMode: true, requireHaloActive: true)
+        state.isGridMode = true
+        window.restoreFallbackFrontApp(nil, requireHaloActive: true)
+        XCTAssertEqual(yieldCount, 3)
+        state.isGridMode = false
+
+        // 7. Halo inactive suppresses yield (and suppresses activate when requireHaloActive is true).
+        window.isHaloActiveOverride = false
+        window.restoreFallbackFrontApp(nil, requireHaloActive: false)
+        window.restoreFallbackFrontApp(terminatedApp, requireHaloActive: false)
+        window.restoreFallbackFrontApp(refusingApp, requireHaloActive: true)
+        XCTAssertEqual(refusingApp.activateCalls, 1)
+        XCTAssertEqual(yieldCount, 3)
+        window.restoreFallbackFrontApp(refusingApp, requireHaloActive: false)
+        XCTAssertEqual(refusingApp.activateCalls, 2)
+        XCTAssertEqual(yieldCount, 3)
+        window.isHaloActiveOverride = true
+
+        // 8. Visible secondary window suppresses yield; closing it re-enables yield.
+        let secondaryWindow = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 220, height: 140),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        secondaryWindow.isReleasedWhenClosed = false
+        defer {
+            secondaryWindow.orderOut(nil)
+            secondaryWindow.close()
+        }
+        secondaryWindow.orderBack(nil)
+        XCTAssertTrue(secondaryWindow.isVisible)
+
+        window.restoreFallbackFrontApp(nil, requireHaloActive: true)
+        window.restoreFallbackFrontApp(terminatedApp, requireHaloActive: true)
+        window.restoreFallbackFrontApp(refusingApp, requireHaloActive: true)
+        XCTAssertEqual(refusingApp.activateCalls, 2)
+        XCTAssertEqual(yieldCount, 3)
+
+        secondaryWindow.orderOut(nil)
+        XCTAssertFalse(secondaryWindow.isVisible)
+        window.restoreFallbackFrontApp(nil, requireHaloActive: true)
+        XCTAssertEqual(yieldCount, 4)
     }
 }

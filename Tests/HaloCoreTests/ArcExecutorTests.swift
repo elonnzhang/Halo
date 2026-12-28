@@ -247,18 +247,20 @@ final class ArcExecutorTests: XCTestCase {
         let bools = [false, true]
 
         for chip in allChips {
-            let isQuitOrHide: Bool
+            let yieldsChip: Bool
             switch chip {
             case .builtin(.quit), .builtin(.hide):
-                isQuitOrHide = true
+                yieldsChip = true
+            case .custom(let action) where action.kind == .appleScript:
+                yieldsChip = true
             case .builtin(.fullscreenToggle), .custom, .emptyCustom:
-                isQuitOrHide = false
+                yieldsChip = false
             }
 
             for outcome in outcomes {
                 for restorePreviousFront in bools {
                     for hasVisibleSecondaryWindow in bools {
-                        let expected = isQuitOrHide
+                        let expected = yieldsChip
                             && outcome == .executed
                             && !restorePreviousFront
                             && !hasVisibleSecondaryWindow
@@ -276,6 +278,64 @@ final class ArcExecutorTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    func test_shouldYieldHaloActivation_appleScriptCustomChipAndOtherCustomKinds() {
+        let appleScriptChip: ArcChip = .custom(
+            HaloAction(label: "Play/Pause", kind: .appleScript, payload: "beep")
+        )
+
+        XCTAssertTrue(
+            ArcExecutor.shouldYieldHaloActivation(
+                for: appleScriptChip,
+                outcome: .executed,
+                restorePreviousFront: false,
+                hasVisibleSecondaryWindow: false
+            )
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldYieldHaloActivation(
+                for: appleScriptChip,
+                outcome: .failed,
+                restorePreviousFront: false,
+                hasVisibleSecondaryWindow: false
+            )
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldYieldHaloActivation(
+                for: appleScriptChip,
+                outcome: .executed,
+                restorePreviousFront: false,
+                hasVisibleSecondaryWindow: true
+            )
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldYieldHaloActivation(
+                for: appleScriptChip,
+                outcome: .executed,
+                restorePreviousFront: true,
+                hasVisibleSecondaryWindow: false
+            )
+        )
+
+        let nonYieldingCustomChips: [ArcChip] = [
+            .custom(HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")),
+            .custom(HaloAction(label: "Folder", kind: .openFolder, payload: "/tmp")),
+            .custom(HaloAction(label: "Shortcut", kind: .runShortcut, payload: "Demo")),
+            .custom(HaloAction(label: "New Window", kind: .keyboardShortcut, payload: "cmd+n")),
+            .emptyCustom,
+        ]
+        for chip in nonYieldingCustomChips {
+            XCTAssertFalse(
+                ArcExecutor.shouldYieldHaloActivation(
+                    for: chip,
+                    outcome: .executed,
+                    restorePreviousFront: false,
+                    hasVisibleSecondaryWindow: false
+                ),
+                "Expected \(chip) not to yield Halo activation"
+            )
         }
     }
 }

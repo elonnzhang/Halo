@@ -20,6 +20,7 @@ struct HoneycombLensView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @GestureState private var isDragGestureActive = false
 
     /// High Contrast and appearance tokens for the ALL empty search results
     /// state and its interactive action capsules.
@@ -327,6 +328,7 @@ struct HoneycombLensView: View {
         onCommit: () -> Void
     ) {
         guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+            gridState.lens.cancelDrag()
             return
         }
         guard gridState.lens.endDrag() else { return }
@@ -474,8 +476,19 @@ struct HoneycombLensView: View {
                 syncModel(lensMetrics, animated: false)
                 if active { gridState.lens.startEntryBloom(reduceMotion: reduceMotion) }
             }
+            .onDisappear {
+                gridState.lens.cancelDrag()
+            }
+            .compatOnChange(of: isDragGestureActive) { isActive in
+                if !isActive {
+                    gridState.lens.cancelDrag()
+                }
+            }
             .compatOnChange(of: active) { visible in
-                guard visible else { return }
+                guard visible else {
+                    gridState.lens.cancelDrag()
+                    return
+                }
                 syncModel(lensMetrics, animated: false)
                 gridState.lens.startEntryBloom(reduceMotion: reduceMotion)
             }
@@ -635,6 +648,11 @@ struct HoneycombLensView: View {
 
     private func dragGesture(viewSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isDragGestureActive) { _, state, _ in
+                if !state {
+                    state = true
+                }
+            }
             .onChanged { value in
                 Self.handleDragChanged(
                     to: value.location,
