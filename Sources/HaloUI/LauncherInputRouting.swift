@@ -344,6 +344,14 @@ public enum LauncherSuspendPolicy {
         !isSystemSuspended
     }
 
+    public static func shouldStorePrefetchedRunningIDs(
+        isSystemSuspended: Bool,
+        isTaskCancelled: Bool,
+        isMatchingGeneration: Bool
+    ) -> Bool {
+        !isSystemSuspended && !isTaskCancelled && isMatchingGeneration
+    }
+
     public static func shouldReplayDeferredWorkOnResume(
         isLauncherHidden: Bool,
         isGridMode: Bool,

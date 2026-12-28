@@ -19,6 +19,233 @@ private enum ProfileDotPalette {
     ]
 }
 
+/// Shared window-scoped coordinator for `ProfileBar` scene launches so a
+/// confirmed launch survives switching Settings tabs (`Apps -> Controls`)
+/// while keeping `isLaunching` live across tab remounts (preventing cross-tab
+/// duplicate launches) and cancelling immediately when the Settings window
+/// closes.
+@MainActor
+private final class ProfileSceneLaunchCoordinator: ObservableObject {
+    static let shared = ProfileSceneLaunchCoordinator()
+
+    @Published private(set) var isLaunching = false
+    private var task: Task<Void, Never>?
+    private var taskID = UUID()
+
+    private init() {}
+
+    func launch(
+        bundleIDs: [String],
+        profileName: String,
+        isWindowOpen: Bool
+    ) {
+        let toast = SettingsToastCenter.shared
+        guard isWindowOpen, toast.isHostVisible, !isLaunching, !bundleIDs.isEmpty else { return }
+        let startEpoch = toast.hostSessionEpoch
+        toast.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        let currentID = UUID()
+        taskID = currentID
+        isLaunching = true
+        let launchTask = Task { @MainActor [weak self] in
+            defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
+                if let self, self.taskID == currentID {
+                    self.isLaunching = false
+                    self.task = nil
+                }
+            }
+            guard let self,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: self.taskID == currentID,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
+            let summary = await Switcher.live().launchScene(bundleIDs: bundleIDs)
+            guard SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
+                isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: self.taskID == currentID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
+            Self.presentLaunchSummary(summary, profileName: profileName, startEpoch: startEpoch)
+        }
+        task = launchTask
+        toast.registerWindowScopedTask(id: currentID) { [weak self] in
+            launchTask.cancel()
+            if let self, self.taskID == currentID {
+                self.isLaunching = false
+                self.task = nil
+                self.taskID = UUID()
+            }
+        }
+    }
+
+    func cancel() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        task = nil
+        taskID = UUID()
+        isLaunching = false
+    }
+
+    private static func presentLaunchSummary(
+        _ summary: SceneLaunchSummary,
+        profileName: String,
+        startEpoch: UInt64
+    ) {
+        let toast = SettingsToastCenter.shared
+        guard SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
+            isWindowOpen: toast.isHostVisible,
+            isTaskCancelled: Task.isCancelled,
+            isMatchingTaskID: true,
+            startEpoch: startEpoch,
+            currentEpoch: toast.hostSessionEpoch
+        ) else { return }
+        if summary.launched.isEmpty && summary.failed.isEmpty {
+            guard !summary.alreadyRunning.isEmpty else { return }
+            let message = String(
+                format: NSLocalizedString(
+                    "All apps in \"%@\" are already running.",
+                    comment: "Scene launch toast when every pinned app is already running"
+                ),
+                profileName
+            )
+            toast.show(
+                message,
+                systemImage: "checkmark.circle.fill",
+                tone: .neutral,
+                duration: 3.5
+            )
+            return
+        }
+
+        var parts: [String] = []
+        if !summary.launched.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "Launched %d",
+                        comment: "Scene launch count of newly launched apps"
+                    ),
+                    summary.launched.count
+                )
+            )
+        }
+        if !summary.alreadyRunning.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "%d already running",
+                        comment: "Scene launch count of already running apps"
+                    ),
+                    summary.alreadyRunning.count
+                )
+            )
+        }
+        if !summary.failed.isEmpty {
+            parts.append(
+                String(
+                    format: NSLocalizedString(
+                        "%d failed",
+                        comment: "Scene launch count of failed app launches"
+                    ),
+                    summary.failed.count
+                )
+            )
+        }
+
+        let message = String(
+            format: NSLocalizedString(
+                "%@: %@",
+                comment: "Scene launch toast summary format"
+            ),
+            profileName,
+            parts.joined(separator: " · ")
+        )
+        let hasFailure = !summary.failed.isEmpty
+        toast.show(
+            message,
+            systemImage: hasFailure ? "exclamationmark.triangle.fill" : "play.circle.fill",
+            tone: hasFailure ? .warning : .success,
+            duration: 4.0
+        )
+    }
+}
+
+/// Shared window-scoped coordinator for `ProfileBar` `.haloprofile` exports so
+/// confirmed exports survive Settings tab switches while keeping `isExporting`
+/// live across tab remounts and cancelling immediately when Settings closes.
+@MainActor
+private final class ProfileExportCoordinator: ObservableObject {
+    static let shared = ProfileExportCoordinator()
+
+    @Published private(set) var isExporting = false
+    private var task: Task<Void, Never>?
+    private var taskID = UUID()
+
+    private init() {}
+
+    func startExport(
+        profiles: [BindingProfile],
+        suggestedFileName: String,
+        actions: [String: [HaloAction]],
+        isWindowOpen: Bool
+    ) {
+        let toast = SettingsToastCenter.shared
+        guard isWindowOpen, toast.isHostVisible, !isExporting else { return }
+        let startEpoch = toast.hostSessionEpoch
+        toast.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        let currentID = UUID()
+        taskID = currentID
+        isExporting = true
+        let exportTask = Task { @MainActor [weak self] in
+            defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
+                if let self, self.taskID == currentID {
+                    self.isExporting = false
+                    self.task = nil
+                }
+            }
+            guard let self,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: self.taskID == currentID,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
+            await ProfileTransferUI.exportProfiles(
+                profiles,
+                suggestedFileName: suggestedFileName,
+                actions: actions,
+                startEpoch: startEpoch
+            )
+        }
+        task = exportTask
+        toast.registerWindowScopedTask(id: currentID) { [weak self] in
+            exportTask.cancel()
+            if let self, self.taskID == currentID {
+                self.isExporting = false
+                self.task = nil
+                self.taskID = UUID()
+            }
+        }
+    }
+
+    func cancel() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        task = nil
+        taskID = UUID()
+        isExporting = false
+    }
+}
+
 /// Scene switcher at the top of `AppsTab`, and that page's scroll container:
 /// the page header is pinned as a scroll-edge bar with "Show ALL", "+ New",
 /// and the manage menu, while the profile chips and `pageContent` scroll
@@ -55,14 +282,10 @@ struct ProfileBar<Page: View>: View {
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
     @State private var isImportingProfile = false
-    @State private var isExportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
-    @State private var exportTask: Task<Void, Never>?
-    @State private var exportTaskID = UUID()
-    @State private var isLaunchingScene = false
-    @State private var sceneLaunchTask: Task<Void, Never>?
-    @State private var sceneLaunchTaskID = UUID()
+    @ObservedObject private var profileExporter = ProfileExportCoordinator.shared
+    @ObservedObject private var sceneLauncher = ProfileSceneLaunchCoordinator.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.colorScheme) private var colorScheme
@@ -73,7 +296,11 @@ struct ProfileBar<Page: View>: View {
     }
 
     private var isTransferBusy: Bool {
-        isExportingProfile || isImportingProfile
+        profileExporter.isExporting || isImportingProfile
+    }
+
+    private var isLaunchingScene: Bool {
+        sceneLauncher.isLaunching
     }
 
     private var hasActiveModal: Bool {
@@ -89,27 +316,21 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func cancelInFlightExport() {
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportTaskID)
-        exportTask?.cancel()
-        exportTask = nil
-        exportTaskID = UUID()
-        isExportingProfile = false
+        profileExporter.cancel()
     }
 
     private func cancelInFlightSceneLaunch() {
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: sceneLaunchTaskID)
-        sceneLaunchTask?.cancel()
-        sceneLaunchTask = nil
-        sceneLaunchTaskID = UUID()
-        isLaunchingScene = false
+        sceneLauncher.cancel()
     }
 
-    private func teardownTransientState() {
+    private func teardownTransientState(cancelWindowScopedTasks: Bool) {
         commitActiveRenameIfNeeded()
         clearDragState()
         cancelInFlightImport()
-        cancelInFlightExport()
-        cancelInFlightSceneLaunch()
+        if cancelWindowScopedTasks {
+            cancelInFlightExport()
+            cancelInFlightSceneLaunch()
+        }
         activeSheet = nil
         deletingID = nil
     }
@@ -161,14 +382,19 @@ struct ProfileBar<Page: View>: View {
             }
         }
         .onDisappear {
-            teardownTransientState()
+            teardownTransientState(
+                cancelWindowScopedTasks: SettingsWindowVisibilityPolicy.shouldCancelWindowScopedTaskOnTabDisappear(
+                    isWindowOpen: isWindowOpen,
+                    isHostToastVisible: SettingsToastCenter.shared.isHostVisible
+                )
+            )
         }
         .compatOnChange(of: isWindowOpen) { open in
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
-                teardownTransientState()
+                teardownTransientState(cancelWindowScopedTasks: true)
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -619,125 +845,11 @@ struct ProfileBar<Page: View>: View {
     private func launchScene(for profile: BindingProfile, bundleIDs: [String]) {
         commitActiveRenameIfNeeded()
         guard isWindowCurrentlyOpen, !isLaunchingScene, !bundleIDs.isEmpty else { return }
-        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: sceneLaunchTaskID)
-        sceneLaunchTask?.cancel()
-        let currentID = UUID()
-        sceneLaunchTaskID = currentID
-        isLaunchingScene = true
         let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
-        let profileName = liveProfile.name
-        let task = Task { @MainActor in
-            defer {
-                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
-                if sceneLaunchTaskID == currentID {
-                    isLaunchingScene = false
-                    sceneLaunchTask = nil
-                }
-            }
-            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: sceneLaunchTaskID == currentID,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-            let summary = await Switcher.live().launchScene(bundleIDs: bundleIDs)
-            guard SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: sceneLaunchTaskID == currentID,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-            presentLaunchSummary(summary, profileName: profileName, startEpoch: startEpoch)
-        }
-        sceneLaunchTask = task
-        SettingsToastCenter.shared.registerWindowScopedTask(id: currentID) {
-            task.cancel()
-        }
-    }
-
-    private func presentLaunchSummary(
-        _ summary: SceneLaunchSummary,
-        profileName: String,
-        startEpoch: UInt64
-    ) {
-        let toast = SettingsToastCenter.shared
-        guard SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
-            isWindowOpen: isWindowCurrentlyOpen,
-            isTaskCancelled: Task.isCancelled,
-            isMatchingTaskID: true,
-            startEpoch: startEpoch,
-            currentEpoch: toast.hostSessionEpoch
-        ) else { return }
-        if summary.launched.isEmpty && summary.failed.isEmpty {
-            guard !summary.alreadyRunning.isEmpty else { return }
-            let message = String(
-                format: NSLocalizedString(
-                    "All apps in \"%@\" are already running.",
-                    comment: "Scene launch toast when every pinned app is already running"
-                ),
-                profileName
-            )
-            toast.show(
-                message,
-                systemImage: "checkmark.circle.fill",
-                tone: .neutral,
-                duration: 3.5
-            )
-            return
-        }
-
-        var parts: [String] = []
-        if !summary.launched.isEmpty {
-            parts.append(
-                String(
-                    format: NSLocalizedString(
-                        "Launched %d",
-                        comment: "Scene launch count of newly launched apps"
-                    ),
-                    summary.launched.count
-                )
-            )
-        }
-        if !summary.alreadyRunning.isEmpty {
-            parts.append(
-                String(
-                    format: NSLocalizedString(
-                        "%d already running",
-                        comment: "Scene launch count of already running apps"
-                    ),
-                    summary.alreadyRunning.count
-                )
-            )
-        }
-        if !summary.failed.isEmpty {
-            parts.append(
-                String(
-                    format: NSLocalizedString(
-                        "%d failed",
-                        comment: "Scene launch count of failed app launches"
-                    ),
-                    summary.failed.count
-                )
-            )
-        }
-
-        let message = String(
-            format: NSLocalizedString(
-                "%@: %@",
-                comment: "Scene launch toast summary format"
-            ),
-            profileName,
-            parts.joined(separator: " · ")
-        )
-        let hasFailure = !summary.failed.isEmpty
-        toast.show(
-            message,
-            systemImage: hasFailure ? "exclamationmark.triangle.fill" : "play.circle.fill",
-            tone: hasFailure ? .warning : .success,
-            duration: 4.0
+        sceneLauncher.launch(
+            bundleIDs: bundleIDs,
+            profileName: liveProfile.name,
+            isWindowOpen: isWindowOpen
         )
     }
 
@@ -769,39 +881,12 @@ struct ProfileBar<Page: View>: View {
                   isBusy: isTransferBusy,
                   canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
               ) else { return }
-        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportTaskID)
-        exportTask?.cancel()
-        let currentID = UUID()
-        exportTaskID = currentID
-        isExportingProfile = true
-        let actions = prefs.allActionBindings
-        let task = Task { @MainActor in
-            defer {
-                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
-                if exportTaskID == currentID {
-                    isExportingProfile = false
-                    exportTask = nil
-                }
-            }
-            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: exportTaskID == currentID,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-            await ProfileTransferUI.exportProfiles(
-                profiles,
-                suggestedFileName: suggestedFileName,
-                actions: actions,
-                startEpoch: startEpoch
-            )
-        }
-        exportTask = task
-        SettingsToastCenter.shared.registerWindowScopedTask(id: currentID) {
-            task.cancel()
-        }
+        profileExporter.startExport(
+            profiles: profiles,
+            suggestedFileName: suggestedFileName,
+            actions: prefs.allActionBindings,
+            isWindowOpen: isWindowOpen
+        )
     }
 
     private func startImportProfile() {
@@ -832,7 +917,7 @@ struct ProfileBar<Page: View>: View {
                 isMatchingTaskID: importTaskID == currentID,
                 canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
                     hasLocalModal: hasActiveModal,
-                    isBusy: isExportingProfile,
+                    isBusy: profileExporter.isExporting,
                     canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
                 ),
                 startEpoch: startEpoch,
@@ -848,7 +933,7 @@ struct ProfileBar<Page: View>: View {
                 isMatchingTaskID: importTaskID == currentID,
                 canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
                     hasLocalModal: hasActiveModal,
-                    isBusy: isExportingProfile,
+                    isBusy: profileExporter.isExporting,
                     canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
                 ),
                 startEpoch: startEpoch,

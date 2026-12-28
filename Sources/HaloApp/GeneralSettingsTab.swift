@@ -407,6 +407,7 @@ struct SystemSettings: View {
     @State private var loginItemState: LoginItemState = .disabled
     @State private var showingConfigDoctor = false
     @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportLogTaskID = UUID()
     @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 
     var body: some View {
@@ -516,7 +517,13 @@ struct SystemSettings: View {
                 LabeledContent("Diagnostic log") {
                     Button("Export…") {
                         guard isWindowOpen else { return }
-                        if let task = SettingsDiagnostics.export() {
+                        let currentID = UUID()
+                        if let task = SettingsDiagnostics.export(onCleanup: {
+                            if exportLogTaskID == currentID {
+                                exportLogTask = nil
+                            }
+                        }) {
+                            exportLogTaskID = currentID
                             exportLogTask = task
                         }
                     }
@@ -528,14 +535,19 @@ struct SystemSettings: View {
             syncLoginItemState()
         }
         .onDisappear {
-            teardownTransientState()
+            teardownTransientState(
+                cancelWindowScopedTasks: SettingsWindowVisibilityPolicy.shouldCancelWindowScopedTaskOnTabDisappear(
+                    isWindowOpen: isWindowOpen,
+                    isHostToastVisible: SettingsToastCenter.shared.isHostVisible
+                )
+            )
         }
         .compatOnChange(of: isWindowOpen) { open in
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
-                teardownTransientState()
+                teardownTransientState(cancelWindowScopedTasks: true)
             } else if SettingsWindowVisibilityPolicy.shouldRefreshOnOpen(
                 wasWindowOpen: !open,
                 isWindowOpen: open
@@ -553,10 +565,13 @@ struct SystemSettings: View {
         }
     }
 
-    private func teardownTransientState() {
+    private func teardownTransientState(cancelWindowScopedTasks: Bool) {
         showingConfigDoctor = false
-        exportLogTask?.cancel()
-        exportLogTask = nil
+        if cancelWindowScopedTasks {
+            exportLogTask?.cancel()
+            exportLogTask = nil
+            exportLogTaskID = UUID()
+        }
     }
 
     private func syncLoginItemState() {

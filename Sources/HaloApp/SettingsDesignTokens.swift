@@ -557,13 +557,17 @@ enum SettingsDiagnostics {
     /// off the main actor, reveals the file in Finder, and posts non-blocking
     /// inline toast feedback.
     @discardableResult
-    static func export(toastCenter: SettingsToastCenter = .shared) -> Task<Void, Never>? {
+    static func export(
+        toastCenter: SettingsToastCenter = .shared,
+        onCleanup: (@MainActor () -> Void)? = nil
+    ) -> Task<Void, Never>? {
         guard toastCenter.isHostVisible else { return nil }
         let startEpoch = toastCenter.hostSessionEpoch
         let registrationID = UUID()
         guard let task = runExport(
             onCleanup: {
                 toastCenter.unregisterWindowScopedTask(id: registrationID)
+                onCleanup?()
             },
             completion: { result in
                 guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(

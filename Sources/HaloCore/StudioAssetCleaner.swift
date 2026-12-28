@@ -38,6 +38,37 @@ public enum StudioAssetCleaner {
         _ = Darwin.close(dirfd)
     }
 
+    /// Returns `true` iff `filename` inside `directory` is an existing regular
+    /// file (never a symlink, directory, or FIFO) whose byte size lies in
+    /// `minBytes...maxBytes`, verified via an `O_NOFOLLOW` directory descriptor
+    /// and `fstatat(..., AT_SYMLINK_NOFOLLOW)`.
+    public static func privateRegularFileExists(
+        named filename: String,
+        in directory: URL,
+        minBytes: Int = 1,
+        maxBytes: Int = Int.max
+    ) -> Bool {
+        guard minBytes >= 0, maxBytes >= minBytes, isValidSingleComponentFilename(filename) else {
+            return false
+        }
+        guard case .opened(let dirfd) = openDirectoryNoFollow(directory) else {
+            return false
+        }
+        defer { _ = Darwin.close(dirfd) }
+
+        var st = stat()
+        let ok = filename.withCString { cName in
+            Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW) == 0
+        }
+        guard ok,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0
+        else {
+            return false
+        }
+        return st.st_size >= Int64(minBytes) && st.st_size <= Int64(maxBytes)
+    }
+
     /// Reads regular file `filename` inside `directory` via an `O_NOFOLLOW`
     /// directory descriptor (`open` + `openat` + `fstat(S_IFREG)`), bounded to
     /// `maxBytes`. Returns `.missing` only for `ENOENT` on `directory` or

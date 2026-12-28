@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import HaloCore
 import ImageIO
@@ -67,35 +66,16 @@ actor StudioStorage {
     }
 
     func assetExists(_ id: UUID) -> Bool {
-        if cache[id] != nil {
-            return true
+        let exists = StudioAssetCleaner.privateRegularFileExists(
+            named: assetFilename(for: id),
+            in: assetsDir,
+            minBytes: 1,
+            maxBytes: Self.maxImageBytes
+        )
+        if !exists {
+            evictFromCache(id)
         }
-        guard assetsDir.isFileURL else { return false }
-        var dirPath = assetsDir.standardizedFileURL.path
-        while dirPath.count > 1 && dirPath.hasSuffix("/") {
-            dirPath.removeLast()
-        }
-        guard !dirPath.isEmpty, !dirPath.utf8.contains(0) else { return false }
-
-        let dirfd = dirPath.withCString { cPath in
-            Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        }
-        guard dirfd >= 0 else { return false }
-        defer { _ = Darwin.close(dirfd) }
-
-        var dirStat = stat()
-        guard Darwin.fstat(dirfd, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR
-        else { return false }
-
-        var st = stat()
-        let ok = assetFilename(for: id).withCString { cName in
-            Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW) == 0
-        }
-        return ok
-            && (st.st_mode & S_IFMT) == S_IFREG
-            && st.st_size > 0
-            && st.st_size <= Int64(Self.maxImageBytes)
+        return exists
     }
 
     func image(_ id: UUID) throws -> CGImage {
@@ -312,6 +292,11 @@ actor StudioStorage {
             cacheOrder.append(id)
         }
         cache[id] = cgImage
+    }
+
+    private func evictFromCache(_ id: UUID) {
+        cache.removeValue(forKey: id)
+        cacheOrder.removeAll { $0 == id }
     }
 
     private func themeFilename(for profile: UUID) -> String { "\(profile.uuidString).json" }

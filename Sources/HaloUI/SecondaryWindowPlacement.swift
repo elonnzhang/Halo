@@ -747,4 +747,11 @@ public enum SettingsWindowVisibilityPolicy {
     public static func shouldCancelExportOnSheetDisappear(isWindowOpen: Bool) -> Bool {
         !isWindowOpen
     }
+
+    public static func shouldCancelWindowScopedTaskOnTabDisappear(
+        isWindowOpen: Bool,
+        isHostToastVisible: Bool
+    ) -> Bool {
+        !(isWindowOpen && isHostToastVisible)
+    }
 }

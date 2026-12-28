@@ -2207,6 +2207,36 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
     }
 
+    func test_suspendPolicy_shouldStorePrefetchedRunningIDs_exhaustive8CombinationTruthTable() {
+        let cases: [(suspended: Bool, cancelled: Bool, matchingGen: Bool, expected: Bool)] = [
+            (false, false, false, false),
+            (false, false, true,  true),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.suspended ? 4 : 0) | (c.cancelled ? 2 : 0) | (c.matchingGen ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherSuspendPolicy.shouldStorePrefetchedRunningIDs(
+                    isSystemSuspended: c.suspended,
+                    isTaskCancelled: c.cancelled,
+                    isMatchingGeneration: c.matchingGen
+                ),
+                c.expected,
+                "Mismatch for suspended=\(c.suspended) cancelled=\(c.cancelled) matchingGen=\(c.matchingGen)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     func test_suspendPolicy_shouldReplayDeferredWorkOnResume_exhaustive16CombinationTruthTable() {
         let cases: [(hidden: Bool, gridMode: Bool, pendingRefresh: Bool, deferredActivation: Bool, expected: Bool)] = [
             (false, false, false, false, false),

@@ -11,6 +11,7 @@ struct AboutTab: View {
     var isWindowOpen: Bool = true
     @State private var showingDiagnostics = false
     @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportLogTaskID = UUID()
 
     var body: some View {
         SettingsForm(section: .about) {
@@ -76,7 +77,13 @@ struct AboutTab: View {
                 LabeledContent("Diagnostic log") {
                     Button("Export diagnostic log…") {
                         guard isWindowOpen else { return }
-                        if let task = SettingsDiagnostics.export() {
+                        let currentID = UUID()
+                        if let task = SettingsDiagnostics.export(onCleanup: {
+                            if exportLogTaskID == currentID {
+                                exportLogTask = nil
+                            }
+                        }) {
+                            exportLogTaskID = currentID
                             exportLogTask = task
                         }
                     }
@@ -89,11 +96,16 @@ struct AboutTab: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
-                teardownTransientState()
+                teardownTransientState(cancelWindowScopedTasks: true)
             }
         }
         .onDisappear {
-            teardownTransientState()
+            teardownTransientState(
+                cancelWindowScopedTasks: SettingsWindowVisibilityPolicy.shouldCancelWindowScopedTaskOnTabDisappear(
+                    isWindowOpen: isWindowOpen,
+                    isHostToastVisible: SettingsToastCenter.shared.isHostVisible
+                )
+            )
         }
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticViewerSheet(
@@ -104,9 +116,12 @@ struct AboutTab: View {
         }
     }
 
-    private func teardownTransientState() {
+    private func teardownTransientState(cancelWindowScopedTasks: Bool) {
         showingDiagnostics = false
-        exportLogTask?.cancel()
-        exportLogTask = nil
+        if cancelWindowScopedTasks {
+            exportLogTask?.cancel()
+            exportLogTask = nil
+            exportLogTaskID = UUID()
+        }
     }
 }

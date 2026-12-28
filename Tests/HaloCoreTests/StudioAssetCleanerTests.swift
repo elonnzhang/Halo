@@ -1370,4 +1370,158 @@ final class StudioAssetCleanerTests: XCTestCase {
         XCTAssertTrue(pathExists(liveAssetURL))
         XCTAssertFalse(pathExists(maxIntOrphanURL))
     }
+
+    // MARK: - privateRegularFileExists
+
+    func testPrivateRegularFileExistsValidatesRegularitySizeBoundsSymlinksAndFilenames() throws {
+        try ensureDirs(themes: false, assets: true)
+
+        let payload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let validName = "\(UUID().uuidString).png"
+        let validURL = assetsDir.appendingPathComponent(validName)
+        try payload.write(to: validURL)
+
+        // 1. Valid regular file within default, exact, and Int.max bounds.
+        XCTAssertTrue(
+            StudioAssetCleaner.privateRegularFileExists(named: validName, in: assetsDir)
+        )
+        XCTAssertTrue(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: payload.count,
+                maxBytes: payload.count
+            )
+        )
+        XCTAssertTrue(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: 1,
+                maxBytes: Int.max
+            )
+        )
+
+        // 2. Missing file and missing directory.
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: "missing.png", in: assetsDir)
+        )
+        let missingDir = rootDir.appendingPathComponent("missing-assets-dir", isDirectory: true)
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: validName, in: missingDir)
+        )
+
+        // 3. 0-byte file rejected by default minBytes == 1, accepted when minBytes == 0.
+        let emptyName = "empty.png"
+        try Data().write(to: assetsDir.appendingPathComponent(emptyName))
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: emptyName, in: assetsDir)
+        )
+        XCTAssertTrue(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: emptyName,
+                in: assetsDir,
+                minBytes: 0,
+                maxBytes: 1024
+            )
+        )
+
+        // 4. Oversized (> maxBytes) and undersized (< minBytes) files and invalid bounds.
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: 1,
+                maxBytes: payload.count - 1
+            )
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: payload.count + 1,
+                maxBytes: payload.count + 64
+            )
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: -1,
+                maxBytes: 1024
+            )
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: validName,
+                in: assetsDir,
+                minBytes: 16,
+                maxBytes: 8
+            )
+        )
+
+        // 5. Leaf symlink to valid regular file (and dangling leaf symlink) rejected.
+        let symlinkLeafName = "leaf-link.png"
+        let symlinkLeafURL = assetsDir.appendingPathComponent(symlinkLeafName)
+        try FileManager.default.createSymbolicLink(at: symlinkLeafURL, withDestinationURL: validURL)
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: symlinkLeafName, in: assetsDir)
+        )
+
+        let danglingLeafName = "dangling-link.png"
+        let danglingLeafURL = assetsDir.appendingPathComponent(danglingLeafName)
+        try FileManager.default.createSymbolicLink(
+            at: danglingLeafURL,
+            withDestinationURL: rootDir.appendingPathComponent("nonexistent.png")
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: danglingLeafName, in: assetsDir)
+        )
+
+        // 6. Symlinked parent directory (bare, trailing "/", trailing "/.") rejected.
+        let symlinkParentBase = rootDir.appendingPathComponent("symlink-assets-exists")
+        try FileManager.default.createSymbolicLink(at: symlinkParentBase, withDestinationURL: assetsDir)
+        let symlinkParentSlash = URL(fileURLWithPath: symlinkParentBase.path + "/", isDirectory: true)
+        let symlinkParentDot = URL(fileURLWithPath: symlinkParentBase.path + "/.", isDirectory: true)
+        for badDir in [symlinkParentBase, symlinkParentSlash, symlinkParentDot] {
+            XCTAssertFalse(
+                StudioAssetCleaner.privateRegularFileExists(named: validName, in: badDir),
+                "Expected symlinked directory \(badDir.path) to be rejected"
+            )
+        }
+
+        // 7. Subdirectory and FIFO with matching names rejected.
+        let subdirName = "subdir.png"
+        try FileManager.default.createDirectory(
+            at: assetsDir.appendingPathComponent(subdirName, isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: subdirName, in: assetsDir)
+        )
+
+        let fifoName = "pipe.png"
+        XCTAssertEqual(Darwin.mkfifo(assetsDir.appendingPathComponent(fifoName).path, 0o600), 0)
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: fifoName, in: assetsDir)
+        )
+
+        // 8. Invalid filenames rejected.
+        for badName in ["", ".", "..", "a/b", "/abs.png", "../\(validName)", "a\0b"] {
+            XCTAssertFalse(
+                StudioAssetCleaner.privateRegularFileExists(named: badName, in: assetsDir),
+                "Expected invalid filename \(badName.debugDescription) to be rejected"
+            )
+        }
+
+        // 9. Non-file URL and NUL-byte directory URL rejected.
+        let remoteURL = try XCTUnwrap(URL(string: "https://example.com/assets"))
+        let nulDir = URL(fileURLWithPath: rootDir.path + "/bad\0dir", isDirectory: true)
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: validName, in: remoteURL)
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(named: validName, in: nulDir)
+        )
+    }
 }

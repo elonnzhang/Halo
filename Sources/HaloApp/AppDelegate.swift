@@ -116,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var identityColorCache: [String: IdentityColor?] = [:]
     private var summonRunningIDs: Set<String>?
     private var summonGeneration = 0
+    private var runningIDsPrefetchTask: Task<Void, Never>?
     private var lastSummonUptime: TimeInterval?
     private var launchCommitGeneration: UInt = 0
     private var launchCommitSlot: Int?
@@ -269,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     )
             )
             self.cancelPendingRunningCommit()
+            self.cancelPendingRunningIDsPrefetch()
             self.arc?.cancelPendingWindowRaise()
             self.hotkey?.resetHoldState()
             self.doubleTapMonitor?.resetState()
@@ -289,6 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onBeforeWindowCommit: { [weak self] in
                 self?.cancelPendingLaunchCommit()
                 self?.cancelPendingRunningCommit()
+                self?.cancelPendingRunningIDsPrefetch()
                 self?.grid?.cancelPendingCommit()
                 self?.hotkey?.resetHoldState()
                 self?.doubleTapMonitor?.resetState()
@@ -455,6 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displaySwitchTask = nil
         allWarmupTask?.cancel()
         allWarmupTask = nil
+        cancelPendingRunningIDsPrefetch()
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         cancelPendingSceneLaunch()
@@ -855,6 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dismissWheelForProfileMenuAction() -> NSRunningApplication? {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
+        cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
@@ -1126,8 +1131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
                     isSystemSuspended: self.isSystemSuspended
                 ) else {
-                    self.summonGeneration &+= 1
-                    self.summonRunningIDs = nil
+                    self.cancelPendingRunningIDsPrefetch()
                     self.pendingSlotRefresh = true
                     self.pendingRunningAppsChangeNotification = true
                     return
@@ -1175,8 +1179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
                     isSystemSuspended: self.isSystemSuspended
                 ) else {
-                    self.summonGeneration &+= 1
-                    self.summonRunningIDs = nil
+                    self.cancelPendingRunningIDsPrefetch()
                     if self.lastFrontmostBundleID == bid {
                         self.lastFrontmostBundleID = nil
                     }
@@ -1289,6 +1292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         allWarmupTask?.cancel()
         allWarmupTask = nil
+        cancelPendingRunningIDsPrefetch()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
         cancelAllIconWarmupTasks()
@@ -1353,8 +1357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isLaunchedRegularAlive: Bool = false,
         terminatedBundleID: String? = nil
     ) {
-        summonGeneration &+= 1
-        summonRunningIDs = nil
+        cancelPendingRunningIDsPrefetch()
         if let bid = terminatedBundleID, bid == lastFrontmostBundleID {
             let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
                 .contains { GridState.isLiveRegularRunningApp($0) }
@@ -1888,7 +1891,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastSummonUptime = ProcessInfo.processInfo.systemUptime
         window.summon(at: origin, preservingFrontAppContext: wasGridMode)
         applyFrontmostHighlight()
-        if prefs.showAllProfile { prefetchRunningIDs() }
+        if prefs.showAllProfile {
+            prefetchRunningIDs()
+        } else {
+            cancelPendingRunningIDsPrefetch()
+        }
         input.resetScrollAccumulator()
         onboarding.showIfNeeded(over: window.panel, trigger: prefs.doubleTapTrigger)
         SoundEffectPlayer.shared.play(.summon)
@@ -2001,6 +2008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accessibilityGuide.cancel()
         }
         cancelPendingRunningCommit()
+        cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         guard state.phase != .hidden || state.isGridMode else { return nil }
@@ -2024,6 +2032,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// keeps focus instead of having focus yanked back to the pre-summon app.
     private func dismissActiveLauncherForExternalClick() {
         cancelPendingRunningCommit()
+        cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         guard state.phase != .hidden || state.isGridMode else { return }
@@ -2133,6 +2142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
+        cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
@@ -2274,6 +2284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HaloLog.summon.debug("cancel")
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
+        cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         onboarding.dismiss()
@@ -2487,8 +2498,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let records = usageStore.allRecords().filter {
             !Self.systemBundleBlocklist.contains($0.app.bundleID)
         }
+        let cachedRunningIDs = summonRunningIDs
+        cancelPendingRunningIDsPrefetch()
         let runningIDs = PerfSignpost.measure("grid.running") {
-            summonRunningIDs ?? Self.regularRunningBundleIDs()
+            cachedRunningIDs ?? Self.regularRunningBundleIDs()
         }
         grid.enter(usageRecords: records, runningBundleIDs: runningIDs)
         state.announceProfileSwitch(GridProfile.displayName)
@@ -2506,18 +2519,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func regularRunningBundleIDsOffMain() async -> Set<String> {
-        await Task.detached(priority: .userInitiated) { regularRunningBundleIDs() }.value
+        guard !Task.isCancelled else { return [] }
+        let worker = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return Set<String>() }
+            return regularRunningBundleIDs()
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
-    /// Read at each summon so a Tab into ALL finds the set ready; the
-    /// generation drops a read that lands after a newer summon.
-    private func prefetchRunningIDs() {
-        summonRunningIDs = nil
+    private func cancelPendingRunningIDsPrefetch(clearSnapshot: Bool = true) {
         summonGeneration &+= 1
+        runningIDsPrefetchTask?.cancel()
+        runningIDsPrefetchTask = nil
+        if clearSnapshot {
+            summonRunningIDs = nil
+        }
+    }
+
+    /// Read at each summon so a Tab into ALL finds the set ready; cancelling
+    /// or bumping the generation drops a read that lands after dismiss,
+    /// suspend, ALL entry, or a newer summon.
+    private func prefetchRunningIDs() {
+        cancelPendingRunningIDsPrefetch()
+        guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            return
+        }
         let generation = summonGeneration
-        Task { @MainActor [weak self] in
+        runningIDsPrefetchTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.summonGeneration == generation {
+                    self.runningIDsPrefetchTask = nil
+                }
+            }
             let ids = await Self.regularRunningBundleIDsOffMain()
-            guard let self, self.summonGeneration == generation else { return }
+            guard let self,
+                  LauncherSuspendPolicy.shouldStorePrefetchedRunningIDs(
+                      isSystemSuspended: self.isSystemSuspended,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingGeneration: self.summonGeneration == generation
+                  )
+            else { return }
             self.summonRunningIDs = ids
         }
     }

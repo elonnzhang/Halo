@@ -1836,6 +1836,28 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: false))
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(isWindowOpen: true))
 
+        // shouldCancelWindowScopedTaskOnTabDisappear (exhaustive 4-case truth table)
+        let tabDisappearCases: [(isWindowOpen: Bool, isHostToastVisible: Bool, expected: Bool)] = [
+            (false, false, true),
+            (false, true,  true),
+            (true,  false, true),
+            (true,  true,  false),
+        ]
+        var seenTabDisappear = Set<Int>()
+        for c in tabDisappearCases {
+            let mask = (c.isWindowOpen ? 2 : 0) | (c.isHostToastVisible ? 1 : 0)
+            seenTabDisappear.insert(mask)
+            XCTAssertEqual(
+                SettingsWindowVisibilityPolicy.shouldCancelWindowScopedTaskOnTabDisappear(
+                    isWindowOpen: c.isWindowOpen,
+                    isHostToastVisible: c.isHostToastVisible
+                ),
+                c.expected,
+                "Mismatch for isWindowOpen=\(c.isWindowOpen) isHostToastVisible=\(c.isHostToastVisible)"
+            )
+        }
+        XCTAssertEqual(seenTabDisappear.count, 4, "Truth table must cover all 4 combinations")
+
         // shouldDeliverExportFeedback (exhaustive 8-combination truth table)
         let exportFeedbackCases: [(isTaskCancelled: Bool, isMatchingTaskID: Bool, isWindowOpen: Bool, expected: Bool)] = [
             (false, false, false, false),
