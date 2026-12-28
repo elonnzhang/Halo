@@ -1696,21 +1696,23 @@ final class StudioCLITests: XCTestCase {
     // MARK: - 11. Synchronous Shutdown Cleanup
 
     func test_terminateAllActiveProcessesForShutdown_isIdempotentNoOpWhenIdle() throws {
+        defer { StudioCLI.resetShutdownStateForTesting() }
         StudioCLI.terminateAllActiveProcessesForShutdown()
         StudioCLI.terminateAllActiveProcessesForShutdown()
         try assertNoWorkspaceLeak()
     }
 
     func test_terminateAllActiveProcessesForShutdown_killsProcessGroupAndRemovesWorkspaceSynchronously() async throws {
+        defer { StudioCLI.resetShutdownStateForTesting() }
+
         let sibling = try spawnUnrelatedSiblingProcess()
         defer { if sibling.isRunning { sibling.terminate() } }
 
         let longSleepingCodex = try writeMockCodex(named: "shutdown-sleep-codex", includeOutputLastMessage: false, execBody: """
         # Spawn a SIGTERM-ignoring grandchild holding inherited pipes so shutdown must SIGKILL the isolated PGID.
-        /bin/sh -c 'trap "" TERM; exec /bin/sleep 30' &
-        GC_PID=$!
+        # Record gc.pid only after `trap "" TERM` is armed so shutdown cannot catch the grandchild beforehand.
+        /bin/sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$PWD/gc.pid.tmp" && mv "$PWD/gc.pid.tmp" "$PWD/gc.pid"; exec /bin/sleep 30' &
         printf '%s\\n' "$$" > "$PWD/child.pid.tmp" && mv "$PWD/child.pid.tmp" "$PWD/child.pid"
-        printf '%s\\n' "$GC_PID" > "$PWD/gc.pid.tmp" && mv "$PWD/gc.pid.tmp" "$PWD/gc.pid"
         wait
         """)
 
@@ -1725,6 +1727,10 @@ final class StudioCLITests: XCTestCase {
                 schema: schema,
                 config: cfg
             )
+        }
+        defer {
+            task.cancel()
+            StudioCLI.terminateAllActiveProcessesForShutdown()
         }
 
         // Wait until the sandboxed script and its SIGTERM-ignoring grandchild are both running.
@@ -1790,5 +1796,150 @@ final class StudioCLITests: XCTestCase {
         XCTAssertTrue(sibling.isRunning, "Unrelated sibling process in test PGID must remain alive")
 
         try assertNoWorkspaceLeak()
+    }
+
+    func test_shutdownLatch_rejectsPostShutdownGenerateAndRestoresAfterReset() async throws {
+        defer { StudioCLI.resetShutdownStateForTesting() }
+
+        XCTAssertFalse(StudioCLI.isShuttingDownForTesting)
+
+        let sentinel = testRoot.appendingPathComponent("post-shutdown-spawn-sentinel")
+        let mockCodex = try writeMockCodex(named: "post-shutdown-codex", includeOutputLastMessage: false, execBody: """
+        printf '{"ok":true}'
+        """)
+        let trapBin = try writeExecutable(at: testRoot.appendingPathComponent("post-shutdown-trap"), script: """
+        #!/bin/sh
+        touch "\(sentinel.path)"
+        exit 0
+        """)
+        let modelFile = try makeDummyModelFile(name: "post-shutdown-model.gguf")
+
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+        XCTAssertTrue(StudioCLI.isShuttingDownForTesting)
+
+        // Post-shutdown generate and renderImage must immediately throw `.cancelled`
+        // before spawning any subprocess or leaving any `halo-studio-cli-*` directory behind.
+        await assertThrowsCLIError(.cancelled) {
+            _ = try await StudioCLI.generate(
+                .codex,
+                path: trapBin.path,
+                model: "qwen2.5:7b",
+                prompt: "after_shutdown",
+                schema: validSchema,
+                config: makeConfig()
+            )
+        }
+        await assertThrowsCLIError(.cancelled) {
+            _ = try await StudioCLI.renderImage(
+                path: trapBin.path,
+                modelFile: modelFile,
+                prompt: "after_shutdown",
+                config: makeConfig()
+            )
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+        try assertNoWorkspaceLeak()
+
+        // Resetting shutdown state cleanly restores normal StudioCLI execution.
+        StudioCLI.resetShutdownStateForTesting()
+        XCTAssertFalse(StudioCLI.isShuttingDownForTesting)
+
+        let data = try await StudioCLI.generate(
+            .codex,
+            path: mockCodex.path,
+            model: "qwen2.5:7b",
+            prompt: "after_reset",
+            schema: validSchema,
+            config: makeConfig()
+        )
+        XCTAssertEqual(String(data: data, encoding: .utf8), #"{"ok":true}"#)
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_shutdownLatch_midSpawnRaceKillsNewlySpawnedProcessGroupImmediately() async throws {
+        defer { StudioCLI.resetShutdownStateForTesting() }
+
+        func spawnIsolatedProcessGroup(readyFile: URL) throws -> pid_t {
+            var attr: posix_spawnattr_t?
+            guard posix_spawnattr_init(&attr) == 0 else {
+                throw POSIXError(.EIO)
+            }
+            defer { posix_spawnattr_destroy(&attr) }
+            guard posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP)) == 0,
+                  posix_spawnattr_setpgroup(&attr, 0) == 0
+            else {
+                throw POSIXError(.EIO)
+            }
+
+            let script = """
+            trap "" TERM
+            printf 'ready\\n' > "\(readyFile.path).tmp" && mv "\(readyFile.path).tmp" "\(readyFile.path)"
+            exec /bin/sleep 30
+            """
+            let args = ["/bin/sh", "-c", script]
+            var ptrs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+            defer { ptrs.forEach { if let p = $0 { free(p) } } }
+            ptrs.append(nil)
+
+            var pid: pid_t = 0
+            let rc = "/bin/sh".withCString { cExec in
+                posix_spawn(&pid, cExec, nil, &attr, ptrs, nil)
+            }
+            guard rc == 0, pid > 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
+            }
+            return pid
+        }
+
+        let readyFile = testRoot.appendingPathComponent("mid-spawn-ready")
+        let racedPid = try spawnIsolatedProcessGroup(readyFile: readyFile)
+        var reapedRacedPid = false
+        defer {
+            if !reapedRacedPid {
+                _ = Darwin.kill(-racedPid, SIGKILL)
+                _ = Darwin.kill(racedPid, SIGKILL)
+                var status: Int32 = 0
+                _ = Darwin.waitpid(racedPid, &status, 0)
+            }
+        }
+
+        // Wait until the isolated child has armed `trap "" TERM`.
+        let readyDeadline = ProcessInfo.processInfo.systemUptime + 2.0
+        while !FileManager.default.fileExists(atPath: readyFile.path),
+              ProcessInfo.processInfo.systemUptime < readyDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path), "Isolated child did not become ready")
+        XCTAssertEqual(Darwin.kill(racedPid, 0), 0, "Isolated child should be alive before shutdown")
+
+        // Simulate `terminateAllActiveProcessesForShutdown()` running in the window
+        // after `posix_spawn` returned `racedPid` but before `registerProcessGroup(racedPid)`.
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+        XCTAssertEqual(Darwin.kill(racedPid, 0), 0, "Unregistered child is still alive right before late registration")
+
+        // Late registration must reject and synchronously SIGKILL the isolated process group.
+        XCTAssertFalse(StudioCLI.registerProcessGroupForTesting(racedPid))
+
+        var status: Int32 = 0
+        let waitRC = Darwin.waitpid(racedPid, &status, 0)
+        XCTAssertEqual(waitRC, racedPid, "Late-registered child must terminate immediately after SIGKILL")
+        reapedRacedPid = true
+        XCTAssertEqual(status & 0x7f, SIGKILL, "SIGTERM-ignoring raced child must be killed by SIGKILL")
+
+        let dead = try await waitUntilProcessDead(racedPid)
+        XCTAssertTrue(dead, "Raced process group \(racedPid) must report ESRCH after kill + reap")
+
+        // After reset, registering a live isolated process group succeeds without killing it.
+        StudioCLI.resetShutdownStateForTesting()
+        let postResetReady = testRoot.appendingPathComponent("post-reset-ready")
+        let healthyPid = try spawnIsolatedProcessGroup(readyFile: postResetReady)
+        defer {
+            _ = Darwin.kill(-healthyPid, SIGKILL)
+            _ = Darwin.kill(healthyPid, SIGKILL)
+            var s: Int32 = 0
+            _ = Darwin.waitpid(healthyPid, &s, 0)
+        }
+        XCTAssertTrue(StudioCLI.registerProcessGroupForTesting(healthyPid))
+        XCTAssertEqual(Darwin.kill(healthyPid, 0), 0, "Healthy child must remain alive after reset registration")
     }
 }

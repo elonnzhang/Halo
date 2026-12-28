@@ -23,9 +23,32 @@ struct PendingProfileImport: Identifiable, Sendable {
 /// Native macOS file panels and helpers for `.haloprofile` export/import and Config Doctor.
 @MainActor
 enum ProfileTransferUI {
-    private static var isExporting = false
-    private static var isImporting = false
-    private static var isTransferBusy: Bool { isExporting || isImporting }
+    private static var transferGate = ProfileTransferGate()
+    static var isTransferBusy: Bool { transferGate.isBusy }
+
+    private nonisolated static func releaseExportFromCancel(token: UUID) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                transferGate.releaseExport(token: token)
+            }
+        } else {
+            Task { @MainActor in
+                transferGate.releaseExport(token: token)
+            }
+        }
+    }
+
+    private nonisolated static func releaseImportFromCancel(token: UUID) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                transferGate.releaseImport(token: token)
+            }
+        } else {
+            Task { @MainActor in
+                transferGate.releaseImport(token: token)
+            }
+        }
+    }
     static var haloProfileType: UTType {
         UTType(filenameExtension: ProfileTransfer.fileExtension, conformingTo: .json) ?? .json
     }
@@ -151,8 +174,13 @@ enum ProfileTransferUI {
             )
             return
         }
-        isExporting = true
-        defer { isExporting = false }
+        guard transferGate.beginFilePanel() else { return }
+        var panelHeld = true
+        defer {
+            if panelHeld {
+                transferGate.endFilePanel()
+            }
+        }
 
         let panel = NSSavePanel()
         panel.title = profiles.count > 1
@@ -171,6 +199,10 @@ enum ProfileTransferUI {
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
         ) else { return }
 
+        guard let exportToken = transferGate.transitionFilePanelToExport() else { return }
+        panelHeld = false
+        defer { transferGate.releaseExport(token: exportToken) }
+
         // Snapshot Sendable value types on @MainActor after the save panel
         // confirms, then encode and perform atomic disk I/O off-main.
         let profilesSnapshot = profiles
@@ -188,6 +220,7 @@ enum ProfileTransferUI {
         }
         let registrationID = UUID()
         SettingsToastCenter.shared.registerWindowScopedTask(id: registrationID) {
+            transferGate.releaseExport(token: exportToken)
             worker.cancel()
         }
         defer {
@@ -199,6 +232,7 @@ enum ProfileTransferUI {
                 try await worker.value
             } onCancel: {
                 worker.cancel()
+                releaseExportFromCancel(token: exportToken)
             }
             HaloLog.settings.info("Exported \(exportedCount) profile(s)")
             guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
@@ -254,8 +288,13 @@ enum ProfileTransferUI {
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
         ) else { return nil }
         guard !isTransferBusy, canPresentSettingsModal else { return nil }
-        isImporting = true
-        defer { isImporting = false }
+        guard transferGate.beginFilePanel() else { return nil }
+        var panelHeld = true
+        defer {
+            if panelHeld {
+                transferGate.endFilePanel()
+            }
+        }
 
         let panel = NSOpenPanel()
         panel.title = NSLocalizedString("Import Profile", comment: "")
@@ -271,6 +310,10 @@ enum ProfileTransferUI {
             startEpoch: sessionEpoch,
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
         ) else { return nil }
+
+        guard let importToken = transferGate.transitionFilePanelToImport() else { return nil }
+        panelHeld = false
+        defer { transferGate.releaseImport(token: importToken) }
 
         // Snapshot fresh Sendable value types on @MainActor after the modal
         // panel closes, before hopping off-main.
@@ -315,6 +358,7 @@ enum ProfileTransferUI {
         }
         let registrationID = UUID()
         SettingsToastCenter.shared.registerWindowScopedTask(id: registrationID) {
+            transferGate.releaseImport(token: importToken)
             worker.cancel()
         }
         defer {
@@ -325,6 +369,7 @@ enum ProfileTransferUI {
             await worker.value
         } onCancel: {
             worker.cancel()
+            releaseImportFromCancel(token: importToken)
         }
 
         guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(

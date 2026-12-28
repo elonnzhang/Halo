@@ -1021,19 +1021,41 @@ public enum StudioCLI {
     }
 
     private final class ActiveExecutionRegistry: @unchecked Sendable {
+        enum RegisterProcessGroupResult: Equatable, Sendable {
+            case registered(UUID)
+            case rejectedShuttingDown
+            case invalid
+        }
+
         private let lock = NSLock()
+        private var shuttingDown = false
         private var activeProcessGroups: [UUID: pid_t] = [:]
         private var activeWorkspaces: [UUID: WorkspaceEntry] = [:]
 
-        func registerProcessGroup(_ pid: pid_t) -> UUID? {
+        var isShuttingDown: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return shuttingDown
+        }
+
+        func registerProcessGroup(_ pid: pid_t) -> RegisterProcessGroupResult {
             let selfPgrp = Darwin.getpgrp()
             let selfPid = Darwin.getpid()
-            guard pid > 0, pid != selfPgrp, pid != selfPid else { return nil }
-            let token = UUID()
+            guard pid > 0, pid != selfPgrp, pid != selfPid else { return .invalid }
             lock.lock()
+            defer { lock.unlock() }
+            if shuttingDown {
+                // Kill the newly spawned isolated process group while still
+                // holding `lock` (before `waitpid` can ever reap `pid`).
+                _ = Darwin.kill(-pid, SIGTERM)
+                _ = Darwin.kill(pid, SIGTERM)
+                _ = Darwin.kill(-pid, SIGKILL)
+                _ = Darwin.kill(pid, SIGKILL)
+                return .rejectedShuttingDown
+            }
+            let token = UUID()
             activeProcessGroups[token] = pid
-            lock.unlock()
-            return token
+            return .registered(token)
         }
 
         func unregisterProcessGroup(_ token: UUID?) {
@@ -1043,11 +1065,12 @@ public enum StudioCLI {
             lock.unlock()
         }
 
-        func registerWorkspace(root: URL, base: URL) -> UUID {
-            let token = UUID()
+        func registerWorkspace(root: URL, expectedBase: URL) -> UUID? {
             lock.lock()
-            activeWorkspaces[token] = WorkspaceEntry(root: root, base: base)
-            lock.unlock()
+            defer { lock.unlock() }
+            if shuttingDown { return nil }
+            let token = UUID()
+            activeWorkspaces[token] = WorkspaceEntry(root: root, base: expectedBase)
             return token
         }
 
@@ -1060,6 +1083,7 @@ public enum StudioCLI {
 
         func drainAndTerminateAllProcessGroups() -> [WorkspaceEntry] {
             lock.lock()
+            shuttingDown = true
             let pids = Array(activeProcessGroups.values)
             let workspaces = Array(activeWorkspaces.values)
             activeProcessGroups.removeAll()
@@ -1078,9 +1102,34 @@ public enum StudioCLI {
             lock.unlock()
             return workspaces
         }
+
+        func resetShutdownStateForTesting() {
+            lock.lock()
+            shuttingDown = false
+            lock.unlock()
+        }
     }
 
     private static let activeRegistry = ActiveExecutionRegistry()
+
+    internal static var isShuttingDownForTesting: Bool {
+        activeRegistry.isShuttingDown
+    }
+
+    internal static func resetShutdownStateForTesting() {
+        activeRegistry.resetShutdownStateForTesting()
+    }
+
+    @discardableResult
+    internal static func registerProcessGroupForTesting(_ pid: pid_t) -> Bool {
+        switch activeRegistry.registerProcessGroup(pid) {
+        case .registered(let token):
+            activeRegistry.unregisterProcessGroup(token)
+            return true
+        case .rejectedShuttingDown, .invalid:
+            return false
+        }
+    }
 
     // MARK: - Isolated workspace, Seatbelt profile & scrubbed env
 
@@ -1102,12 +1151,17 @@ public enum StudioCLI {
     private static func makeIsolatedWorkspaceOrThrow(base: URL) throws -> IsolatedWorkspace {
         do {
             return try makeIsolatedWorkspace(base: base)
+        } catch let error as StudioCLIError {
+            throw error
         } catch {
             throw StudioCLIError.launchFailed
         }
     }
 
     private static func makeIsolatedWorkspace(base: URL) throws -> IsolatedWorkspace {
+        if activeRegistry.isShuttingDown {
+            throw StudioCLIError.cancelled
+        }
         let fm = FileManager.default
         let root = base.appendingPathComponent("halo-studio-cli-\(UUID().uuidString)", isDirectory: true)
         let control = root.appendingPathComponent("control", isDirectory: true)
@@ -1118,7 +1172,10 @@ public enum StudioCLI {
         let attrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
 
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: attrs)
-        let registryToken = activeRegistry.registerWorkspace(root: root, base: base)
+        guard let registryToken = activeRegistry.registerWorkspace(root: root, expectedBase: base) else {
+            removeWorkspaceDirectoryIfSafe(root, expectedBase: base)
+            throw StudioCLIError.cancelled
+        }
         do {
             for directory in [control, runtime, work, home, codexHome] {
                 try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: attrs)
@@ -1584,6 +1641,11 @@ public enum StudioCLI {
             launched = true
             gateLock.unlock()
 
+            if StudioCLI.activeRegistry.isShuttingDown {
+                finishOnQueue(.failure(.cancelled))
+                return
+            }
+
             guard let pipes = makePipeTriple() else {
                 finishOnQueue(.failure(.launchFailed))
                 return
@@ -1603,7 +1665,21 @@ public enum StudioCLI {
             }
 
             self.childPid = pid
-            self.processGroupToken = StudioCLI.activeRegistry.registerProcessGroup(pid)
+            switch StudioCLI.activeRegistry.registerProcessGroup(pid) {
+            case .registered(let token):
+                self.processGroupToken = token
+            case .rejectedShuttingDown:
+                // The child's isolated process group has already been SIGTERM + SIGKILLed
+                // inside `registerProcessGroup` while holding the registry lock.
+                _ = Darwin.close(pipes.stdin.writeFD)
+                _ = Darwin.close(pipes.stdout.readFD)
+                _ = Darwin.close(pipes.stderr.readFD)
+                reapChildNowOnQueue(blocking: false)
+                finishOnQueue(.failure(.cancelled))
+                return
+            case .invalid:
+                break
+            }
             StudioCLI.setNonBlocking(pipes.stdout.readFD)
             StudioCLI.setNonBlocking(pipes.stderr.readFD)
 
@@ -1980,6 +2056,9 @@ public enum StudioCLI {
         config: Configuration
     ) async throws -> ProcessOutcome {
         try Task.checkCancellation()
+        if activeRegistry.isShuttingDown {
+            throw StudioCLIError.cancelled
+        }
         guard isValidExecutable(config.sandboxExecPath) else {
             throw StudioCLIError.isolationUnavailable
         }

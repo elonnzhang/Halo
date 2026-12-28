@@ -349,19 +349,27 @@ private struct StudioEditor: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 12) {
+        let canSelectProfile = StudioWindowLifecyclePolicy.canSelectProfile(
+            isSaving: model.saving,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        )
+        let showEditedPill = StudioWindowLifecyclePolicy.shouldShowEditedPill(
+            isLoading: model.loading,
+            isDraftModified: model.draft.modified
+        )
+        return HStack(spacing: 12) {
             Picker("Profile", selection: Binding(get: { model.profileID }, set: model.selectProfile)) {
                 ForEach(prefs.profiles) { profile in Text(profile.name).tag(profile.id) }
             }
-            .frame(maxWidth: 230, alignment: .leading).disabled(model.saving)
+            .frame(maxWidth: 230, alignment: .leading).disabled(!canSelectProfile)
             // Keep reserved capsule space in the toolbar so toggling modified
             // state never shifts adjacent controls.
             editedPill
                 .fixedSize()
-                .opacity(model.draft.modified ? 1 : 0)
-                .scaleEffect(model.draft.modified || reduceMotion ? 1 : 0.94)
-                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.16), value: model.draft.modified)
-                .accessibilityHidden(!model.draft.modified)
+                .opacity(showEditedPill ? 1 : 0)
+                .scaleEffect(showEditedPill || reduceMotion ? 1 : 0.94)
+                .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.16), value: showEditedPill)
+                .accessibilityHidden(!showEditedPill)
             Spacer(minLength: 0)
             // One explicit row: the glass container lays out loose children
             // itself instead of leaving them to the enclosing HStack.

@@ -196,7 +196,7 @@ private final class ProfileExportCoordinator: ObservableObject {
         isWindowOpen: Bool
     ) {
         let toast = SettingsToastCenter.shared
-        guard isWindowOpen, toast.isHostVisible, !isExporting else { return }
+        guard isWindowOpen, toast.isHostVisible, !isExporting, !ProfileTransferUI.isTransferBusy else { return }
         let startEpoch = toast.hostSessionEpoch
         toast.unregisterWindowScopedTask(id: taskID)
         task?.cancel()
@@ -296,7 +296,7 @@ struct ProfileBar<Page: View>: View {
     }
 
     private var isTransferBusy: Bool {
-        profileExporter.isExporting || isImportingProfile
+        profileExporter.isExporting || isImportingProfile || ProfileTransferUI.isTransferBusy
     }
 
     private var isLaunchingScene: Bool {
@@ -917,7 +917,7 @@ struct ProfileBar<Page: View>: View {
                 isMatchingTaskID: importTaskID == currentID,
                 canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
                     hasLocalModal: hasActiveModal,
-                    isBusy: profileExporter.isExporting,
+                    isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
                     canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
                 ),
                 startEpoch: startEpoch,
@@ -933,7 +933,7 @@ struct ProfileBar<Page: View>: View {
                 isMatchingTaskID: importTaskID == currentID,
                 canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
                     hasLocalModal: hasActiveModal,
-                    isBusy: profileExporter.isExporting,
+                    isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
                     canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
                 ),
                 startEpoch: startEpoch,

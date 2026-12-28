@@ -530,6 +530,90 @@ public struct ProfileImportPreview: Equatable, Sendable {
     }
 }
 
+/// Token-scoped state machine guarding `.haloprofile` modal file panels and
+/// detached export/import workers.
+///
+/// Using an opaque per-transfer `UUID` token lets cancellation release the
+/// gate immediately — even while a detached worker is still finishing a
+/// blocking disk write or LaunchServices probe — without allowing a late
+/// stale worker to clear a newer transfer's lock when it unwinds.
+public struct ProfileTransferGate: Equatable, Sendable {
+    public private(set) var isPresentingFilePanel: Bool = false
+    public private(set) var activeExportToken: UUID? = nil
+    public private(set) var activeImportToken: UUID? = nil
+
+    public init(
+        isPresentingFilePanel: Bool = false,
+        activeExportToken: UUID? = nil,
+        activeImportToken: UUID? = nil
+    ) {
+        self.isPresentingFilePanel = isPresentingFilePanel
+        self.activeExportToken = activeExportToken
+        self.activeImportToken = activeImportToken
+    }
+
+    public var isExporting: Bool { activeExportToken != nil }
+    public var isImporting: Bool { activeImportToken != nil }
+    public var isBusy: Bool { isPresentingFilePanel || isExporting || isImporting }
+
+    @discardableResult
+    public mutating func beginFilePanel() -> Bool {
+        guard !isBusy else { return false }
+        isPresentingFilePanel = true
+        return true
+    }
+
+    public mutating func endFilePanel() {
+        isPresentingFilePanel = false
+    }
+
+    @discardableResult
+    public mutating func beginExport(token: UUID = UUID()) -> UUID? {
+        guard !isPresentingFilePanel, !isExporting, !isImporting else { return nil }
+        activeExportToken = token
+        return token
+    }
+
+    @discardableResult
+    public mutating func beginImport(token: UUID = UUID()) -> UUID? {
+        guard !isPresentingFilePanel, !isExporting, !isImporting else { return nil }
+        activeImportToken = token
+        return token
+    }
+
+    /// Atomically transitions from an active modal file panel directly into a
+    /// token-scoped export lock with zero unlocked gap.
+    @discardableResult
+    public mutating func transitionFilePanelToExport(token: UUID = UUID()) -> UUID? {
+        guard isPresentingFilePanel, !isExporting, !isImporting else { return nil }
+        isPresentingFilePanel = false
+        activeExportToken = token
+        return token
+    }
+
+    /// Atomically transitions from an active modal file panel directly into a
+    /// token-scoped import lock with zero unlocked gap.
+    @discardableResult
+    public mutating func transitionFilePanelToImport(token: UUID = UUID()) -> UUID? {
+        guard isPresentingFilePanel, !isExporting, !isImporting else { return nil }
+        isPresentingFilePanel = false
+        activeImportToken = token
+        return token
+    }
+
+    public mutating func releaseExport(token: UUID) {
+        if activeExportToken == token {
+            activeExportToken = nil
+        }
+    }
+
+    public mutating func releaseImport(token: UUID) {
+        if activeImportToken == token {
+            activeImportToken = nil
+        }
+    }
+}
+
 /// Pure, UI-free codec and helper namespace for `.haloprofile` export/import.
 public enum ProfileTransfer {
     public static let fileExtension = "haloprofile"

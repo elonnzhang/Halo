@@ -2521,4 +2521,160 @@ final class ProfileTransferTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 245 / Wave-108: ProfileTransferGate token-scoped mutual exclusion
+
+    func test_profileTransferGate_initialState_isIdle() {
+        let gate = ProfileTransferGate()
+        XCTAssertFalse(gate.isPresentingFilePanel)
+        XCTAssertNil(gate.activeExportToken)
+        XCTAssertNil(gate.activeImportToken)
+        XCTAssertFalse(gate.isExporting)
+        XCTAssertFalse(gate.isImporting)
+        XCTAssertFalse(gate.isBusy)
+    }
+
+    func test_profileTransferGate_filePanelMutualExclusion_andCancelDuringPanelPhase() {
+        var gate = ProfileTransferGate()
+        XCTAssertTrue(gate.beginFilePanel())
+        XCTAssertTrue(gate.isPresentingFilePanel)
+        XCTAssertTrue(gate.isBusy)
+        XCTAssertFalse(gate.isExporting)
+        XCTAssertFalse(gate.isImporting)
+
+        // While the modal file panel is open, no second panel or direct transfer can begin.
+        XCTAssertFalse(gate.beginFilePanel())
+        XCTAssertNil(gate.beginExport())
+        XCTAssertNil(gate.beginImport())
+
+        // Cancelling the panel releases the gate cleanly for subsequent panels.
+        gate.endFilePanel()
+        XCTAssertFalse(gate.isPresentingFilePanel)
+        XCTAssertFalse(gate.isBusy)
+        XCTAssertTrue(gate.beginFilePanel())
+    }
+
+    func test_profileTransferGate_atomicPanelToExportTransition_cancelReleaseAndStaleTokenNoOp() {
+        var gate = ProfileTransferGate()
+        let firstToken = UUID()
+        let secondToken = UUID()
+
+        // Cannot transition when no panel is held.
+        XCTAssertNil(gate.transitionFilePanelToExport(token: firstToken))
+        XCTAssertFalse(gate.isBusy)
+
+        // Acquire panel -> atomically transition into export lock.
+        XCTAssertTrue(gate.beginFilePanel())
+        XCTAssertEqual(gate.transitionFilePanelToExport(token: firstToken), firstToken)
+        XCTAssertFalse(gate.isPresentingFilePanel)
+        XCTAssertTrue(gate.isExporting)
+        XCTAssertFalse(gate.isImporting)
+        XCTAssertTrue(gate.isBusy)
+        XCTAssertEqual(gate.activeExportToken, firstToken)
+
+        // While export is active, panels and other transfers are rejected.
+        XCTAssertFalse(gate.beginFilePanel())
+        XCTAssertNil(gate.beginExport())
+        XCTAssertNil(gate.beginImport())
+        XCTAssertNil(gate.transitionFilePanelToExport())
+        XCTAssertNil(gate.transitionFilePanelToImport())
+
+        // Simulated cancellation releases the export token immediately while the
+        // detached worker may still be finishing blocking disk I/O.
+        gate.releaseExport(token: firstToken)
+        XCTAssertFalse(gate.isExporting)
+        XCTAssertFalse(gate.isBusy)
+
+        // Immediate re-acquire succeeds with a fresh token.
+        XCTAssertTrue(gate.beginFilePanel())
+        XCTAssertEqual(gate.transitionFilePanelToExport(token: secondToken), secondToken)
+        XCTAssertEqual(gate.activeExportToken, secondToken)
+        XCTAssertTrue(gate.isBusy)
+
+        // Late-unwinding first worker calling defer releaseExport(firstToken) must be a no-op.
+        gate.releaseExport(token: firstToken)
+        XCTAssertEqual(gate.activeExportToken, secondToken)
+        XCTAssertTrue(gate.isExporting)
+        XCTAssertTrue(gate.isBusy)
+
+        // Matching token releases cleanly.
+        gate.releaseExport(token: secondToken)
+        XCTAssertNil(gate.activeExportToken)
+        XCTAssertFalse(gate.isBusy)
+    }
+
+    func test_profileTransferGate_atomicPanelToImportTransition_cancelReleaseAndStaleTokenNoOp() {
+        var gate = ProfileTransferGate()
+        let firstToken = UUID()
+        let secondToken = UUID()
+
+        // Cannot transition when no panel is held.
+        XCTAssertNil(gate.transitionFilePanelToImport(token: firstToken))
+        XCTAssertFalse(gate.isBusy)
+
+        // Acquire panel -> atomically transition into import lock.
+        XCTAssertTrue(gate.beginFilePanel())
+        XCTAssertEqual(gate.transitionFilePanelToImport(token: firstToken), firstToken)
+        XCTAssertFalse(gate.isPresentingFilePanel)
+        XCTAssertTrue(gate.isImporting)
+        XCTAssertFalse(gate.isExporting)
+        XCTAssertTrue(gate.isBusy)
+        XCTAssertEqual(gate.activeImportToken, firstToken)
+
+        // While import is active, panels and other transfers are rejected.
+        XCTAssertFalse(gate.beginFilePanel())
+        XCTAssertNil(gate.beginImport())
+        XCTAssertNil(gate.beginExport())
+        XCTAssertNil(gate.transitionFilePanelToImport())
+        XCTAssertNil(gate.transitionFilePanelToExport())
+
+        // Tab switch / window close releases the import token immediately even
+        // while LaunchServices probing finishes in the background.
+        gate.releaseImport(token: firstToken)
+        XCTAssertFalse(gate.isImporting)
+        XCTAssertFalse(gate.isBusy)
+
+        // Re-clicking Import after returning to the tab acquires a brand-new token.
+        XCTAssertTrue(gate.beginFilePanel())
+        XCTAssertEqual(gate.transitionFilePanelToImport(token: secondToken), secondToken)
+        XCTAssertEqual(gate.activeImportToken, secondToken)
+
+        // Stale first worker's defer releaseImport(firstToken) must NOT clear secondToken.
+        gate.releaseImport(token: firstToken)
+        XCTAssertEqual(gate.activeImportToken, secondToken)
+        XCTAssertTrue(gate.isImporting)
+
+        // Matching token releases cleanly.
+        gate.releaseImport(token: secondToken)
+        XCTAssertNil(gate.activeImportToken)
+        XCTAssertFalse(gate.isBusy)
+    }
+
+    func test_profileTransferGate_directBeginAndCrossDirectionReleaseIsolation() {
+        var gate = ProfileTransferGate()
+        let exportToken = UUID()
+        let importToken = UUID()
+
+        XCTAssertEqual(gate.beginExport(token: exportToken), exportToken)
+        XCTAssertNil(gate.beginImport(token: importToken))
+
+        // Releasing import with exportToken's UUID does not affect the active export.
+        gate.releaseImport(token: exportToken)
+        XCTAssertEqual(gate.activeExportToken, exportToken)
+        XCTAssertTrue(gate.isBusy)
+
+        gate.releaseExport(token: exportToken)
+        XCTAssertFalse(gate.isBusy)
+
+        // After cancelling an import and starting an export, stale import defer cannot clear export.
+        XCTAssertEqual(gate.beginImport(token: importToken), importToken)
+        gate.releaseImport(token: importToken)
+        XCTAssertEqual(gate.beginExport(token: exportToken), exportToken)
+        gate.releaseImport(token: importToken)
+        XCTAssertEqual(gate.activeExportToken, exportToken)
+        XCTAssertTrue(gate.isExporting)
+
+        gate.releaseExport(token: exportToken)
+        XCTAssertFalse(gate.isBusy)
+    }
 }

@@ -330,7 +330,15 @@ final class StudioModel: ObservableObject {
         didSet { if immersive != oldValue { wheel.phase = .idle } }
     }
     @Published var toolSheet = false
-    @Published var isPresentingModalPanel: Bool = false
+    @Published var isPresentingModalPanel: Bool = false {
+        didSet {
+            if oldValue, !isPresentingModalPanel, isWindowOpen,
+               !saving,
+               !prefs.profiles.contains(where: { $0.id == profileID }) {
+                selectProfile(prefs.activeProfileID)
+            }
+        }
+    }
     @Published var showHandles = false
     @Published private(set) var pulse: RippleSignal?
     @Published private(set) var pulseID: UInt64 = 0
@@ -547,7 +555,13 @@ final class StudioModel: ObservableObject {
     }
 
     func selectProfile(_ id: UUID) {
-        guard !saving, let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
+        guard StudioWindowLifecyclePolicy.canSelectProfile(
+            isSaving: saving,
+            isPresentingModalPanel: isPresentingModalPanel
+        ), let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
+        if profileID == id, loadedProfiles.contains(id), !loading {
+            return
+        }
         exportFeedbackEpoch &+= 1
         if !loading, loadedProfiles.contains(profileID) {
             draft.endGesture()
@@ -577,6 +591,11 @@ final class StudioModel: ObservableObject {
             return
         }
 
+        // Clear the previous profile's draft and artwork before entering async
+        // load so its "Edited" flag and backdrop/petals never leak onto the
+        // newly selected profile while disk I/O is in flight.
+        draft = Draft(theme: .init())
+        setArtwork(StudioArtwork(), pictureID: nil, textureID: nil)
         loading = true
         cancelAssetTask()
         let generation = assetTaskGeneration
@@ -618,14 +637,21 @@ final class StudioModel: ObservableObject {
 
     func prepareForClose() {
         exportFeedbackEpoch &+= 1
-        if !loading, loadedProfiles.contains(profileID) {
+        let preserveTheme = StudioWindowLifecyclePolicy.shouldPreserveDraftThemeArtworkOnClose(
+            isLoading: loading,
+            isProfileLoaded: loadedProfiles.contains(profileID)
+        )
+        if preserveTheme {
             draft.endGesture()
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
+        } else {
+            draft = Draft(theme: .init())
         }
         if isWindowOpen {
             isWindowOpen = false
         }
+        loading = false
         toolSheet = false
         immersive = false
         showHandles = false
@@ -637,7 +663,11 @@ final class StudioModel: ObservableObject {
         tools.cancelAllProbes()
         cancelInFlightOperations(clearMessage: true)
         if StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose() {
-            setArtwork(StudioArtwork(theme: draft.theme), pictureID: nil, textureID: nil)
+            setArtwork(
+                preserveTheme ? StudioArtwork(theme: draft.theme) : StudioArtwork(),
+                pictureID: nil,
+                textureID: nil
+            )
         }
     }
 

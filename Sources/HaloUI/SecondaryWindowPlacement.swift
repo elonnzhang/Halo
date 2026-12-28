@@ -426,6 +426,27 @@ public enum StudioWindowLifecyclePolicy {
         !isSaving && !isPresentingModalPanel
     }
 
+    public static func canSelectProfile(
+        isSaving: Bool,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !isSaving && !isPresentingModalPanel
+    }
+
+    public static func shouldShowEditedPill(
+        isLoading: Bool,
+        isDraftModified: Bool
+    ) -> Bool {
+        !isLoading && isDraftModified
+    }
+
+    public static func shouldPreserveDraftThemeArtworkOnClose(
+        isLoading: Bool,
+        isProfileLoaded: Bool
+    ) -> Bool {
+        !isLoading && isProfileLoaded
+    }
+
     public static func canCancelGeneration(isGenerating: Bool) -> Bool {
         isGenerating
     }
