@@ -77,6 +77,9 @@ struct StudioStage: View {
                     avoiding: safeArea,
                     unit: model.immersive ? 1 : min(0.88, max(0.58, proxy.size.width / 1020)),
                     focusReset: model.stageFocusReset,
+                    clockActive: StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
+                        isWindowOpen: model.isWindowOpen
+                    ),
                     onMove: mover
                 )
                 .allowsHitTesting(!model.immersive)

@@ -169,12 +169,15 @@ final class GridModeController {
     /// curve. We just want the wheel back where it was, with its
     /// pre-grid context intact, so the user can ESC and land back on
     /// the app they originally summoned from.
-    func leave() {
+    func leave(beforeOrderFront: (() -> Void)? = nil) {
         guard state.isGridMode else { return }
         cancelPendingCommit()
         invalidateWheelFade()
         state.isGridMode = false
         state.activeProfileID = prefs.activeProfileID
+        if LauncherGridReturnPolicy.shouldRefreshBeforeOrderFront(isGridModeAfterLeave: state.isGridMode) {
+            beforeOrderFront?()
+        }
         // Refit the hidden wheel to the live display topology before ordering
         // it back to the front: display unplug/move/resize events that landed
         // while ALL was active skipped `HaloWindow.refitToCurrentScreen()`

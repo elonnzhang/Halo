@@ -649,6 +649,7 @@ public struct StudioWidgets: View {
     let unit: CGFloat
     let focusReset: Int
     let live: Bool
+    public var clockActive: Bool
     let onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)?
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
@@ -659,6 +660,7 @@ public struct StudioWidgets: View {
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
                 avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0, live: Bool = false,
+                clockActive: Bool = true,
                 onMove: ((Kind, StudioTheme.Widget, Bool) -> Void)? = nil) {
         self.theme = theme
         self.activity = activity
@@ -667,6 +669,7 @@ public struct StudioWidgets: View {
         self.unit = unit
         self.focusReset = focusReset
         self.live = live
+        self.clockActive = clockActive
         self.onMove = onMove
     }
 
@@ -685,10 +688,14 @@ public struct StudioWidgets: View {
             ZStack(alignment: .topLeading) {
                 Color.clear.allowsHitTesting(false)
                 if let clockFrame {
-                    TimelineView(.everyMinute) { context in
-                        widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: context.date) {
-                            StudioClockWidget(date: context.date)
+                    if clockActive {
+                        TimelineView(.everyMinute) { context in
+                            widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: context.date) {
+                                StudioClockWidget(date: context.date)
+                            }
                         }
+                    } else {
+                        EmptyView()
                     }
                 }
                 if theme.agents.visible,

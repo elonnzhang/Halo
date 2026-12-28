@@ -25,6 +25,7 @@ private enum ProfileDotPalette {
 /// beneath it.
 struct ProfileBar<Page: View>: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     /// The page's cards, laid out below the chips.
     @ViewBuilder let pageContent: () -> Page
 
@@ -87,6 +88,15 @@ struct ProfileBar<Page: View>: View {
         isLaunchingScene = false
     }
 
+    private func teardownTransientState() {
+        commitActiveRenameIfNeeded()
+        clearDragState()
+        cancelInFlightImport()
+        cancelInFlightSceneLaunch()
+        activeSheet = nil
+        deletingID = nil
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -126,12 +136,15 @@ struct ProfileBar<Page: View>: View {
             }
         }
         .onDisappear {
-            commitActiveRenameIfNeeded()
-            clearDragState()
-            cancelInFlightImport()
-            cancelInFlightSceneLaunch()
-            activeSheet = nil
-            deletingID = nil
+            teardownTransientState()
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {

@@ -202,6 +202,46 @@ public enum LauncherSlotRefreshPolicy {
     }
 }
 
+/// Pure synchronization policy when transitioning from fullscreen ALL Launchpad
+/// back to the Layer-1 Wheel (`GridModeController.leave`).
+///
+/// Ensures the target profile's slots, `slotCount`, layout envelope, and
+/// ambient `profileTint` are updated synchronously once `isGridMode` clears
+/// and BEFORE `prepareForGridReturn()` / `orderFrontRegardless()`, preventing
+/// a one-frame flash of stale slots, panel sizing, or tint.
+public enum LauncherGridReturnPolicy {
+    public static func shouldRefreshBeforeOrderFront(isGridModeAfterLeave: Bool) -> Bool {
+        !isGridModeAfterLeave
+    }
+
+    public static func shouldSyncProfileTint(
+        currentTint: IdentityColor?,
+        activeProfileTint: IdentityColor?
+    ) -> Bool {
+        currentTint != activeProfileTint
+    }
+}
+
+/// Pure synchronization and cache-reuse policy for Studio artwork displayed in
+/// Practice Arena (`PracticeArenaModel`).
+///
+/// Reuses `AppDelegate`'s shared in-memory `ProfileArtworkCache` across all
+/// profiles instead of re-reading and re-decoding from disk, and applies live
+/// Studio updates only when the updated profile matches the currently
+/// practiced profile.
+public enum PracticeArtworkSyncPolicy {
+    public static func shouldApplyStudioArtworkUpdate(
+        updatedProfileID: UUID,
+        practicedProfileID: UUID?
+    ) -> Bool {
+        practicedProfileID == updatedProfileID
+    }
+
+    public static func shouldUseCachedArtwork(hasCachedArtwork: Bool) -> Bool {
+        hasCachedArtwork
+    }
+}
+
 /// Pure dismissal policy for the Wheel-specific onboarding overlay during
 /// launcher mode transitions.
 ///

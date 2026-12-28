@@ -1270,6 +1270,13 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertFalse(clockKey.isEmpty)
         XCTAssertFalse(agentsKey.isEmpty)
         XCTAssertNotEqual(clockKey, agentsKey)
+
+        // shouldRunWidgetClockTimer
+        XCTAssertFalse(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: false))
+        XCTAssertTrue(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: true))
+
+        // shouldReleaseDecodedArtworkOnClose
+        XCTAssertTrue(StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose())
     }
 
     @MainActor
@@ -1628,6 +1635,69 @@ final class SecondaryWindowPlacementTests: XCTestCase {
             )
         }
         XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
+    }
+
+    // MARK: - SettingsWindowVisibilityPolicy
+
+    func test_settingsWindowVisibilityPolicy_exhaustiveTruthTables() {
+        // shouldProcessBackgroundRefresh (2x2 truth table)
+        let refreshCases: [(isWindowOpen: Bool, matchesSlotSource: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  false),
+            (true,  false, false),
+            (true,  true,  true),
+        ]
+        var seenRefresh = Set<Int>()
+        for c in refreshCases {
+            let mask = (c.isWindowOpen ? 2 : 0) | (c.matchesSlotSource ? 1 : 0)
+            seenRefresh.insert(mask)
+            XCTAssertEqual(
+                SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                    isWindowOpen: c.isWindowOpen,
+                    matchesSlotSource: c.matchesSlotSource
+                ),
+                c.expected,
+                "Mismatch for isWindowOpen=\(c.isWindowOpen) matchesSlotSource=\(c.matchesSlotSource)"
+            )
+        }
+        XCTAssertEqual(seenRefresh.count, 4)
+
+        // shouldRunWarmup (2-case truth table)
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: false))
+        XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: true))
+
+        // shouldTeardownTransientState & shouldRefreshOnOpen (2x2 truth tables + mutual exclusivity)
+        let transitionCases: [(wasWindowOpen: Bool, isWindowOpen: Bool, expectTeardown: Bool, expectRefresh: Bool)] = [
+            (false, false, false, false),
+            (false, true,  false, true),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+        ]
+        var seenTransition = Set<Int>()
+        for c in transitionCases {
+            let mask = (c.wasWindowOpen ? 2 : 0) | (c.isWindowOpen ? 1 : 0)
+            seenTransition.insert(mask)
+            let teardown = SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: c.wasWindowOpen,
+                isWindowOpen: c.isWindowOpen
+            )
+            let refresh = SettingsWindowVisibilityPolicy.shouldRefreshOnOpen(
+                wasWindowOpen: c.wasWindowOpen,
+                isWindowOpen: c.isWindowOpen
+            )
+            XCTAssertEqual(
+                teardown,
+                c.expectTeardown,
+                "Teardown mismatch for wasWindowOpen=\(c.wasWindowOpen) isWindowOpen=\(c.isWindowOpen)"
+            )
+            XCTAssertEqual(
+                refresh,
+                c.expectRefresh,
+                "Refresh mismatch for wasWindowOpen=\(c.wasWindowOpen) isWindowOpen=\(c.isWindowOpen)"
+            )
+            XCTAssertFalse(teardown && refresh)
+        }
+        XCTAssertEqual(seenTransition.count, 4)
     }
 
     // MARK: - Helpers

@@ -234,6 +234,12 @@ private struct StudioEditor: View {
                 model.refreshSlots(profile)
             }
         }
+        .compatOnChange(of: model.isWindowOpen) { open in
+            if !open {
+                composerExpanded = false
+                composerFocused = false
+            }
+        }
         .compatOnChange(of: composerExpanded) { expanded in
             if !expanded { composerFocused = false }
         }

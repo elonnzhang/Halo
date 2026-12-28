@@ -415,6 +415,14 @@ public enum StudioWindowLifecyclePolicy {
         isClock ? "move-widget-clock" : "move-widget-agents"
     }
 
+    public static func shouldRunWidgetClockTimer(isWindowOpen: Bool) -> Bool {
+        isWindowOpen
+    }
+
+    public static func shouldReleaseDecodedArtworkOnClose() -> Bool {
+        true
+    }
+
     /// Dismisses the shared AppKit color panel only if it already exists and is
     /// currently visible, avoiding lazy instantiation when it was never opened.
     @MainActor
@@ -501,5 +509,34 @@ public enum SettingsModalPresentationPolicy {
         hasFinished: Bool
     ) -> Bool {
         isMatchingSheetActive && !hasFinished
+    }
+}
+
+/// Pure visibility and idle-pause policy helpers for Halo's reusable Settings
+/// window (`isReleasedWhenClosed = false`).
+public enum SettingsWindowVisibilityPolicy {
+    public static func shouldProcessBackgroundRefresh(
+        isWindowOpen: Bool,
+        matchesSlotSource: Bool
+    ) -> Bool {
+        isWindowOpen && matchesSlotSource
+    }
+
+    public static func shouldRunWarmup(isWindowOpen: Bool) -> Bool {
+        isWindowOpen
+    }
+
+    public static func shouldTeardownTransientState(
+        wasWindowOpen: Bool,
+        isWindowOpen: Bool
+    ) -> Bool {
+        wasWindowOpen && !isWindowOpen
+    }
+
+    public static func shouldRefreshOnOpen(
+        wasWindowOpen: Bool,
+        isWindowOpen: Bool
+    ) -> Bool {
+        !wasWindowOpen && isWindowOpen
     }
 }

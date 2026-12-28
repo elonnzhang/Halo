@@ -2542,4 +2542,96 @@ final class LauncherInputRoutingTests: XCTestCase {
             "Failed arc commits must require Halo to remain active before restoring fallback frontmost app"
         )
     }
+
+    // MARK: - LauncherGridReturnPolicy
+
+    func test_gridReturnPolicy_shouldRefreshBeforeOrderFront() {
+        XCTAssertTrue(
+            LauncherGridReturnPolicy.shouldRefreshBeforeOrderFront(isGridModeAfterLeave: false),
+            "Leaving ALL Launchpad must synchronously refresh target profile slots before ordering the Wheel front"
+        )
+        XCTAssertFalse(
+            LauncherGridReturnPolicy.shouldRefreshBeforeOrderFront(isGridModeAfterLeave: true),
+            "Must not run pre-order-front wheel refresh if grid mode is still active"
+        )
+    }
+
+    func test_gridReturnPolicy_shouldSyncProfileTint() {
+        let teal = IdentityColor(lightness: 0.70, chroma: 0.14, hue: 195)
+        let amber = IdentityColor(lightness: 0.75, chroma: 0.16, hue: 70)
+
+        // Identical nil or equal tint requires no redundant write.
+        XCTAssertFalse(
+            LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: nil,
+                activeProfileTint: nil
+            )
+        )
+        XCTAssertFalse(
+            LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: teal,
+                activeProfileTint: teal
+            )
+        )
+
+        // Transitions between nil and a tint, or between distinct tints, must sync before orderFront.
+        XCTAssertTrue(
+            LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: nil,
+                activeProfileTint: teal
+            )
+        )
+        XCTAssertTrue(
+            LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: teal,
+                activeProfileTint: nil
+            )
+        )
+        XCTAssertTrue(
+            LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: teal,
+                activeProfileTint: amber
+            )
+        )
+    }
+
+    // MARK: - PracticeArtworkSyncPolicy
+
+    func test_practiceArtworkSyncPolicy_shouldApplyStudioArtworkUpdate() {
+        let profileA = UUID()
+        let profileB = UUID()
+
+        XCTAssertTrue(
+            PracticeArtworkSyncPolicy.shouldApplyStudioArtworkUpdate(
+                updatedProfileID: profileA,
+                practicedProfileID: profileA
+            ),
+            "Live Studio apply for the practiced profile must sync into Practice Arena"
+        )
+        XCTAssertFalse(
+            PracticeArtworkSyncPolicy.shouldApplyStudioArtworkUpdate(
+                updatedProfileID: profileA,
+                practicedProfileID: profileB
+            ),
+            "Studio apply for a different profile must not overwrite the practiced profile's artwork"
+        )
+        XCTAssertFalse(
+            PracticeArtworkSyncPolicy.shouldApplyStudioArtworkUpdate(
+                updatedProfileID: profileA,
+                practicedProfileID: nil
+            ),
+            "Studio apply must be ignored when no profile is being practiced"
+        )
+    }
+
+    func test_practiceArtworkSyncPolicy_shouldUseCachedArtwork() {
+        XCTAssertTrue(
+            PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: true),
+            "Practice Arena must reuse shared in-memory Studio artwork whenever cached"
+        )
+        XCTAssertFalse(
+            PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: false),
+            "Practice Arena must fall back to async storage load when no cached artwork is available"
+        )
+    }
 }

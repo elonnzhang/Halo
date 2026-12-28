@@ -661,48 +661,8 @@ final class PracticeArenaModel: ObservableObject {
         let safeSlots = OnboardingGeometry.safeSlotCount(wheel.displaySlotCount)
         wheelState.slotCount = safeSlots
         wheelState.layoutEnvelopeSlotCount = safeSlots
-        artworkTask?.cancel()
-        artworkTask = nil
         let targetProfileID = appliedProfile.id
-        if let delegate = NSApp?.delegate as? AppDelegate, targetProfileID == prefs.activeProfileID {
-            let nextArtwork = delegate.activeArtwork
-            if !wheelState.artwork.visuallyEquals(nextArtwork) {
-                wheelState.artwork = nextArtwork
-            }
-            loadedArtworkProfileID = targetProfileID
-        } else {
-            if ProfileArtworkTransition.shouldResetBeforeReload(
-                loadedProfileID: loadedArtworkProfileID,
-                targetProfileID: targetProfileID,
-                currentArtwork: wheelState.artwork
-            ) {
-                wheelState.artwork = .init()
-                loadedArtworkProfileID = nil
-            }
-            let storage = studioStorage
-            artworkTask = Task { [weak self] in
-                let nextArtwork: StudioArtwork
-                let didLoad: Bool
-                do {
-                    let theme = try await storage.load(targetProfileID)
-                    if theme == StudioTheme() {
-                        nextArtwork = StudioArtwork()
-                    } else {
-                        nextArtwork = try await storage.artwork(for: theme)
-                    }
-                    didLoad = true
-                } catch {
-                    nextArtwork = StudioArtwork()
-                    didLoad = false
-                }
-                guard let self, !Task.isCancelled, self.practicedProfileID == targetProfileID else { return }
-                self.artworkTask = nil
-                self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
-                if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
-                    self.wheelState.artwork = nextArtwork
-                }
-            }
-        }
+        loadArtwork(for: targetProfileID)
         wheelState.profileTint = tint
         wheelState.slots = haloSlots
         wheelState.scrollAnchor = nil
@@ -969,6 +929,62 @@ final class PracticeArenaModel: ObservableObject {
         }
 
         scheduleRunningDockScan(announceIfChanged: false)
+    }
+
+    /// Update the practiced wheel's Studio artwork in place when the user
+    /// applies a theme for the currently practiced profile in Halo Studio,
+    /// without interrupting an active round, feedback animation, or summary.
+    func syncAppliedStudioArtwork(for profileID: UUID) {
+        guard PracticeArtworkSyncPolicy.shouldApplyStudioArtworkUpdate(
+            updatedProfileID: profileID,
+            practicedProfileID: practicedProfileID
+        ) else { return }
+        loadArtwork(for: profileID)
+    }
+
+    private func loadArtwork(for targetProfileID: UUID) {
+        artworkTask?.cancel()
+        artworkTask = nil
+        let cached = (NSApp?.delegate as? AppDelegate)?.cachedArtwork(for: targetProfileID)
+        if PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: cached != nil),
+           let cached {
+            if !wheelState.artwork.visuallyEquals(cached) {
+                wheelState.artwork = cached
+            }
+            loadedArtworkProfileID = targetProfileID
+            return
+        }
+        if ProfileArtworkTransition.shouldResetBeforeReload(
+            loadedProfileID: loadedArtworkProfileID,
+            targetProfileID: targetProfileID,
+            currentArtwork: wheelState.artwork
+        ) {
+            wheelState.artwork = .init()
+            loadedArtworkProfileID = nil
+        }
+        let storage = studioStorage
+        artworkTask = Task { [weak self] in
+            let nextArtwork: StudioArtwork
+            let didLoad: Bool
+            do {
+                let theme = try await storage.load(targetProfileID)
+                if theme == StudioTheme() {
+                    nextArtwork = StudioArtwork()
+                } else {
+                    nextArtwork = try await storage.artwork(for: theme)
+                }
+                didLoad = true
+            } catch {
+                nextArtwork = StudioArtwork()
+                didLoad = false
+            }
+            guard let self, !Task.isCancelled, self.practicedProfileID == targetProfileID else { return }
+            self.artworkTask = nil
+            self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
+            if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
+                self.wheelState.artwork = nextArtwork
+            }
+        }
     }
 
     /// Auto-refresh a `.usageAndPins` practice wheel when 7-day usage history
@@ -1489,6 +1505,12 @@ private struct PracticeArenaView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
             model.refreshForUsageHistoryReset()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.studioArtworkDidChangeNotification)) { note in
+            guard let profileID = note.userInfo?[AppDelegate.studioArtworkProfileIDUserInfoKey] as? UUID else {
+                return
+            }
+            model.syncAppliedStudioArtwork(for: profileID)
         }
     }
 

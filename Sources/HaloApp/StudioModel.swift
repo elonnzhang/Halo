@@ -294,6 +294,7 @@ final class StudioModel: ObservableObject {
         }
     }
     @Published private(set) var artwork = StudioArtwork()
+    @Published private(set) var isWindowOpen = false
     @Published private(set) var loading = true
     @Published private(set) var saving = false
     @Published private(set) var generating = false
@@ -491,6 +492,9 @@ final class StudioModel: ObservableObject {
     var hasNoApps: Bool { sourceSlots.allSatisfy { $0.app == nil } }
 
     func open(activeProfileID id: UUID) {
+        if !isWindowOpen {
+            isWindowOpen = true
+        }
         tools.resumeCancelledProbes()
         failedAssetIDs.removeAll()
         if loadedProfiles.contains(id), profileID == id, !loading {
@@ -595,6 +599,9 @@ final class StudioModel: ObservableObject {
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         }
+        if isWindowOpen {
+            isWindowOpen = false
+        }
         toolSheet = false
         immersive = false
         showHandles = false
@@ -604,6 +611,9 @@ final class StudioModel: ObservableObject {
         cancelAssetTask()
         tools.cancelAllProbes()
         cancelInFlightOperations(clearMessage: true)
+        if StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose() {
+            setArtwork(StudioArtwork(theme: draft.theme), pictureID: nil, textureID: nil)
+        }
     }
 
     func syncProfiles(_ profiles: [BindingProfile], isWindowOpen: Bool = true) {
@@ -992,7 +1002,7 @@ final class StudioModel: ObservableObject {
             hasCachedTexture: artwork.texture != nil,
             failedAssetIDs: failedAssetIDs
         )
-        guard plan.needsLoad else {
+        guard isWindowOpen, plan.needsLoad else {
             cancelAssetTask()
             return
         }

@@ -18,6 +18,7 @@ import HaloUI
 struct BindingWheelView: View {
     @ObservedObject var prefs: AppPreferences
     let snapshot: WheelSlotSnapshot
+    var isWindowOpen: Bool = true
 
     @State private var editingTarget: WheelSlotID? = nil
     @State private var pickerTarget: WheelSlotID? = nil
@@ -39,6 +40,7 @@ struct BindingWheelView: View {
     }
 
     private struct MetadataCacheKey: Equatable {
+        let isWindowOpen: Bool
         let pinnedBundleIDs: [String?]
         let snapshotBundleIDs: [String?]
         let overriddenPinnedBundleIDs: Set<String>
@@ -59,6 +61,7 @@ struct BindingWheelView: View {
             return id
         })
         return MetadataCacheKey(
+            isWindowOpen: isWindowOpen,
             pinnedBundleIDs: pinned,
             snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID },
             overriddenPinnedBundleIDs: overridden
@@ -182,6 +185,15 @@ struct BindingWheelView: View {
         }
         .task(id: metadataCacheKey) {
             await refreshMetadataCaches(for: metadataCacheKey)
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                resetInteractionState()
+                dismissColorPanelIfVisible()
+            }
         }
         .onDisappear {
             resetInteractionState()
@@ -602,6 +614,7 @@ struct BindingWheelView: View {
     }
 
     private func refreshMetadataCaches(for currentKey: MetadataCacheKey) async {
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: currentKey.isWindowOpen) else { return }
         let pinnedBundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
         var bundleIDs = pinnedBundleIDs
         var snapshotBundleIDs: Set<String> = []

@@ -40,6 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var activeArtwork: StudioArtwork { state.artwork }
 
+    /// Return already-decoded `StudioArtwork` for `profileID` from the shared
+    /// in-memory cache (or live `state.artwork` when loaded for that profile),
+    /// avoiding redundant disk reads across secondary windows such as Practice Arena.
+    func cachedArtwork(for profileID: UUID) -> StudioArtwork? {
+        if let cached = artworkCache.artwork(for: profileID) {
+            return cached
+        }
+        if artworkProfileID == profileID,
+           artworkLoad == nil,
+           !state.artwork.visuallyEquals(StudioArtwork()) {
+            return state.artwork
+        }
+        return nil
+    }
+
     private var lastFrontmostBundleID: String?
     private var autoSwitcher = ProfileAutoSwitcher()
 
@@ -62,6 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     static let runningDockAppsDidChangeNotification = Notification.Name("halo.runningDockAppsDidChange")
     static let usageHistoryDidResetNotification = Notification.Name("halo.usageHistoryDidReset")
+    static let studioArtworkDidChangeNotification = Notification.Name("halo.studioArtworkDidChange")
+    static let studioArtworkProfileIDUserInfoKey = "profileID"
 
     private var prefsObserver: AnyCancellable?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -1904,11 +1921,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self.artworkLoad?.cancel()
                         self.artworkLoad = nil
                     }
-                    guard self.prefs.activeProfileID == id else { return }
-                    self.artworkLoad?.cancel()
-                    self.artworkLoad = nil
-                    self.artworkProfileID = id
-                    self.window?.setArtwork(artwork)
+                    if self.prefs.activeProfileID == id {
+                        self.artworkLoad?.cancel()
+                        self.artworkLoad = nil
+                        self.artworkProfileID = id
+                        self.window?.setArtwork(artwork)
+                    }
+                    NotificationCenter.default.post(
+                        name: Self.studioArtworkDidChangeNotification,
+                        object: nil,
+                        userInfo: [Self.studioArtworkProfileIDUserInfoKey: id]
+                    )
                 })
         }
         studioWindow?.show()
@@ -2370,10 +2393,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Restore the wheel and dismiss the grid. Idempotent.
     private func leaveGridMode() {
-        grid.leave()
-        // Sync slots in case the user pinned/unpinned apps via ⌘P or the
-        // ALL context menu while `refreshSlotsBody` was skipped during grid mode.
-        refreshSlots()
+        grid.leave(beforeOrderFront: { [self] in
+            let targetTint = self.prefs.activeProfile.tint
+            if LauncherGridReturnPolicy.shouldSyncProfileTint(
+                currentTint: self.state.profileTint,
+                activeProfileTint: targetTint
+            ) {
+                self.state.profileTint = targetTint
+            }
+            // Synchronously refresh slots, slotCount, and layout envelope before
+            // `prepareForGridReturn()` / `orderFrontRegardless()` so the returning
+            // wheel never flashes stale slots, geometry, or tint from before ALL.
+            self.refreshSlots()
+        })
     }
 
     /// Leave the ALL grid directly into `profileID`. Updating the active

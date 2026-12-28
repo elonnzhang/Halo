@@ -5,6 +5,21 @@ import HaloUI
 
 // MARK: - NSWindow controller
 
+@MainActor
+final class SettingsWindowLifecycle: ObservableObject {
+    @Published private(set) var isOpen = false
+
+    func markOpened() {
+        guard !isOpen else { return }
+        isOpen = true
+    }
+
+    func markClosed() {
+        guard isOpen else { return }
+        isOpen = false
+    }
+}
+
 /// Hosts `SettingsRootView` inside a `NSHostingController` and manages the
 /// activation-policy dance: bumps Halo to `.regular` so the Settings window
 /// promotes to the foreground, then reverts to `.accessory` (menu-bar only)
@@ -16,6 +31,7 @@ final class SettingsWindowController {
 
     private let window: NSWindow
     private let prefs: AppPreferences
+    private let lifecycle = SettingsWindowLifecycle()
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
@@ -28,7 +44,7 @@ final class SettingsWindowController {
             backing: .buffered,
             defer: false
         )
-        let host = NSHostingController(rootView: SettingsRootView(prefs: prefs) { [weak w] section in
+        let host = NSHostingController(rootView: SettingsRootView(prefs: prefs, lifecycle: lifecycle) { [weak w] section in
             w?.title = "\(section.localizedTitle) — Halo"
         })
         w.title = "\(SettingsSection.controls.localizedTitle) — Halo"
@@ -81,6 +97,7 @@ final class SettingsWindowController {
         if wasOpen {
             clampToScreenIfNeeded()
         }
+        lifecycle.markOpened()
         if SettingsFocusCoordinator.shared.pendingShowShortcuts {
             SettingsFocusCoordinator.shared.tick &+= 1
         }
@@ -209,6 +226,7 @@ final class SettingsWindowController {
                 self?.removeKeyMonitor()
                 self?.removeScreenObserver()
                 self?.removeCloseObserver()
+                self?.lifecycle.markClosed()
                 SettingsToastCenter.shared.dismiss()
                 if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                     if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
@@ -239,12 +257,23 @@ final class SettingsWindowController {
 
 struct SettingsRootView: View {
     @ObservedObject var prefs: AppPreferences
+    @ObservedObject private var lifecycle: SettingsWindowLifecycle
     @ObservedObject private var focus = SettingsFocusCoordinator.shared
     @ObservedObject private var toastCenter = SettingsToastCenter.shared
     @State private var selection: SettingsSection = .controls
     let onSectionChange: (SettingsSection) -> Void
     @State private var pendingActionsBundleID: String?
     @State private var showingShortcuts = false
+
+    init(
+        prefs: AppPreferences,
+        lifecycle: SettingsWindowLifecycle = SettingsWindowLifecycle(),
+        onSectionChange: @escaping (SettingsSection) -> Void
+    ) {
+        self.prefs = prefs
+        self._lifecycle = ObservedObject(wrappedValue: lifecycle)
+        self.onSectionChange = onSectionChange
+    }
 
     var body: some View {
         Group {
@@ -260,15 +289,32 @@ struct SettingsRootView: View {
             onSectionChange(selection)
         }
         .onDisappear {
-            showingShortcuts = false
-            focus.pendingShowShortcuts = false
-            toastCenter.dismiss()
+            teardownTransientState()
+        }
+        .compatOnChange(of: lifecycle.isOpen) { isOpen in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !isOpen,
+                isWindowOpen: isOpen
+            ) {
+                teardownTransientState()
+            } else if SettingsWindowVisibilityPolicy.shouldRefreshOnOpen(
+                wasWindowOpen: !isOpen,
+                isWindowOpen: isOpen
+            ) {
+                applyPendingFocus()
+            }
         }
         .compatOnChange(of: focus.tick) { _ in applyPendingFocus() }
         .compatOnChange(of: selection, perform: onSectionChange)
         .sheet(isPresented: $showingShortcuts) {
             KeyboardShortcutsSheet(prefs: prefs)
         }
+    }
+
+    private func teardownTransientState() {
+        showingShortcuts = false
+        focus.pendingShowShortcuts = false
+        toastCenter.dismiss()
     }
 
     private func applyPendingFocus() {
@@ -345,7 +391,7 @@ struct SettingsRootView: View {
         switch selection {
         case .controls:   ControlsSettings(prefs: prefs)
         case .appearance: AppearanceSettings(prefs: prefs)
-        case .apps:       AppsTab(prefs: prefs)
+        case .apps:       AppsTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
         case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID)
         case .whitelist:  WhitelistTab(prefs: prefs)
         case .system:     SystemSettings(prefs: prefs)
@@ -386,6 +432,7 @@ final class SettingsFocusCoordinator: ObservableObject {
 
 struct AppsTab: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
 
     private struct CacheFingerprint: Equatable {
         let activeProfileID: UUID
@@ -403,11 +450,17 @@ struct AppsTab: View {
     }
 
     private struct AsyncWarmupKey: Equatable {
+        let isWindowOpen: Bool
         let activeProfileID: UUID
         let slotSource: ProfileSlotSource
         let runningAppsRevision: Int
         let slotBundleIDs: [String]
         let identityOverrideKeys: Set<String>
+    }
+
+    private struct OverflowWarmupKey: Equatable {
+        let isWindowOpen: Bool
+        let overflowPinnedBundleIDs: [String]
     }
 
     @MainActor
@@ -491,13 +544,18 @@ struct AppsTab: View {
             computeWheelSnapshot()
         }
         let warmupKey = AsyncWarmupKey(
+            isWindowOpen: isWindowOpen,
             activeProfileID: prefs.activeProfileID,
             slotSource: prefs.slotSource,
             runningAppsRevision: runningAppsRevision,
             slotBundleIDs: snapshot.slots.compactMap { $0.app?.bundleID },
             identityOverrideKeys: Set(prefs.activeProfile.identityOverrides.keys)
         )
-        ProfileBar(prefs: prefs) {
+        let overflowKey = OverflowWarmupKey(
+            isWindowOpen: isWindowOpen,
+            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
+        )
+        ProfileBar(prefs: prefs, isWindowOpen: isWindowOpen) {
             wheelStageCard(snapshot: snapshot)
                 .padding(.horizontal, SettingsLayout.pageInset)
 
@@ -521,17 +579,30 @@ struct AppsTab: View {
             }
         }
         .onDisappear {
-            confirmingClearProfileID = nil
-            snapshotCache.invalidate()
-            lastScannedRunningAppsRevision = nil
+            teardownTransientState()
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            } else if SettingsWindowVisibilityPolicy.shouldRefreshOnOpen(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                refreshAppsTabCaches()
+            }
         }
         .task(id: warmupKey) {
             await warmupAppsTabAsync(for: warmupKey)
         }
-        .task(id: prefs.overflowPinnedBundleIDs) {
-            await loadOverflowPinMetadata(for: prefs.overflowPinnedBundleIDs)
+        .task(id: overflowKey) {
+            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: overflowKey.isWindowOpen) else { return }
+            await loadOverflowPinMetadata(for: overflowKey.overflowPinnedBundleIDs)
         }
         .compatOnChange(of: cacheFingerprint) { newFingerprint in
+            guard isWindowOpen else { return }
             snapshotCache.refreshIfStale(for: newFingerprint) {
                 computeWheelSnapshot()
             }
@@ -547,17 +618,23 @@ struct AppsTab: View {
             }
         }
         .compatOnChange(of: controlActiveState) { state in
-            if state == .key {
+            if state == .key && isWindowOpen {
                 refreshAppsTabCaches()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
+            guard SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                isWindowOpen: isWindowOpen,
+                matchesSlotSource: prefs.slotSource == .runningDockApps
+            ) else { return }
             runningAppsRevision &+= 1
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
-            if prefs.slotSource == .usageAndPins {
-                usageHistoryRevision &+= 1
-            }
+            guard SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                isWindowOpen: isWindowOpen,
+                matchesSlotSource: prefs.slotSource == .usageAndPins
+            ) else { return }
+            usageHistoryRevision &+= 1
         }
         .alert(
             "Clear all pinned apps?",
@@ -630,7 +707,7 @@ struct AppsTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                BindingWheelView(prefs: prefs, snapshot: snapshot)
+                BindingWheelView(prefs: prefs, snapshot: snapshot, isWindowOpen: isWindowOpen)
                     .padding(.vertical, 2)
 
                 HStack(spacing: 16) {
@@ -893,6 +970,12 @@ struct AppsTab: View {
         ("Magenta tint", IdentityColor(lightness: 0.65, chroma: 0.18, hue: 325)),
     ]
 
+    private func teardownTransientState() {
+        confirmingClearProfileID = nil
+        snapshotCache.invalidate()
+        lastScannedRunningAppsRevision = nil
+    }
+
     private func refreshAppsTabCaches() {
         runningAppsRevision &+= 1
         snapshotCache.refresh(for: cacheFingerprint) {
@@ -901,6 +984,7 @@ struct AppsTab: View {
     }
 
     private func warmupAppsTabAsync(for key: AsyncWarmupKey) async {
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: key.isWindowOpen) else { return }
         let shouldScanRunningDock = key.slotSource == .runningDockApps
             && lastScannedRunningAppsRevision != key.runningAppsRevision
 
