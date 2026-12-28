@@ -1692,4 +1692,103 @@ final class StudioCLITests: XCTestCase {
         StudioCLI.reapOrphanChildInBackground(pid: exitedPid)
         try await waitUntilReaped(exitedPid)
     }
+
+    // MARK: - 11. Synchronous Shutdown Cleanup
+
+    func test_terminateAllActiveProcessesForShutdown_isIdempotentNoOpWhenIdle() throws {
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+        try assertNoWorkspaceLeak()
+    }
+
+    func test_terminateAllActiveProcessesForShutdown_killsProcessGroupAndRemovesWorkspaceSynchronously() async throws {
+        let sibling = try spawnUnrelatedSiblingProcess()
+        defer { if sibling.isRunning { sibling.terminate() } }
+
+        let longSleepingCodex = try writeMockCodex(named: "shutdown-sleep-codex", includeOutputLastMessage: false, execBody: """
+        # Spawn a SIGTERM-ignoring grandchild holding inherited pipes so shutdown must SIGKILL the isolated PGID.
+        /bin/sh -c 'trap "" TERM; exec /bin/sleep 30' &
+        GC_PID=$!
+        printf '%s\\n' "$$" > "$PWD/child.pid.tmp" && mv "$PWD/child.pid.tmp" "$PWD/child.pid"
+        printf '%s\\n' "$GC_PID" > "$PWD/gc.pid.tmp" && mv "$PWD/gc.pid.tmp" "$PWD/gc.pid"
+        wait
+        """)
+
+        let cfg = makeConfig(generateTimeout: 30.0)
+        let schema = validSchema
+        let task = Task {
+            try await StudioCLI.generate(
+                .codex,
+                path: longSleepingCodex.path,
+                model: "qwen2.5:7b",
+                prompt: "shutdown_wait",
+                schema: schema,
+                config: cfg
+            )
+        }
+
+        // Wait until the sandboxed script and its SIGTERM-ignoring grandchild are both running.
+        var childPid: pid_t = 0
+        var gcPid: pid_t = 0
+        let readyDeadline = ProcessInfo.processInfo.systemUptime + 3.0
+        while (childPid == 0 || gcPid == 0) && ProcessInfo.processInfo.systemUptime < readyDeadline {
+            if let dirs = try? FileManager.default.contentsOfDirectory(at: tempBase, includingPropertiesForKeys: nil) {
+                for dir in dirs where dir.lastPathComponent.hasPrefix("halo-studio-cli-") {
+                    let work = dir.appendingPathComponent("runtime/work", isDirectory: true)
+                    if childPid == 0,
+                       let s = try? String(contentsOf: work.appendingPathComponent("child.pid"), encoding: .utf8),
+                       let parsed = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 0 {
+                        childPid = parsed
+                    }
+                    if gcPid == 0,
+                       let s = try? String(contentsOf: work.appendingPathComponent("gc.pid"), encoding: .utf8),
+                       let parsed = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 0 {
+                        gcPid = parsed
+                    }
+                }
+            }
+            if childPid == 0 || gcPid == 0 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+
+        XCTAssertGreaterThan(childPid, 0, "Expected sandboxed child PID to be recorded before shutdown")
+        XCTAssertGreaterThan(gcPid, 0, "Expected SIGTERM-ignoring grandchild PID to be recorded before shutdown")
+        XCTAssertEqual(Darwin.kill(childPid, 0), 0, "Child should be alive before shutdown")
+        XCTAssertEqual(Darwin.kill(gcPid, 0), 0, "Grandchild should be alive before shutdown")
+
+        let activeWorkspaces = try FileManager.default.contentsOfDirectory(atPath: tempBase.path)
+            .filter { $0.hasPrefix("halo-studio-cli-") }
+        XCTAssertEqual(activeWorkspaces.count, 1, "Expected exactly one active isolated workspace before shutdown")
+
+        let shutdownStart = ProcessInfo.processInfo.systemUptime
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+
+        // Workspace directory must be deleted synchronously before the async task even unwinds.
+        try assertNoWorkspaceLeak()
+
+        // Second invocation must remain a safe idempotent no-op.
+        StudioCLI.terminateAllActiveProcessesForShutdown()
+
+        // The awaiting StudioCLI.generate call must fail promptly instead of hanging for 30s.
+        do {
+            _ = try await task.value
+            XCTFail("Expected StudioCLI.generate to fail after shutdown termination")
+        } catch let error as StudioCLIError {
+            XCTAssertEqual(error, .processFailed)
+        } catch {
+            XCTFail("Unexpected error after shutdown termination: \(error)")
+        }
+
+        let elapsed = ProcessInfo.processInfo.systemUptime - shutdownStart
+        XCTAssertLessThan(elapsed, 2.0, "Awaiting StudioCLI.generate took \(elapsed)s to unwind after shutdown")
+
+        let childDead = try await waitUntilProcessDead(childPid)
+        let gcDead = try await waitUntilProcessDead(gcPid)
+        XCTAssertTrue(childDead, "Sandboxed child \(childPid) must be dead after shutdown")
+        XCTAssertTrue(gcDead, "SIGTERM-ignoring grandchild \(gcPid) must be dead after shutdown")
+        XCTAssertTrue(sibling.isRunning, "Unrelated sibling process in test PGID must remain alive")
+
+        try assertNoWorkspaceLeak()
+    }
 }

@@ -109,6 +109,16 @@ public enum MenuBarWhitelist {
     }
 }
 
+/// Pure policy governing when status-bar menu items remain interactive.
+/// App-modal panels (`NSOpenPanel`, `NSSavePanel`, `NSAlert`) leave
+/// `NSStatusItem` menus clickable, so non-Quit actions stay disabled until
+/// the modal session ends.
+public enum MenuBarActionPolicy {
+    public static func isActionEnabled(isQuit: Bool, hasModalWindow: Bool) -> Bool {
+        isQuit || !hasModalWindow
+    }
+}
+
 @MainActor
 public final class MenuBarController {
     private struct StatusItemHandle: @unchecked Sendable {
@@ -119,6 +129,7 @@ public final class MenuBarController {
     public let statusItem: NSStatusItem
     nonisolated(unsafe) private var statusItemForCleanup: NSStatusItem?
     nonisolated(unsafe) internal var onDidRemoveStatusItemForTesting: (@MainActor (NSStatusItem) -> Void)?
+    internal var hasModalWindowOverride: (() -> Bool)?
     let menu = NSMenu()
     let profileMenu = NSMenu()
     let summonItem: NSMenuItem
@@ -128,6 +139,8 @@ public final class MenuBarController {
     let studioItem: NSMenuItem
     let practiceItem: NSMenuItem
     let focusToggleItem: NSMenuItem
+    let settingsItem: NSMenuItem
+    let quitItem: NSMenuItem
     private struct ProfileEntry: Equatable {
         let id: UUID
         let name: String
@@ -236,21 +249,21 @@ public final class MenuBarController {
         practiceItem.representedObject = HaloMenuAction.openPractice
         practiceItem.isHidden = onOpenPractice == nil
 
-        let settings = NSMenuItem(
+        settingsItem = NSMenuItem(
             title: NSLocalizedString("Settings…", bundle: .main, comment: "Menu bar item"),
             action: #selector(MenuBox.fire(_:)),
             keyEquivalent: ","
         )
-        settings.target = box
-        settings.representedObject = HaloMenuAction.settings
+        settingsItem.target = box
+        settingsItem.representedObject = HaloMenuAction.settings
 
-        let quit = NSMenuItem(
+        quitItem = NSMenuItem(
             title: NSLocalizedString("Quit Halo", bundle: .main, comment: "Menu bar item"),
             action: #selector(MenuBox.fire(_:)),
             keyEquivalent: "q"
         )
-        quit.target = box
-        quit.representedObject = HaloMenuAction.quit
+        quitItem.target = box
+        quitItem.representedObject = HaloMenuAction.quit
 
         menu.addItem(summonItem)
         menu.addItem(focusToggleItem)
@@ -261,12 +274,20 @@ public final class MenuBarController {
         menu.addItem(.separator())
         menu.addItem(studioItem)
         menu.addItem(practiceItem)
-        menu.addItem(settings)
+        menu.addItem(settingsItem)
         menu.addItem(.separator())
-        menu.addItem(quit)
+        menu.addItem(quitItem)
         statusItem.menu = menu
 
+        box.hasModalWindow = { [weak self] in
+            self?.hasModalWindow ?? (NSApp?.modalWindow != nil)
+        }
+
         applyFocusState(nil)
+    }
+
+    private var hasModalWindow: Bool {
+        hasModalWindowOverride?() ?? (NSApp?.modalWindow != nil)
     }
 
     deinit {
@@ -399,7 +420,7 @@ private enum HaloMenuAction {
 }
 
 @MainActor
-private final class MenuBox: NSObject {
+private final class MenuBox: NSObject, NSMenuItemValidation {
     let onSummon: () -> Void
     let onSettings: () -> Void
     let onProfileSelect: (UUID) -> Void
@@ -409,6 +430,7 @@ private final class MenuBox: NSObject {
     let onOpenStudio: (() -> Void)?
     let onOpenPractice: (() -> Void)?
     let onQuit: () -> Void
+    var hasModalWindow: () -> Bool = { NSApp?.modalWindow != nil }
 
     init(onSummon: @escaping () -> Void,
          onSettings: @escaping () -> Void,
@@ -431,8 +453,48 @@ private final class MenuBox: NSObject {
         self.onQuit = onQuit
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let modalActive = hasModalWindow()
+        switch menuItem.action {
+        case #selector(fire(_:)):
+            guard let action = menuItem.representedObject as? HaloMenuAction else {
+                return false
+            }
+            guard MenuBarActionPolicy.isActionEnabled(
+                isQuit: action == .quit,
+                hasModalWindow: modalActive
+            ) else {
+                return false
+            }
+            switch action {
+            case .summon, .settings, .quit:
+                return true
+            case .launchScene:
+                return onLaunchActiveScene != nil
+            case .presenterMode:
+                return onTogglePresenterMode != nil
+            case .openStudio:
+                return onOpenStudio != nil
+            case .openPractice:
+                return onOpenPractice != nil
+            }
+        case #selector(fireProfile(_:)):
+            guard menuItem.representedObject is UUID else { return false }
+            return MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: modalActive)
+        case #selector(fireFocusToggle(_:)):
+            guard menuItem.representedObject is String else { return false }
+            return MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: modalActive)
+        default:
+            return false
+        }
+    }
+
     @objc func fire(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? HaloMenuAction else { return }
+        guard MenuBarActionPolicy.isActionEnabled(
+            isQuit: action == .quit,
+            hasModalWindow: hasModalWindow()
+        ) else { return }
         switch action {
         case .summon: onSummon()
         case .launchScene: onLaunchActiveScene?()
@@ -445,11 +507,19 @@ private final class MenuBox: NSObject {
     }
 
     @objc func fireProfile(_ sender: NSMenuItem) {
+        guard MenuBarActionPolicy.isActionEnabled(
+            isQuit: false,
+            hasModalWindow: hasModalWindow()
+        ) else { return }
         guard let id = sender.representedObject as? UUID else { return }
         onProfileSelect(id)
     }
 
     @objc func fireFocusToggle(_ sender: NSMenuItem) {
+        guard MenuBarActionPolicy.isActionEnabled(
+            isQuit: false,
+            hasModalWindow: hasModalWindow()
+        ) else { return }
         guard let bundleID = sender.representedObject as? String else { return }
         onToggleSuppressFocusApp(bundleID)
     }

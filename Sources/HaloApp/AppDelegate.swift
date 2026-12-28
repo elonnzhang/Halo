@@ -478,12 +478,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.stop()
         hotkey?.unregister()
         accessibilityGuide.cancel()
+        StudioCLI.terminateAllActiveProcessesForShutdown()
         HaloLog.flush()
         usageStore.flush()
     }
 
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
+        guard NSApp?.modalWindow == nil else { return }
         dismissActiveLauncherForLocalWindow(dismissWelcome: false)
         welcome.showAgain()
     }
@@ -2054,6 +2056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openStudio() {
+        guard NSApp?.modalWindow == nil else { return }
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
@@ -2087,11 +2090,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openPractice() {
+        guard NSApp?.modalWindow == nil else { return }
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {
+        guard NSApp?.modalWindow == nil else { return }
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
         }
@@ -2102,11 +2107,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController?.show()
     }
 
-    /// A menu-bar app has no main window to raise on a Dock/Finder reopen.
-    /// Reuse its Settings entry point so opening Halo again is discoverable.
+    /// Route Dock/Finder reopens through `LauncherReopenPolicy` so an active
+    /// app-modal dialog stays undisturbed, an active Welcome Guide or existing /
+    /// minimized secondary window (Studio, Practice, Pin Picker, Settings) is
+    /// focused naturally by AppKit, and Settings opens only when Halo has no
+    /// open or minimized windows.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openSettings()
-        return true
+        let action = LauncherReopenPolicy.resolve(
+            hasModalWindow: sender.modalWindow != nil,
+            isWelcomePresented: welcome.isPresented,
+            hasVisibleWindows: flag,
+            hasSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+                excluding: nil,
+                in: sender.windows,
+                includeMiniaturized: true
+            )
+        )
+        switch action {
+        case .ignore, .focusExisting:
+            break
+        case .openSettings:
+            openSettings()
+        }
+        return LauncherReopenPolicy.shouldReturnTrueToAppKit(for: action)
     }
 
     /// Hotkey hold-release path. The wheel uses release-to-commit
@@ -2276,6 +2299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openActionEditor(forBundleID bundleID: String) {
+        guard NSApp?.modalWindow == nil else { return }
         openSettings()
         settingsWindowController?.focusActionsTab(bundleID: bundleID)
     }

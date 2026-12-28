@@ -243,6 +243,18 @@ public enum StudioCLI {
         try await renderImage(path: path, modelFile: modelFile, prompt: prompt, config: .live)
     }
 
+    /// Synchronously terminates every active isolated `StudioCLI` process group
+    /// (`SIGTERM` + `SIGKILL`) and removes every active `halo-studio-cli-*`
+    /// ephemeral workspace directory. Designed for `applicationWillTerminate`
+    /// where async cancellation and grace timers cannot run before `exit(0)`.
+    /// Safe and idempotent when called repeatedly or with no active executions.
+    public static func terminateAllActiveProcessesForShutdown() {
+        let workspaces = activeRegistry.drainAndTerminateAllProcessGroups()
+        for entry in workspaces {
+            removeWorkspaceDirectoryIfSafe(entry.root, expectedBase: entry.base)
+        }
+    }
+
     // MARK: - Detect
 
     internal static func detect(
@@ -271,7 +283,7 @@ public enum StudioCLI {
         guard let workspace = try? makeIsolatedWorkspace(base: config.temporaryBaseDirectory) else {
             return StudioCLIInfo(path: resolved, version: nil, canGenerate: false, detail: DetailKey.probeFailed)
         }
-        defer { cleanupWorkspace(workspace.root) }
+        defer { cleanupWorkspace(workspace) }
 
         let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: nil, config: config)
         let deadline = Deadline(timeout: config.detectTimeoutSeconds)
@@ -376,7 +388,7 @@ public enum StudioCLI {
 
         let endpoint = try validatedLoopbackOllamaEndpoint(from: config.environment)
         let workspace = try makeIsolatedWorkspaceOrThrow(base: config.temporaryBaseDirectory)
-        defer { cleanupWorkspace(workspace.root) }
+        defer { cleanupWorkspace(workspace) }
 
         let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: endpoint, config: config)
         let deadline = Deadline(timeout: config.generateTimeoutSeconds)
@@ -509,7 +521,7 @@ public enum StudioCLI {
         let promptData = try validatedPromptData(prompt, maxBytes: config.maxPromptBytes)
 
         let workspace = try makeIsolatedWorkspaceOrThrow(base: config.temporaryBaseDirectory)
-        defer { cleanupWorkspace(workspace.root) }
+        defer { cleanupWorkspace(workspace) }
 
         let env = makeScrubbedEnvironment(workspace: workspace, ollamaEndpoint: nil, config: config)
         let deadline = Deadline(timeout: config.imageTimeoutSeconds)
@@ -1001,9 +1013,80 @@ public enum StudioCLI {
         return trimmed.hasPrefix("-") ? " " + trimmed : trimmed
     }
 
+    // MARK: - Active execution registry (synchronous shutdown cleanup)
+
+    private struct WorkspaceEntry: Sendable {
+        let root: URL
+        let base: URL
+    }
+
+    private final class ActiveExecutionRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var activeProcessGroups: [UUID: pid_t] = [:]
+        private var activeWorkspaces: [UUID: WorkspaceEntry] = [:]
+
+        func registerProcessGroup(_ pid: pid_t) -> UUID? {
+            let selfPgrp = Darwin.getpgrp()
+            let selfPid = Darwin.getpid()
+            guard pid > 0, pid != selfPgrp, pid != selfPid else { return nil }
+            let token = UUID()
+            lock.lock()
+            activeProcessGroups[token] = pid
+            lock.unlock()
+            return token
+        }
+
+        func unregisterProcessGroup(_ token: UUID?) {
+            guard let token else { return }
+            lock.lock()
+            activeProcessGroups.removeValue(forKey: token)
+            lock.unlock()
+        }
+
+        func registerWorkspace(root: URL, base: URL) -> UUID {
+            let token = UUID()
+            lock.lock()
+            activeWorkspaces[token] = WorkspaceEntry(root: root, base: base)
+            lock.unlock()
+            return token
+        }
+
+        func unregisterWorkspace(_ token: UUID?) {
+            guard let token else { return }
+            lock.lock()
+            activeWorkspaces.removeValue(forKey: token)
+            lock.unlock()
+        }
+
+        func drainAndTerminateAllProcessGroups() -> [WorkspaceEntry] {
+            lock.lock()
+            let pids = Array(activeProcessGroups.values)
+            let workspaces = Array(activeWorkspaces.values)
+            activeProcessGroups.removeAll()
+            activeWorkspaces.removeAll()
+            // Send SIGTERM + SIGKILL while holding `lock` so `reapChildNowOnQueue`
+            // (which calls `unregisterProcessGroup` before `waitpid`) cannot reap
+            // any tracked PID and allow OS PID recycling before our kill syscalls.
+            let selfPgrp = Darwin.getpgrp()
+            let selfPid = Darwin.getpid()
+            for pid in pids where pid > 0 && pid != selfPgrp && pid != selfPid {
+                _ = Darwin.kill(-pid, SIGTERM)
+                _ = Darwin.kill(pid, SIGTERM)
+                _ = Darwin.kill(-pid, SIGKILL)
+                _ = Darwin.kill(pid, SIGKILL)
+            }
+            lock.unlock()
+            return workspaces
+        }
+    }
+
+    private static let activeRegistry = ActiveExecutionRegistry()
+
     // MARK: - Isolated workspace, Seatbelt profile & scrubbed env
 
     private struct IsolatedWorkspace: Sendable {
+        let registryToken: UUID
+        let base: URL
         let root: URL
         let canonicalWritablePath: String
         let work: URL
@@ -1035,23 +1118,26 @@ public enum StudioCLI {
         let attrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
 
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: attrs)
+        let registryToken = activeRegistry.registerWorkspace(root: root, base: base)
         do {
             for directory in [control, runtime, work, home, codexHome] {
                 try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: attrs)
             }
         } catch {
-            cleanupWorkspace(root)
+            cleanupWorkspace(root, expectedBase: base, token: registryToken)
             throw error
         }
         // Foundation may abbreviate /private/var to /var after resolving a
         // file URL. Seatbelt matches the kernel path, including /private.
         guard let buffer = realpath(runtime.path, nil) else {
-            cleanupWorkspace(root)
+            cleanupWorkspace(root, expectedBase: base, token: registryToken)
             throw StudioCLIError.isolationUnavailable
         }
         defer { free(buffer) }
 
         return IsolatedWorkspace(
+            registryToken: registryToken,
+            base: base,
             root: root,
             canonicalWritablePath: String(cString: buffer),
             work: work,
@@ -1065,8 +1151,39 @@ public enum StudioCLI {
         )
     }
 
-    private static func cleanupWorkspace(_ root: URL) {
-        try? FileManager.default.removeItem(at: root)
+    private static func cleanupWorkspace(_ workspace: IsolatedWorkspace) {
+        cleanupWorkspace(workspace.root, expectedBase: workspace.base, token: workspace.registryToken)
+    }
+
+    private static func cleanupWorkspace(_ root: URL, expectedBase: URL? = nil, token: UUID? = nil) {
+        activeRegistry.unregisterWorkspace(token)
+        removeWorkspaceDirectoryIfSafe(root, expectedBase: expectedBase)
+    }
+
+    private static func removeWorkspaceDirectoryIfSafe(_ root: URL, expectedBase: URL?) {
+        guard root.isFileURL else { return }
+        let standardizedRoot = root.standardizedFileURL
+        let prefix = "halo-studio-cli-"
+        let name = standardizedRoot.lastPathComponent
+        guard name.hasPrefix(prefix),
+              name.count > prefix.count,
+              !standardizedRoot.path.contains("\0")
+        else {
+            return
+        }
+        if let expectedBase {
+            let standardizedBase = expectedBase.standardizedFileURL
+            guard standardizedRoot.deletingLastPathComponent().path == standardizedBase.path else {
+                return
+            }
+        }
+        var st = stat()
+        guard Darwin.lstat(standardizedRoot.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR
+        else {
+            return
+        }
+        try? FileManager.default.removeItem(at: standardizedRoot)
     }
 
     internal static func writePrivateFile(_ data: Data, to url: URL) throws {
@@ -1399,6 +1516,7 @@ public enum StudioCLI {
 
         // Confined to `ioQueue` once launched.
         private var childPid: pid_t = 0
+        private var processGroupToken: UUID?
         private var childExited = false
         private var exitCode: Int32?
         private var stdoutData = Data()
@@ -1485,6 +1603,7 @@ public enum StudioCLI {
             }
 
             self.childPid = pid
+            self.processGroupToken = StudioCLI.activeRegistry.registerProcessGroup(pid)
             StudioCLI.setNonBlocking(pipes.stdout.readFD)
             StudioCLI.setNonBlocking(pipes.stderr.readFD)
 
@@ -1679,6 +1798,12 @@ public enum StudioCLI {
 
         private func reapChildNowOnQueue(blocking: Bool) {
             guard childPid > 0, exitCode == nil else { return }
+            // Unregister BEFORE calling `waitpid` so shutdown termination can
+            // never signal a recycled PID once XNU reaps this child.
+            if let token = processGroupToken {
+                processGroupToken = nil
+                StudioCLI.activeRegistry.unregisterProcessGroup(token)
+            }
             // XNU delivers kqueue `NOTE_EXIT` during `proc_exit` slightly before marking
             // the child `SZOMB`. When `childExited` is already confirmed, a blocking
             // `waitpid(..., 0)` finishes in microseconds and always yields the true exit
@@ -1798,6 +1923,10 @@ public enum StudioCLI {
             escalationTimer?.cancel(); escalationTimer = nil
             hardCapTimer?.cancel(); hardCapTimer = nil
             postExitTimer?.cancel(); postExitTimer = nil
+            if let token = processGroupToken {
+                processGroupToken = nil
+                StudioCLI.activeRegistry.unregisterProcessGroup(token)
+            }
             if exitCode == nil, childPid > 0 {
                 StudioCLI.reapOrphanChildInBackground(pid: childPid)
             }

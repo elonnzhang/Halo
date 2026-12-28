@@ -25,18 +25,31 @@ final class HaloShortcutMenu: NSMenu {
     }
 }
 
-/// Menu target and validator retained by `AppDelegate` for `Settings… (⌘,)`.
+/// Menu target and validator retained by `AppDelegate` for `Settings… (⌘,)`,
+/// `Hide Halo (⌘H)`, and `Hide Others (⌥⌘H)`.
 @MainActor
 final class HaloMainMenuCoordinator: NSObject, NSMenuItemValidation {
     private let canOpenSettings: @MainActor () -> Bool
     private let onOpenSettings: @MainActor () -> Void
+    private let canHideApplication: @MainActor () -> Bool
+    private let onHideApplication: @MainActor (Any?) -> Void
+    private let canHideOtherApplications: @MainActor () -> Bool
+    private let onHideOtherApplications: @MainActor (Any?) -> Void
 
     init(
         canOpenSettings: @escaping @MainActor () -> Bool,
-        onOpenSettings: @escaping @MainActor () -> Void
+        onOpenSettings: @escaping @MainActor () -> Void,
+        canHideApplication: @escaping @MainActor () -> Bool,
+        onHideApplication: @escaping @MainActor (Any?) -> Void,
+        canHideOtherApplications: @escaping @MainActor () -> Bool,
+        onHideOtherApplications: @escaping @MainActor (Any?) -> Void
     ) {
         self.canOpenSettings = canOpenSettings
         self.onOpenSettings = onOpenSettings
+        self.canHideApplication = canHideApplication
+        self.onHideApplication = onHideApplication
+        self.canHideOtherApplications = canHideOtherApplications
+        self.onHideOtherApplications = onHideOtherApplications
         super.init()
     }
 
@@ -45,11 +58,27 @@ final class HaloMainMenuCoordinator: NSObject, NSMenuItemValidation {
         onOpenSettings()
     }
 
+    @objc func hideApplicationFromMenu(_ sender: Any?) {
+        guard canHideApplication() else { return }
+        onHideApplication(sender)
+    }
+
+    @objc func hideOtherApplicationsFromMenu(_ sender: Any?) {
+        guard canHideOtherApplications() else { return }
+        onHideOtherApplications(sender)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(openSettingsFromMenu(_:)) {
+        switch menuItem.action {
+        case #selector(openSettingsFromMenu(_:)):
             return canOpenSettings()
+        case #selector(hideApplicationFromMenu(_:)):
+            return canHideApplication()
+        case #selector(hideOtherApplicationsFromMenu(_:)):
+            return canHideOtherApplications()
+        default:
+            return true
         }
-        return true
     }
 }
 
@@ -71,8 +100,23 @@ enum HaloMainMenu {
                 isCapturingHotkey: isCapturingHotkey()
             )
         }
-        let canOpenSettings: @MainActor () -> Bool = {
-            MainMenuPolicy.canOpenSettingsFromMenu(
+        let canOpenSettings: @MainActor () -> Bool = { [weak app] in
+            guard app?.modalWindow == nil else { return false }
+            return MainMenuPolicy.canOpenSettingsFromMenu(
+                isWelcomePresented: isWelcomePresented(),
+                isCapturingHotkey: isCapturingHotkey()
+            )
+        }
+        let canHideApplication: @MainActor () -> Bool = { [weak app] in
+            guard app?.modalWindow == nil else { return false }
+            return MainMenuPolicy.canHideApplicationFromMenu(
+                isWelcomePresented: isWelcomePresented(),
+                isCapturingHotkey: isCapturingHotkey()
+            )
+        }
+        let canHideOtherApplications: @MainActor () -> Bool = { [weak app] in
+            guard app?.modalWindow == nil else { return false }
+            return MainMenuPolicy.canHideOtherApplicationsFromMenu(
                 isWelcomePresented: isWelcomePresented(),
                 isCapturingHotkey: isCapturingHotkey()
             )
@@ -80,7 +124,15 @@ enum HaloMainMenu {
 
         let coordinator = HaloMainMenuCoordinator(
             canOpenSettings: canOpenSettings,
-            onOpenSettings: onOpenSettings
+            onOpenSettings: onOpenSettings,
+            canHideApplication: canHideApplication,
+            onHideApplication: { [weak app] sender in
+                app?.hide(sender)
+            },
+            canHideOtherApplications: canHideOtherApplications,
+            onHideOtherApplications: { [weak app] sender in
+                app?.hideOtherApplications(sender)
+            }
         )
 
         let mainMenu = HaloShortcutMenu(title: "", shouldRouteKeyEquivalent: shouldRoute)
@@ -99,19 +151,19 @@ enum HaloMainMenu {
 
         let hideItem = NSMenuItem(
             title: NSLocalizedString("Hide Halo", comment: "Main menu: Hide application"),
-            action: #selector(NSApplication.hide(_:)),
+            action: #selector(HaloMainMenuCoordinator.hideApplicationFromMenu(_:)),
             keyEquivalent: "h"
         )
-        hideItem.target = app
+        hideItem.target = coordinator
         appMenu.addItem(hideItem)
 
         let hideOthersItem = NSMenuItem(
             title: NSLocalizedString("Hide Others", comment: "Main menu: Hide other applications"),
-            action: #selector(NSApplication.hideOtherApplications(_:)),
+            action: #selector(HaloMainMenuCoordinator.hideOtherApplicationsFromMenu(_:)),
             keyEquivalent: "h"
         )
         hideOthersItem.keyEquivalentModifierMask = [.command, .option]
-        hideOthersItem.target = app
+        hideOthersItem.target = coordinator
         appMenu.addItem(hideOthersItem)
 
         let showAllItem = NSMenuItem(

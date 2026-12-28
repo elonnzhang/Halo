@@ -55,4 +55,58 @@ final class MainMenuPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testCanHideApplicationFromMenuTruthTable() {
+        XCTAssertTrue(
+            MainMenuPolicy.canHideApplicationFromMenu(
+                isWelcomePresented: false,
+                isCapturingHotkey: false
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideApplicationFromMenu(
+                isWelcomePresented: true,
+                isCapturingHotkey: false
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideApplicationFromMenu(
+                isWelcomePresented: false,
+                isCapturingHotkey: true
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideApplicationFromMenu(
+                isWelcomePresented: true,
+                isCapturingHotkey: true
+            )
+        )
+    }
+
+    func testCanHideOtherApplicationsFromMenuTruthTable() {
+        XCTAssertTrue(
+            MainMenuPolicy.canHideOtherApplicationsFromMenu(
+                isWelcomePresented: false,
+                isCapturingHotkey: false
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideOtherApplicationsFromMenu(
+                isWelcomePresented: true,
+                isCapturingHotkey: false
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideOtherApplicationsFromMenu(
+                isWelcomePresented: false,
+                isCapturingHotkey: true
+            )
+        )
+        XCTAssertFalse(
+            MainMenuPolicy.canHideOtherApplicationsFromMenu(
+                isWelcomePresented: true,
+                isCapturingHotkey: true
+            )
+        )
+    }
 }

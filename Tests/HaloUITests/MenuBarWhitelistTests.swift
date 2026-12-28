@@ -676,4 +676,183 @@ final class MenuBarWhitelistTests: XCTestCase {
 
         XCTAssertNil(weakController)
     }
+
+    // MARK: - Modal-session menu validation & guards
+
+    func testMenuBarActionPolicyTruthTable() {
+        XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: false))
+        XCTAssertFalse(MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: true))
+        XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: true, hasModalWindow: false))
+        XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: true, hasModalWindow: true))
+    }
+
+    func testValidateMenuItemDisablesNonQuitItemsDuringModalAndRestoresAfter() throws {
+        var modalActive = true
+        controller.hasModalWindowOverride = { modalActive }
+        controller.setFocusApp(figma)
+        controller.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        controller.setProfiles([
+            (id: UUID(), name: "Work", isActive: true),
+            (id: UUID(), name: "Home", isActive: false),
+        ])
+
+        let nonQuitMainItems = [
+            controller.summonItem,
+            controller.focusToggleItem,
+            controller.launchSceneItem,
+            controller.presenterModeItem,
+            controller.studioItem,
+            controller.practiceItem,
+            controller.settingsItem,
+        ]
+        let profileItems = controller.profileMenu.items
+        XCTAssertEqual(profileItems.count, 2)
+
+        controller.menu.update()
+        controller.profileMenu.update()
+
+        for item in nonQuitMainItems + profileItems {
+            let validator = try XCTUnwrap(item.target as? NSMenuItemValidation)
+            XCTAssertFalse(
+                validator.validateMenuItem(item),
+                "expected \(item.title) to be disabled while a modal window is active"
+            )
+            XCTAssertFalse(
+                item.isEnabled,
+                "expected menu.update() to disable \(item.title) while a modal window is active"
+            )
+        }
+
+        let quitValidator = try XCTUnwrap(controller.quitItem.target as? NSMenuItemValidation)
+        XCTAssertTrue(quitValidator.validateMenuItem(controller.quitItem))
+        XCTAssertTrue(controller.quitItem.isEnabled)
+
+        modalActive = false
+        controller.menu.update()
+        controller.profileMenu.update()
+
+        for item in nonQuitMainItems + profileItems + [controller.quitItem] {
+            let validator = try XCTUnwrap(item.target as? NSMenuItemValidation)
+            XCTAssertTrue(
+                validator.validateMenuItem(item),
+                "expected \(item.title) to re-enable once the modal window closes"
+            )
+            XCTAssertTrue(item.isEnabled)
+        }
+    }
+
+    func testValidateMenuItemPreservesNonModalDisabledItemsWhenNoModalActive() throws {
+        let bare = MenuBarController(
+            onSummon: {},
+            onSettings: {},
+            onProfileSelect: { _ in },
+            onToggleSuppressFocusApp: { _ in },
+            onQuit: {}
+        )
+        defer { bare.teardown() }
+        bare.hasModalWindowOverride = { false }
+
+        bare.menu.update()
+
+        // Without focus app or optional handlers, those items remain disabled even outside modals.
+        for item in [
+            bare.focusToggleItem,
+            bare.launchSceneItem,
+            bare.presenterModeItem,
+            bare.studioItem,
+            bare.practiceItem,
+        ] {
+            let validator = try XCTUnwrap(item.target as? NSMenuItemValidation)
+            XCTAssertFalse(validator.validateMenuItem(item))
+            XCTAssertFalse(item.isEnabled)
+        }
+
+        XCTAssertTrue(bare.summonItem.isEnabled)
+        XCTAssertTrue(bare.settingsItem.isEnabled)
+        XCTAssertTrue(bare.quitItem.isEnabled)
+    }
+
+    func testDirectActionsBlockedDuringModalExceptQuit() throws {
+        var summonCalls = 0
+        var settingsCalls = 0
+        var profileSelections: [UUID] = []
+        var focusToggles: [String] = []
+        var sceneCalls = 0
+        var presenterCalls = 0
+        var studioCalls = 0
+        var practiceCalls = 0
+        var quitCalls = 0
+        var modalActive = true
+
+        let guarded = MenuBarController(
+            onSummon: { summonCalls += 1 },
+            onSettings: { settingsCalls += 1 },
+            onProfileSelect: { profileSelections.append($0) },
+            onToggleSuppressFocusApp: { focusToggles.append($0) },
+            onLaunchActiveScene: { sceneCalls += 1 },
+            onTogglePresenterMode: { presenterCalls += 1 },
+            onOpenStudio: { studioCalls += 1 },
+            onOpenPractice: { practiceCalls += 1 },
+            onQuit: { quitCalls += 1 }
+        )
+        defer { guarded.teardown() }
+        guarded.hasModalWindowOverride = { modalActive }
+        guarded.setFocusApp(figma)
+        guarded.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        let workID = UUID()
+        let homeID = UUID()
+        guarded.setProfiles([
+            (id: workID, name: "Work", isActive: true),
+            (id: homeID, name: "Home", isActive: false),
+        ])
+
+        func trigger(_ item: NSMenuItem) throws {
+            let target = try XCTUnwrap(item.target as? NSObject)
+            let action = try XCTUnwrap(item.action)
+            target.perform(action, with: item)
+        }
+
+        // While modal is active, direct invocation of every non-Quit action is blocked.
+        try trigger(guarded.summonItem)
+        try trigger(guarded.focusToggleItem)
+        try trigger(try XCTUnwrap(guarded.profileMenu.items.last))
+        try trigger(guarded.launchSceneItem)
+        try trigger(guarded.presenterModeItem)
+        try trigger(guarded.studioItem)
+        try trigger(guarded.practiceItem)
+        try trigger(guarded.settingsItem)
+        try trigger(guarded.quitItem)
+
+        XCTAssertEqual(summonCalls, 0)
+        XCTAssertEqual(focusToggles, [])
+        XCTAssertEqual(profileSelections, [])
+        XCTAssertEqual(sceneCalls, 0)
+        XCTAssertEqual(presenterCalls, 0)
+        XCTAssertEqual(studioCalls, 0)
+        XCTAssertEqual(practiceCalls, 0)
+        XCTAssertEqual(settingsCalls, 0)
+        XCTAssertEqual(quitCalls, 1, "Quit Halo must remain callable during a modal session")
+
+        // Once the modal window closes, every action fires normally.
+        modalActive = false
+        try trigger(guarded.summonItem)
+        try trigger(guarded.focusToggleItem)
+        try trigger(try XCTUnwrap(guarded.profileMenu.items.last))
+        try trigger(guarded.launchSceneItem)
+        try trigger(guarded.presenterModeItem)
+        try trigger(guarded.studioItem)
+        try trigger(guarded.practiceItem)
+        try trigger(guarded.settingsItem)
+        try trigger(guarded.quitItem)
+
+        XCTAssertEqual(summonCalls, 1)
+        XCTAssertEqual(focusToggles, [figma.bundleID])
+        XCTAssertEqual(profileSelections, [homeID])
+        XCTAssertEqual(sceneCalls, 1)
+        XCTAssertEqual(presenterCalls, 1)
+        XCTAssertEqual(studioCalls, 1)
+        XCTAssertEqual(practiceCalls, 1)
+        XCTAssertEqual(settingsCalls, 1)
+        XCTAssertEqual(quitCalls, 2)
+    }
 }

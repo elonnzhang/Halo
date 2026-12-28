@@ -3022,4 +3022,61 @@ final class LauncherInputRoutingTests: XCTestCase {
             LauncherWelcomeCoordinationPolicy.shouldDismissWelcomeOnSummon(isWelcomePresented: false)
         )
     }
+
+    // MARK: - LauncherReopenPolicy
+
+    func test_reopenPolicy_exhaustive16CombinationTruthTable() {
+        let cases: [(
+            modal: Bool,
+            welcome: Bool,
+            visible: Bool,
+            secondary: Bool,
+            expectedAction: LauncherReopenPolicy.Action,
+            expectedReturnToAppKit: Bool
+        )] = [
+            // No modal, no welcome, no visible, no secondary -> openSettings (false to AppKit)
+            (false, false, false, false, .openSettings,  false),
+            // No modal, at least one existing/welcome/secondary window -> focusExisting (true to AppKit)
+            (false, false, false, true,  .focusExisting, true),
+            (false, false, true,  false, .focusExisting, true),
+            (false, false, true,  true,  .focusExisting, true),
+            (false, true,  false, false, .focusExisting, true),
+            (false, true,  false, true,  .focusExisting, true),
+            (false, true,  true,  false, .focusExisting, true),
+            (false, true,  true,  true,  .focusExisting, true),
+            // Any app-modal window -> ignore (false to AppKit) regardless of other flags
+            (true,  false, false, false, .ignore,        false),
+            (true,  false, false, true,  .ignore,        false),
+            (true,  false, true,  false, .ignore,        false),
+            (true,  false, true,  true,  .ignore,        false),
+            (true,  true,  false, false, .ignore,        false),
+            (true,  true,  false, true,  .ignore,        false),
+            (true,  true,  true,  false, .ignore,        false),
+            (true,  true,  true,  true,  .ignore,        false),
+        ]
+
+        XCTAssertEqual(cases.count, 16)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.modal ? 8 : 0) | (c.welcome ? 4 : 0) | (c.visible ? 2 : 0) | (c.secondary ? 1 : 0)
+            seen.insert(mask)
+            let action = LauncherReopenPolicy.resolve(
+                hasModalWindow: c.modal,
+                isWelcomePresented: c.welcome,
+                hasVisibleWindows: c.visible,
+                hasSecondaryWindow: c.secondary
+            )
+            XCTAssertEqual(
+                action,
+                c.expectedAction,
+                "Action mismatch for modal=\(c.modal) welcome=\(c.welcome) visible=\(c.visible) secondary=\(c.secondary)"
+            )
+            XCTAssertEqual(
+                LauncherReopenPolicy.shouldReturnTrueToAppKit(for: action),
+                c.expectedReturnToAppKit,
+                "AppKit return mismatch for action=\(action)"
+            )
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+    }
 }

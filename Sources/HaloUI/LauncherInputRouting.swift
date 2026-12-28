@@ -244,6 +244,45 @@ public enum LauncherWelcomeCoordinationPolicy {
     }
 }
 
+/// Pure Dock/Finder reopen policy for `AppDelegate.applicationShouldHandleReopen`.
+///
+/// Prevents clicking Halo's Dock icon from opening Settings over an active
+/// app-modal dialog (`NSOpenPanel` / `NSSavePanel` / `NSAlert`), tearing down
+/// an active Welcome Guide (including Step 5 when its overlay level is lowered
+/// to `.normal`), or hijacking already-open or Dock-minimized secondary windows
+/// (Halo Studio, Practice Arena, Pin Picker).
+public enum LauncherReopenPolicy {
+    public enum Action: Equatable, Sendable {
+        case ignore
+        case focusExisting
+        case openSettings
+    }
+
+    public static func resolve(
+        hasModalWindow: Bool,
+        isWelcomePresented: Bool,
+        hasVisibleWindows: Bool,
+        hasSecondaryWindow: Bool
+    ) -> Action {
+        if hasModalWindow {
+            return .ignore
+        }
+        if isWelcomePresented || hasVisibleWindows || hasSecondaryWindow {
+            return .focusExisting
+        }
+        return .openSettings
+    }
+
+    public static func shouldReturnTrueToAppKit(for action: Action) -> Bool {
+        switch action {
+        case .focusExisting:
+            return true
+        case .ignore, .openSettings:
+            return false
+        }
+    }
+}
+
 /// Pure deferral policy for wheel slot refreshes while a cold-launch
 /// `.committing` dwell is in flight or while fullscreen ALL Launchpad is open.
 ///
