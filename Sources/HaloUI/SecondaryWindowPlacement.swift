@@ -700,6 +700,27 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
+    public static func shouldLoadDiagnosticLogs(
+        isSheetVisible: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isSheetVisible && shouldProcessBackgroundRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    public static func shouldDeliverInteractiveTabTaskResult(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
     public static func shouldTeardownTransientState(
         wasWindowOpen: Bool,
         isWindowOpen: Bool

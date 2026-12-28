@@ -631,8 +631,16 @@ final class PracticeArenaModel: ObservableObject {
     private var pendingProfileSync = false
     private var pendingProfileOrSessionRefresh = false
     private var pendingRunningStateRefresh = false
-    private var pendingIconOrColorWarmup = false
+    @Published private var pendingIconOrColorWarmup = false
     private var pendingArtworkProfileID: UUID?
+
+    private var isPendingInitialDockScan: Bool {
+        PracticeSession.isPendingInitialDockScan(
+            slotSource: practicedProfile.slotSource,
+            hasCachedRunningDockBundleIDs: cachedRunningDockBundleIDs != nil,
+            hasSnapshotProvider: snapshotProvider != nil
+        )
+    }
 
     private var isLiveRefreshAllowed: Bool {
         PracticeSession.shouldProcessLiveRefresh(
@@ -693,9 +701,7 @@ final class PracticeArenaModel: ObservableObject {
                   !session.isUnavailable,
                   session.currentTarget != nil
             else { return false }
-            if snapshotProvider == nil,
-               practicedProfile.slotSource == .runningDockApps,
-               cachedRunningDockBundleIDs == nil {
+            if isPendingInitialDockScan {
                 return false
             }
             announceCurrentTarget(priority: priority)
@@ -711,8 +717,13 @@ final class PracticeArenaModel: ObservableObject {
             runningDockScanTask?.cancel()
             runningDockScanTask = nil
             runningDockScanGeneration &+= 1
-            isAwaitingInitialDockScan = false
+            isAwaitingInitialDockScan = isPendingInitialDockScan
             pendingProfileOrSessionRefresh = true
+        } else if isAwaitingInitialDockScan {
+            isAwaitingInitialDockScan = isPendingInitialDockScan
+            if isAwaitingInitialDockScan {
+                pendingProfileOrSessionRefresh = true
+            }
         }
         if runningStateRefreshTask != nil {
             cancelRunningStateRefresh()
@@ -769,6 +780,16 @@ final class PracticeArenaModel: ObservableObject {
             ) {
                 start(mode: mode, announce: false)
                 return true
+            }
+        }
+
+        if isAwaitingInitialDockScan {
+            if isPendingInitialDockScan {
+                if runningDockScanTask == nil {
+                    scheduleRunningDockScan(announceIfChanged: false)
+                }
+            } else {
+                isAwaitingInitialDockScan = false
             }
         }
 
@@ -840,7 +861,8 @@ final class PracticeArenaModel: ObservableObject {
         PracticeSession.shouldDeferUnavailableBanner(
             reason: unavailableReason,
             isAwaitingInitialDockScan: isAwaitingInitialDockScan,
-            isWarmingUpColors: isWarmingUpColors
+            isWarmingUpColors: isWarmingUpColors,
+            hasPendingColorWarmup: pendingIconOrColorWarmup
         )
     }
 
@@ -921,11 +943,11 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
         isWarmingUpColors = false
+        pendingIconOrColorWarmup = false
         if isLiveRefreshAllowed {
             pendingProfileSync = false
             pendingProfileOrSessionRefresh = false
             pendingRunningStateRefresh = false
-            pendingIconOrColorWarmup = false
             pendingArtworkProfileID = nil
         }
         self.mode = mode
@@ -972,11 +994,7 @@ final class PracticeArenaModel: ObservableObject {
         animateWheelSummon()
 
         resetRoundState()
-        let awaitingInitialDockScan = snapshotProvider == nil
-            && precomputedSnapshot == nil
-            && appliedProfile.slotSource == .runningDockApps
-            && cachedRunningDockBundleIDs == nil
-            && isLiveRefreshAllowed
+        let awaitingInitialDockScan = precomputedSnapshot == nil && isPendingInitialDockScan
         if shouldAnnounce && !awaitingInitialDockScan {
             announceCurrentTarget()
         }
@@ -986,7 +1004,7 @@ final class PracticeArenaModel: ObservableObject {
            appliedProfile.slotSource == .runningDockApps {
             scheduleRunningDockScan(announceIfChanged: shouldAnnounce)
         } else {
-            isAwaitingInitialDockScan = false
+            isAwaitingInitialDockScan = precomputedSnapshot == nil ? isPendingInitialDockScan : false
         }
         refreshRunningStatesForCurrentSlots()
         scheduleIconAndColorWarmupIfNeeded(for: appliedProfile)
@@ -1042,14 +1060,13 @@ final class PracticeArenaModel: ObservableObject {
         let missingColorBundleIDs = colorPlan.missingBundleIDs
 
         guard isLiveRefreshAllowed else {
-            if hasCachedColdIcon
+            pendingIconOrColorWarmup = hasCachedColdIcon
                 || !coldBundleIDs.isEmpty
                 || colorPlan.hasNewlyCachedColors
-                || !missingColorBundleIDs.isEmpty {
-                pendingIconOrColorWarmup = true
-            }
+                || !missingColorBundleIDs.isEmpty
             return
         }
+        pendingIconOrColorWarmup = false
 
         if hasCachedColdIcon || colorPlan.hasNewlyCachedColors {
             applyWarmedIconsAndColors(
@@ -1099,6 +1116,7 @@ final class PracticeArenaModel: ObservableObject {
                 self.pendingIconOrColorWarmup = true
                 return
             }
+            self.pendingIconOrColorWarmup = false
             self.applyWarmedIconsAndColors(
                 extracted: extracted,
                 refreshCachedColors: false,
@@ -1536,14 +1554,14 @@ final class PracticeArenaModel: ObservableObject {
             return
         }
         guard isLiveRefreshAllowed else {
-            isAwaitingInitialDockScan = false
+            isAwaitingInitialDockScan = isPendingInitialDockScan
             pendingProfileOrSessionRefresh = true
             return
         }
         runningDockScanTask?.cancel()
         runningDockScanGeneration &+= 1
         let generation = runningDockScanGeneration
-        isAwaitingInitialDockScan = (cachedRunningDockBundleIDs == nil)
+        isAwaitingInitialDockScan = isPendingInitialDockScan
         runningDockScanTask = Task { @MainActor [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
                 AppDelegate.orderedRunningDockBundleIDs()
@@ -1559,7 +1577,7 @@ final class PracticeArenaModel: ObservableObject {
             else { return }
             self.runningDockScanTask = nil
             guard self.isLiveRefreshAllowed else {
-                self.isAwaitingInitialDockScan = false
+                self.isAwaitingInitialDockScan = self.isPendingInitialDockScan
                 self.pendingProfileOrSessionRefresh = true
                 return
             }
@@ -1806,9 +1824,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     func announceCurrentTarget(priority: NSAccessibilityPriorityLevel = .high) {
-        if snapshotProvider == nil,
-           practicedProfile.slotSource == .runningDockApps,
-           cachedRunningDockBundleIDs == nil {
+        if isPendingInitialDockScan {
             return
         }
         guard !session.isCompleted, !session.isUnavailable, let target = session.currentTarget else {

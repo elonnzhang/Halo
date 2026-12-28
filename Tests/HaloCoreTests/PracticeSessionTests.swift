@@ -1088,6 +1088,30 @@ final class PracticeSessionTests: XCTestCase {
         )
     }
 
+    func test_isPendingInitialDockScan_coversAllCombinations() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for hasCachedRunningDockBundleIDs in [false, true] {
+                for hasSnapshotProvider in [false, true] {
+                    combinationsChecked += 1
+                    let expected = slotSource == .runningDockApps
+                        && !hasCachedRunningDockBundleIDs
+                        && !hasSnapshotProvider
+                    XCTAssertEqual(
+                        PracticeSession.isPendingInitialDockScan(
+                            slotSource: slotSource,
+                            hasCachedRunningDockBundleIDs: hasCachedRunningDockBundleIDs,
+                            hasSnapshotProvider: hasSnapshotProvider
+                        ),
+                        expected,
+                        "slotSource=\(slotSource) cached=\(hasCachedRunningDockBundleIDs) snapshotProvider=\(hasSnapshotProvider)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
+
     func test_shouldDeferUnavailableBanner_coversAllReasonsAndAsyncFlags() {
         let reasons: [PracticeUnavailableReason?] = [
             nil,
@@ -1098,6 +1122,7 @@ final class PracticeSessionTests: XCTestCase {
             .insufficientColoredApps(required: 2, available: 1),
         ]
 
+        // Verify backward-compatible 3-argument default (`hasPendingColorWarmup == false`).
         for reason in reasons {
             for isAwaitingInitialDockScan in [false, true] {
                 for isWarmingUpColors in [false, true] {
@@ -1117,11 +1142,43 @@ final class PracticeSessionTests: XCTestCase {
                             isWarmingUpColors: isWarmingUpColors
                         ),
                         expected,
-                        "reason=\(String(describing: reason)) dockScan=\(isAwaitingInitialDockScan) colorWarmup=\(isWarmingUpColors)"
+                        "default reason=\(String(describing: reason)) dockScan=\(isAwaitingInitialDockScan) colorWarmup=\(isWarmingUpColors)"
                     )
                 }
             }
         }
+
+        // Verify all 48 combinations with explicit `hasPendingColorWarmup`.
+        var combinationsChecked = 0
+        for reason in reasons {
+            for isAwaitingInitialDockScan in [false, true] {
+                for isWarmingUpColors in [false, true] {
+                    for hasPendingColorWarmup in [false, true] {
+                        combinationsChecked += 1
+                        let expected: Bool
+                        switch reason {
+                        case .none:
+                            expected = false
+                        case .some(.noSlots), .some(.insufficientApps):
+                            expected = isAwaitingInitialDockScan
+                        case .some(.insufficientColoredApps):
+                            expected = isAwaitingInitialDockScan || isWarmingUpColors || hasPendingColorWarmup
+                        }
+                        XCTAssertEqual(
+                            PracticeSession.shouldDeferUnavailableBanner(
+                                reason: reason,
+                                isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+                                isWarmingUpColors: isWarmingUpColors,
+                                hasPendingColorWarmup: hasPendingColorWarmup
+                            ),
+                            expected,
+                            "reason=\(String(describing: reason)) dockScan=\(isAwaitingInitialDockScan) colorWarmup=\(isWarmingUpColors) pendingWarmup=\(hasPendingColorWarmup)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 48)
     }
 
     // MARK: Slot hydration

@@ -93,6 +93,14 @@ public final class GridState: ObservableObject {
     }
 
     private var previousTopBundleIDBeforeRunningChange: String?
+    private var suppressUnresolvedRunningDiscovery = false
+
+    private func setRunningBundleIDsWithoutDiscovery(_ ids: Set<String>) {
+        let wasSuppressed = suppressUnresolvedRunningDiscovery
+        suppressUnresolvedRunningDiscovery = true
+        defer { suppressUnresolvedRunningDiscovery = wasSuppressed }
+        runningBundleIDs = ids
+    }
 
     /// Regular apps currently running on macOS; refreshed on every ALL entry.
     @Published public var runningBundleIDs: Set<String> = [] {
@@ -108,9 +116,19 @@ public final class GridState: ObservableObject {
             previousTopBundleIDBeforeRunningChange = nil
             guard runningBundleIDs != oldValue else { return }
             recomputeRunningAppsCount()
-            guard runningOnlyFilter else { return }
-            invalidateFilteredAppsCache()
-            reconcileFilterSelection(previousTopBundleID: previousTopID)
+            if runningOnlyFilter {
+                invalidateFilteredAppsCache()
+                reconcileFilterSelection(previousTopBundleID: previousTopID)
+            }
+            if !suppressUnresolvedRunningDiscovery,
+               !isLoading,
+               loadTask == nil,
+               !apps.isEmpty,
+               lastCatalogFingerprint != nil,
+               hasUnresolvedRunningApps(runningBundleIDs, excludingBundleID: defaultExcludedBundleID)
+            {
+                scheduleBackgroundRefreshIfStale(forceRescan: true)
+            }
         }
     }
     /// When true, restricts ALL to currently running apps only (`⌘L` or toggle pill).
@@ -393,6 +411,12 @@ public final class GridState: ObservableObject {
     /// Optional test seam invoked before each icon batch executes with its
     /// `(bundleID, url)` pairs so tests can verify refreshed URLs.
     internal var iconBatchRequestObserver: (@Sendable ([(bundleID: String, url: URL?)]) -> Void)?
+    /// Optional test seam overriding `Bundle.main.bundleIdentifier` for
+    /// self-exclusion in unresolved running-app discovery.
+    internal var excludedSelfBundleIDOverride: String?
+    private var defaultExcludedBundleID: String? {
+        excludedSelfBundleIDOverride ?? Bundle.main.bundleIdentifier
+    }
     internal var isCheckingCatalogStaleness: Bool { refreshIfStaleTask != nil }
     static let iconDecodeBatchSize = 6
 
@@ -1026,7 +1050,12 @@ public final class GridState: ObservableObject {
         for rawID in runningBundleIDs {
             let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty else { continue }
-            if let excluded, !excluded.isEmpty, id == excluded { continue }
+            if let excluded,
+               !excluded.isEmpty,
+               id.caseInsensitiveCompare(excluded) == .orderedSame
+            {
+                continue
+            }
             if appsByID[id] == nil && !lastCheckedRunningBundleIDs.contains(id) {
                 return true
             }
@@ -1039,7 +1068,7 @@ public final class GridState: ObservableObject {
         usageRecords: [UsageRecord] = [],
         runningBundleIDs: Set<String> = []
     ) {
-        self.runningBundleIDs = runningBundleIDs
+        setRunningBundleIDsWithoutDiscovery(runningBundleIDs)
         self.latestUsageRecords = usageRecords
         if !force {
             if !apps.isEmpty {
@@ -1050,7 +1079,10 @@ public final class GridState: ObservableObject {
                     applyUsageOrdering(records: usageRecords, runningBundleIDs: runningBundleIDs)
                 }
                 reconcileSearchSelection()
-                let needsRunningDiscovery = hasUnresolvedRunningApps(runningBundleIDs)
+                let needsRunningDiscovery = hasUnresolvedRunningApps(
+                    runningBundleIDs,
+                    excludingBundleID: defaultExcludedBundleID
+                )
                 scheduleBackgroundRefreshIfStale(forceRescan: needsRunningDiscovery)
                 return
             }
@@ -1119,7 +1151,10 @@ public final class GridState: ObservableObject {
                 self.reconcileSearchSelection()
                 self.iconCacheRevision &+= 1
                 self.scheduleGentleIconPrefetch(ordered)
-                if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                if self.hasUnresolvedRunningApps(
+                    self.runningBundleIDs,
+                    excludingBundleID: self.defaultExcludedBundleID
+                ) {
                     self.scheduleBackgroundRefreshIfStale(forceRescan: true)
                 }
             }
@@ -1157,7 +1192,10 @@ public final class GridState: ObservableObject {
                     self.refreshIfStaleTask = nil
                     if self.pendingForceRescan {
                         self.pendingForceRescan = false
-                        if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                        if self.hasUnresolvedRunningApps(
+                            self.runningBundleIDs,
+                            excludingBundleID: self.defaultExcludedBundleID
+                        ) {
                             self.scheduleBackgroundRefreshIfStale(forceRescan: true)
                         }
                     }
@@ -1184,7 +1222,10 @@ public final class GridState: ObservableObject {
                 )
                 if self.pendingForceRescan {
                     self.pendingForceRescan = false
-                    if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                    if self.hasUnresolvedRunningApps(
+                        self.runningBundleIDs,
+                        excludingBundleID: self.defaultExcludedBundleID
+                    ) {
                         self.scheduleBackgroundRefreshIfStale(forceRescan: true)
                     }
                 }
@@ -1336,7 +1377,7 @@ public final class GridState: ObservableObject {
 
     public func applyUsageOrdering(records: [UsageRecord], runningBundleIDs: Set<String> = []) {
         self.latestUsageRecords = records
-        self.runningBundleIDs = runningBundleIDs
+        setRunningBundleIDsWithoutDiscovery(runningBundleIDs)
         let ordered = Self.orderApps(apps, usageRecords: records, runningBundleIDs: runningBundleIDs)
         if ordered != apps {
             apps = ordered

@@ -4963,4 +4963,281 @@ final class GridStateTests: XCTestCase {
         await decoder.resumeBatch(at: 2, with: (decoded: 1, failed: []))
         await waitUntil { !state.isDecodingIcons }
     }
+
+    // MARK: - Batch 266 / Wave-118: Live unresolved running-app discovery while ALL is open
+
+    private final class BlockingFingerprintGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var armed = false
+        private var entered = DispatchSemaphore(value: 0)
+        private var release = DispatchSemaphore(value: 0)
+        private var value: GridState.CatalogFingerprint
+
+        init(_ initial: GridState.CatalogFingerprint) {
+            self.value = initial
+        }
+
+        func set(_ next: GridState.CatalogFingerprint) {
+            lock.lock()
+            value = next
+            lock.unlock()
+        }
+
+        func armOnce() {
+            lock.lock()
+            armed = true
+            entered = DispatchSemaphore(value: 0)
+            release = DispatchSemaphore(value: 0)
+            lock.unlock()
+        }
+
+        func read() -> GridState.CatalogFingerprint {
+            lock.lock()
+            let shouldBlock = armed
+            armed = false
+            let enteredSem = entered
+            let releaseSem = release
+            lock.unlock()
+
+            if shouldBlock {
+                enteredSem.signal()
+                releaseSem.wait()
+            }
+
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func waitUntilEntered() async {
+            let sem: DispatchSemaphore = {
+                lock.lock()
+                defer { lock.unlock() }
+                return entered
+            }()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    sem.wait()
+                    continuation.resume()
+                }
+            }
+        }
+
+        func resume() {
+            let sem: DispatchSemaphore = {
+                lock.lock()
+                defer { lock.unlock() }
+                return release
+            }()
+            sem.signal()
+        }
+    }
+
+    func test_runningBundleIDsInsert_discoversNewlyLaunchedExternalAppWhileAllIsOpen() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let unchangedFingerprint = fakeFingerprint(tag: "live-open", timestamp: 1000)
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { unchangedFingerprint }
+
+        let alpha = app("com.test.live.alpha", "Alpha")
+        let beta = app("com.test.live.beta", "Beta")
+        let externalSim = GridState.GridApp(
+            bundleID: "com.test.live.external.sim",
+            name: "Simulator",
+            url: URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app")
+        )
+
+        // 1. Cold scan populates [alpha, beta] with only alpha running.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha, beta])
+        await waitUntil { !state.isLoading }
+
+        state.runningOnlyFilter = true
+        XCTAssertEqual(state.runningAppsCount, 1)
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [alpha.bundleID])
+
+        // 2. While ALL is open, an external .regular app launches and AppDelegate inserts its
+        //    bundle ID into runningBundleIDs (directory fingerprint unchanged).
+        state.runningBundleIDs.insert(externalSim.bundleID)
+        XCTAssertFalse(state.isLoading, "live external-app discovery must stay non-blocking")
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // 3. Forced background rescan discovers externalSim, updates apps, runningAppsCount,
+        //    and surfaces it in filteredApps under Running-Only mode.
+        await scanner.resumeScan(at: 1, with: [alpha, beta, externalSim])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertNotNil(state.app(forBundleID: externalSim.bundleID))
+        XCTAssertEqual(state.apps.count, 3)
+        XCTAssertEqual(state.runningAppsCount, 2)
+        XCTAssertEqual(
+            Set(state.filteredApps.map(\.bundleID)),
+            Set([alpha.bundleID, externalSim.bundleID])
+        )
+        let finalScanCount = await scanner.scanCount
+        XCTAssertEqual(finalScanCount, 2)
+
+        // 4. Direct test fixtures that set `apps` manually (lastCatalogFingerprint == nil)
+        //    must NOT trigger background rescans when runningBundleIDs mutates.
+        let manualState = GridState()
+        manualState.appScannerOverride = { await scanner.scan() }
+        manualState.apps = [alpha, beta]
+        manualState.runningBundleIDs.insert("com.test.manual.uncatalogued")
+        XCTAssertFalse(manualState.isCheckingCatalogStaleness)
+        let scanCountAfterManual = await scanner.scanCount
+        XCTAssertEqual(scanCountAfterManual, 2)
+    }
+
+    func test_runningBundleIDsInsert_coalescesViaPendingForceRescanWhileStalenessCheckInFlight() async {
+        let scanner = ControlledScanner()
+        let gate = BlockingFingerprintGate(fakeFingerprint(tag: "coal-v1", timestamp: 1000))
+        defer {
+            gate.resume()
+            Task { await scanner.resumeAllPending() }
+        }
+
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { gate.read() }
+
+        let alpha = app("com.test.coal.alpha", "Alpha")
+        let externalSim = GridState.GridApp(
+            bundleID: "com.test.coal.external.sim",
+            name: "Simulator",
+            url: URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app")
+        )
+        let externalScreenSharing = GridState.GridApp(
+            bundleID: "com.test.coal.external.screensharing",
+            name: "Screen Sharing",
+            url: URL(fileURLWithPath: "/System/Library/CoreServices/Applications/Screen Sharing.app")
+        )
+
+        // 1. Cold scan populates [alpha].
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // 2. Start a warm mtime staleness check (unchanged fingerprint) and pause it mid-flight
+        //    before the fingerprint comparison finishes.
+        gate.armOnce()
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await gate.waitUntilEntered()
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // While the mtime check is in flight, externalSim launches -> sets pendingForceRescan = true.
+        state.runningBundleIDs.insert(externalSim.bundleID)
+        let countBeforeRelease = await scanner.scanCount
+        XCTAssertEqual(countBeforeRelease, 1)
+
+        // Release the paused mtime check (returns unchanged fingerprint): it must coalesce via
+        // pendingForceRescan and immediately kick off forced scan #2 to discover externalSim.
+        gate.resume()
+        await scanner.waitForScanCount(2)
+        await scanner.resumeScan(at: 1, with: [alpha, externalSim])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertNotNil(state.app(forBundleID: externalSim.bundleID))
+        XCTAssertEqual(state.runningAppsCount, 2)
+
+        // 3. Also verify coalescing when an in-flight staleness check IS actively scanning
+        //    (changed fingerprint) and another external app launches mid-scan.
+        gate.set(fakeFingerprint(tag: "coal-v2", timestamp: 2000))
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID, externalSim.bundleID])
+        await scanner.waitForScanCount(3)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        state.runningBundleIDs.insert(externalScreenSharing.bundleID)
+        // Scan #3 completes before externalScreenSharing was on the snapshot -> pendingForceRescan
+        // triggers follow-up scan #4 to discover externalScreenSharing.
+        await scanner.resumeScan(at: 2, with: [alpha, externalSim])
+        await scanner.waitForScanCount(4)
+        await scanner.resumeScan(at: 3, with: [alpha, externalSim, externalScreenSharing])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertNotNil(state.app(forBundleID: externalScreenSharing.bundleID))
+        XCTAssertEqual(state.runningAppsCount, 3)
+        let finalCount = await scanner.scanCount
+        XCTAssertEqual(finalCount, 4)
+    }
+
+    func test_runningBundleIDsInsert_doesNotThrashOnAlreadyCheckedUnresolvableBundleID() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let unchangedFingerprint = fakeFingerprint(tag: "no-thrash", timestamp: 1000)
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { unchangedFingerprint }
+
+        let alpha = app("com.test.thrash.alpha", "Alpha")
+        let ghostID = "com.test.thrash.unresolvable.ghost"
+
+        // 1. Cold scan populates [alpha].
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // 2. First appearance of unresolvable ghostID triggers exactly one forced discovery scan (#2).
+        state.runningBundleIDs.insert(ghostID)
+        await scanner.waitForScanCount(2)
+        await scanner.resumeScan(at: 1, with: [alpha])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertNil(state.app(forBundleID: ghostID))
+
+        // 3. Subsequent mutations touching ghostID or already-indexed apps must NOT thrash rescans.
+        state.runningBundleIDs.insert(alpha.bundleID)
+        state.runningBundleIDs.remove(ghostID)
+        state.runningBundleIDs.insert(ghostID)
+        state.runningBundleIDs = [alpha.bundleID, ghostID]
+        try? await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertFalse(state.isCheckingCatalogStaleness)
+        let finalScanCount = await scanner.scanCount
+        XCTAssertEqual(finalScanCount, 2, "already-checked unresolvable bundleID must not thrash rescans")
+    }
+
+    func test_runningBundleIDsInsert_caseInsensitiveSelfExclusionDoesNotTriggerRescan() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let unchangedFingerprint = fakeFingerprint(tag: "self-ci", timestamp: 1000)
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { unchangedFingerprint }
+        state.excludedSelfBundleIDOverride = "com.halo.launcher"
+
+        let alpha = app("com.test.selfci.alpha", "Alpha")
+
+        // 1. Cold scan populates [alpha].
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // 2. Direct hasUnresolvedRunningApps check matches self bundle ID case-insensitively.
+        XCTAssertFalse(
+            state.hasUnresolvedRunningApps(
+                ["com.HALO.launcher", "  COM.HALO.LAUNCHER \n", "com.halo.launcher"],
+                excludingBundleID: " com.halo.launcher "
+            ),
+            "self-exclusion must be case-insensitive after trimming whitespace"
+        )
+
+        // 3. Inserting mixed-case / whitespace-padded self bundle IDs into runningBundleIDs
+        //    must NOT trigger a background discovery rescan.
+        state.runningBundleIDs.insert("com.HALO.launcher")
+        state.runningBundleIDs.insert("  COM.HALO.Launcher\t")
+        try? await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertFalse(state.isCheckingCatalogStaleness)
+        let finalScanCount = await scanner.scanCount
+        XCTAssertEqual(finalScanCount, 1, "case-insensitive self bundleID must not trigger rescan")
+    }
 }

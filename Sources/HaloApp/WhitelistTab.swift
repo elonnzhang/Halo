@@ -42,12 +42,21 @@ struct WhitelistTab: View {
     @State private var revealTask: Task<Void, Never>?
     @State private var revealRequestID = UUID()
     @State private var revealingBundleID: String?
+    @State private var isHostInteractive = true
     // Off-main cache for Launch Services app metadata and icon warmup trigger.
     @State private var appInfoCache: [String: CachedAppInfo] = [:]
     @State private var iconCacheVersion: UInt64 = 0
 
     private var hasActiveModal: Bool {
         pickerVisible || confirmingRecommended
+    }
+
+    private var canDeliverInteractiveTasks: Bool {
+        SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
     }
 
     private var whitelistMetadataKey: MetadataKey {
@@ -198,6 +207,9 @@ struct WhitelistTab: View {
                 Text("Add missing keeps your current excluded apps and appends installed apps from Halo's recommended set. Replace overwrites your current list.")
             }
         }
+        .onAppear {
+            isHostInteractive = canDeliverInteractiveTasks
+        }
         .task(id: whitelistMetadataKey) {
             await loadAppMetadata(for: whitelistMetadataKey)
         }
@@ -216,10 +228,19 @@ struct WhitelistTab: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                isHostInteractive = false
                 teardownTransientState()
             }
         }
+        .compatOnChange(of: canDeliverInteractiveTasks) { interactive in
+            isHostInteractive = interactive
+            if !interactive {
+                cancelRecommendedScan()
+                cancelRevealTask()
+            }
+        }
         .onDisappear {
+            isHostInteractive = false
             teardownTransientState()
         }
     }
@@ -229,6 +250,10 @@ struct WhitelistTab: View {
         pickerVisible = false
         confirmingRecommended = false
         pendingRecommended = nil
+        cancelRevealTask()
+    }
+
+    private func cancelRevealTask() {
         revealRequestID = UUID()
         revealTask?.cancel()
         revealTask = nil
@@ -244,11 +269,14 @@ struct WhitelistTab: View {
 
     private var recommendedButton: some View {
         Button("Apply recommended") {
-            guard SettingsModalPresentationPolicy.canPresentLocalModal(
-                hasLocalModal: hasActiveModal,
-                isBusy: isScanningRecommended,
-                canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
-            ) else { return }
+            guard canDeliverInteractiveTasks,
+                  isHostInteractive,
+                  SettingsToastCenter.shared.isHostVisible,
+                  SettingsModalPresentationPolicy.canPresentLocalModal(
+                      hasLocalModal: hasActiveModal,
+                      isBusy: isScanningRecommended,
+                      canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                  ) else { return }
             let scanID = UUID()
             recommendedScanID = scanID
             isScanningRecommended = true
@@ -272,7 +300,8 @@ struct WhitelistTab: View {
                     worker.cancel()
                 }
                 guard !Task.isCancelled,
-                      isWindowOpen,
+                      isHostInteractive,
+                      SettingsToastCenter.shared.isHostVisible,
                       recommendedScanID == scanID,
                       SettingsModalPresentationPolicy.canPresentLocalModal(
                           hasLocalModal: hasActiveModal,
@@ -464,6 +493,10 @@ struct WhitelistTab: View {
     }
 
     private func revealInFinder(bundleID id: String, cachedURL: URL) {
+        guard canDeliverInteractiveTasks,
+              isHostInteractive,
+              SettingsToastCenter.shared.isHostVisible
+        else { return }
         if revealTask != nil && revealingBundleID == id { return }
         let requestID = UUID()
         revealRequestID = requestID
@@ -500,7 +533,8 @@ struct WhitelistTab: View {
                 worker.cancel()
             }
             guard !Task.isCancelled,
-                  isWindowOpen,
+                  isHostInteractive,
+                  SettingsToastCenter.shared.isHostVisible,
                   revealRequestID == requestID,
                   prefs.whitelistedBundleIDs.contains(id),
                   let outcome
@@ -535,10 +569,7 @@ struct WhitelistTab: View {
 
     private func removeBundleID(_ id: String) {
         if revealingBundleID == id {
-            revealRequestID = UUID()
-            revealTask?.cancel()
-            revealTask = nil
-            revealingBundleID = nil
+            cancelRevealTask()
         }
         prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
         suppression.clear(bundleID: id)

@@ -27,6 +27,15 @@ struct ActionsTab: View {
     @State private var revealTask: Task<Void, Never>?
     @State private var revealRequestID = UUID()
     @State private var revealingBundleID: String?
+    @State private var isHostInteractive = true
+
+    private var canDeliverInteractiveTasks: Bool {
+        SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
 
     private struct MetadataKey: Equatable {
         let isWindowOpen: Bool
@@ -103,6 +112,7 @@ struct ActionsTab: View {
         }
         .frame(maxWidth: SettingsLayout.pageMaxWidth)
         .onAppear {
+            isHostInteractive = canDeliverInteractiveTasks
             let refreshedApps = sortedBundleIDs
             if let id = focusBundleID {
                 applyFocusBundleID(id)
@@ -136,10 +146,18 @@ struct ActionsTab: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                isHostInteractive = false
                 teardownTransientState()
             }
         }
+        .compatOnChange(of: canDeliverInteractiveTasks) { interactive in
+            isHostInteractive = interactive
+            if !interactive {
+                cancelRevealTask()
+            }
+        }
         .onDisappear {
+            isHostInteractive = false
             teardownTransientState()
         }
         .sheet(item: $sheet, onDismiss: {
@@ -206,6 +224,10 @@ struct ActionsTab: View {
         pendingEditorBundleID = nil
         draftBundleID = nil
         sheet = nil
+        cancelRevealTask()
+    }
+
+    private func cancelRevealTask() {
         revealRequestID = UUID()
         revealTask?.cancel()
         revealTask = nil
@@ -229,10 +251,7 @@ struct ActionsTab: View {
             sheet = nil
         }
         if decision.shouldCancelRevealTask {
-            revealRequestID = UUID()
-            revealTask?.cancel()
-            revealTask = nil
-            revealingBundleID = nil
+            cancelRevealTask()
         }
         draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
         selectedBundleID = id
@@ -328,10 +347,7 @@ struct ActionsTab: View {
                 draftBundleID = nil
             }
             if revealingBundleID == id {
-                revealTask?.cancel()
-                revealTask = nil
-                revealingBundleID = nil
-                revealRequestID = UUID()
+                cancelRevealTask()
             }
             if selectedBundleID == id {
                 selectedBundleID = sortedBundleIDs.first { $0 != id }
@@ -368,10 +384,7 @@ struct ActionsTab: View {
             draftBundleID = nil
         }
         if revealingBundleID == id {
-            revealTask?.cancel()
-            revealTask = nil
-            revealingBundleID = nil
-            revealRequestID = UUID()
+            cancelRevealTask()
         }
         prefs.setActions([], forBundleID: id)
         if selectedBundleID == id {
@@ -401,6 +414,10 @@ struct ActionsTab: View {
     }
 
     private func revealInFinder(bundleID id: String) {
+        guard canDeliverInteractiveTasks,
+              isHostInteractive,
+              SettingsToastCenter.shared.isHostVisible
+        else { return }
         if revealTask != nil && revealingBundleID == id { return }
         let requestID = UUID()
         revealRequestID = requestID
@@ -434,7 +451,8 @@ struct ActionsTab: View {
                 worker.cancel()
             }
             guard !Task.isCancelled,
-                  isWindowOpen,
+                  isHostInteractive,
+                  SettingsToastCenter.shared.isHostVisible,
                   revealRequestID == requestID,
                   allRelevantBundleIDs.contains(id)
             else { return }

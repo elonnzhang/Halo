@@ -101,7 +101,9 @@ struct DiagnosticViewerSheet: View {
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
     @State private var isHostWindowOpen = true
+    @State private var isHostCanLoadLogs = true
     @State private var needsInsightsRefreshOnResume = false
+    @State private var needsLogRefreshOnResume = false
 
     private var isWindowCurrentlyOpen: Bool {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
@@ -115,6 +117,15 @@ struct DiagnosticViewerSheet: View {
         )
     }
 
+    private var canLoadLogs: Bool {
+        SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+            isSheetVisible: isSheetVisible,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
     private func cancelInFlightInsightsWork() {
         insightsTask?.cancel()
         insightsTask = nil
@@ -122,6 +133,13 @@ struct DiagnosticViewerSheet: View {
         constellationColorTask?.cancel()
         constellationColorTask = nil
         constellationGeneration &+= 1
+    }
+
+    private func cancelInFlightLogLoad() {
+        logLoadTask?.cancel()
+        logLoadTask = nil
+        logLoadGeneration &+= 1
+        isLoadingLogs = false
     }
 
     private var isExportBusy: Bool {
@@ -220,6 +238,7 @@ struct DiagnosticViewerSheet: View {
         .onAppear {
             isSheetVisible = true
             isHostWindowOpen = isWindowOpen
+            isHostCanLoadLogs = canLoadLogs
             refreshInsights()
             if selectedTab == .log {
                 refreshLogs()
@@ -227,13 +246,13 @@ struct DiagnosticViewerSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            isHostCanLoadLogs = false
             needsInsightsRefreshOnResume = false
+            needsLogRefreshOnResume = false
             pendingLogSearchFocus = false
             pendingCacheReset = false
             cancelInFlightInsightsWork()
-            logLoadTask?.cancel()
-            logLoadTask = nil
-            logLoadGeneration &+= 1
+            cancelInFlightLogLoad()
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
             isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
@@ -245,12 +264,16 @@ struct DiagnosticViewerSheet: View {
         }
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
+            isHostCanLoadLogs = canLoadLogs
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                isHostCanLoadLogs = false
                 needsInsightsRefreshOnResume = false
+                needsLogRefreshOnResume = false
                 cancelInFlightInsightsWork()
+                cancelInFlightLogLoad()
                 cancelInFlightExports()
             }
         }
@@ -267,15 +290,29 @@ struct DiagnosticViewerSheet: View {
                 refreshInsights()
             }
         }
+        .compatOnChange(of: canLoadLogs) { canLoad in
+            isHostCanLoadLogs = canLoad
+            if !canLoad {
+                if isSheetVisible && isWindowOpen && selectedTab == .log {
+                    if logLoadTask != nil || logEntries.isEmpty {
+                        needsLogRefreshOnResume = true
+                    }
+                } else {
+                    needsLogRefreshOnResume = false
+                }
+                cancelInFlightLogLoad()
+            } else if selectedTab == .log && needsLogRefreshOnResume {
+                needsLogRefreshOnResume = false
+                refreshLogs()
+            }
+        }
         .compatOnChange(of: selectedTab) { tab in
             if tab == .log {
                 selectedConstellationBundleID = nil
                 refreshLogs()
             } else {
-                logLoadTask?.cancel()
-                logLoadTask = nil
-                logLoadGeneration &+= 1
-                isLoadingLogs = false
+                needsLogRefreshOnResume = false
+                cancelInFlightLogLoad()
             }
         }
         .compatOnChange(of: constellationExpanded) { expanded in
@@ -1540,6 +1577,22 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func refreshLogs() {
+        let canLoadNow = SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+            isSheetVisible: isSheetVisible,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) && isHostCanLoadLogs && isWindowCurrentlyOpen
+        guard canLoadNow else {
+            cancelInFlightLogLoad()
+            if isSheetVisible && isWindowOpen && isWindowCurrentlyOpen {
+                needsLogRefreshOnResume = true
+            } else {
+                needsLogRefreshOnResume = false
+            }
+            return
+        }
+        needsLogRefreshOnResume = false
         logLoadTask?.cancel()
         logLoadGeneration &+= 1
         let generation = logLoadGeneration
@@ -1553,8 +1606,15 @@ struct DiagnosticViewerSheet: View {
             let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard !Task.isCancelled, isSheetVisible, logLoadGeneration == generation else { return }
+                guard !Task.isCancelled, logLoadGeneration == generation else { return }
                 logLoadTask = nil
+                guard isSheetVisible, isHostCanLoadLogs, isWindowCurrentlyOpen else {
+                    isLoadingLogs = false
+                    if isSheetVisible && isWindowCurrentlyOpen {
+                        needsLogRefreshOnResume = true
+                    }
+                    return
+                }
                 logEntries = parsed
                 if !selectedCategory.isEmpty && !categories.contains(selectedCategory) {
                     selectedCategory = ""

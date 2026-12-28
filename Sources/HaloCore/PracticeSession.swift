@@ -861,17 +861,32 @@ public struct PracticeSession: Equatable, Sendable {
         ) && previousBundleIDs != updatedBundleIDs
     }
 
+    /// Whether Practice Arena is still waiting for the initial
+    /// `.runningDockApps` Dock scan to complete (no cached Dock apps yet and
+    /// no synchronous snapshot provider).
+    public static func isPendingInitialDockScan(
+        slotSource: ProfileSlotSource,
+        hasCachedRunningDockBundleIDs: Bool,
+        hasSnapshotProvider: Bool
+    ) -> Bool {
+        slotSource == .runningDockApps
+            && !hasCachedRunningDockBundleIDs
+            && !hasSnapshotProvider
+    }
+
     /// Whether the unavailable banner should stay hidden while an initial
     /// `.runningDockApps` scan or Color Memory colour warmup is still in flight
-    /// so Practice Arena does not flash a false-negative unavailable state.
+    /// or deferred across pause/minimize so Practice Arena does not flash a
+    /// false-negative unavailable state.
     public static func shouldDeferUnavailableBanner(
         reason: PracticeUnavailableReason?,
         isAwaitingInitialDockScan: Bool,
-        isWarmingUpColors: Bool
+        isWarmingUpColors: Bool,
+        hasPendingColorWarmup: Bool = false
     ) -> Bool {
         guard let reason else { return false }
         if isAwaitingInitialDockScan { return true }
-        if case .insufficientColoredApps = reason, isWarmingUpColors {
+        if case .insufficientColoredApps = reason, isWarmingUpColors || hasPendingColorWarmup {
             return true
         }
         return false

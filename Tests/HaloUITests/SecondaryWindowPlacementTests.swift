@@ -2450,6 +2450,120 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
     }
 
+    func test_settingsWindowVisibilityPolicy_shouldLoadDiagnosticLogs_exhaustiveTruthTableAndDefaults() {
+        // Default arguments (`isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: true,
+                isWindowOpen: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: false,
+                isWindowOpen: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: true,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: true,
+                isWindowOpen: true,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                isSheetVisible: true,
+                isWindowOpen: true,
+                isSystemSuspended: true
+            )
+        )
+
+        // Exhaustive 16-combination truth table
+        var seenMasks = Set<Int>()
+        for isSheetVisible in [false, true] {
+            for isWindowOpen in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        let mask = (isSheetVisible ? 8 : 0)
+                            | (isWindowOpen ? 4 : 0)
+                            | (isMiniaturized ? 2 : 0)
+                            | (isSystemSuspended ? 1 : 0)
+                        seenMasks.insert(mask)
+                        let expected = isSheetVisible && isWindowOpen && !isMiniaturized && !isSystemSuspended
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldLoadDiagnosticLogs(
+                                isSheetVisible: isSheetVisible,
+                                isWindowOpen: isWindowOpen,
+                                isMiniaturized: isMiniaturized,
+                                isSystemSuspended: isSystemSuspended
+                            ),
+                            expected,
+                            "Mismatch for sheet=\(isSheetVisible) open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_shouldDeliverInteractiveTabTaskResult_exhaustiveTruthTableAndDefaults() {
+        // Default arguments (`isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(isWindowOpen: true)
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(isWindowOpen: false)
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+                isWindowOpen: true,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+                isWindowOpen: true,
+                isSystemSuspended: true
+            )
+        )
+
+        // Exhaustive 8-combination truth table
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0) | (isMiniaturized ? 2 : 0) | (isSystemSuspended ? 1 : 0)
+                    seenMasks.insert(mask)
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - ActionsFocusTransitionPolicy
 
     func test_actionsFocusTransitionPolicy_exhaustiveTruthTableAndRevealScenarios() {
