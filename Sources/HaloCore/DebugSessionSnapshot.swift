@@ -421,19 +421,20 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Merges records sharing a bundle ID, skips blocklisted system processes,
-    /// then keeps the busiest `usageEntryLimit` apps (ties: most recent first,
-    /// then bundle ID).
+    /// Merges records sharing a bundle ID, skips blocklisted system processes
+    /// and non-positive activation records, then keeps the busiest
+    /// `usageEntryLimit` apps (ties: most recent first, then bundle ID).
     private static func topUsage(
         _ records: [UsageRecord],
         blocklist: Set<String>
     ) -> [AggregatedUsage] {
         var byBundleID: [String: AggregatedUsage] = [:]
         for record in records {
-            guard let bundleID = normalizedBundleID(record.app.bundleID),
+            guard record.activations > 0,
+                  let bundleID = normalizedBundleID(record.app.bundleID),
                   !blocklist.contains(bundleID)
             else { continue }
-            let activations = max(0, record.activations)
+            let activations = record.activations
             if var existing = byBundleID[bundleID] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
                 existing.activations = overflow ? Int.max : sum

@@ -133,9 +133,16 @@ enum ProfileTransferUI {
     static func exportProfiles(
         _ profiles: [BindingProfile],
         suggestedFileName: String,
-        actions: [String: [HaloAction]]? = nil
+        actions: [String: [HaloAction]]? = nil,
+        startEpoch: UInt64? = nil
     ) async {
-        guard !Task.isCancelled else { return }
+        let sessionEpoch = startEpoch ?? SettingsToastCenter.shared.hostSessionEpoch
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isHostWindowOpen(),
+            isTaskCancelled: Task.isCancelled,
+            startEpoch: sessionEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ) else { return }
         guard !isTransferBusy, canPresentSettingsModal else { return }
         guard !profiles.isEmpty else {
             presentErrorAlert(
@@ -157,7 +164,12 @@ enum ProfileTransferUI {
         panel.nameFieldStringValue = "\(sanitizedFilename(suggestedFileName)).\(ProfileTransfer.fileExtension)"
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard !Task.isCancelled else { return }
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isHostWindowOpen(),
+            isTaskCancelled: Task.isCancelled,
+            startEpoch: sessionEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ) else { return }
 
         // Snapshot Sendable value types on @MainActor after the save panel
         // confirms, then encode and perform atomic disk I/O off-main.
@@ -174,6 +186,13 @@ enum ProfileTransferUI {
             try data.write(to: url, options: .atomic)
             return profilesSnapshot.count
         }
+        let registrationID = UUID()
+        SettingsToastCenter.shared.registerWindowScopedTask(id: registrationID) {
+            worker.cancel()
+        }
+        defer {
+            SettingsToastCenter.shared.unregisterWindowScopedTask(id: registrationID)
+        }
 
         do {
             let exportedCount = try await withTaskCancellationHandler {
@@ -185,7 +204,9 @@ enum ProfileTransferUI {
             guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: true,
-                isWindowOpen: SettingsToastCenter.shared.isHostVisible
+                isWindowOpen: isHostWindowOpen(),
+                startEpoch: sessionEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
             let message = String(
                 format: NSLocalizedString(
@@ -206,7 +227,9 @@ enum ProfileTransferUI {
             guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: true,
-                isWindowOpen: SettingsToastCenter.shared.isHostVisible
+                isWindowOpen: isHostWindowOpen(),
+                startEpoch: sessionEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
             ) else { return }
             presentErrorAlert(
                 title: NSLocalizedString("Could not export profile", comment: ""),
@@ -219,7 +242,17 @@ enum ProfileTransferUI {
     /// actor, then read, decode, and build the import preview off the main
     /// thread so file I/O and LaunchServices installation probes never stall
     /// the Settings UI.
-    static func chooseImportFileAsync(prefs: AppPreferences) async -> PendingProfileImport? {
+    static func chooseImportFileAsync(
+        prefs: AppPreferences,
+        startEpoch: UInt64? = nil
+    ) async -> PendingProfileImport? {
+        let sessionEpoch = startEpoch ?? SettingsToastCenter.shared.hostSessionEpoch
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isHostWindowOpen(),
+            isTaskCancelled: Task.isCancelled,
+            startEpoch: sessionEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ) else { return nil }
         guard !isTransferBusy, canPresentSettingsModal else { return nil }
         isImporting = true
         defer { isImporting = false }
@@ -232,7 +265,12 @@ enum ProfileTransferUI {
         panel.canChooseFiles = true
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        guard !Task.isCancelled else { return nil }
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isHostWindowOpen(),
+            isTaskCancelled: Task.isCancelled,
+            startEpoch: sessionEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ) else { return nil }
 
         // Snapshot fresh Sendable value types on @MainActor after the modal
         // panel closes, before hopping off-main.
@@ -271,8 +309,16 @@ enum ProfileTransferUI {
                 if Task.isCancelled { return nil }
                 return .success((preview, installedLookup))
             } catch {
+                if Task.isCancelled { return nil }
                 return .failure(error)
             }
+        }
+        let registrationID = UUID()
+        SettingsToastCenter.shared.registerWindowScopedTask(id: registrationID) {
+            worker.cancel()
+        }
+        defer {
+            SettingsToastCenter.shared.unregisterWindowScopedTask(id: registrationID)
         }
 
         let outcome = await withTaskCancellationHandler {
@@ -281,7 +327,12 @@ enum ProfileTransferUI {
             worker.cancel()
         }
 
-        guard !Task.isCancelled, let outcome else { return nil }
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isHostWindowOpen(),
+            isTaskCancelled: Task.isCancelled,
+            startEpoch: sessionEpoch,
+            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+        ), let outcome else { return nil }
         switch outcome {
         case .success(let payload):
             return PendingProfileImport(
@@ -320,6 +371,10 @@ enum ProfileTransferUI {
 
     private static func sanitizedFilename(_ raw: String) -> String {
         ProfileTransfer.sanitizedExportBasename(raw)
+    }
+
+    private static func isHostWindowOpen() -> Bool {
+        SettingsToastCenter.shared.isHostVisible
     }
 
     private static var settingsWindow: NSWindow? {
@@ -819,12 +874,15 @@ struct ConfigDoctorSheet: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var report = ConfigDoctorReport(findings: [])
+    @State private var reportEpoch: UInt64 = 0
     @State private var hasCompletedInitialScan = false
     @State private var isScanning = false
     @State private var isApplyingCleanup = false
     @State private var scanGeneration: UInt64 = 0
     @State private var scanTask: Task<Void, Never>?
+    @State private var scanTaskID = UUID()
     @State private var cleanupTask: Task<Void, Never>?
+    @State private var cleanupTaskID = UUID()
     @State private var pendingCleanup: CleanupTarget?
     @State private var lastCleanupCount: Int?
     @State private var isHostWindowOpen = true
@@ -838,6 +896,7 @@ struct ConfigDoctorSheet: View {
         let categories: Set<ConfigDoctorCategory>
         let title: String
         let issueCount: Int
+        let sessionEpoch: UInt64
     }
 
     private var showScanningState: Bool {
@@ -1004,7 +1063,8 @@ struct ConfigDoctorSheet: View {
                 pendingCleanup = CleanupTarget(
                     categories: Set(report.nonEmptyCategories),
                     title: NSLocalizedString("Fix all configuration issues?", comment: ""),
-                    issueCount: report.issueCount
+                    issueCount: report.issueCount,
+                    sessionEpoch: reportEpoch
                 )
             }
             .compatGlassProminentButtonStyle()
@@ -1066,7 +1126,8 @@ struct ConfigDoctorSheet: View {
                             format: NSLocalizedString("Clean up %@?", comment: ""),
                             categoryTitle(category)
                         ),
-                        issueCount: findings.count
+                        issueCount: findings.count,
+                        sessionEpoch: reportEpoch
                     )
                 }
                 .compatGlassButtonStyle()
@@ -1106,7 +1167,11 @@ struct ConfigDoctorSheet: View {
     }
 
     private func teardownTransientState() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
         scanGeneration &+= 1
+        scanTaskID = UUID()
+        cleanupTaskID = UUID()
         scanTask?.cancel()
         scanTask = nil
         cleanupTask?.cancel()
@@ -1117,7 +1182,15 @@ struct ConfigDoctorSheet: View {
     }
 
     private func performCleanup(_ target: CleanupTarget) {
-        guard isWindowCurrentlyOpen, !isApplyingCleanup else { return }
+        let startEpoch = target.sessionEpoch
+        guard !isApplyingCleanup,
+              SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                  isWindowOpen: isWindowCurrentlyOpen,
+                  isTaskCancelled: false,
+                  isMatchingGeneration: true,
+                  startEpoch: startEpoch,
+                  currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+              ) else { return }
         let currentReport = report
         let candidateInstallBundleIDs = ConfigDoctor.candidateInstallCheckBundleIDs(
             in: currentReport,
@@ -1144,7 +1217,13 @@ struct ConfigDoctorSheet: View {
         }
 
         if candidateInstallBundleIDs.isEmpty && candidatePaths.isEmpty {
-            guard isWindowCurrentlyOpen else { return }
+            guard SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: false,
+                isMatchingGeneration: true,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
                 categories: target.categories,
@@ -1153,28 +1232,46 @@ struct ConfigDoctorSheet: View {
                 doesPathExist: { _ in true }
             )
             lastCleanupCount = result.totalFixed
-            if isWindowCurrentlyOpen {
+            if SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: false,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) {
                 rescan()
             }
             return
         }
 
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
         scanTask?.cancel()
         scanTask = nil
+        scanTaskID = UUID()
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
         cleanupTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration
+        let taskID = UUID()
+        cleanupTaskID = taskID
         isScanning = false
         isApplyingCleanup = true
         let bundleIDsToProbe = candidateInstallBundleIDs
         let pathsToProbe = candidatePaths
-        cleanupTask = Task {
+        let task = Task { @MainActor in
             defer {
-                if scanGeneration == generation {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+                if cleanupTaskID == taskID {
                     isApplyingCleanup = false
                     cleanupTask = nil
                 }
             }
+            guard SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingGeneration: scanGeneration == generation && cleanupTaskID == taskID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             let probeWorker = Task.detached(priority: .userInitiated) { () -> (installStatus: [String: Bool], pathStatus: [String: Bool]) in
                 var installStatus: [String: Bool] = [:]
                 installStatus.reserveCapacity(bundleIDsToProbe.count)
@@ -1196,7 +1293,13 @@ struct ConfigDoctorSheet: View {
             } onCancel: {
                 probeWorker.cancel()
             }
-            guard !Task.isCancelled, scanGeneration == generation, isWindowCurrentlyOpen else { return }
+            guard SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingGeneration: scanGeneration == generation && cleanupTaskID == taskID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
                 categories: target.categories,
@@ -1207,30 +1310,54 @@ struct ConfigDoctorSheet: View {
             lastCleanupCount = result.totalFixed
             isApplyingCleanup = false
             cleanupTask = nil
-            guard !Task.isCancelled, isWindowCurrentlyOpen else { return }
+            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: cleanupTaskID == taskID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             rescan()
+        }
+        cleanupTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
+            task.cancel()
         }
     }
 
     private func rescan() {
         guard isWindowCurrentlyOpen else { return }
+        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
         cleanupTask?.cancel()
         cleanupTask = nil
+        cleanupTaskID = UUID()
         isApplyingCleanup = false
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
         scanTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration
+        let taskID = UUID()
+        scanTaskID = taskID
         let profiles = prefs.profiles
         let actions = prefs.allActionBindings
         let whitelist = prefs.whitelistedBundleIDs
         isScanning = true
-        scanTask = Task {
+        let task = Task { @MainActor in
             defer {
-                if scanGeneration == generation {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+                if scanTaskID == taskID {
                     isScanning = false
                     scanTask = nil
                 }
             }
+            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             let scanWorker = Task.detached(priority: .userInitiated) { () -> ConfigDoctorReport in
                 var installedCache: [String: Bool] = [:]
                 return ConfigDoctor.diagnose(
@@ -1254,9 +1381,20 @@ struct ConfigDoctorSheet: View {
             } onCancel: {
                 scanWorker.cancel()
             }
-            guard !Task.isCancelled, scanGeneration == generation, isWindowCurrentlyOpen else { return }
+            guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: scanGeneration == generation && scanTaskID == taskID,
+                startEpoch: startEpoch,
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+            ) else { return }
             report = diagnosed
+            reportEpoch = startEpoch
             hasCompletedInitialScan = true
+        }
+        scanTask = task
+        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
+            task.cancel()
         }
     }
 

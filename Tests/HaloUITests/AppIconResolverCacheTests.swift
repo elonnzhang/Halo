@@ -1479,5 +1479,229 @@ final class AppIconResolverCacheTests: XCTestCase {
         XCTAssertNil(AppIconResolver.liveApplicationURL(for: probe))
         XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
     }
+
+    // MARK: - BoundedCache invalidation epochs & stale-writeback prevention
+
+    func test_boundedCache_epochInvalidationOnRemoveValueHitAndMissAndKeyIsolation() {
+        final class Box: @unchecked Sendable {
+            let tag: String
+            init(_ tag: String) { self.tag = tag }
+        }
+
+        let cache = AppIconResolver.BoundedCache<Box>(countLimit: 8, totalCostLimit: 0)
+
+        // 1. Capture epochs on cold (absent) keys A and B.
+        let epochA0 = cache.epoch(forKey: "a")
+        let epochB0 = cache.epoch(forKey: "b")
+
+        // Invalidating an ABSENT key ("a") must still bump its epoch without touching "b".
+        cache.removeValue(forKey: "a")
+        XCTAssertNotEqual(cache.epoch(forKey: "a"), epochA0)
+        XCTAssertEqual(cache.epoch(forKey: "b"), epochB0)
+
+        let staleA = Box("staleA")
+        XCTAssertFalse(cache.setValue(staleA, forKey: "a", ifEpoch: epochA0))
+        XCTAssertNil(cache.value(forKey: "a"))
+        XCTAssertFalse(cache.setValueIfAbsent(staleA, forKey: "a", ifEpoch: epochA0))
+        XCTAssertNil(cache.value(forKey: "a"))
+        XCTAssertTrue(cache.getOrInsert(staleA, forKey: "a", ifEpoch: epochA0) === staleA)
+        XCTAssertNil(cache.value(forKey: "a"), "stale getOrInsert must return candidate without caching it")
+
+        // Key isolation: "b"'s earlier epoch still writes cleanly.
+        let boxB = Box("b")
+        XCTAssertTrue(cache.setValueIfAbsent(boxB, forKey: "b", ifEpoch: epochB0))
+        XCTAssertTrue(cache.value(forKey: "b") === boxB)
+        // setValueIfAbsent returns false when already present even on matching epoch.
+        XCTAssertFalse(cache.setValueIfAbsent(Box("b2"), forKey: "b", ifEpoch: epochB0))
+        XCTAssertTrue(cache.value(forKey: "b") === boxB)
+
+        // 2. Capture epoch on populated key "a", then invalidate on a hit.
+        let epochA1 = cache.epoch(forKey: "a")
+        let initialA = Box("initialA")
+        XCTAssertTrue(cache.setValue(initialA, forKey: "a", ifEpoch: epochA1))
+        XCTAssertTrue(cache.value(forKey: "a") === initialA)
+
+        cache.removeValue(forKey: "a")
+        XCTAssertNil(cache.value(forKey: "a"))
+        XCTAssertNotEqual(cache.epoch(forKey: "a"), epochA1)
+
+        // Stale worker with epochA1 cannot overwrite after hit removal.
+        XCTAssertFalse(cache.setValue(Box("staleAfterHit"), forKey: "a", ifEpoch: epochA1))
+        XCTAssertNil(cache.value(forKey: "a"))
+
+        // Fresh worker with updated epoch succeeds.
+        let epochA2 = cache.epoch(forKey: "a")
+        let freshA = Box("freshA")
+        XCTAssertTrue(cache.getOrInsert(freshA, forKey: "a", ifEpoch: epochA2) === freshA)
+        XCTAssertTrue(cache.value(forKey: "a") === freshA)
+
+        // Stale getOrInsert when a fresh entry already exists returns the existing fresh value.
+        let lateStaleA = Box("lateStaleA")
+        XCTAssertTrue(cache.getOrInsert(lateStaleA, forKey: "a", ifEpoch: epochA1) === freshA)
+        XCTAssertTrue(cache.value(forKey: "a") === freshA)
+    }
+
+    func test_boundedCache_removeAllBumpsGlobalEpochForCachedAndAbsentKeys() {
+        let cache = AppIconResolver.BoundedCache<String>(countLimit: 8, totalCostLimit: 0)
+        cache.setValue("v1", forKey: "cached")
+
+        let cachedEpoch = cache.epoch(forKey: "cached")
+        let absentEpoch = cache.epoch(forKey: "absent")
+
+        cache.removeAll()
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(cache.trackedKeyEpochCount, 0)
+        XCTAssertNotEqual(cache.epoch(forKey: "cached"), cachedEpoch)
+        XCTAssertNotEqual(cache.epoch(forKey: "absent"), absentEpoch)
+
+        // Stale epochs for both cached and previously absent keys are rejected.
+        XCTAssertFalse(cache.setValue("stale1", forKey: "cached", ifEpoch: cachedEpoch))
+        XCTAssertFalse(cache.setValueIfAbsent("stale2", forKey: "absent", ifEpoch: absentEpoch))
+        XCTAssertEqual(cache.getOrInsert("stale3", forKey: "absent", ifEpoch: absentEpoch), "stale3")
+        XCTAssertNil(cache.value(forKey: "cached"))
+        XCTAssertNil(cache.value(forKey: "absent"))
+
+        // Fresh epochs after removeAll succeed.
+        let nextCachedEpoch = cache.epoch(forKey: "cached")
+        let nextAbsentEpoch = cache.epoch(forKey: "absent")
+        XCTAssertTrue(cache.setValue("fresh1", forKey: "cached", ifEpoch: nextCachedEpoch))
+        XCTAssertTrue(cache.setValueIfAbsent("fresh2", forKey: "absent", ifEpoch: nextAbsentEpoch))
+        XCTAssertEqual(cache.value(forKey: "cached"), "fresh1")
+        XCTAssertEqual(cache.value(forKey: "absent"), "fresh2")
+    }
+
+    func test_boundedCache_maxKeyEpochsFoldsIntoGlobalEpochAndBoundsMemory() {
+        let cache = AppIconResolver.BoundedCache<Int>(
+            countLimit: 4,
+            totalCostLimit: 0,
+            maxKeyEpochs: 3
+        )
+        XCTAssertEqual(cache.maxKeyEpochs, 3)
+
+        let bystanderEpoch = cache.epoch(forKey: "bystander")
+
+        // Fill keyEpochs up to maxKeyEpochs (3 distinct keys).
+        cache.removeValue(forKey: "k0")
+        cache.removeValue(forKey: "k1")
+        cache.removeValue(forKey: "k2")
+        XCTAssertEqual(cache.trackedKeyEpochCount, 3)
+        // Re-invalidating an already tracked key updates in place without folding.
+        cache.removeValue(forKey: "k0")
+        XCTAssertEqual(cache.trackedKeyEpochCount, 3)
+        // Unrelated bystander key is still unaffected before the fold.
+        XCTAssertEqual(cache.epoch(forKey: "bystander"), bystanderEpoch)
+
+        // Invalidating a 4th distinct key folds into globalEpoch and clears keyEpochs.
+        let k2EpochBeforeFold = cache.epoch(forKey: "k2")
+        cache.removeValue(forKey: "k3")
+        XCTAssertEqual(cache.trackedKeyEpochCount, 0)
+        XCTAssertGreaterThan(cache.epoch(forKey: "bystander"), bystanderEpoch)
+        XCTAssertGreaterThan(cache.epoch(forKey: "k2"), k2EpochBeforeFold)
+
+        // Prior captured epochs are safely rejected after the fold.
+        XCTAssertFalse(cache.setValue(99, forKey: "bystander", ifEpoch: bystanderEpoch))
+        XCTAssertFalse(cache.setValue(22, forKey: "k2", ifEpoch: k2EpochBeforeFold))
+        XCTAssertNil(cache.value(forKey: "bystander"))
+        XCTAssertNil(cache.value(forKey: "k2"))
+
+        // Fresh epoch capture after fold stores cleanly.
+        let freshBystanderEpoch = cache.epoch(forKey: "bystander")
+        XCTAssertTrue(cache.setValue(42, forKey: "bystander", ifEpoch: freshBystanderEpoch))
+        XCTAssertEqual(cache.value(forKey: "bystander"), 42)
+    }
+
+    func test_negativeCache_inFlightMissDoesNotPoisonCacheAfterConcurrentInvalidateMissing() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let probe = "com.halo.tests.race.missing.\(UUID().uuidString)"
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(1200.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { key in
+                let callNumber: Int = state.withLock { s in
+                    s.calls += 1
+                    return s.calls
+                }
+                if callNumber == 1 {
+                    // Simulate app launch / install calling invalidateMissing while
+                    // an earlier out-of-lock LaunchServices miss is still in flight.
+                    AppIconResolver.invalidateMissing(for: key)
+                    return nil
+                }
+                return state.withLock { $0.resolvedURL }
+            }
+        )
+
+        // Stale miss must NOT populate missingCache because invalidateMissing ran mid-flight.
+        XCTAssertNil(AppIconResolver.applicationURL(for: probe))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertFalse(
+            AppIconResolver._isMissingCachedForTests(probe),
+            "Stale miss after concurrent invalidateMissing must not poison negative cache"
+        )
+
+        // Immediate retry hits the resolver (not suppressed for 30s) and succeeds.
+        state.withLock { $0.resolvedURL = finderURL }
+        XCTAssertEqual(AppIconResolver.applicationURL(for: probe), finderURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+    }
+
+    func test_iconCgIconAndPrefetchIcon_inFlightInvalidationPreventsStaleCacheWriteback() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: (calls: 0, url: finderURL))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            urlResolver: { key in
+                let url = state.withLock { s -> URL in
+                    s.calls += 1
+                    return s.url
+                }
+                // Simulate concurrent invalidateIcon while out-of-lock resolution is in flight.
+                AppIconResolver.invalidateIcon(for: key)
+                return url
+            }
+        )
+
+        // 1. icon(for:) returns the resolved NSImage to caller, but skips caching stale result.
+        let probeIcon = "com.halo.tests.race.icon.\(UUID().uuidString)"
+        XCTAssertNotNil(AppIconResolver.icon(for: probeIcon))
+        XCTAssertNil(
+            AppIconResolver.cachedIcon(for: probeIcon),
+            "icon(for:) must not write stale NSImage back into cache after concurrent invalidateIcon"
+        )
+
+        // 2. cgIcon(for:) returns the CGImage to caller, but skips caching into both cache and cgCache.
+        let probeCG = "com.halo.tests.race.cgIcon.\(UUID().uuidString)"
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: probeCG))
+        XCTAssertNil(
+            AppIconResolver.cachedCGIcon(for: probeCG),
+            "cgIcon(for:) must not write stale CGImage back into cgCache after concurrent invalidateIcon"
+        )
+        XCTAssertNil(
+            AppIconResolver.cachedIcon(for: probeCG),
+            "cgIcon(for:) must not write stale NSImage back into cache after concurrent invalidateIcon"
+        )
+
+        // 3. prefetchIcon(bundleID:) skips writing stale NSImage into cache.
+        let probePrefetch = "com.halo.tests.race.prefetch.\(UUID().uuidString)"
+        AppIconResolver.prefetchIcon(bundleID: probePrefetch)
+        XCTAssertNil(
+            AppIconResolver.cachedIcon(for: probePrefetch),
+            "prefetchIcon must not write stale NSImage back into cache after concurrent invalidateIcon"
+        )
+        XCTAssertEqual(state.withLock { $0.calls }, 3)
+    }
 }
 

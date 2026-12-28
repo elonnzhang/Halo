@@ -680,6 +680,70 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isTaskCancelled && startEpoch == currentEpoch
     }
 
+    public static func shouldApplyWindowScopedSideEffect(
+        isWindowOpen: Bool,
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        isMatchingTaskID && shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isWindowOpen,
+            isTaskCancelled: isTaskCancelled,
+            startEpoch: startEpoch,
+            currentEpoch: currentEpoch
+        )
+    }
+
+    public static func shouldPresentImportPreview(
+        isWindowOpen: Bool,
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        canPresentLocalModal: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        canPresentLocalModal && shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isWindowOpen,
+            isTaskCancelled: isTaskCancelled,
+            isMatchingTaskID: isMatchingTaskID,
+            startEpoch: startEpoch,
+            currentEpoch: currentEpoch
+        )
+    }
+
+    public static func shouldApplyDoctorCleanup(
+        isWindowOpen: Bool,
+        isTaskCancelled: Bool,
+        isMatchingGeneration: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isWindowOpen,
+            isTaskCancelled: isTaskCancelled,
+            isMatchingTaskID: isMatchingGeneration,
+            startEpoch: startEpoch,
+            currentEpoch: currentEpoch
+        )
+    }
+
+    public static func shouldDeliverSceneLaunchSummary(
+        isWindowOpen: Bool,
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        shouldApplyWindowScopedSideEffect(
+            isWindowOpen: isWindowOpen,
+            isTaskCancelled: isTaskCancelled,
+            isMatchingTaskID: isMatchingTaskID,
+            startEpoch: startEpoch,
+            currentEpoch: currentEpoch
+        )
+    }
+
     public static func shouldCancelExportOnSheetDisappear(isWindowOpen: Bool) -> Bool {
         !isWindowOpen
     }

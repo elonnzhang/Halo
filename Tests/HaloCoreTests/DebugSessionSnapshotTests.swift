@@ -553,7 +553,7 @@ final class DebugSessionSnapshotTests: XCTestCase {
         let byToken = Dictionary(uniqueKeysWithValues: snapshot.usageSummary.map { ($0.appToken, $0) })
         XCTAssertEqual(byToken["com.acme.Alpha"]?.activations7d, 10)
         XCTAssertEqual(byToken["com.acme.Beta"]?.activations7d, 5)
-        XCTAssertEqual(byToken["com.acme.OnlyNegative"]?.activations7d, 0)
+        XCTAssertNil(byToken["com.acme.OnlyNegative"])
         XCTAssertEqual(byToken["com.acme.NaNDate"]?.lastUsedBucket, .weekOrOlder)
         XCTAssertEqual(byToken["com.acme.InfDate"]?.lastUsedBucket, .weekOrOlder)
 
@@ -743,14 +743,13 @@ final class DebugSessionSnapshotTests: XCTestCase {
             macOSVersion: "26.1.0"
         )
 
-        // System daemons are stripped before tokenization so normal apps stay app-01..app-03,
-        // while zero-activation and >=7d records are still preserved.
+        // System daemons and zero-activation records are stripped before tokenization
+        // so normal active apps stay app-01..app-02, while >=7d active records are preserved.
         XCTAssertEqual(
             anon.usageSummary,
             [
                 SnapshotUsageEntry(appToken: "app-01", activations7d: 25, lastUsedBucket: .underOneHour),
                 SnapshotUsageEntry(appToken: "app-02", activations7d: 10, lastUsedBucket: .weekOrOlder),
-                SnapshotUsageEntry(appToken: "app-03", activations7d: 0, lastUsedBucket: .underOneHour),
             ]
         )
 
@@ -767,7 +766,100 @@ final class DebugSessionSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(
             plain.usageSummary.map(\.appToken),
-            ["com.apple.Safari", "com.apple.Notes", "com.example.ZeroApp"]
+            ["com.apple.Safari", "com.apple.Notes"]
         )
+    }
+
+    func test_topUsage_excludesZeroAndNegativeActivations_withoutOverwritingRecencyOrConsumingSlotsOrTokens() {
+        // 1. Zero/negative records before active apps must be excluded and must not
+        //    overwrite an active app's recency bucket or shift anonymous app-XX tokens.
+        let mixedRecords = [
+            record("com.example.ZeroStub", name: "ZeroStub", activations: 0, ageSeconds: 5),
+            record("com.example.NegStub", name: "NegStub", activations: -7, ageSeconds: 10),
+            // Duplicate zero/negative stubs with much newer timestamps must not overwrite
+            // the active record's older lastUsedBucket.
+            record("com.example.OlderActive", name: "OlderActive", activations: 8, ageSeconds: 3 * 86_400),
+            record("com.example.OlderActive", name: "OlderActive Zero", activations: 0, ageSeconds: 30),
+            record("com.example.OlderActive", name: "OlderActive Neg", activations: -3, ageSeconds: 15),
+            record("com.example.WeekOldActive", name: "WeekOldActive", activations: 4, ageSeconds: 10 * 86_400),
+            record("com.example.WeekOldActive", name: "WeekOldActive Zero", activations: 0, ageSeconds: 20),
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.NonFiniteActive", name: "NonFiniteActive"),
+                activations: 2,
+                lastUsed: Date(timeIntervalSinceReferenceDate: .nan)
+            ),
+            record("com.example.NonFiniteActive", name: "NonFiniteActive Zero", activations: 0, ageSeconds: 10),
+        ]
+
+        let anonMixed = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: mixedRecords,
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(
+            anonMixed.usageSummary,
+            [
+                SnapshotUsageEntry(appToken: "app-01", activations7d: 8, lastUsedBucket: .underOneWeek),
+                SnapshotUsageEntry(appToken: "app-02", activations7d: 4, lastUsedBucket: .weekOrOlder),
+                SnapshotUsageEntry(appToken: "app-03", activations7d: 2, lastUsedBucket: .weekOrOlder),
+            ]
+        )
+
+        let plainMixed = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: mixedRecords,
+            settings: settings,
+            anonymize: false,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(
+            plainMixed.usageSummary.map(\.appToken),
+            ["com.example.OlderActive", "com.example.WeekOldActive", "com.example.NonFiniteActive"]
+        )
+
+        // 2. Zero/negative records must not consume usageEntryLimit (30) slots or shift tokens.
+        let inactiveRecords = (1...15).map { index in
+            record(
+                "com.example.inactive\(index)",
+                name: "Inactive \(index)",
+                activations: index.isMultiple(of: 2) ? 0 : -index,
+                ageSeconds: 10
+            )
+        }
+        let activeRecords = (1...DebugSessionSnapshot.usageEntryLimit).map { index in
+            record(
+                "com.example.active\(index)",
+                name: "Active \(index)",
+                activations: index,
+                ageSeconds: 60
+            )
+        }
+        let cappedSnapshot = DebugSessionSnapshot.make(
+            profiles: [],
+            activeProfileID: UUID(),
+            actions: [:],
+            usageRecords: inactiveRecords + activeRecords,
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(cappedSnapshot.usageSummary.count, DebugSessionSnapshot.usageEntryLimit)
+        XCTAssertEqual(cappedSnapshot.usageSummary.first?.appToken, "app-01")
+        XCTAssertEqual(cappedSnapshot.usageSummary.first?.activations7d, DebugSessionSnapshot.usageEntryLimit)
+        XCTAssertEqual(cappedSnapshot.usageSummary.last?.appToken, "app-30")
+        XCTAssertEqual(cappedSnapshot.usageSummary.last?.activations7d, 1)
+        XCTAssertTrue(cappedSnapshot.usageSummary.allSatisfy { $0.activations7d > 0 })
     }
 }

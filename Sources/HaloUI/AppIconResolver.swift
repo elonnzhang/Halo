@@ -36,15 +36,36 @@ public enum AppIconResolver {
             var entries: [String: Entry] = [:]
             var totalCost: Int = 0
             var clock: UInt64 = 0
+            var epochCounter: UInt64 = 0
+            var globalEpoch: UInt64 = 0
+            var keyEpochs: [String: UInt64] = [:]
         }
 
         let countLimit: Int
         let totalCostLimit: Int
+        let maxKeyEpochs: Int
         private let lock = OSAllocatedUnfairLock(uncheckedState: State())
 
-        init(countLimit: Int, totalCostLimit: Int = 0) {
-            self.countLimit = max(0, countLimit)
+        init(countLimit: Int, totalCostLimit: Int = 0, maxKeyEpochs: Int? = nil) {
+            let clampedCount = max(0, countLimit)
+            self.countLimit = clampedCount
             self.totalCostLimit = max(0, totalCostLimit)
+            if let maxKeyEpochs {
+                self.maxKeyEpochs = max(1, maxKeyEpochs)
+            } else {
+                let (scaled, overflow) = clampedCount.multipliedReportingOverflow(by: 4)
+                self.maxKeyEpochs = overflow ? Int.max : max(scaled, 256)
+            }
+        }
+
+        private static func currentEpochLocked(forKey key: String, in state: State) -> UInt64 {
+            max(state.globalEpoch, state.keyEpochs[key] ?? 0)
+        }
+
+        func epoch(forKey key: String) -> UInt64 {
+            lock.withLockUnchecked { state in
+                Self.currentEpochLocked(forKey: key, in: state)
+            }
         }
 
         private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
@@ -71,28 +92,96 @@ public enum AppIconResolver {
             }
         }
 
+        @discardableResult
+        private func setValueLocked(
+            _ value: Value,
+            forKey key: String,
+            clampedCost: Int,
+            in state: inout State,
+            displaced: inout [Value]
+        ) -> Bool {
+            state.clock &+= 1
+            if let existing = state.entries.removeValue(forKey: key) {
+                Self.subtractCost(existing.cost, from: &state)
+                displaced.append(existing.value)
+            }
+            if totalCostLimit > 0, clampedCost > totalCostLimit {
+                return false
+            }
+            evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
+            state.entries[key] = Entry(
+                value: value,
+                cost: clampedCost,
+                lastAccess: state.clock
+            )
+            state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
+            evictIfNeeded(&state, keeping: key, evicted: &displaced)
+            return true
+        }
+
         func setValue(_ value: Value, forKey key: String, cost: Int = 0) {
             let clampedCost = max(0, cost)
             var displaced: [Value] = []
             lock.withLockUnchecked { state in
-                state.clock &+= 1
-                if let existing = state.entries.removeValue(forKey: key) {
-                    Self.subtractCost(existing.cost, from: &state)
-                    displaced.append(existing.value)
-                }
-                if totalCostLimit > 0, clampedCost > totalCostLimit {
-                    return
-                }
-                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
-                state.entries[key] = Entry(
-                    value: value,
-                    cost: clampedCost,
-                    lastAccess: state.clock
+                _ = setValueLocked(
+                    value,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
                 )
-                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
-                evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
             withExtendedLifetime(displaced) {}
+        }
+
+        /// Write `value` for `key` only when `key`'s invalidation epoch still
+        /// matches `expectedEpoch`. Returns `true` if `value` was stored.
+        @discardableResult
+        func setValue(
+            _ value: Value,
+            forKey key: String,
+            cost: Int = 0,
+            ifEpoch expectedEpoch: UInt64
+        ) -> Bool {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            let stored: Bool = lock.withLockUnchecked { state in
+                guard Self.currentEpochLocked(forKey: key, in: state) == expectedEpoch else {
+                    return false
+                }
+                return setValueLocked(
+                    value,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
+                )
+            }
+            withExtendedLifetime(displaced) {}
+            return stored
+        }
+
+        private func setValueIfAbsentLocked(
+            _ value: Value,
+            forKey key: String,
+            clampedCost: Int,
+            in state: inout State,
+            displaced: inout [Value]
+        ) -> Bool {
+            guard state.entries[key] == nil else { return false }
+            if totalCostLimit > 0, clampedCost > totalCostLimit {
+                return false
+            }
+            evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
+            state.clock &+= 1
+            state.entries[key] = Entry(
+                value: value,
+                cost: clampedCost,
+                lastAccess: state.clock
+            )
+            state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
+            evictIfNeeded(&state, keeping: key, evicted: &displaced)
+            return true
         }
 
         /// Insert `value` only when `key` is not already cached. Keeps an
@@ -102,21 +191,43 @@ public enum AppIconResolver {
             let clampedCost = max(0, cost)
             var displaced: [Value] = []
             lock.withLockUnchecked { state in
-                guard state.entries[key] == nil else { return }
-                if totalCostLimit > 0, clampedCost > totalCostLimit {
-                    return
-                }
-                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
-                state.clock &+= 1
-                state.entries[key] = Entry(
-                    value: value,
-                    cost: clampedCost,
-                    lastAccess: state.clock
+                _ = setValueIfAbsentLocked(
+                    value,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
                 )
-                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
-                evictIfNeeded(&state, keeping: key, evicted: &displaced)
             }
             withExtendedLifetime(displaced) {}
+        }
+
+        /// Insert `value` only when `key` is not already cached and its
+        /// invalidation epoch still matches `expectedEpoch`. Returns `true`
+        /// if `value` was inserted.
+        @discardableResult
+        func setValueIfAbsent(
+            _ value: Value,
+            forKey key: String,
+            cost: Int = 0,
+            ifEpoch expectedEpoch: UInt64
+        ) -> Bool {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            let inserted: Bool = lock.withLockUnchecked { state in
+                guard Self.currentEpochLocked(forKey: key, in: state) == expectedEpoch else {
+                    return false
+                }
+                return setValueIfAbsentLocked(
+                    value,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
+                )
+            }
+            withExtendedLifetime(displaced) {}
+            return inserted
         }
 
         /// Atomically return the existing cached value for `key` (promoting it
@@ -131,18 +242,47 @@ public enum AppIconResolver {
                     state.entries.values[index].lastAccess = state.clock
                     return state.entries.values[index].value
                 }
-                if totalCostLimit > 0, clampedCost > totalCostLimit {
+                _ = setValueIfAbsentLocked(
+                    candidate,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
+                )
+                return candidate
+            }
+            withExtendedLifetime(displaced) {}
+            return result
+        }
+
+        /// Atomically return the existing cached value for `key` (promoting it
+        /// to MRU), or — only when `key`'s invalidation epoch still matches
+        /// `expectedEpoch` — insert `candidate` and return it. On an epoch
+        /// mismatch with no cached entry, returns `candidate` without caching it.
+        func getOrInsert(
+            _ candidate: Value,
+            forKey key: String,
+            cost: Int = 0,
+            ifEpoch expectedEpoch: UInt64
+        ) -> Value {
+            let clampedCost = max(0, cost)
+            var displaced: [Value] = []
+            let result: Value = lock.withLockUnchecked { state in
+                if let index = state.entries.index(forKey: key) {
+                    state.clock &+= 1
+                    state.entries.values[index].lastAccess = state.clock
+                    return state.entries.values[index].value
+                }
+                guard Self.currentEpochLocked(forKey: key, in: state) == expectedEpoch else {
                     return candidate
                 }
-                evictForCostHeadroom(&state, incomingCost: clampedCost, evicted: &displaced)
-                state.clock &+= 1
-                state.entries[key] = Entry(
-                    value: candidate,
-                    cost: clampedCost,
-                    lastAccess: state.clock
+                _ = setValueIfAbsentLocked(
+                    candidate,
+                    forKey: key,
+                    clampedCost: clampedCost,
+                    in: &state,
+                    displaced: &displaced
                 )
-                state.totalCost = Self.saturatingAdd(state.totalCost, clampedCost)
-                evictIfNeeded(&state, keeping: key, evicted: &displaced)
                 return candidate
             }
             withExtendedLifetime(displaced) {}
@@ -156,6 +296,13 @@ public enum AppIconResolver {
                     Self.subtractCost(existing.cost, from: &state)
                     removed = existing.value
                 }
+                state.epochCounter &+= 1
+                if state.keyEpochs[key] == nil && state.keyEpochs.count >= maxKeyEpochs {
+                    state.globalEpoch = state.epochCounter
+                    state.keyEpochs.removeAll(keepingCapacity: true)
+                } else {
+                    state.keyEpochs[key] = state.epochCounter
+                }
             }
             withExtendedLifetime(removed) {}
         }
@@ -166,6 +313,9 @@ public enum AppIconResolver {
                 removed = state.entries.values.map(\.value)
                 state.entries.removeAll(keepingCapacity: false)
                 state.totalCost = 0
+                state.epochCounter &+= 1
+                state.globalEpoch = state.epochCounter
+                state.keyEpochs.removeAll(keepingCapacity: false)
             }
             withExtendedLifetime(removed) {}
         }
@@ -176,6 +326,10 @@ public enum AppIconResolver {
 
         var totalCost: Int {
             lock.withLockUnchecked { $0.totalCost }
+        }
+
+        var trackedKeyEpochCount: Int {
+            lock.withLockUnchecked { $0.keyEpochs.count }
         }
 
         /// Make room for `incomingCost` before adding it to `state.totalCost`
@@ -291,10 +445,11 @@ public enum AppIconResolver {
         if isMissingCached(key, now: now) {
             return nil
         }
+        let missingEpoch = missingCache.epoch(forKey: key)
         guard let url = resolver(key) else {
             let expiresAt = now + ttl
             if ttl.isFinite, ttl > 0, now.isFinite, expiresAt.isFinite {
-                missingCache.setValue(expiresAt, forKey: key)
+                missingCache.setValue(expiresAt, forKey: key, ifEpoch: missingEpoch)
             }
             return nil
         }
@@ -393,6 +548,7 @@ public enum AppIconResolver {
         if let cached = nameCache.value(forKey: cacheKey) {
             return cached
         }
+        let nameEpoch = nameCache.epoch(forKey: cacheKey)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cacheKey, isDirectory: &isDirectory),
               isDirectory.boolValue,
@@ -405,7 +561,7 @@ public enum AppIconResolver {
             info: bundle.infoDictionary,
             bundleURL: standardizedURL
         )
-        return nameCache.getOrInsert(resolved, forKey: cacheKey)
+        return nameCache.getOrInsert(resolved, forKey: cacheKey, ifEpoch: nameEpoch)
     }
 
     /// Clear cached localized app display names (for example on manual
@@ -442,10 +598,11 @@ public enum AppIconResolver {
         if let cached = cache.value(forKey: key) {
             return cached
         }
+        let iconEpoch = cache.epoch(forKey: key)
         guard let url = resolveApplicationURL(forKey: key)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
-        return cache.getOrInsert(image, forKey: key)
+        return cache.getOrInsert(image, forKey: key, ifEpoch: iconEpoch)
     }
 
     /// Return a pre-decoded fixed-resolution `CGImage` ready for zero-stall
@@ -458,15 +615,18 @@ public enum AppIconResolver {
     /// `cgIcon` loads a thread-private `NSImage`, rasterizes it into a
     /// private `CGContext` (installing it only as the calling thread's
     /// `NSGraphicsContext`), and only publishes `loaded` into `cache` via
-    /// `setValueIfAbsent` after rasterization completes — avoiding both an
-    /// `NSImage.copy()` and any cross-thread `_reps` race while SwiftUI
-    /// views draw from `cache`. Two threads racing on the same cold icon
-    /// both decode it and the last `cgCache` write wins, which is harmless.
+    /// epoch-checked `setValueIfAbsent` and `cg` into `cgCache` via
+    /// epoch-checked `getOrInsert` after rasterization completes — avoiding
+    /// both an `NSImage.copy()`, any cross-thread `_reps` race while SwiftUI
+    /// views draw from `cache`, and stale writebacks across concurrent
+    /// invalidations.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
         guard let key = normalizedBundleID(bundleID) else { return nil }
         if let cached = cgCache.value(forKey: key) {
             return cached
         }
+        let cgEpoch = cgCache.epoch(forKey: key)
+        let iconEpoch = cache.epoch(forKey: key)
         let resolvedURL: URL
         if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
@@ -476,10 +636,17 @@ public enum AppIconResolver {
         }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
         guard let cg = rasterize(loaded, pixelSide: bitmapPixelSide) else { return nil }
-        missingCache.removeValue(forKey: key)
-        cache.setValueIfAbsent(loaded, forKey: key)
-        cgCache.setValue(cg, forKey: key, cost: bitmapPixelSide * bitmapPixelSide * 4)
-        return cg
+        let insertedIcon = cache.setValueIfAbsent(loaded, forKey: key, ifEpoch: iconEpoch)
+        let result = cgCache.getOrInsert(
+            cg,
+            forKey: key,
+            cost: bitmapPixelSide * bitmapPixelSide * 4,
+            ifEpoch: cgEpoch
+        )
+        if insertedIcon || cgCache.epoch(forKey: key) == cgEpoch {
+            missingCache.removeValue(forKey: key)
+        }
+        return result
     }
 
     /// Non-blocking cache lookup for rendering hot paths.
@@ -499,6 +666,7 @@ public enum AppIconResolver {
     public static func prefetchIcon(bundleID: String, url: URL? = nil) {
         guard let key = normalizedBundleID(bundleID) else { return }
         if cache.value(forKey: key) != nil { return }
+        let iconEpoch = cache.epoch(forKey: key)
         let resolvedURL: URL
         if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
@@ -507,8 +675,9 @@ public enum AppIconResolver {
             resolvedURL = discoveredURL
         }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
-        missingCache.removeValue(forKey: key)
-        _ = cache.getOrInsert(loaded, forKey: key)
+        if cache.setValueIfAbsent(loaded, forKey: key, ifEpoch: iconEpoch) {
+            missingCache.removeValue(forKey: key)
+        }
     }
 
     /// Force-load and cache an `NSImage` + pre-decoded `CGImage`.

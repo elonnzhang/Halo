@@ -321,13 +321,26 @@ public enum LauncherOnboardingTransitionPolicy {
 ///
 /// While the system is suspended or screen-locked (`isSystemSuspended == true`),
 /// dismissing the launcher sets `state.phase = .hidden`, which schedules
-/// `phaseObserver` on the next MainActor turn. Replaying display-topology
-/// checks, deferred activations, or slot refreshes during sleep/lock would scan
-/// running apps and spawn background warmup tasks while sleeping. Those flags
-/// remain queued and replay cleanly on resume/unlock (or next summon) once the
+/// `phaseObserver` on the next MainActor turn, and macOS may still emit screen
+/// parameter or workspace lifecycle notifications during sleep/lock transitions.
+/// Gating display-topology checks, workspace lifecycle work, icon warmups, and
+/// deferred post-hidden replays keeps suspend/lock zero-work while queueing
+/// dirty flags to replay cleanly on resume/unlock (or next summon) once the
 /// launcher is hidden and outside ALL Launchpad.
 public enum LauncherSuspendPolicy {
     public static func shouldReplayDeferredWorkOnHidden(isSystemSuspended: Bool) -> Bool {
+        !isSystemSuspended
+    }
+
+    public static func shouldHandleScreenParametersChange(isSystemSuspended: Bool) -> Bool {
+        !isSystemSuspended
+    }
+
+    public static func shouldHandleWorkspaceLifecycleEvent(isSystemSuspended: Bool) -> Bool {
+        !isSystemSuspended
+    }
+
+    public static func shouldStartIconWarmup(isSystemSuspended: Bool) -> Bool {
         !isSystemSuspended
     }
 

@@ -2174,6 +2174,39 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
     }
 
+    func test_suspendPolicy_shouldHandleScreenParametersChange() {
+        XCTAssertTrue(
+            LauncherSuspendPolicy.shouldHandleScreenParametersChange(isSystemSuspended: false),
+            "screen parameter changes must schedule display topology checks when awake"
+        )
+        XCTAssertFalse(
+            LauncherSuspendPolicy.shouldHandleScreenParametersChange(isSystemSuspended: true),
+            "screen parameter changes must defer while suspended/locked instead of spawning timers"
+        )
+    }
+
+    func test_suspendPolicy_shouldHandleWorkspaceLifecycleEvent() {
+        XCTAssertTrue(
+            LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(isSystemSuspended: false),
+            "workspace activation/launch/terminate events must run normally when awake"
+        )
+        XCTAssertFalse(
+            LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(isSystemSuspended: true),
+            "workspace lifecycle events must defer heavy refresh/warmup work while suspended/locked"
+        )
+    }
+
+    func test_suspendPolicy_shouldStartIconWarmup() {
+        XCTAssertTrue(
+            LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: false),
+            "background icon warmup tasks may start when the system is awake"
+        )
+        XCTAssertFalse(
+            LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: true),
+            "background icon warmup tasks must not start while suspended/locked"
+        )
+    }
+
     func test_suspendPolicy_shouldReplayDeferredWorkOnResume_exhaustive16CombinationTruthTable() {
         let cases: [(hidden: Bool, gridMode: Bool, pendingRefresh: Bool, deferredActivation: Bool, expected: Bool)] = [
             (false, false, false, false, false),

@@ -98,9 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// deferred external activation for post-hidden replay.
     private var preserveDeferredActivationOnGridDismiss = false
     /// Set when slot refresh work arrives during a cold-launch `.committing`
-    /// dwell or while ALL Launchpad is open; replayed once the launcher hides
-    /// (or on wheel return / re-summon).
+    /// dwell, while ALL Launchpad is open, or during system suspend/lock;
+    /// replayed once the launcher hides (or on wake/unlock / wheel return / re-summon).
     private var pendingSlotRefresh = false
+    /// Set when a workspace launch/terminate event is deferred during system
+    /// suspend/lock so secondary windows receive a single coalesced refresh on wake.
+    private var pendingRunningAppsChangeNotification = false
     private var phaseObserver: AnyCancellable?
     private var isLaunchingScene = false
     /// Set while a profile pill context menu is opened so releasing a held
@@ -123,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sceneLaunchFallbackGeneration: UInt = 0
     private var sceneLaunchTask: Task<Void, Never>?
     private var slotIconWarmupTask: Task<Void, Never>?
-    private var inFlightIconWarmups: Set<String> = []
+    private var inFlightIconWarmupTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var allWarmupTask: Task<Void, Never>?
     private var isSystemSuspended = false
     private var pendingShakeOrigin: NSPoint?
@@ -459,7 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         arc?.cancelPendingWindowRaise()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
-        inFlightIconWarmups.removeAll()
+        cancelAllIconWarmupTasks()
         artworkLoad?.cancel()
         artworkLoad = nil
         prefsObserver?.cancel()
@@ -700,7 +703,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.scheduleDisplayTopologyCheck()
+                guard let self else { return }
+                guard LauncherSuspendPolicy.shouldHandleScreenParametersChange(
+                    isSystemSuspended: self.isSystemSuspended
+                ) else {
+                    self.pendingDisplayTopologyCheck = true
+                    return
+                }
+                self.scheduleDisplayTopologyCheck()
             }
         }
     }
@@ -709,7 +719,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         displaySwitchTask?.cancel()
         displaySwitchTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  LauncherSuspendPolicy.shouldHandleScreenParametersChange(
+                      isSystemSuspended: self.isSystemSuspended
+                  )
+            else { return }
             self.displaySwitchTask = nil
             self.applyDisplayAutoSwitch(for: Self.currentDisplayTopology())
         }
@@ -1065,6 +1080,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // are not Sendable).
             Task { @MainActor in
                 guard let self = self else { return }
+                guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
+                    isSystemSuspended: self.isSystemSuspended
+                ) else {
+                    self.nameCache[bid] = name
+                    self.lastFrontmostBundleID = bid
+                    if let deferred = LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                        for: bid,
+                        selfBundleID: Bundle.main.bundleIdentifier,
+                        canAutoSwitch: false
+                    ) {
+                        self.pendingPostCommitActivationBundleID = deferred
+                    }
+                    self.pendingSlotRefresh = true
+                    return
+                }
                 self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 PerfSignpost.measure("activation") {
                     self.handleActivation(bundleID: bid, name: name, activatedAt: activatedAt)
@@ -1090,10 +1120,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AppIconResolver.invalidateMissing(for: bid)
                 let isOnWheel = self.state.slots.contains(where: { $0.app?.bundleID == bid })
                 guard isRegular || isOnWheel else { return }
-                self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 if let localizedName {
                     self.nameCache[bid] = localizedName
                 }
+                guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
+                    isSystemSuspended: self.isSystemSuspended
+                ) else {
+                    self.summonGeneration &+= 1
+                    self.summonRunningIDs = nil
+                    self.pendingSlotRefresh = true
+                    self.pendingRunningAppsChangeNotification = true
+                    return
+                }
+                self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 if isRegular {
                     self.handleRunningAppsChanged(
                         launchedBundleID: bid,
@@ -1133,6 +1172,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     || self.state.slots.contains(where: { $0.app?.bundleID == bid })
                     || (self.state.isGridMode && self.state.gridState.runningBundleIDs.contains(bid))
                 else { return }
+                guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
+                    isSystemSuspended: self.isSystemSuspended
+                ) else {
+                    self.summonGeneration &+= 1
+                    self.summonRunningIDs = nil
+                    if self.lastFrontmostBundleID == bid {
+                        self.lastFrontmostBundleID = nil
+                    }
+                    if self.pendingPostCommitActivationBundleID == bid {
+                        self.pendingPostCommitActivationBundleID = nil
+                    }
+                    self.pendingSlotRefresh = true
+                    self.pendingRunningAppsChangeNotification = true
+                    return
+                }
                 self.handleRunningAppsChanged(terminatedBundleID: bid)
             }
         }
@@ -1228,13 +1282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleSystemSuspendOrLock() {
         isSystemSuspended = true
-        displaySwitchTask?.cancel()
-        displaySwitchTask = nil
+        if displaySwitchTask != nil {
+            displaySwitchTask?.cancel()
+            displaySwitchTask = nil
+            pendingDisplayTopologyCheck = true
+        }
         allWarmupTask?.cancel()
         allWarmupTask = nil
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
-        inFlightIconWarmups.removeAll()
+        cancelAllIconWarmupTasks()
         if artworkLoad != nil {
             artworkLoad?.cancel()
             artworkLoad = nil
@@ -1271,6 +1328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         hotkey?.resetHoldState()
         input?.syncShiftState()
+        pendingDisplayTopologyCheck = false
         scheduleDisplayTopologyCheck()
         if LauncherSuspendPolicy.shouldReplayDeferredWorkOnResume(
             isLauncherHidden: state.phase == .hidden,
@@ -1280,6 +1338,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) {
             replayDeferredPostHiddenWork(includeDisplayCheck: false)
         }
+        if pendingRunningAppsChangeNotification {
+            pendingRunningAppsChangeNotification = false
+            NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+        }
+        updateMenuBarFocusState()
         if artworkProfileID == nil {
             loadArtwork(for: prefs.activeProfileID)
         }
@@ -1664,13 +1727,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for slot in state.slots {
             guard let bid = slot.app?.bundleID,
                   AppIconResolver.cachedIcon(for: bid) == nil,
-                  !inFlightIconWarmups.contains(bid),
+                  inFlightIconWarmupTasks[bid] == nil,
                   seenCold.insert(bid).inserted
             else { continue }
             coldSlotBundleIDs.append(bid)
         }
         slotIconWarmupTask?.cancel()
-        if coldSlotBundleIDs.isEmpty {
+        if coldSlotBundleIDs.isEmpty
+            || !LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: isSystemSuspended) {
             slotIconWarmupTask = nil
         } else {
             slotIconWarmupTask = Task.detached(priority: .utility) {
@@ -1682,20 +1746,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func cancelAllIconWarmupTasks() {
+        let tasks = inFlightIconWarmupTasks.values.map(\.task)
+        inFlightIconWarmupTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
     /// Deduplicate concurrent background `NSImage` warmups (for example when
     /// `didLaunch` and `didActivate` fire back-to-back for the same app).
     private func enqueueIconWarmup(bundleID: String, url: URL?) {
+        guard LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: isSystemSuspended) else {
+            return
+        }
         let bid = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty,
               AppIconResolver.cachedIcon(for: bid) == nil,
-              inFlightIconWarmups.insert(bid).inserted
+              inFlightIconWarmupTasks[bid] == nil
         else { return }
-        Task { @MainActor [weak self] in
-            defer { self?.inFlightIconWarmups.remove(bid) }
-            await Task.detached(priority: .utility) {
+        let warmupID = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.inFlightIconWarmupTasks[bid]?.id == warmupID {
+                    self.inFlightIconWarmupTasks.removeValue(forKey: bid)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .utility) {
+                guard !Task.isCancelled else { return }
                 AppIconResolver.prefetchIcon(bundleID: bid, url: url)
-            }.value
+            }
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
         }
+        inFlightIconWarmupTasks[bid] = (id: warmupID, task: task)
     }
 
     private func refreshLayoutEnvelope(activeDisplayCount: Int? = nil, runningDockBundleIDs: [String]? = nil) {
@@ -1768,6 +1856,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         HaloLog.summon.debug("summon source=\(source)")
         isSystemSuspended = false
+        if pendingRunningAppsChangeNotification {
+            pendingRunningAppsChangeNotification = false
+            NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+        }
         if artworkProfileID == nil {
             loadArtwork(for: prefs.activeProfileID)
         }

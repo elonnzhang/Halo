@@ -2005,6 +2005,172 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         )
     }
 
+    func test_settingsWindowVisibilityPolicy_profileTransferDoctorAndSceneGuards_exhaustiveTruthTables() {
+        // 1. 5-arg shouldApplyWindowScopedSideEffect (16-case truth table)
+        var sideEffectCases = 0
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for isMatchingTaskID in [false, true] {
+                    for sameEpoch in [false, true] {
+                        sideEffectCases += 1
+                        let startEpoch: UInt64 = 10
+                        let currentEpoch: UInt64 = sameEpoch ? 10 : 11
+                        let expected = isWindowOpen && !isTaskCancelled && isMatchingTaskID && sameEpoch
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                                isWindowOpen: isWindowOpen,
+                                isTaskCancelled: isTaskCancelled,
+                                isMatchingTaskID: isMatchingTaskID,
+                                startEpoch: startEpoch,
+                                currentEpoch: currentEpoch
+                            ),
+                            expected,
+                            "Mismatch for open=\(isWindowOpen) cancelled=\(isTaskCancelled) match=\(isMatchingTaskID) sameEpoch=\(sameEpoch)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(sideEffectCases, 16)
+
+        // 2. shouldPresentImportPreview (32-case truth table)
+        var importPreviewCases = 0
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for isMatchingTaskID in [false, true] {
+                    for canPresentLocalModal in [false, true] {
+                        for sameEpoch in [false, true] {
+                            importPreviewCases += 1
+                            let startEpoch: UInt64 = 20
+                            let currentEpoch: UInt64 = sameEpoch ? 20 : 21
+                            let expected = isWindowOpen
+                                && !isTaskCancelled
+                                && isMatchingTaskID
+                                && canPresentLocalModal
+                                && sameEpoch
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
+                                    isWindowOpen: isWindowOpen,
+                                    isTaskCancelled: isTaskCancelled,
+                                    isMatchingTaskID: isMatchingTaskID,
+                                    canPresentLocalModal: canPresentLocalModal,
+                                    startEpoch: startEpoch,
+                                    currentEpoch: currentEpoch
+                                ),
+                                expected,
+                                "Mismatch for open=\(isWindowOpen) cancelled=\(isTaskCancelled) match=\(isMatchingTaskID) modal=\(canPresentLocalModal) sameEpoch=\(sameEpoch)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(importPreviewCases, 32)
+
+        // 3. shouldApplyDoctorCleanup (16-case truth table)
+        var doctorCleanupCases = 0
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for isMatchingGeneration in [false, true] {
+                    for sameEpoch in [false, true] {
+                        doctorCleanupCases += 1
+                        let startEpoch: UInt64 = 30
+                        let currentEpoch: UInt64 = sameEpoch ? 30 : 31
+                        let expected = isWindowOpen
+                            && !isTaskCancelled
+                            && isMatchingGeneration
+                            && sameEpoch
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                                isWindowOpen: isWindowOpen,
+                                isTaskCancelled: isTaskCancelled,
+                                isMatchingGeneration: isMatchingGeneration,
+                                startEpoch: startEpoch,
+                                currentEpoch: currentEpoch
+                            ),
+                            expected,
+                            "Mismatch for open=\(isWindowOpen) cancelled=\(isTaskCancelled) gen=\(isMatchingGeneration) sameEpoch=\(sameEpoch)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(doctorCleanupCases, 16)
+
+        // 4. shouldDeliverSceneLaunchSummary (16-case truth table)
+        var sceneLaunchCases = 0
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for isMatchingTaskID in [false, true] {
+                    for sameEpoch in [false, true] {
+                        sceneLaunchCases += 1
+                        let startEpoch: UInt64 = 40
+                        let currentEpoch: UInt64 = sameEpoch ? 40 : 41
+                        let expected = isWindowOpen
+                            && !isTaskCancelled
+                            && isMatchingTaskID
+                            && sameEpoch
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
+                                isWindowOpen: isWindowOpen,
+                                isTaskCancelled: isTaskCancelled,
+                                isMatchingTaskID: isMatchingTaskID,
+                                startEpoch: startEpoch,
+                                currentEpoch: currentEpoch
+                            ),
+                            expected,
+                            "Mismatch for open=\(isWindowOpen) cancelled=\(isTaskCancelled) match=\(isMatchingTaskID) sameEpoch=\(sameEpoch)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(sceneLaunchCases, 16)
+
+        // Rapid close/reopen coalescing scenarios (including UInt64.max -> 0 wrap-around):
+        // Settings window appears open again in a new session epoch, so stale import preview,
+        // Config Doctor cleanup, scene launch summary, and post-panel export/import work must all be blocked.
+        for (start, current) in [(UInt64(5), UInt64(6)), (UInt64.max, UInt64(0))] {
+            XCTAssertFalse(
+                SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
+                    isWindowOpen: true,
+                    isTaskCancelled: false,
+                    isMatchingTaskID: true,
+                    canPresentLocalModal: true,
+                    startEpoch: start,
+                    currentEpoch: current
+                )
+            )
+            XCTAssertFalse(
+                SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                    isWindowOpen: true,
+                    isTaskCancelled: false,
+                    isMatchingGeneration: true,
+                    startEpoch: start,
+                    currentEpoch: current
+                )
+            )
+            XCTAssertFalse(
+                SettingsWindowVisibilityPolicy.shouldDeliverSceneLaunchSummary(
+                    isWindowOpen: true,
+                    isTaskCancelled: false,
+                    isMatchingTaskID: true,
+                    startEpoch: start,
+                    currentEpoch: current
+                )
+            )
+            XCTAssertFalse(
+                SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                    isWindowOpen: true,
+                    isTaskCancelled: false,
+                    isMatchingTaskID: true,
+                    startEpoch: start,
+                    currentEpoch: current
+                )
+            )
+        }
+    }
+
     // MARK: - ActionsFocusTransitionPolicy
 
     func test_actionsFocusTransitionPolicy_exhaustiveTruthTableAndRevealScenarios() {
