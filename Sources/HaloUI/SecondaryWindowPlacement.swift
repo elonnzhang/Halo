@@ -393,6 +393,38 @@ public enum StudioWindowLifecyclePolicy {
         !isPresentingModalPanel && !hasActiveModalWindow
     }
 
+    public static func canDismissToolSheet(
+        isGenerating: Bool,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !isGenerating && !isPresentingModalPanel
+    }
+
+    public static func canRunToolFilePicker(
+        isGenerating: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        !isGenerating && !isPresentingModalPanel && !hasActiveModalWindow
+    }
+
+    public static func shouldApplyToolFilePickerResult(
+        isWindowOpen: Bool,
+        isToolSheetPresented: Bool,
+        isGenerating: Bool
+    ) -> Bool {
+        isWindowOpen && isToolSheetPresented && !isGenerating
+    }
+
+    public static func shouldContinueAfterProfileFilePanel(
+        isWindowOpen: Bool,
+        isSameProfile: Bool,
+        profileExists: Bool,
+        isSameEpoch: Bool
+    ) -> Bool {
+        isWindowOpen && isSameProfile && profileExists && isSameEpoch
+    }
+
     public static func shouldDismissColorPanelOnClose(
         hasOtherVisibleSecondaryWindow _: Bool
     ) -> Bool {
@@ -451,6 +483,30 @@ public enum ModalAlertPresentationPolicy {
         hasActiveModalWindow: Bool
     ) -> Bool {
         isSheetVisible && !isPresentingSavePanel && !hasActiveModalWindow
+    }
+
+    public static func shouldApplyModalPickerResult(
+        isSheetVisible: Bool,
+        hasFinished: Bool
+    ) -> Bool {
+        isSheetVisible && !hasFinished
+    }
+
+    public static func shouldApplyDeferredInitialFocus(
+        isSheetVisible: Bool,
+        hasFinished: Bool,
+        isPresentingModalPanel: Bool,
+        hasCurrentFocus: Bool
+    ) -> Bool {
+        isSheetVisible && !hasFinished && !isPresentingModalPanel && !hasCurrentFocus
+    }
+
+    public static func canRunSheetAction(
+        hasFinished: Bool,
+        isBusy: Bool,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !hasFinished && !isBusy && !isPresentingModalPanel
     }
 }
 

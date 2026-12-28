@@ -1466,4 +1466,26 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertFalse(window.backdrop.isWindowVisible, "static residual backdrop must hide immediately on inactive resumeCursorTracking")
         XCTAssertFalse(window.backdrop.isHiding)
     }
+
+    // MARK: - DwellWidgets post-sleep guard
+
+    func test_dwellWidgets_shouldMarkReady_truthTable() {
+        let cases: [(isCancelled: Bool, isIdle: Bool, expected: Bool)] = [
+            (false, true, true),
+            (false, false, false),
+            (true, true, false),
+            (true, false, false),
+        ]
+
+        for entry in cases {
+            XCTAssertEqual(
+                DwellWidgets.shouldMarkReady(
+                    isCancelled: entry.isCancelled,
+                    isIdle: entry.isIdle
+                ),
+                entry.expected,
+                "isCancelled=\(entry.isCancelled), isIdle=\(entry.isIdle)"
+            )
+        }
+    }
 }

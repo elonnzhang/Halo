@@ -181,17 +181,24 @@ struct StudioToolSettings: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var modelFieldFocused: Bool
 
+    private var canDismissToolSheet: Bool {
+        StudioWindowLifecyclePolicy.canDismissToolSheet(
+            isGenerating: model.generating,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HaloSheetHeader("Local generation tools") {
                 EmptyView()
             } trailing: {
                 Button("Done") {
-                    if !model.generating { dismiss() }
+                    if canDismissToolSheet { dismiss() }
                 }
                 .compatGlassProminentButtonStyle()
                 .keyboardShortcut(modelFieldFocused ? nil : .defaultAction)
-                .disabled(model.generating)
+                .disabled(!canDismissToolSheet)
             }
             Divider()
             Form {
@@ -210,17 +217,25 @@ struct StudioToolSettings: View {
                         }
                     } else { ProgressView().controlSize(.small) }
                     HStack(spacing: 8) {
-                        Button("Detect again") { tools.detect(tools.provider) }
-                            .compatGlassButtonStyle()
+                        Button("Detect again") {
+                            guard canDismissToolSheet else { return }
+                            tools.detect(tools.provider)
+                        }
+                        .compatGlassButtonStyle()
+                        .disabled(!canDismissToolSheet)
                         Button("Choose executable…") {
                             choose { tools.detect(tools.provider, custom: $0) }
                         }
                         .compatGlassButtonStyle()
-                        .disabled(model.isPresentingModalPanel)
+                        .disabled(!canDismissToolSheet)
                         if StudioCLI.trimmedNonEmpty(tools.customPath(for: tools.provider)) != nil {
-                            Button("Clear") { tools.detect(tools.provider, custom: "") }
-                                .compatGlassButtonStyle()
-                                .accessibilityLabel(Text("Clear custom executable"))
+                            Button("Clear") {
+                                guard canDismissToolSheet else { return }
+                                tools.detect(tools.provider, custom: "")
+                            }
+                            .compatGlassButtonStyle()
+                            .disabled(!canDismissToolSheet)
+                            .accessibilityLabel(Text("Clear custom executable"))
                         }
                     }
                     .compatGlassEffectContainer(spacing: 8)
@@ -242,34 +257,42 @@ struct StudioToolSettings: View {
                         HStack(spacing: 6) {
                             if let trimmedImageTool = StudioCLI.trimmedNonEmpty(tools.imageTool) {
                                 fileLabel(trimmedImageTool)
-                                Button("Clear") { tools.imageTool = "" }
-                                    .buttonStyle(.borderless)
-                                    .foregroundStyle(.secondary)
-                                    .controlSize(.small)
-                                    .fixedSize()
-                                    .accessibilityLabel(Text("Clear sd-cli"))
+                                Button("Clear") {
+                                    guard canDismissToolSheet else { return }
+                                    tools.imageTool = ""
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .controlSize(.small)
+                                .fixedSize()
+                                .disabled(!canDismissToolSheet)
+                                .accessibilityLabel(Text("Clear sd-cli"))
                             }
                             Button("Choose…") { choose { tools.imageTool = $0 } }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
-                                .disabled(model.isPresentingModalPanel)
+                                .disabled(!canDismissToolSheet)
                         }
                     }
                     LabeledContent("Model file") {
                         HStack(spacing: 6) {
                             if let trimmedModelFile = StudioCLI.trimmedNonEmpty(tools.modelFile) {
                                 fileLabel(trimmedModelFile)
-                                Button("Clear") { tools.modelFile = "" }
-                                    .buttonStyle(.borderless)
-                                    .foregroundStyle(.secondary)
-                                    .controlSize(.small)
-                                    .fixedSize()
-                                    .accessibilityLabel(Text("Clear model file"))
+                                Button("Clear") {
+                                    guard canDismissToolSheet else { return }
+                                    tools.modelFile = ""
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .controlSize(.small)
+                                .fixedSize()
+                                .disabled(!canDismissToolSheet)
+                                .accessibilityLabel(Text("Clear model file"))
                             }
                             Button("Choose…") { choose { tools.modelFile = $0 } }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
-                                .disabled(model.isPresentingModalPanel)
+                                .disabled(!canDismissToolSheet)
                         }
                     }
                 } header: {
@@ -292,7 +315,12 @@ struct StudioToolSettings: View {
             }
         }
         .frame(width: 540, height: 590)
-        .interactiveDismissDisabled(model.generating)
+        .interactiveDismissDisabled(
+            !StudioWindowLifecyclePolicy.canDismissToolSheet(
+                isGenerating: model.generating,
+                isPresentingModalPanel: model.isPresentingModalPanel
+            )
+        )
         .background {
             Button(action: handleEscape) {
                 Color.clear.frame(width: 1, height: 1)
@@ -325,7 +353,10 @@ struct StudioToolSettings: View {
             model.cancel()
         } else if modelFieldFocused {
             modelFieldFocused = false
-        } else {
+        } else if StudioWindowLifecyclePolicy.canDismissToolSheet(
+            isGenerating: model.generating,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        ) {
             dismiss()
         }
     }
@@ -335,7 +366,8 @@ struct StudioToolSettings: View {
     }
 
     private func choose(_ action: (String) -> Void) {
-        guard StudioWindowLifecyclePolicy.canPresentModalPanel(
+        guard StudioWindowLifecyclePolicy.canRunToolFilePicker(
+            isGenerating: model.generating,
             isPresentingModalPanel: model.isPresentingModalPanel,
             hasActiveModalWindow: NSApp?.modalWindow != nil
         ) else { return }
@@ -348,6 +380,14 @@ struct StudioToolSettings: View {
             defer { model.isPresentingModalPanel = false }
             return panel.runModal()
         }()
-        if response == .OK, let file = panel.url { action(file.path) }
+        guard response == .OK,
+              let file = panel.url,
+              StudioWindowLifecyclePolicy.shouldApplyToolFilePickerResult(
+                  isWindowOpen: model.isWindowOpen,
+                  isToolSheetPresented: model.toolSheet,
+                  isGenerating: model.generating
+              )
+        else { return }
+        action(file.path)
     }
 }

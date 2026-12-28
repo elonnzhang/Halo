@@ -1279,6 +1279,92 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertTrue(StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose())
     }
 
+    func test_studioWindowLifecyclePolicy_toolSheetAndProfileFilePanelTruthTables() {
+        // canDismissToolSheet (2x2 = 4 combinations)
+        var dismissCases = 0
+        for isGenerating in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                dismissCases += 1
+                let expected = !isGenerating && !isPresentingModalPanel
+                XCTAssertEqual(
+                    StudioWindowLifecyclePolicy.canDismissToolSheet(
+                        isGenerating: isGenerating,
+                        isPresentingModalPanel: isPresentingModalPanel
+                    ),
+                    expected,
+                    "Mismatch for isGenerating=\(isGenerating) isPresentingModalPanel=\(isPresentingModalPanel)"
+                )
+            }
+        }
+        XCTAssertEqual(dismissCases, 4)
+
+        // canRunToolFilePicker (2x2x2 = 8 combinations)
+        var pickerStartCases = 0
+        for isGenerating in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                for hasActiveModalWindow in [false, true] {
+                    pickerStartCases += 1
+                    let expected = !isGenerating && !isPresentingModalPanel && !hasActiveModalWindow
+                    XCTAssertEqual(
+                        StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                            isGenerating: isGenerating,
+                            isPresentingModalPanel: isPresentingModalPanel,
+                            hasActiveModalWindow: hasActiveModalWindow
+                        ),
+                        expected,
+                        "Mismatch for isGenerating=\(isGenerating) isPresentingModalPanel=\(isPresentingModalPanel) hasActiveModalWindow=\(hasActiveModalWindow)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(pickerStartCases, 8)
+
+        // shouldApplyToolFilePickerResult (2x2x2 = 8 combinations)
+        var pickerApplyCases = 0
+        for isWindowOpen in [false, true] {
+            for isToolSheetPresented in [false, true] {
+                for isGenerating in [false, true] {
+                    pickerApplyCases += 1
+                    let expected = isWindowOpen && isToolSheetPresented && !isGenerating
+                    XCTAssertEqual(
+                        StudioWindowLifecyclePolicy.shouldApplyToolFilePickerResult(
+                            isWindowOpen: isWindowOpen,
+                            isToolSheetPresented: isToolSheetPresented,
+                            isGenerating: isGenerating
+                        ),
+                        expected,
+                        "Mismatch for isWindowOpen=\(isWindowOpen) isToolSheetPresented=\(isToolSheetPresented) isGenerating=\(isGenerating)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(pickerApplyCases, 8)
+
+        // shouldContinueAfterProfileFilePanel (2x2x2x2 = 16 combinations)
+        var profilePanelCases = 0
+        for isWindowOpen in [false, true] {
+            for isSameProfile in [false, true] {
+                for profileExists in [false, true] {
+                    for isSameEpoch in [false, true] {
+                        profilePanelCases += 1
+                        let expected = isWindowOpen && isSameProfile && profileExists && isSameEpoch
+                        XCTAssertEqual(
+                            StudioWindowLifecyclePolicy.shouldContinueAfterProfileFilePanel(
+                                isWindowOpen: isWindowOpen,
+                                isSameProfile: isSameProfile,
+                                profileExists: profileExists,
+                                isSameEpoch: isSameEpoch
+                            ),
+                            expected,
+                            "Mismatch for isWindowOpen=\(isWindowOpen) isSameProfile=\(isSameProfile) profileExists=\(profileExists) isSameEpoch=\(isSameEpoch)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(profilePanelCases, 16)
+    }
+
     @MainActor
     func test_studioWindowLifecyclePolicy_dismissSharedColorPanelIfVisible_ordersOutWhenVisible() {
         let app = NSApplication.shared
@@ -1332,6 +1418,71 @@ final class SecondaryWindowPlacementTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func test_modalAlertPresentationPolicy_actionEditorSheetHelpersTruthTables() {
+        // shouldApplyModalPickerResult (2x2 = 4 combinations)
+        var pickerResultCases = 0
+        for isSheetVisible in [false, true] {
+            for hasFinished in [false, true] {
+                pickerResultCases += 1
+                let expected = isSheetVisible && !hasFinished
+                XCTAssertEqual(
+                    ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+                        isSheetVisible: isSheetVisible,
+                        hasFinished: hasFinished
+                    ),
+                    expected,
+                    "Mismatch for isSheetVisible=\(isSheetVisible) hasFinished=\(hasFinished)"
+                )
+            }
+        }
+        XCTAssertEqual(pickerResultCases, 4)
+
+        // shouldApplyDeferredInitialFocus (2x2x2x2 = 16 combinations)
+        var deferredFocusCases = 0
+        for isSheetVisible in [false, true] {
+            for hasFinished in [false, true] {
+                for isPresentingModalPanel in [false, true] {
+                    for hasCurrentFocus in [false, true] {
+                        deferredFocusCases += 1
+                        let expected = isSheetVisible && !hasFinished && !isPresentingModalPanel && !hasCurrentFocus
+                        XCTAssertEqual(
+                            ModalAlertPresentationPolicy.shouldApplyDeferredInitialFocus(
+                                isSheetVisible: isSheetVisible,
+                                hasFinished: hasFinished,
+                                isPresentingModalPanel: isPresentingModalPanel,
+                                hasCurrentFocus: hasCurrentFocus
+                            ),
+                            expected,
+                            "Mismatch for isSheetVisible=\(isSheetVisible) hasFinished=\(hasFinished) isPresentingModalPanel=\(isPresentingModalPanel) hasCurrentFocus=\(hasCurrentFocus)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(deferredFocusCases, 16)
+
+        // canRunSheetAction (2x2x2 = 8 combinations)
+        var sheetActionCases = 0
+        for hasFinished in [false, true] {
+            for isBusy in [false, true] {
+                for isPresentingModalPanel in [false, true] {
+                    sheetActionCases += 1
+                    let expected = !hasFinished && !isBusy && !isPresentingModalPanel
+                    XCTAssertEqual(
+                        ModalAlertPresentationPolicy.canRunSheetAction(
+                            hasFinished: hasFinished,
+                            isBusy: isBusy,
+                            isPresentingModalPanel: isPresentingModalPanel
+                        ),
+                        expected,
+                        "Mismatch for hasFinished=\(hasFinished) isBusy=\(isBusy) isPresentingModalPanel=\(isPresentingModalPanel)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(sheetActionCases, 8)
     }
 
     // MARK: - SettingsModalPresentationPolicy

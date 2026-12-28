@@ -1323,6 +1323,8 @@ final class StudioModel: ObservableObject {
                   isPresentingModalPanel: isPresentingModalPanel,
                   hasActiveModalWindow: NSApp?.modalWindow != nil
               ) else { return }
+        let targetProfile = profileID
+        let feedbackEpoch = exportFeedbackEpoch
         let panel = NSOpenPanel()
         panel.allowedContentTypes = kind == .theme ? Self.allowedThemeImportTypes : [.png, .jpeg, .webP]
         let response: NSApplication.ModalResponse = {
@@ -1330,7 +1332,15 @@ final class StudioModel: ObservableObject {
             defer { isPresentingModalPanel = false }
             return panel.runModal()
         }()
-        guard response == .OK, let url = panel.url else { return }
+        guard response == .OK,
+              let url = panel.url,
+              StudioWindowLifecyclePolicy.shouldContinueAfterProfileFilePanel(
+                  isWindowOpen: isWindowOpen,
+                  isSameProfile: profileID == targetProfile,
+                  profileExists: prefs.profiles.contains(where: { $0.id == targetProfile }),
+                  isSameEpoch: exportFeedbackEpoch == feedbackEpoch
+              )
+        else { return }
         importFromURL(url, kind: kind)
     }
 
@@ -1454,7 +1464,15 @@ final class StudioModel: ObservableObject {
             defer { isPresentingModalPanel = false }
             return panel.runModal()
         }()
-        guard response == .OK, let url = panel.url else { return }
+        guard response == .OK,
+              let url = panel.url,
+              StudioWindowLifecyclePolicy.shouldContinueAfterProfileFilePanel(
+                  isWindowOpen: isWindowOpen,
+                  isSameProfile: profileID == targetProfile,
+                  profileExists: prefs.profiles.contains(where: { $0.id == targetProfile }),
+                  isSameEpoch: exportFeedbackEpoch == feedbackEpoch
+              )
+        else { return }
 
         handedOffToTask = true
         Task { [weak self, storage, prefs] in

@@ -987,7 +987,9 @@ struct ActionEditorSheet: View {
     @State private var payload: String
     @State private var symbol: String
     @State private var isCustomSymbolInvalid = false
+    @State private var isSheetVisible = false
     @State private var testFeedback: TestFeedback?
+    @State private var testFeedbackGeneration: UInt64 = 0
     @State private var testFeedbackResetTask: Task<Void, Never>?
     @State private var testRunTask: Task<Void, Never>?
     @State private var testRunID = UUID()
@@ -1153,7 +1155,14 @@ struct ActionEditorSheet: View {
                             Label("Test", systemImage: "play.fill")
                         }
                         .compatGlassButtonStyle()
-                        .disabled(!canTest || isTesting || didFinish)
+                        .disabled(
+                            !canTest
+                                || !ModalAlertPresentationPolicy.canRunSheetAction(
+                                    hasFinished: didFinish,
+                                    isBusy: isTesting,
+                                    isPresentingModalPanel: isChoosingFolder
+                                )
+                        )
 
                         if !isTesting, testFeedback == .needsAccessibility {
                             Button("Grant…") {
@@ -1197,12 +1206,20 @@ struct ActionEditorSheet: View {
         }
         .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
+        .interactiveDismissDisabled(isChoosingFolder || isTesting)
         .onAppear {
+            isSheetVisible = true
             if resolvedAppDisplayName == nil, let initialAppDisplayName {
                 resolvedAppDisplayName = initialAppDisplayName
             }
             updateSymbolValidity()
             DispatchQueue.main.async {
+                guard ModalAlertPresentationPolicy.shouldApplyDeferredInitialFocus(
+                    isSheetVisible: isSheetVisible,
+                    hasFinished: didFinish,
+                    isPresentingModalPanel: isChoosingFolder,
+                    hasCurrentFocus: focusedField != nil
+                ) else { return }
                 focusedField = .label
             }
         }
@@ -1227,11 +1244,13 @@ struct ActionEditorSheet: View {
             clearTestFeedback()
         }
         .onDisappear {
+            isSheetVisible = false
             isChoosingFolder = false
             testRunID = UUID()
             isTesting = false
             testRunTask?.cancel()
             testRunTask = nil
+            testFeedbackGeneration &+= 1
             testFeedbackResetTask?.cancel()
             testFeedbackResetTask = nil
         }
@@ -1303,7 +1322,11 @@ struct ActionEditorSheet: View {
     }
 
     private func runTest() {
-        guard !didFinish, !isTesting else { return }
+        guard ModalAlertPresentationPolicy.canRunSheetAction(
+            hasFinished: didFinish,
+            isBusy: isTesting,
+            isPresentingModalPanel: isChoosingFolder
+        ) else { return }
         let draft = buildAction()
         guard ActionExecutor.validate(draft).isValid else {
             showTestFeedback(.failed)
@@ -1319,6 +1342,7 @@ struct ActionEditorSheet: View {
             // execution through `NSWorkspaceActionRuntime.executeAppleScriptAsync`
             // so OSA access stays strictly serialized off-main and Test reports
             // genuine syntax/runtime failures honestly.
+            testFeedbackGeneration &+= 1
             testFeedbackResetTask?.cancel()
             testFeedbackResetTask = nil
             testFeedback = nil
@@ -1344,7 +1368,14 @@ struct ActionEditorSheet: View {
     }
 
     private func showTestFeedback(_ feedback: TestFeedback) {
+        guard ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+            isSheetVisible: isSheetVisible,
+            hasFinished: didFinish
+        ) else { return }
+        testFeedbackGeneration &+= 1
+        let generation = testFeedbackGeneration
         testFeedbackResetTask?.cancel()
+        testFeedbackResetTask = nil
         if reduceMotion {
             testFeedback = feedback
         } else {
@@ -1355,7 +1386,12 @@ struct ActionEditorSheet: View {
         let delaySeconds: UInt64 = feedback == .needsAccessibility ? 8 : 3
         testFeedbackResetTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, testFeedbackGeneration == generation else { return }
+            testFeedbackResetTask = nil
+            guard ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+                isSheetVisible: isSheetVisible,
+                hasFinished: didFinish
+            ) else { return }
             if reduceMotion {
                 testFeedback = nil
             } else {
@@ -1371,6 +1407,7 @@ struct ActionEditorSheet: View {
         isTesting = false
         testRunTask?.cancel()
         testRunTask = nil
+        testFeedbackGeneration &+= 1
         testFeedbackResetTask?.cancel()
         testFeedbackResetTask = nil
         if testFeedback != nil {
@@ -1379,7 +1416,12 @@ struct ActionEditorSheet: View {
     }
 
     private var templatesRow: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let canApplyTemplate = ModalAlertPresentationPolicy.canRunSheetAction(
+            hasFinished: didFinish,
+            isBusy: isTesting,
+            isPresentingModalPanel: isChoosingFolder
+        )
+        return HStack(alignment: .top, spacing: 8) {
             Text("Templates")
                 .font(HaloFont.body)
                 .foregroundStyle(.secondary)
@@ -1393,6 +1435,7 @@ struct ActionEditorSheet: View {
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.small)
+                    .disabled(!canApplyTemplate)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1470,6 +1513,11 @@ struct ActionEditorSheet: View {
     }
 
     private func apply(_ template: ActionTemplate) {
+        guard ModalAlertPresentationPolicy.canRunSheetAction(
+            hasFinished: didFinish,
+            isBusy: isTesting,
+            isPresentingModalPanel: isChoosingFolder
+        ) else { return }
         label = template.label
         kind = template.kind
         payload = template.payload
@@ -1480,7 +1528,12 @@ struct ActionEditorSheet: View {
     /// Directory-only picker for Open Folder; stores the path with `~`
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
-        guard !didFinish, !isChoosingFolder, NSApp?.modalWindow == nil else { return }
+        guard !didFinish,
+              ModalAlertPresentationPolicy.canPresentSavePanel(
+                  isPresentingSavePanel: isChoosingFolder,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              )
+        else { return }
         isChoosingFolder = true
         defer { isChoosingFolder = false }
 
@@ -1493,6 +1546,10 @@ struct ActionEditorSheet: View {
             panel.directoryURL = folderURL
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+            isSheetVisible: isSheetVisible,
+            hasFinished: didFinish
+        ) else { return }
         guard NSWorkspaceActionRuntime.isPlainDirectory(at: url) else {
             NSSound.beep()
             showTestFeedback(.failed)

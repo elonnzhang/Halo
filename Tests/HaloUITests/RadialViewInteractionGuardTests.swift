@@ -128,6 +128,94 @@ final class RadialViewInteractionGuardTests: XCTestCase {
         XCTAssertEqual(state.phase, .hovering(6))
     }
 
+    func test_gestureChanged_validArcChip_routesThroughUpdateArcPointerAndClearsKeyboardSelection() {
+        let state = makeState(phase: .hovering(1))
+        state.advanceSelection(by: 1)
+        XCTAssertEqual(state.phase, .hovering(2))
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        state.showArc(makeArc(slot: 2))
+        state.arcSelectedWindowIndex = 1
+        XCTAssertTrue(state.inputOwnsSelection)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in 2 },
+            sectorIndex: { 6 }
+        )
+        XCTAssertEqual(state.arcHoverChip, 2)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.phase, .hovering(2))
+
+        // Even when hovering the same chip index again after keyboard focus is re-established,
+        // `updateArcPointer` still clears `arcSelectedWindowIndex` and `inputOwnsSelection`.
+        state.phase = .hovering(1)
+        state.advanceSelection(by: 1)
+        state.showArc(makeArc(slot: 2))
+        state.arcHoverChip = 2
+        state.arcSelectedWindowIndex = 0
+        XCTAssertTrue(state.inputOwnsSelection)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in 2 },
+            sectorIndex: { 6 }
+        )
+        XCTAssertEqual(state.arcHoverChip, 2)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.phase, .hovering(2))
+
+        // Dragging off the chip into the arc deadzone clears arc selection and returns to idle.
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in nil },
+            sectorIndex: { nil }
+        )
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertFalse(state.inputOwnsSelection)
+        XCTAssertEqual(state.phase, .idle)
+    }
+
+    func test_gestureChanged_outOfBoundsArcChip_doesNotCorruptStateOrHijackSelection() {
+        let state = makeState(phase: .hovering(1))
+        state.advanceSelection(by: 1)
+        XCTAssertEqual(state.phase, .hovering(2))
+        XCTAssertTrue(state.inputOwnsSelection)
+
+        state.showArc(makeArc(slot: 2))
+        state.arcHoverChip = 1
+        state.arcSelectedWindowIndex = 0
+
+        for invalidChip in [-1, 4, 99] {
+            RadialView.handleGestureChanged(
+                on: state,
+                arcChipIndex: { _ in invalidChip },
+                sectorIndex: { 6 }
+            )
+            XCTAssertEqual(state.arcHoverChip, 1)
+            XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+            XCTAssertTrue(state.inputOwnsSelection)
+            XCTAssertEqual(state.phase, .hovering(2))
+        }
+
+        // Also verify when no chip was hovered yet: out-of-bounds must leave `arcHoverChip` nil.
+        state.arcHoverChip = nil
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in 4 },
+            sectorIndex: { 5 }
+        )
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertTrue(state.inputOwnsSelection)
+        XCTAssertEqual(state.phase, .hovering(2))
+    }
+
     func test_gestureEnded_commitsFromIdleAndHovering_andHonorsInteractiveFlag() {
         let state = makeState(phase: .idle)
         var commitCount = 0

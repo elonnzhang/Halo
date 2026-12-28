@@ -507,9 +507,8 @@ public struct RadialView: View {
         if case .committing = state.phase { return }
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
-                if state.arcHoverChip != chip {
-                    state.arcHoverChip = chip
-                }
+                guard arc.chips.indices.contains(chip) else { return }
+                state.updateArcPointer(chip: chip, pointerMoved: true)
                 return
             }
             clearStaleArcSelectionForSlotCommit(on: state)

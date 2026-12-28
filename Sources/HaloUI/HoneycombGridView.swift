@@ -22,6 +22,7 @@ public struct HoneycombGridView: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     @State private var entryTask: Task<Void, Never>?
+    @State private var entrySuppressionGeneration: UInt64 = 0
 
     public static let baseIconSize = HoneycombLensGeometry.baseIconSize
     public static let baseSpacing = HoneycombLensGeometry.baseSpacing
@@ -617,18 +618,39 @@ public struct HoneycombGridView: View {
 
     // MARK: - Brief hover suppression during entry bloom
 
+    nonisolated internal static func shouldClearEntrySuppression(
+        isTaskCancelled: Bool,
+        currentGeneration: UInt64,
+        taskGeneration: UInt64,
+        isGridMode: Bool
+    ) -> Bool {
+        !isTaskCancelled && currentGeneration == taskGeneration && isGridMode
+    }
+
     private func suppressHoverBriefly() {
         entryTask?.cancel()
+        entryTask = nil
+        entrySuppressionGeneration &+= 1
+        let generation = entrySuppressionGeneration
         gridState.pointerSelectionSuppressed = true
         entryTask = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: reduceMotion ? 40_000_000 : 260_000_000) }
             catch { return }
+            guard Self.shouldClearEntrySuppression(
+                isTaskCancelled: Task.isCancelled,
+                currentGeneration: entrySuppressionGeneration,
+                taskGeneration: generation,
+                isGridMode: state.isGridMode
+            ) else { return }
             gridState.pointerSelectionSuppressed = false
+            entryTask = nil
         }
     }
 
     private func stopEntrySuppression() {
+        entrySuppressionGeneration &+= 1
         entryTask?.cancel()
+        entryTask = nil
         gridState.pointerSelectionSuppressed = false
     }
 }

@@ -458,15 +458,23 @@ private struct DwellTaskKey: Equatable {
     let token: UInt
 }
 
-private struct DwellWidgets: View {
+internal struct DwellWidgets: View {
     @ObservedObject var state: HaloState
     let reserved: CGRect
     let dwellToken: UInt
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ready = false
 
+    nonisolated internal static func shouldMarkReady(isCancelled: Bool, isIdle: Bool) -> Bool {
+        !isCancelled && isIdle
+    }
+
+    private var isIdle: Bool {
+        state.phase == .idle && state.activeArc == nil && !state.isGridMode
+    }
+
     var body: some View {
-        let idle = state.phase == .idle && state.activeArc == nil && !state.isGridMode
+        let idle = isIdle
         return ZStack {
             if ready && idle {
                 StudioWidgets(
@@ -482,8 +490,9 @@ private struct DwellWidgets: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: ready && idle)
         .task(id: DwellTaskKey(idle: idle, token: dwellToken)) {
             ready = false
-            guard idle else { return }
+            guard isIdle else { return }
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard Self.shouldMarkReady(isCancelled: Task.isCancelled, isIdle: isIdle) else { return }
             ready = true
         }
     }
