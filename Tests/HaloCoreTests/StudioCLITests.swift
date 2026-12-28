@@ -1691,6 +1691,145 @@ final class StudioCLITests: XCTestCase {
         )
     }
 
+    func test_validateExecutablePathForExecution_rejectsOtherUserTildesAndDirectorySuffixes() async throws {
+        let customTool = try writeExecutable(
+            at: fakeHome.appendingPathComponent("custom/tool"),
+            script: "#!/bin/sh\nexit 0\n"
+        )
+        let symlinkTool = fakeHome.appendingPathComponent("custom/tool-link")
+        try FileManager.default.createSymbolicLink(at: symlinkTool, withDestinationURL: customTool)
+        let plainFile = fakeHome.appendingPathComponent("custom/plain")
+        try Data("not executable".utf8).write(to: plainFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: plainFile.path)
+
+        // Valid `~/` paths inside configured homeDirectory (with & without trailing slashes / whitespace) and symlinks.
+        XCTAssertEqual(
+            canonicalPath(try StudioCLI.validateExecutablePathForExecution("~/custom/tool", homeDirectory: fakeHome.path)),
+            canonicalPath(customTool.path)
+        )
+        XCTAssertEqual(
+            canonicalPath(try StudioCLI.validateExecutablePathForExecution("  ~/custom/tool \n", homeDirectory: fakeHome.path + "///")),
+            canonicalPath(customTool.path)
+        )
+        // Symlink path must remain lexical (not resolving target) while matching canonical directory prefix.
+        XCTAssertEqual(
+            try StudioCLI.validateExecutablePathForExecution("~/custom/tool-link", homeDirectory: fakeHome.path),
+            symlinkTool.standardizedFileURL.path
+        )
+        XCTAssertEqual(
+            canonicalPath(try StudioCLI.validateExecutablePathForExecution("~/custom/../custom/tool", homeDirectory: fakeHome.path)),
+            canonicalPath(customTool.path)
+        )
+        XCTAssertEqual(
+            StudioCLI.validateExecutablePath("~/custom/tool", homeDirectory: fakeHome.path).map(canonicalPath),
+            canonicalPath(customTool.path)
+        )
+        XCTAssertEqual(
+            try StudioCLI.validateExecutablePathForExecution("~/bin/sh", homeDirectory: "/"),
+            "/bin/sh"
+        )
+
+        // Valid absolute executable paths succeed regardless of homeDirectory.
+        XCTAssertEqual(
+            canonicalPath(try StudioCLI.validateExecutablePathForExecution(customTool.path, homeDirectory: "relative/home")),
+            canonicalPath(customTool.path)
+        )
+        XCTAssertEqual(
+            try StudioCLI.validateExecutablePathForExecution("/bin/sh", homeDirectory: fakeHome.path),
+            "/bin/sh"
+        )
+
+        // Syntactically valid missing paths throw `.notFound`.
+        for missing in ["~/custom/missing-tool", testRoot.appendingPathComponent("missing-tool").path] {
+            XCTAssertNil(StudioCLI.validateExecutablePath(missing, homeDirectory: fakeHome.path))
+            XCTAssertThrowsError(
+                try StudioCLI.validateExecutablePathForExecution(missing, homeDirectory: fakeHome.path)
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .notFound, "Expected .notFound for \(missing)")
+            }
+        }
+
+        // Other-user tilde prefixes (including real macOS users that `NSString.standardizingPath`
+        // previously resolved via `getpwnam`), bare/empty tildes, relative paths, NUL bytes,
+        // directory suffixes, directories, and non-executables all fail with `.invalidExecutablePath`.
+        let currentUser = NSUserName()
+        let invalidPaths = [
+            "~root/bin/sh",
+            "~root/../../bin/sh",
+            "~\(currentUser)/../../bin/sh",
+            "~otheruser/bin/tool",
+            "~root",
+            "~",
+            "  ~  ",
+            "~/",
+            "~//",
+            "~///",
+            "~/.",
+            "~/..",
+            "",
+            "   \t\n ",
+            "/bin/sh\0",
+            "~/custom/tool\0",
+            "bin/sh",
+            "./tool",
+            "../tool",
+            "/",
+            "/bin/sh/",
+            "/bin/sh/.",
+            "/bin/sh/..",
+            "~/custom/tool/",
+            "~/custom/tool/.",
+            "~/custom/tool/..",
+            fakeHome.path,
+            plainFile.path,
+        ]
+        for bad in invalidPaths {
+            XCTAssertNil(StudioCLI.validateExecutablePath(bad, homeDirectory: fakeHome.path), "Expected nil for \(bad)")
+            XCTAssertThrowsError(
+                try StudioCLI.validateExecutablePathForExecution(bad, homeDirectory: fakeHome.path),
+                "Expected .invalidExecutablePath for \(bad)"
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .invalidExecutablePath, "Unexpected error for \(bad)")
+            }
+        }
+
+        // Invalid or non-absolute homeDirectory rejects `~/...` paths.
+        for badHome in ["", "   ", "relative/home", "/Users/al\0ice"] {
+            XCTAssertNil(StudioCLI.validateExecutablePath("~/custom/tool", homeDirectory: badHome))
+            XCTAssertThrowsError(
+                try StudioCLI.validateExecutablePathForExecution("~/custom/tool", homeDirectory: badHome)
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .invalidExecutablePath, "Unexpected error for home \(badHome)")
+            }
+        }
+
+        // End-to-end: `detect`, `generate`, and `renderImage` reject `~root/../../bin/sh` without resolving `~root`.
+        let cfg = makeConfig()
+        let modelFile = try makeDummyModelFile(name: "tilde-check.gguf")
+        let detectInfo = await StudioCLI.detect(.codex, path: "~root/../../bin/sh", config: cfg)
+        XCTAssertNil(detectInfo.path)
+        XCTAssertEqual(detectInfo.detail, StudioCLI.DetailKey.invalidPath)
+
+        await assertThrowsCLIError(.invalidExecutablePath) {
+            _ = try await StudioCLI.generate(
+                .codex,
+                path: "~root/../../bin/sh",
+                model: "qwen2.5:7b",
+                prompt: "hi",
+                schema: validSchema,
+                config: cfg
+            )
+        }
+        await assertThrowsCLIError(.invalidExecutablePath) {
+            _ = try await StudioCLI.renderImage(
+                path: "~otheruser/bin/tool",
+                modelFile: modelFile,
+                prompt: "hi",
+                config: cfg
+            )
+        }
+    }
+
     // MARK: - 10. Background Orphan Child Reaping (Zero Zombie Leaks)
 
     func test_reapOrphanChildInBackground_reapsRunningAndAlreadyExitedChildrenWithoutZombies() async throws {

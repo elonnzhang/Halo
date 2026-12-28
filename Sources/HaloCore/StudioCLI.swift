@@ -211,26 +211,24 @@ public enum StudioCLI {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Resolves a user-configured local image model file path (supporting `~/`
-    /// expansion matching `validateExecutablePath`) into a standardized file URL.
-    ///
-    /// Rejects empty/whitespace-only strings, NUL bytes, other-user tilde prefixes
-    /// (`~other/...`), bare `"~"` / trailing-slash directory paths, and relative paths.
-    public static func resolvedLocalModelFileURL(
+    private static func resolveLocalFilePath(
         _ rawPath: String,
-        homeDirectory: String = NSHomeDirectory()
+        homeDirectory: String
     ) -> URL? {
         guard let trimmed = trimmedNonEmpty(rawPath),
               !trimmed.contains("\0")
         else {
             return nil
         }
-        if trimmed == "~" || trimmed == "~/" {
-            return nil
-        }
         let expanded: String
-        if trimmed.hasPrefix("~/") {
-            guard !homeDirectory.contains("\0") else { return nil }
+        if trimmed.hasPrefix("~") {
+            guard trimmed.hasPrefix("~/") else { return nil }
+            let suffix = trimmed.dropFirst(2)
+            guard !suffix.isEmpty,
+                  !homeDirectory.contains("\0")
+            else {
+                return nil
+            }
             let trimmedHome = homeDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmedHome.hasPrefix("/") else { return nil }
             var normalizedHome = trimmedHome
@@ -259,6 +257,18 @@ public enum StudioCLI {
             return nil
         }
         return url
+    }
+
+    /// Resolves a user-configured local image model file path (supporting `~/`
+    /// expansion matching `validateExecutablePath`) into a standardized file URL.
+    ///
+    /// Rejects empty/whitespace-only strings, NUL bytes, other-user tilde prefixes
+    /// (`~other/...`), bare `"~"` / trailing-slash directory paths, and relative paths.
+    public static func resolvedLocalModelFileURL(
+        _ rawPath: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> URL? {
+        resolveLocalFilePath(rawPath, homeDirectory: homeDirectory)
     }
 
     /// True when the local image tool path is non-empty and the model file path
@@ -778,11 +788,11 @@ public enum StudioCLI {
         try? validateExecutablePathForExecution(rawPath, homeDirectory: homeDirectory)
     }
 
-    private static func validateExecutablePathForExecution(_ rawPath: String, homeDirectory: String) throws -> String {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("\0") else { throw StudioCLIError.invalidExecutablePath }
-        let standardized = (expandTilde(trimmed, homeDirectory: homeDirectory) as NSString).standardizingPath
-        guard standardized.hasPrefix("/") else { throw StudioCLIError.invalidExecutablePath }
+    internal static func validateExecutablePathForExecution(_ rawPath: String, homeDirectory: String) throws -> String {
+        guard let url = resolveLocalFilePath(rawPath, homeDirectory: homeDirectory) else {
+            throw StudioCLIError.invalidExecutablePath
+        }
+        let standardized = url.path
 
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir) else {

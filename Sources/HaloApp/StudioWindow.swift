@@ -233,7 +233,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         }
     }
     func windowDidMiniaturize(_ notification: Notification) {
-        model.endGesture()
+        model.endNonWidgetGesture()
         model.setMiniaturized(true)
         StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
     }

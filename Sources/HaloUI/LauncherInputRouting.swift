@@ -299,6 +299,14 @@ public enum LauncherReopenPolicy {
 /// slots do not silently reshuffle underneath the user's hovered/previewed
 /// index before release.
 public enum LauncherSlotRefreshPolicy {
+    public enum RunningAppsRefreshAction: Equatable, Sendable {
+        case deferRefresh
+        case refreshSlots
+        case refreshEnvelopeAndRunStates
+        case refreshRunStatesAndDeferEnvelope
+        case refreshRunStatesOnly
+    }
+
     public static func shouldDeferRefresh(
         isLaunchCommitInFlight: Bool,
         isGridMode: Bool = false
@@ -312,6 +320,65 @@ public enum LauncherSlotRefreshPolicy {
         isWheelVisible: Bool
     ) -> Bool {
         isLaunchCommitInFlight || isGridMode || isWheelVisible
+    }
+
+    public static func runningAppsRefreshAction(
+        isLaunchCommitInFlight: Bool,
+        isGridMode: Bool,
+        isWheelVisible: Bool,
+        hasDynamicProfile: Bool,
+        activeProfileIsDynamic: Bool
+    ) -> RunningAppsRefreshAction {
+        if isLaunchCommitInFlight || isGridMode {
+            return .deferRefresh
+        }
+        if activeProfileIsDynamic {
+            return isWheelVisible ? .deferRefresh : .refreshSlots
+        }
+        if hasDynamicProfile {
+            return isWheelVisible ? .refreshRunStatesAndDeferEnvelope : .refreshEnvelopeAndRunStates
+        }
+        return .refreshRunStatesOnly
+    }
+}
+
+/// Pure commit-resolution policy for `GridModeController.commitSelection` and
+/// `AppDelegate.commitSelection()`.
+///
+/// Resolves an ALL Launchpad commit request before any launcher teardown runs:
+/// an in-flight `committingBundleID` switch is ignored without cancelling its
+/// task, a selected bundle commits, an empty commit with no active search /
+/// Running-Only filter / catalog load dismisses ALL, and an empty commit while
+/// filtered or loading keeps ALL open with zero side effects.
+public enum LauncherGridCommitPolicy {
+    public enum Action: Equatable, Sendable {
+        case ignoreInFlightCommit
+        case commit(String)
+        case dismissEmpty
+        case keepOpen
+    }
+
+    public static func resolve(
+        committingBundleID: String?,
+        selectedBundleID: String?,
+        hasActiveSearch: Bool,
+        runningOnlyFilter: Bool,
+        isLoading: Bool
+    ) -> Action {
+        if committingBundleID != nil {
+            return .ignoreInFlightCommit
+        }
+        if let bundleID = selectedBundleID {
+            return .commit(bundleID)
+        }
+        if GridKeyRouting.shouldDismissOnEmptyCommit(
+            hasActiveSearch: hasActiveSearch,
+            runningOnlyFilter: runningOnlyFilter,
+            isLoading: isLoading
+        ) {
+            return .dismissEmpty
+        }
+        return .keepOpen
     }
 }
 

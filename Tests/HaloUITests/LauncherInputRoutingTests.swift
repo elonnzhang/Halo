@@ -1953,6 +1953,101 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
 
+    func test_slotRefreshPolicy_runningAppsRefreshAction_exhaustive32CombinationTruthTable() {
+        var seen = Set<Int>()
+        for inFlight in [false, true] {
+            for gridMode in [false, true] {
+                for wheelVisible in [false, true] {
+                    for hasDynamic in [false, true] {
+                        for activeDynamic in [false, true] {
+                            let mask = (inFlight ? 16 : 0)
+                                | (gridMode ? 8 : 0)
+                                | (wheelVisible ? 4 : 0)
+                                | (hasDynamic ? 2 : 0)
+                                | (activeDynamic ? 1 : 0)
+                            seen.insert(mask)
+
+                            let expected: LauncherSlotRefreshPolicy.RunningAppsRefreshAction
+                            if inFlight || gridMode {
+                                expected = .deferRefresh
+                            } else if activeDynamic {
+                                expected = wheelVisible ? .deferRefresh : .refreshSlots
+                            } else if hasDynamic {
+                                expected = wheelVisible
+                                    ? .refreshRunStatesAndDeferEnvelope
+                                    : .refreshEnvelopeAndRunStates
+                            } else {
+                                expected = .refreshRunStatesOnly
+                            }
+
+                            XCTAssertEqual(
+                                LauncherSlotRefreshPolicy.runningAppsRefreshAction(
+                                    isLaunchCommitInFlight: inFlight,
+                                    isGridMode: gridMode,
+                                    isWheelVisible: wheelVisible,
+                                    hasDynamicProfile: hasDynamic,
+                                    activeProfileIsDynamic: activeDynamic
+                                ),
+                                expected,
+                                "Mismatch for inFlight=\(inFlight) gridMode=\(gridMode) wheelVisible=\(wheelVisible) hasDynamic=\(hasDynamic) activeDynamic=\(activeDynamic)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 32, "Truth table must cover all 32 combinations")
+    }
+
+    // MARK: - LauncherGridCommitPolicy
+
+    func test_gridCommitPolicy_exhaustive32CombinationTruthTable() {
+        let committingStates: [String?] = [nil, "com.apple.Finder"]
+        let selectedStates: [String?] = [nil, "com.apple.Safari"]
+        var seen = Set<Int>()
+
+        for (cIdx, committingID) in committingStates.enumerated() {
+            for (sIdx, selectedID) in selectedStates.enumerated() {
+                for hasActiveSearch in [false, true] {
+                    for runningOnlyFilter in [false, true] {
+                        for isLoading in [false, true] {
+                            let mask = (cIdx << 4)
+                                | (sIdx << 3)
+                                | (hasActiveSearch ? 4 : 0)
+                                | (runningOnlyFilter ? 2 : 0)
+                                | (isLoading ? 1 : 0)
+                            seen.insert(mask)
+
+                            let expected: LauncherGridCommitPolicy.Action
+                            if committingID != nil {
+                                expected = .ignoreInFlightCommit
+                            } else if let selectedID {
+                                expected = .commit(selectedID)
+                            } else if !hasActiveSearch && !runningOnlyFilter && !isLoading {
+                                expected = .dismissEmpty
+                            } else {
+                                expected = .keepOpen
+                            }
+
+                            XCTAssertEqual(
+                                LauncherGridCommitPolicy.resolve(
+                                    committingBundleID: committingID,
+                                    selectedBundleID: selectedID,
+                                    hasActiveSearch: hasActiveSearch,
+                                    runningOnlyFilter: runningOnlyFilter,
+                                    isLoading: isLoading
+                                ),
+                                expected,
+                                "Mismatch for committing=\(String(describing: committingID)) selected=\(String(describing: selectedID)) search=\(hasActiveSearch) runningOnly=\(runningOnlyFilter) loading=\(isLoading)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     // MARK: - LauncherOnboardingTransitionPolicy
 
     func test_onboardingTransitionPolicy_dismissesOnlyWhenEnteringGridMode() {

@@ -15,7 +15,9 @@ struct StudioStage: View {
     private var mover: ((StudioWidgets.Kind, StudioTheme.Widget, StudioWidgets.MovePhase) -> Void)? {
         guard StudioWidgetDragPolicy.isInteractiveMoveEnabled(
             isImmersive: model.immersive,
-            isWindowOpen: model.isWindowOpen
+            isWindowOpen: model.isWindowOpen,
+            isMiniaturized: model.isMiniaturized,
+            isSystemSuspended: model.isSystemSuspended
         ) else { return nil }
         let targetProfileID = model.profileID
         return { kind, value, phase in

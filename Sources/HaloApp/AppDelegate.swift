@@ -1415,22 +1415,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defer {
             NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
         }
-        let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
-        if LauncherSlotRefreshPolicy.shouldDeferRefresh(
-            isLaunchCommitInFlight: launchCommitTask != nil,
-            isGridMode: state.isGridMode
-        ) {
-            pendingSlotRefresh = true
-            return
-        }
-        guard hasDynamicProfile else {
-            refreshSlotRunStates()
-            return
-        }
-        if prefs.slotSource == .runningDockApps {
-            refreshSlots()
+        let isCommittingPhase: Bool
+        if case .committing = state.phase {
+            isCommittingPhase = true
         } else {
+            isCommittingPhase = false
+        }
+        let isWheelVisible = state.phase != .hidden && !state.isGridMode
+        let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
+        let activeProfileIsDynamic = prefs.slotSource == .runningDockApps
+        switch LauncherSlotRefreshPolicy.runningAppsRefreshAction(
+            isLaunchCommitInFlight: launchCommitTask != nil || isCommittingPhase,
+            isGridMode: state.isGridMode,
+            isWheelVisible: isWheelVisible,
+            hasDynamicProfile: hasDynamicProfile,
+            activeProfileIsDynamic: activeProfileIsDynamic
+        ) {
+        case .deferRefresh:
+            pendingSlotRefresh = true
+        case .refreshSlots:
+            refreshSlots()
+        case .refreshEnvelopeAndRunStates:
             refreshLayoutEnvelope()
+            refreshSlotRunStates()
+        case .refreshRunStatesAndDeferEnvelope:
+            pendingSlotRefresh = true
+            refreshSlotRunStates()
+        case .refreshRunStatesOnly:
             refreshSlotRunStates()
         }
     }
@@ -1624,9 +1635,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// or Diagnostics so auto-filled slots update immediately.
     func refreshSlotsAfterUsageReset() {
         NotificationCenter.default.post(name: Self.usageHistoryDidResetNotification, object: nil)
-        if LauncherSlotRefreshPolicy.shouldDeferRefresh(
-            isLaunchCommitInFlight: launchCommitTask != nil,
-            isGridMode: state.isGridMode
+        let isCommittingPhase: Bool
+        if case .committing = state.phase {
+            isCommittingPhase = true
+        } else {
+            isCommittingPhase = false
+        }
+        let isWheelVisible = state.phase != .hidden && !state.isGridMode
+        if LauncherSlotRefreshPolicy.shouldDeferActivationRefresh(
+            isLaunchCommitInFlight: launchCommitTask != nil || isCommittingPhase,
+            isGridMode: state.isGridMode,
+            isWheelVisible: isWheelVisible
         ) {
             pendingSlotRefresh = true
             return
@@ -2179,26 +2198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         commitSelection()
     }
 
-    private func commitSelection() {
-        guard state.phase != .hidden || state.isGridMode else { return }
-        // Ignore repeat commits (Return/Space, hold-release, re-click, or
-        // VoiceOver action) on a slot whose cold-launch dwell is already in
-        // flight. Switching to a different slot, Esc, or switching profiles
-        // still cancels the pending launch cleanly below.
-        if launchCommitTask != nil,
-           !state.isGridMode,
-           state.activeArc == nil,
-           let committingSlot = launchCommitSlot,
-           state.currentHoverSlot == committingSlot {
-            if state.phase != .committing(committingSlot) {
-                state.phase = .committing(committingSlot)
-            }
-            return
-        }
+    private func prepareForLauncherCommit(cancelPendingGridCommit: Bool) {
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         cancelPendingRunningIDsPrefetch()
-        grid?.cancelPendingCommit()
+        if cancelPendingGridCommit {
+            grid?.cancelPendingCommit()
+        }
         arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
@@ -2207,16 +2213,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
+    }
 
-        // Grid mode (built-in ALL profile): launch the icon under the
-        // cursor / keyboard selection, then dismiss the grid panel.
+    private func commitSelection() {
+        guard state.phase != .hidden || state.isGridMode else { return }
+
+        // Grid mode (built-in ALL profile): resolve before running teardown so
+        // empty keep-open commits (active search, Running-Only, or initial load)
+        // and duplicate triggers during an in-flight `committingBundleID` fade
+        // leave hotkey/onboarding/prefetch state and the active commit intact.
         if state.isGridMode {
-            grid.commitSelection(onNoSelection: { cancel() })
-            if !state.isGridMode {
+            var didCommit = false
+            grid.commitSelection(
+                onWillCommit: {
+                    didCommit = true
+                    self.prepareForLauncherCommit(cancelPendingGridCommit: false)
+                },
+                onNoSelection: { self.cancel() }
+            )
+            if didCommit, !state.isGridMode {
                 refreshSlots()
             }
             return
         }
+
+        // Ignore repeat commits (Return/Space, hold-release, re-click, or
+        // VoiceOver action) on a slot whose cold-launch dwell is already in
+        // flight. Switching to a different slot, Esc, or switching profiles
+        // still cancels the pending launch cleanly below.
+        if launchCommitTask != nil,
+           state.activeArc == nil,
+           let committingSlot = launchCommitSlot,
+           state.currentHoverSlot == committingSlot {
+            if state.phase != .committing(committingSlot) {
+                state.phase = .committing(committingSlot)
+            }
+            return
+        }
+
+        prepareForLauncherCommit(cancelPendingGridCommit: true)
 
         HaloLog.summon.debug("commit phase=\(String(describing: self.state.phase)) hover=\(String(describing: self.state.currentHoverSlot)) arc=\(self.state.activeArc != nil) chip=\(String(describing: self.state.arcHoverChip))")
 

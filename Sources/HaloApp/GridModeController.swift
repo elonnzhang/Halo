@@ -265,43 +265,50 @@ final class GridModeController {
     /// `committingBundleID`) while the panel fades and the target app
     /// comes forward. The switch does not wait for the burst: as on the
     /// wheel, the app opens the moment the user commits.
-    func commitSelection(onNoSelection: () -> Void) {
+    func commitSelection(onWillCommit: () -> Void = {}, onNoSelection: () -> Void) {
         HaloLog.summon.debug("commit grid bundleID=\(self.state.gridState.selectedBundleID ?? "nil")")
-        // A second Return or click during the fade must not launch twice;
-        // `committingBundleID` stays set until the next entry resets it.
-        guard state.gridState.committingBundleID == nil else { return }
-        guard let bundleID = state.gridState.selectedBundleID else {
-            if GridKeyRouting.shouldDismissOnEmptyCommit(
-                hasActiveSearch: state.gridState.hasActiveSearchQuery,
-                runningOnlyFilter: state.gridState.runningOnlyFilter,
-                isLoading: state.gridState.isLoading
-            ) {
-                onNoSelection()
-            }
+        // Resolve commit policy before performing any teardown: a second Return
+        // or click during an in-flight fade must not cancel or re-launch, and an
+        // empty commit while searching / filtering / loading keeps ALL open with
+        // zero side effects.
+        let action = LauncherGridCommitPolicy.resolve(
+            committingBundleID: state.gridState.committingBundleID,
+            selectedBundleID: state.gridState.selectedBundleID,
+            hasActiveSearch: state.gridState.hasActiveSearchQuery,
+            runningOnlyFilter: state.gridState.runningOnlyFilter,
+            isLoading: state.gridState.isLoading
+        )
+        switch action {
+        case .ignoreInFlightCommit, .keepOpen:
             return
-        }
-        cancelPendingCommit()
-        invalidateWheelFade()
-        SoundEffectPlayer.shared.play(.commit)
-        LiveCurationFeedback.commit()
-        state.gridState.committingBundleID = bundleID
-        // The grid keeps its layout and the launch highlight while it
-        // fades; the next entry resets it. Also clear the wheel's
-        // previousFrontApp / hiddenForSummon state without restoring focus.
-        let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
-        gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
-        state.isGridMode = false
-        state.activeProfileID = prefs.activeProfileID
-        state.phase = .hidden
-        let generation = commitGeneration
-        let switcher = self.switcher
-        commitTask = Task { @MainActor [weak self, switcher] in
-            let outcome = await switcher.switchToAsync(bundleID: bundleID)
-            guard !Task.isCancelled, let self, self.commitGeneration == generation else { return }
-            self.commitTask = nil
-            if outcome == .failed {
-                HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
-                self.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+        case .dismissEmpty:
+            onNoSelection()
+            return
+        case .commit(let bundleID):
+            onWillCommit()
+            cancelPendingCommit()
+            invalidateWheelFade()
+            SoundEffectPlayer.shared.play(.commit)
+            LiveCurationFeedback.commit()
+            state.gridState.committingBundleID = bundleID
+            // The grid keeps its layout and the launch highlight while it
+            // fades; the next entry resets it. Also clear the wheel's
+            // previousFrontApp / hiddenForSummon state without restoring focus.
+            let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
+            gridWindow.dismiss(animated: true, restoreHiddenWindows: false)
+            state.isGridMode = false
+            state.activeProfileID = prefs.activeProfileID
+            state.phase = .hidden
+            let generation = commitGeneration
+            let switcher = self.switcher
+            commitTask = Task { @MainActor [weak self, switcher] in
+                let outcome = await switcher.switchToAsync(bundleID: bundleID)
+                guard !Task.isCancelled, let self, self.commitGeneration == generation else { return }
+                self.commitTask = nil
+                if outcome == .failed {
+                    HaloLog.switcher.info("grid commit failed bundleID=\(bundleID)")
+                    self.wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                }
             }
         }
     }

@@ -793,8 +793,25 @@ final class StudioGeometryTests: XCTestCase {
             )
         }
 
-        // Entering immersive ends non-widget gestures (sliders, petal handles) immediately,
-        // while keeping widget drag gestures open so interrupted settlement stays one Undo step.
+        // Entering immersive or interruption (miniaturize / system suspend) ends non-widget
+        // gestures (sliders, color pickers, petal handles) immediately while keeping widget
+        // drag gestures open so interrupted settlement stays one Undo step.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: nil)
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: "dim")
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: "petal-shape-edge")
+        )
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: clockKey)
+        )
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: agentsKey)
+        )
+
         XCTAssertFalse(
             StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
                 isImmersive: true,
@@ -826,18 +843,39 @@ final class StudioGeometryTests: XCTestCase {
             )
         )
 
-        // Interactive moves disable both on Immersive entry and after window close.
+        // Backward-compatible 2-argument default check.
         XCTAssertTrue(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: false, isWindowOpen: true))
         XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: true, isWindowOpen: true))
         XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: false, isWindowOpen: false))
         XCTAssertFalse(StudioWidgetDragPolicy.isInteractiveMoveEnabled(isImmersive: true, isWindowOpen: false))
+
+        // Exhaustive 16-combination matrix covering immersive, window open, miniaturize, and system suspend.
+        for isImmersive in [false, true] {
+            for isWindowOpen in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        let expected = !isImmersive && isWindowOpen && !isMiniaturized && !isSystemSuspended
+                        XCTAssertEqual(
+                            StudioWidgetDragPolicy.isInteractiveMoveEnabled(
+                                isImmersive: isImmersive,
+                                isWindowOpen: isWindowOpen,
+                                isMiniaturized: isMiniaturized,
+                                isSystemSuspended: isSystemSuspended
+                            ),
+                            expected,
+                            "Mismatch for immersive=\(isImmersive), open=\(isWindowOpen), mini=\(isMiniaturized), suspended=\(isSystemSuspended)"
+                        )
+                    }
+                }
+            }
+        }
     }
 
-    func testWidgetDragPolicyGuardsCrossProfileAndBusyStatesAndDistinguishesLiveVsClosedSettle() {
+    func testWidgetDragPolicyGuardsCrossProfileAndBusyStatesAndDistinguishesLiveSuspendedAndClosedSettle() {
         let profileA = UUID()
         let profileB = UUID()
 
-        // Same loaded profile while open settles live.
+        // Same loaded profile while open and active settles live.
         XCTAssertTrue(
             StudioWidgetDragPolicy.shouldAcceptMove(
                 targetProfileID: profileA,
@@ -858,8 +896,6 @@ final class StudioGeometryTests: XCTestCase {
             ),
             .settleLive
         )
-
-        // Same loaded profile after prepareForClose() settles in place without hydrating bitmaps.
         XCTAssertEqual(
             StudioWidgetDragPolicy.interruptedSettleAction(
                 targetProfileID: profileA,
@@ -867,12 +903,52 @@ final class StudioGeometryTests: XCTestCase {
                 isProfileLoaded: true,
                 isLoading: false,
                 isSaving: false,
-                isWindowOpen: false
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false
             ),
-            .settleClosedInPlace
+            .settleLive
         )
 
-        // Cross-profile callback must never write into a different profile's draft.
+        // Same loaded profile while open but miniaturized or system-suspended settles in place
+        // without calling `hydrateArtwork` or decoding bitmaps while paused.
+        for (isMiniaturized, isSystemSuspended) in [(true, false), (false, true), (true, true)] {
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileA,
+                    currentProfileID: profileA,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: true,
+                    isMiniaturized: isMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                ),
+                .settleSuspendedInPlace,
+                "Expected .settleSuspendedInPlace for mini=\(isMiniaturized), suspended=\(isSystemSuspended)"
+            )
+        }
+
+        // Closed window always takes priority over miniaturized/suspended -> `.settleClosedInPlace`.
+        for isMiniaturized in [false, true] {
+            for isSystemSuspended in [false, true] {
+                XCTAssertEqual(
+                    StudioWidgetDragPolicy.interruptedSettleAction(
+                        targetProfileID: profileA,
+                        currentProfileID: profileA,
+                        isProfileLoaded: true,
+                        isLoading: false,
+                        isSaving: false,
+                        isWindowOpen: false,
+                        isMiniaturized: isMiniaturized,
+                        isSystemSuspended: isSystemSuspended
+                    ),
+                    .settleClosedInPlace
+                )
+            }
+        }
+
+        // Cross-profile, unloaded, loading, and saving callbacks are always ignored.
         XCTAssertFalse(
             StudioWidgetDragPolicy.shouldAcceptMove(
                 targetProfileID: profileA,
@@ -883,64 +959,82 @@ final class StudioGeometryTests: XCTestCase {
             )
         )
         for isWindowOpen in [true, false] {
-            XCTAssertEqual(
-                StudioWidgetDragPolicy.interruptedSettleAction(
-                    targetProfileID: profileA,
-                    currentProfileID: profileB,
-                    isProfileLoaded: true,
-                    isLoading: false,
-                    isSaving: false,
-                    isWindowOpen: isWindowOpen
-                ),
-                .ignore
-            )
-            XCTAssertEqual(
-                StudioWidgetDragPolicy.interruptedSettleAction(
-                    targetProfileID: profileA,
-                    currentProfileID: profileA,
-                    isProfileLoaded: false,
-                    isLoading: false,
-                    isSaving: false,
-                    isWindowOpen: isWindowOpen
-                ),
-                .ignore
-            )
-            XCTAssertEqual(
-                StudioWidgetDragPolicy.interruptedSettleAction(
-                    targetProfileID: profileA,
-                    currentProfileID: profileA,
-                    isProfileLoaded: true,
-                    isLoading: true,
-                    isSaving: false,
-                    isWindowOpen: isWindowOpen
-                ),
-                .ignore
-            )
-            XCTAssertEqual(
-                StudioWidgetDragPolicy.interruptedSettleAction(
-                    targetProfileID: profileA,
-                    currentProfileID: profileA,
-                    isProfileLoaded: true,
-                    isLoading: false,
-                    isSaving: true,
-                    isWindowOpen: isWindowOpen
-                ),
-                .ignore
-            )
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    XCTAssertEqual(
+                        StudioWidgetDragPolicy.interruptedSettleAction(
+                            targetProfileID: profileA,
+                            currentProfileID: profileB,
+                            isProfileLoaded: true,
+                            isLoading: false,
+                            isSaving: false,
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        .ignore
+                    )
+                    XCTAssertEqual(
+                        StudioWidgetDragPolicy.interruptedSettleAction(
+                            targetProfileID: profileA,
+                            currentProfileID: profileA,
+                            isProfileLoaded: false,
+                            isLoading: false,
+                            isSaving: false,
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        .ignore
+                    )
+                    XCTAssertEqual(
+                        StudioWidgetDragPolicy.interruptedSettleAction(
+                            targetProfileID: profileA,
+                            currentProfileID: profileA,
+                            isProfileLoaded: true,
+                            isLoading: true,
+                            isSaving: false,
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        .ignore
+                    )
+                    XCTAssertEqual(
+                        StudioWidgetDragPolicy.interruptedSettleAction(
+                            targetProfileID: profileA,
+                            currentProfileID: profileA,
+                            isProfileLoaded: true,
+                            isLoading: false,
+                            isSaving: true,
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        .ignore
+                    )
+                }
+            }
         }
     }
 
-    func testWidgetDragPolicyKeepsSingleUndoStepAcrossNormalImmersiveAndCloseInterruptions() throws {
+    func testWidgetDragPolicyKeepsSingleUndoStepAcrossNormalImmersiveCloseAndPauseInterruptions() throws {
         let area = CGRect(x: 0, y: 0, width: 900, height: 600)
         let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)
         let clockSize = CGSize(width: 166, height: 72)
+        let agentSize = CGSize(width: 214, height: 54)
         let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+        let agentsKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
         let profileID = UUID()
 
         var initialTheme = StudioTheme()
         initialTheme.clock = StudioTheme.Widget(x: 0.04, y: 0.06)
         initialTheme.clock.visible = true
         initialTheme.clock.scale = 1.0
+        initialTheme.agents = StudioTheme.Widget(x: 0.96, y: 0.06)
+        initialTheme.agents.visible = true
+        initialTheme.agents.scale = 1.0
+
         var midDragTheme = initialTheme
         midDragTheme.clock = StudioTheme.Widget(x: 0.5, y: 0.5)
         midDragTheme.clock.visible = true
@@ -1053,6 +1147,94 @@ final class StudioGeometryTests: XCTestCase {
 
             XCTAssertEqual(history.allSnapshots, [initialTheme])
             XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+            XCTAssertEqual(history.undo(current: current), initialTheme)
+            XCTAssertFalse(history.canUndo)
+        }
+
+        // Path C: `.agents` drag over the wheel safe area interrupted by window miniaturize
+        // or system suspend disables `mover`, preserves `continuousKey` until settle, settles
+        // via `.settleSuspendedInPlace` (no `hydrateArtwork`), and keeps exactly 1 Undo step.
+        let wideArea = CGRect(x: 0, y: 0, width: 1080, height: 640)
+        let wideWheel = CGRect(x: 320, y: 100, width: 440, height: 440)
+        let clockFrame = try XCTUnwrap(
+            StudioGeometry.widget(initialTheme.clock, size: clockSize, in: wideArea, avoiding: [wideWheel])
+        )
+        var midDragAgentsTheme = initialTheme
+        midDragAgentsTheme.agents = StudioTheme.Widget(x: 0.5, y: 0.5)
+        midDragAgentsTheme.agents.visible = true
+        midDragAgentsTheme.agents.scale = 1.0
+        let settledAgents = StudioGeometry.settledWidget(
+            midDragAgentsTheme.agents,
+            size: agentSize,
+            in: wideArea,
+            avoiding: [wideWheel, clockFrame]
+        )
+        var settledAgentsTheme = initialTheme
+        settledAgentsTheme.agents = settledAgents
+        XCTAssertNotEqual(settledAgentsTheme.agents, midDragAgentsTheme.agents)
+        let settledAgentsFrame = try XCTUnwrap(
+            StudioGeometry.widget(settledAgents, size: agentSize, in: wideArea, avoiding: [wideWheel, clockFrame])
+        )
+        XCTAssertFalse(settledAgentsFrame.intersects(wideWheel))
+        XCTAssertFalse(settledAgentsFrame.intersects(clockFrame))
+
+        for (isMiniaturized, isSystemSuspended) in [(true, false), (false, true), (true, true)] {
+            var history = StudioHistory<StudioTheme>()
+            var current = initialTheme
+            var continuousKey: String? = nil
+
+            // 1. Live `.agents` drag overlaps wheel -> records initialTheme once.
+            if !StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                phase: .dragging,
+                gestureKey: agentsKey,
+                activeGestureKey: continuousKey
+            ) {
+                history.record(current)
+            }
+            continuousKey = agentsKey
+            current = midDragAgentsTheme
+
+            // 2. Miniaturize / system-suspend invokes endNonWidgetGesture() -> preserves widget drag key
+            //    and disables interactive move so `StudioWidgets` sees `onMove == nil` and settles `.agents`.
+            if StudioWidgetDragPolicy.shouldEndGestureOnInterruption(activeGestureKey: continuousKey) {
+                continuousKey = nil
+            }
+            XCTAssertEqual(continuousKey, agentsKey)
+            XCTAssertFalse(
+                StudioWidgetDragPolicy.isInteractiveMoveEnabled(
+                    isImmersive: false,
+                    isWindowOpen: true,
+                    isMiniaturized: isMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                )
+            )
+
+            // 3. Interrupted settle resolves to `.settleSuspendedInPlace` and coalesces into 1 Undo step.
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.interruptedSettleAction(
+                    targetProfileID: profileID,
+                    currentProfileID: profileID,
+                    isProfileLoaded: true,
+                    isLoading: false,
+                    isSaving: false,
+                    isWindowOpen: true,
+                    isMiniaturized: isMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                ),
+                .settleSuspendedInPlace
+            )
+            XCTAssertTrue(
+                StudioWidgetDragPolicy.shouldCoalesceWithoutNewUndoStep(
+                    phase: .interrupted,
+                    gestureKey: agentsKey,
+                    activeGestureKey: continuousKey
+                )
+            )
+            current = settledAgentsTheme
+            continuousKey = nil
+
+            XCTAssertEqual(history.allSnapshots, [initialTheme])
+            XCTAssertFalse(history.allSnapshots.contains(midDragAgentsTheme))
             XCTAssertEqual(history.undo(current: current), initialTheme)
             XCTAssertFalse(history.canUndo)
         }

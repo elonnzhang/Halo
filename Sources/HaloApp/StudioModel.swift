@@ -736,9 +736,7 @@ final class StudioModel: ObservableObject {
         if suspended {
             guard isWindowOpen else { return }
             if !isSystemSuspended {
-                if draft.continuousKey != nil {
-                    endGesture()
-                }
+                endNonWidgetGesture()
                 isSystemSuspended = true
             }
             suspendDisplayOnlyWork()
@@ -1244,8 +1242,7 @@ final class StudioModel: ObservableObject {
     }
 
     func endNonWidgetGesture() {
-        guard StudioWidgetDragPolicy.shouldEndGestureOnImmersiveChange(
-            isImmersive: true,
+        guard StudioWidgetDragPolicy.shouldEndGestureOnInterruption(
             activeGestureKey: draft.continuousKey
         ) else { return }
         endGesture()
@@ -1281,7 +1278,9 @@ final class StudioModel: ObservableObject {
             isProfileLoaded: loadedProfiles.contains(targetProfileID),
             isLoading: loading,
             isSaving: saving,
-            isWindowOpen: isWindowOpen
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
         )
         guard action != .ignore else { return }
 
@@ -1302,6 +1301,22 @@ final class StudioModel: ObservableObject {
                 syncActivityForCurrentDraft(clearingFailed: true)
             } else {
                 endGesture()
+            }
+        case .settleSuspendedInPlace:
+            draft.replaceCurrentWithoutHistory(next)
+            drafts[targetProfileID] = draft
+            if changed {
+                let updated = StudioArtwork(
+                    theme: next,
+                    image: artwork.image,
+                    texture: artwork.texture
+                )
+                setArtwork(
+                    updated,
+                    pictureID: loadedPictureID,
+                    textureID: loadedTextureID
+                )
+                syncActivityForCurrentDraft()
             }
         case .settleClosedInPlace:
             draft.replaceCurrentWithoutHistory(next)

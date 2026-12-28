@@ -1044,6 +1044,7 @@ public enum StudioWidgetDragPolicy {
     public enum InterruptedSettleAction: Equatable, Sendable {
         case ignore
         case settleLive
+        case settleSuspendedInPlace
         case settleClosedInPlace
     }
 
@@ -1054,6 +1055,17 @@ public enum StudioWidgetDragPolicy {
             || gestureKey == StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
     }
 
+    /// Whether an interruption (Immersive preview, miniaturize, or system
+    /// lock/sleep) should immediately end the active continuous gesture.
+    /// Non-widget gestures (sliders, color pickers, petal handles) end
+    /// immediately; active widget drags remain open until `StudioWidgets`
+    /// settles outside the wheel safe area so drag + settle stay one Undo step.
+    nonisolated public static func shouldEndGestureOnInterruption(
+        activeGestureKey: String?
+    ) -> Bool {
+        activeGestureKey != nil && !isWidgetMoveGestureKey(activeGestureKey)
+    }
+
     /// Whether entering Immersive preview should immediately end the active
     /// continuous gesture. Non-widget gestures (sliders, petal handles) end
     /// immediately; active widget drags remain open until `StudioWidgets`
@@ -1062,17 +1074,20 @@ public enum StudioWidgetDragPolicy {
         isImmersive: Bool,
         activeGestureKey: String?
     ) -> Bool {
-        isImmersive && activeGestureKey != nil && !isWidgetMoveGestureKey(activeGestureKey)
+        isImmersive && shouldEndGestureOnInterruption(activeGestureKey: activeGestureKey)
     }
 
     /// Whether `StudioStage` should vend an interactive move callback.
-    /// Returning `false` on Immersive entry or window close ensures
-    /// `StudioWidgets` settles any in-flight clock or agent drag.
+    /// Returning `false` on Immersive entry, window close, miniaturization,
+    /// or system suspend ensures `StudioWidgets` settles any in-flight clock
+    /// or agent drag.
     nonisolated public static func isInteractiveMoveEnabled(
         isImmersive: Bool,
-        isWindowOpen: Bool
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        !isImmersive && isWindowOpen
+        !isImmersive && isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     /// Guards widget moves against cross-profile writes and busy editor states.
@@ -1087,14 +1102,17 @@ public enum StudioWidgetDragPolicy {
     }
 
     /// Determines how `StudioModel` commits an interrupted widget drag
-    /// settlement depending on profile validity and window open state.
+    /// settlement depending on profile validity, window open state, and
+    /// paused/suspended state.
     nonisolated public static func interruptedSettleAction(
         targetProfileID: UUID,
         currentProfileID: UUID,
         isProfileLoaded: Bool,
         isLoading: Bool,
         isSaving: Bool,
-        isWindowOpen: Bool
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> InterruptedSettleAction {
         guard shouldAcceptMove(
             targetProfileID: targetProfileID,
@@ -1105,7 +1123,13 @@ public enum StudioWidgetDragPolicy {
         ) else {
             return .ignore
         }
-        return isWindowOpen ? .settleLive : .settleClosedInPlace
+        guard isWindowOpen else {
+            return .settleClosedInPlace
+        }
+        if isMiniaturized || isSystemSuspended {
+            return .settleSuspendedInPlace
+        }
+        return .settleLive
     }
 
     /// Whether a widget move update may replace the active theme without
