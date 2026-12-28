@@ -129,6 +129,14 @@ struct ProfileBar<Page: View>: View {
                !newProfiles.contains(where: { $0.id == id }) || newProfiles.count <= 1 {
                 deletingID = nil
             }
+            if case .shareCard(let profile) = activeSheet,
+               !ProfileCardModel.shouldKeepSheetOpen(
+                   profileID: profile.id,
+                   in: newProfiles.map(\.id),
+                   isWindowOpen: isWindowOpen
+               ) {
+                activeSheet = nil
+            }
             if let id = draggedID, !newProfiles.contains(where: { $0.id == id }) {
                 clearDragState()
             } else if let id = dropTargetID, !newProfiles.contains(where: { $0.id == id }) {
@@ -159,7 +167,7 @@ struct ProfileBar<Page: View>: View {
                     }
                 )
             case .shareCard(let profile):
-                ProfileCardSheet(profile: profile, prefs: prefs)
+                ProfileCardSheet(profile: profile, prefs: prefs, isWindowOpen: isWindowOpen)
             }
         }
         .alert(

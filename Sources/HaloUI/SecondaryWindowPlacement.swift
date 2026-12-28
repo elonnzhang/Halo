@@ -446,10 +446,11 @@ public enum ModalAlertPresentationPolicy {
     }
 
     public static func shouldPresentModalAlert(
+        isSheetVisible: Bool = true,
         isPresentingSavePanel: Bool,
         hasActiveModalWindow: Bool
     ) -> Bool {
-        !isPresentingSavePanel && !hasActiveModalWindow
+        isSheetVisible && !isPresentingSavePanel && !hasActiveModalWindow
     }
 }
 
@@ -538,5 +539,9 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen: Bool
     ) -> Bool {
         !wasWindowOpen && isWindowOpen
+    }
+
+    public static func shouldPresentToast(isWindowOpen: Bool) -> Bool {
+        isWindowOpen
     }
 }

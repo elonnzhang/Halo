@@ -98,7 +98,8 @@ struct AboutTab: View {
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticViewerSheet(
                 prefs: prefs,
-                usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore
+                usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore,
+                isWindowOpen: isWindowOpen
             )
         }
     }

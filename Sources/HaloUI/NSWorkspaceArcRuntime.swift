@@ -11,14 +11,50 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         self.actionExecutor = actionExecutor
     }
 
+    internal struct ArcProcessCandidate: Equatable, Sendable {
+        let processIdentifier: pid_t
+        let isTerminated: Bool
+        let activationPolicy: NSApplication.ActivationPolicy
+    }
+
+    /// Selects Action Arc target processes for `bundleID`:
+    /// - Rejects blank targets and Halo's own bundle ID (case-insensitively).
+    /// - Excludes terminated processes, invalid PIDs (`<= 0`), and `.prohibited`
+    ///   background daemons/helpers.
+    /// - Prefers all live `.regular` instances (preserving order), falling back
+    ///   to all live `.accessory` instances when no `.regular` instance exists.
+    internal static func selectTargets(
+        bundleID: String,
+        selfBundleID: String?,
+        candidates: [ArcProcessCandidate]
+    ) -> [ArcProcessCandidate] {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selfID.isEmpty,
+           trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
+            return []
+        }
+        let live = candidates.filter {
+            !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited
+        }
+        let regular = live.filter { $0.activationPolicy == .regular }
+        if !regular.isEmpty {
+            return regular
+        }
+        return live.filter { $0.activationPolicy == .accessory }
+    }
+
     public func quit(bundleID: String) -> Bool {
-        guard let app = runningApp(bundleID: bundleID) else { return false }
-        return app.terminate()
+        let targets = targetRunningApps(for: bundleID)
+        guard !targets.isEmpty else { return false }
+        return targets.map { $0.terminate() }.contains(true)
     }
 
     public func hide(bundleID: String) -> Bool {
-        guard let app = runningApp(bundleID: bundleID) else { return false }
-        return app.hide()
+        let targets = targetRunningApps(for: bundleID)
+        guard !targets.isEmpty else { return false }
+        return targets.map { $0.hide() }.contains(true)
     }
 
     /// Dispatches the AX toggle off the calling thread and reports success
@@ -26,7 +62,7 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     /// or the app isn't running. Never blocks the main thread on AX IPC.
     public func toggleFullscreen(bundleID: String) -> Bool {
         guard AXPermissionGate.isTrusted,
-              let app = runningApp(bundleID: bundleID)
+              let app = targetRunningApps(for: bundleID).first
         else { return false }
         FullScreenToggler.toggleAsync(forPID: app.processIdentifier)
         return true
@@ -36,8 +72,35 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         actionExecutor.execute(action, forBundleID: bundleID)
     }
 
-    private func runningApp(bundleID: String) -> NSRunningApplication? {
-        NSRunningApplication.haloLiveInstance(forBundleID: bundleID)
+    private func targetRunningApps(for bundleID: String) -> [NSRunningApplication] {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+        guard !running.isEmpty else { return [] }
+        let candidates = running.map {
+            ArcProcessCandidate(
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        let selected = Self.selectTargets(
+            bundleID: trimmed,
+            selfBundleID: Bundle.main.bundleIdentifier,
+            candidates: candidates
+        )
+        guard !selected.isEmpty else { return [] }
+        var appsByPID: [pid_t: NSRunningApplication] = [:]
+        appsByPID.reserveCapacity(running.count)
+        for (app, candidate) in zip(running, candidates)
+            where !candidate.isTerminated
+                && candidate.processIdentifier > 0
+                && candidate.activationPolicy != .prohibited {
+            if appsByPID[candidate.processIdentifier] == nil {
+                appsByPID[candidate.processIdentifier] = app
+            }
+        }
+        return selected.compactMap { appsByPID[$0.processIdentifier] }
     }
 }
 

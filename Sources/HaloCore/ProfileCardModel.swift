@@ -75,6 +75,16 @@ public struct ProfileCardModel: Equatable, Sendable {
         isVisible && slotSource == .usageAndPins
     }
 
+    /// Whether the Share Profile Card sheet should remain open for `profileID`
+    /// given the current profile IDs and Settings window visibility.
+    public static func shouldKeepSheetOpen(
+        profileID: UUID,
+        in profileIDs: [UUID],
+        isWindowOpen: Bool
+    ) -> Bool {
+        isWindowOpen && profileIDs.contains(profileID)
+    }
+
     public init(
         profileName: String,
         slotCount: Int,

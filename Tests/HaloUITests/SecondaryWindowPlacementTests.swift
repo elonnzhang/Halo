@@ -1319,6 +1319,17 @@ final class SecondaryWindowPlacementTests: XCTestCase {
                     ),
                     expected
                 )
+                for isSheetVisible in [false, true] {
+                    XCTAssertEqual(
+                        ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                            isSheetVisible: isSheetVisible,
+                            isPresentingSavePanel: isPresentingSavePanel,
+                            hasActiveModalWindow: hasActiveModalWindow
+                        ),
+                        isSheetVisible && expected,
+                        "Mismatch for isSheetVisible=\(isSheetVisible) isPresentingSavePanel=\(isPresentingSavePanel) hasActiveModalWindow=\(hasActiveModalWindow)"
+                    )
+                }
             }
         }
     }
@@ -1665,6 +1676,10 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         // shouldRunWarmup (2-case truth table)
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: false))
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: true))
+
+        // shouldPresentToast (2-case truth table)
+        XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: false))
+        XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: true))
 
         // shouldTeardownTransientState & shouldRefreshOnOpen (2x2 truth tables + mutual exclusivity)
         let transitionCases: [(wasWindowOpen: Bool, isWindowOpen: Bool, expectTeardown: Bool, expectRefresh: Bool)] = [

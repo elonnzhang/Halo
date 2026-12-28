@@ -9,6 +9,7 @@ import HaloUI
 struct DiagnosticViewerSheet: View {
     @ObservedObject var prefs: AppPreferences
     var usageStore: UsageStore? = nil
+    var isWindowOpen: Bool = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -94,6 +95,11 @@ struct DiagnosticViewerSheet: View {
     @State private var isExportingSnapshot = false
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
+    @State private var isHostWindowOpen = true
+
+    private var isWindowCurrentlyOpen: Bool {
+        isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
 
     private var isExportBusy: Bool {
         isExportingSnapshot || exportLogTask != nil
@@ -177,6 +183,7 @@ struct DiagnosticViewerSheet: View {
         .onExitCommand(perform: handleEscape)
         .onAppear {
             isSheetVisible = true
+            isHostWindowOpen = isWindowOpen
             refreshInsights()
             if selectedTab == .log {
                 refreshLogs()
@@ -197,6 +204,20 @@ struct DiagnosticViewerSheet: View {
             constellationGeneration &+= 1
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
+            if !isWindowCurrentlyOpen {
+                exportLogTask?.cancel()
+                exportLogTask = nil
+            }
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            isHostWindowOpen = open
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: true,
+                isWindowOpen: open
+            ) {
+                exportLogTask?.cancel()
+                exportLogTask = nil
+            }
         }
         .compatOnChange(of: selectedTab) { tab in
             if tab == .log {
@@ -1476,14 +1497,15 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func exportFullLog() {
-        guard !isExportBusy, !confirmingClearUsage else { return }
+        guard isWindowCurrentlyOpen, !isExportBusy, !confirmingClearUsage else { return }
         exportLogTask = SettingsDiagnostics.runExport { result in
             exportLogTask = nil
+            guard !Task.isCancelled else { return }
             switch result {
             case .success(let url):
-                if isSheetVisible {
+                if isSheetVisible && isWindowCurrentlyOpen {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else {
+                } else if isWindowCurrentlyOpen {
                     SettingsToastCenter.shared.show(
                         NSLocalizedString(
                             "Diagnostic log exported",
@@ -1499,8 +1521,9 @@ struct DiagnosticViewerSheet: View {
                 HaloLog.settings.error(
                     "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                 )
-                if isSheetVisible && !confirmingClearUsage
+                if !confirmingClearUsage
                     && ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                        isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
                         isPresentingSavePanel: isPresentingSavePanel,
                         hasActiveModalWindow: NSApp?.modalWindow != nil
                     ) {
@@ -1513,7 +1536,7 @@ struct DiagnosticViewerSheet: View {
                     alert.alertStyle = .warning
                     alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
                     alert.runModal()
-                } else {
+                } else if isWindowCurrentlyOpen {
                     let message = String(
                         format: NSLocalizedString(
                             "Could not export diagnostic log: %@",
@@ -1535,7 +1558,8 @@ struct DiagnosticViewerSheet: View {
     /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file
     /// without blocking `@MainActor` on JSON encoding or atomic disk I/O.
     private func exportDebugSnapshot() {
-        guard !isExportBusy,
+        guard isWindowCurrentlyOpen,
+              !isExportBusy,
               !confirmingClearUsage,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isPresentingSavePanel,
@@ -1596,6 +1620,7 @@ struct DiagnosticViewerSheet: View {
                 }
             }.value
             isExportingSnapshot = false
+            guard !Task.isCancelled else { return }
             if let exportError {
                 let nsError = exportError as NSError
                 HaloLog.settings.error(
@@ -1604,9 +1629,9 @@ struct DiagnosticViewerSheet: View {
                 presentDebugSnapshotError(exportError)
             } else {
                 HaloLog.settings.info("Debug snapshot exported")
-                if isSheetVisible {
+                if isSheetVisible && isWindowCurrentlyOpen {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else {
+                } else if isWindowCurrentlyOpen {
                     let message = String(
                         format: NSLocalizedString(
                             "Exported “%@”.",
@@ -1626,21 +1651,23 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func presentDebugSnapshotError(_ error: Error) {
-        guard isSheetVisible,
-              !confirmingClearUsage,
+        guard !confirmingClearUsage,
               ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                  isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
                   isPresentingSavePanel: isPresentingSavePanel,
                   hasActiveModalWindow: NSApp?.modalWindow != nil
               ) else {
-            SettingsToastCenter.shared.show(
-                NSLocalizedString(
-                    "Could not export debug snapshot",
-                    comment: "Alert title shown when debug snapshot export fails"
-                ),
-                systemImage: "exclamationmark.triangle.fill",
-                tone: .warning,
-                duration: 4.5
-            )
+            if isWindowCurrentlyOpen {
+                SettingsToastCenter.shared.show(
+                    NSLocalizedString(
+                        "Could not export debug snapshot",
+                        comment: "Alert title shown when debug snapshot export fails"
+                    ),
+                    systemImage: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    duration: 4.5
+                )
+            }
             return
         }
         let alert = NSAlert()

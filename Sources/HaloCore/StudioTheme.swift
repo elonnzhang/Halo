@@ -207,6 +207,64 @@ public enum StudioArtworkHydrationPolicy {
     }
 }
 
+/// Pure policy for seeding and applying running-app states to Studio wheel slots
+/// without blocking `@MainActor` on synchronous `NSRunningApplication` IPC.
+public enum StudioSlotRunStatePolicy {
+    public enum RunState: Equatable, Sendable {
+        case empty
+        case running
+        case launchable
+        case launching
+        case failed
+    }
+
+    public struct SlotEntry: Equatable, Sendable {
+        public var bundleID: String?
+        public var runState: RunState
+
+        public init(bundleID: String?, runState: RunState) {
+            self.bundleID = bundleID
+            self.runState = runState
+        }
+    }
+
+    public static func seededRunningBundleIDs(
+        slotSource: ProfileSlotSource,
+        cachedRunningDockBundleIDs: [String]?,
+        cachedRunningBundleIDs: Set<String>
+    ) -> Set<String> {
+        switch slotSource {
+        case .runningDockApps:
+            return cachedRunningBundleIDs.union(cachedRunningDockBundleIDs ?? [])
+        case .usageAndPins:
+            return cachedRunningBundleIDs
+        }
+    }
+
+    /// Updates `.running` / `.launchable` states from `runningIDs` while
+    /// preserving `.empty`, `.launching`, `.failed`, and slots without a bundle
+    /// identifier. Returns `nil` if no slot changed so callers can avoid
+    /// redundant `@Published` SwiftUI redraws.
+    public static func applyRunningBundleIDs(
+        _ runningIDs: Set<String>,
+        to slots: [SlotEntry]
+    ) -> [SlotEntry]? {
+        var updated = slots
+        var changed = false
+        for index in updated.indices {
+            let slot = updated[index]
+            guard let bundleID = slot.bundleID, !bundleID.isEmpty else { continue }
+            guard slot.runState == .running || slot.runState == .launchable else { continue }
+            let nextState: RunState = runningIDs.contains(bundleID) ? .running : .launchable
+            if nextState != slot.runState {
+                updated[index].runState = nextState
+                changed = true
+            }
+        }
+        return changed ? updated : nil
+    }
+}
+
 /// One editor session per profile. Locks apply to generation only. History
 /// contains asset IDs rather than image data, even for continuous drags.
 public struct StudioDraft: Sendable {

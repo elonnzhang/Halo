@@ -744,4 +744,69 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertTrue(StudioArtworkHydrationPlan(pictureToLoad: nil, textureToLoad: texID).needsLoad)
         XCTAssertTrue(StudioArtworkHydrationPlan(pictureToLoad: picID, textureToLoad: texID).needsLoad)
     }
+
+    func testStudioSlotRunStatePolicySeededRunningBundleIDs() {
+        let cached: Set<String> = ["com.apple.Safari", "com.apple.Notes"]
+        let dockApps = ["com.apple.Finder", "com.apple.Safari"]
+
+        XCTAssertEqual(
+            StudioSlotRunStatePolicy.seededRunningBundleIDs(
+                slotSource: .runningDockApps,
+                cachedRunningDockBundleIDs: dockApps,
+                cachedRunningBundleIDs: cached
+            ),
+            ["com.apple.Safari", "com.apple.Notes", "com.apple.Finder"]
+        )
+        XCTAssertEqual(
+            StudioSlotRunStatePolicy.seededRunningBundleIDs(
+                slotSource: .runningDockApps,
+                cachedRunningDockBundleIDs: nil,
+                cachedRunningBundleIDs: cached
+            ),
+            cached
+        )
+        XCTAssertEqual(
+            StudioSlotRunStatePolicy.seededRunningBundleIDs(
+                slotSource: .usageAndPins,
+                cachedRunningDockBundleIDs: dockApps,
+                cachedRunningBundleIDs: cached
+            ),
+            cached
+        )
+    }
+
+    func testStudioSlotRunStatePolicyApplyRunningBundleIDsUpdatesAndPreservesStates() {
+        typealias Entry = StudioSlotRunStatePolicy.SlotEntry
+
+        // No-op returns nil to avoid redundant SwiftUI redraws.
+        let unchanged: [Entry] = [
+            Entry(bundleID: "com.a", runState: .running),
+            Entry(bundleID: "com.b", runState: .launchable),
+            Entry(bundleID: "com.c", runState: .launching),
+            Entry(bundleID: "com.d", runState: .failed),
+            Entry(bundleID: nil, runState: .empty),
+        ]
+        XCTAssertNil(
+            StudioSlotRunStatePolicy.applyRunningBundleIDs(["com.a", "com.c", "com.d"], to: unchanged)
+        )
+        XCTAssertNil(
+            StudioSlotRunStatePolicy.applyRunningBundleIDs(["com.a"], to: [])
+        )
+
+        // Toggles `.launchable <-> .running` while preserving `.empty`, `.launching`, and `.failed`.
+        let updated = StudioSlotRunStatePolicy.applyRunningBundleIDs(
+            ["com.b", "com.c"],
+            to: unchanged
+        )
+        XCTAssertEqual(
+            updated,
+            [
+                Entry(bundleID: "com.a", runState: .launchable),
+                Entry(bundleID: "com.b", runState: .running),
+                Entry(bundleID: "com.c", runState: .launching),
+                Entry(bundleID: "com.d", runState: .failed),
+                Entry(bundleID: nil, runState: .empty),
+            ]
+        )
+    }
 }

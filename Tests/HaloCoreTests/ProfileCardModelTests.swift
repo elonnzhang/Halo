@@ -700,6 +700,38 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 2)
     }
 
+    func test_shouldKeepSheetOpen_exhaustiveCombinations() {
+        let targetID = UUID()
+        let otherID1 = UUID()
+        let otherID2 = UUID()
+
+        let listCases: [(label: String, profileIDs: [UUID], containsTarget: Bool)] = [
+            ("empty list", [], false),
+            ("single missing ID", [otherID1], false),
+            ("multiple missing IDs", [otherID1, otherID2], false),
+            ("single matching ID", [targetID], true),
+            ("multiple IDs including target", [otherID1, targetID, otherID2], true),
+        ]
+
+        var casesChecked = 0
+        for listCase in listCases {
+            for isWindowOpen in [false, true] {
+                casesChecked += 1
+                let expected = isWindowOpen && listCase.containsTarget
+                XCTAssertEqual(
+                    ProfileCardModel.shouldKeepSheetOpen(
+                        profileID: targetID,
+                        in: listCase.profileIDs,
+                        isWindowOpen: isWindowOpen
+                    ),
+                    expected,
+                    "Mismatch for \(listCase.label) with isWindowOpen=\(isWindowOpen)"
+                )
+            }
+        }
+        XCTAssertEqual(casesChecked, 10)
+    }
+
     func test_buildFromSnapshot_updatesSlotsAndCountsWhenRunningDockAppsChange() {
         let profile = BindingProfile(
             name: "Open Apps",

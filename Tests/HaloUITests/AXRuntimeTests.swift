@@ -1343,7 +1343,58 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertTrue(taskObservedCancel.value, "Task cancellation must flip isCancelled() to true")
     }
 
-    // MARK: - NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost
+    // MARK: - NSWorkspaceActionRuntime.isAllowedKeystrokeTarget & scheduleKeystrokeIfFrontmost
+
+    func testIsAllowedKeystrokeTargetRejectsEmptyWhitespaceAndSelfAndAllowsExternal() {
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "   \n\t ",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.halo.launcher",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "COM.HALO.LAUNCHER",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "  Com.Halo.Launcher\n",
+                selfBundleID: "  com.halo.launcher  "
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: "   "
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "  com.apple.Safari  ",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+    }
 
     func testKeystrokeEventSourceStateIDUsesPrivateState() {
         XCTAssertEqual(NSWorkspaceActionRuntime.keystrokeEventSourceStateID, .privateState)

@@ -279,6 +279,9 @@ final class StudioModel: ObservableObject {
     private var cachedRunningDockBundleIDs: [String]?
     nonisolated(unsafe) private var runningDockScanTask: Task<Void, Never>?
     private var runningDockScanGeneration: UInt64 = 0
+    private var cachedRunningBundleIDs: Set<String> = []
+    nonisolated(unsafe) private var runningStateRefreshTask: Task<Void, Never>?
+    private var runningStateRefreshGeneration: UInt = 0
     private var sourceSlots: [HaloSlot] = []
     private var loadedProfiles: Set<UUID> = []
     private var failedAssetIDs: Set<UUID> = []
@@ -360,6 +363,7 @@ final class StudioModel: ObservableObject {
         pulseClearTask?.cancel()
         colorWarmupTask?.cancel()
         runningDockScanTask?.cancel()
+        runningStateRefreshTask?.cancel()
     }
 
     private func cancelAssetTask() {
@@ -408,6 +412,12 @@ final class StudioModel: ObservableObject {
         runningDockScanTask?.cancel()
         runningDockScanTask = nil
         runningDockScanGeneration &+= 1
+    }
+
+    private func cancelRunningStateRefresh() {
+        runningStateRefreshTask?.cancel()
+        runningStateRefreshTask = nil
+        runningStateRefreshGeneration &+= 1
     }
 
     private func triggerPulse(color: IdentityColor) {
@@ -535,6 +545,7 @@ final class StudioModel: ObservableObject {
         cancelInFlightOperations(clearMessage: true)
         cancelAssetTask()
         cancelColorWarmup()
+        cancelRunningStateRefresh()
         clearPulse()
         failedAssetIDs.removeAll()
         showHandles = false
@@ -608,6 +619,7 @@ final class StudioModel: ObservableObject {
         clearPulse()
         cancelColorWarmup()
         cancelRunningDockScan()
+        cancelRunningStateRefresh()
         cancelAssetTask()
         tools.cancelAllProbes()
         cancelInFlightOperations(clearMessage: true)
@@ -630,6 +642,7 @@ final class StudioModel: ObservableObject {
             if !liveIDs.contains(profileID) {
                 cancelColorWarmup()
                 cancelRunningDockScan()
+                cancelRunningStateRefresh()
                 cancelAssetTask()
                 clearPulse()
                 failedAssetIDs.removeAll()
@@ -652,6 +665,7 @@ final class StudioModel: ObservableObject {
 
     func refreshSlots(_ profile: BindingProfile, triggerDockScan: Bool = true) {
         cancelColorWarmup()
+        cancelRunningStateRefresh()
         let current: WheelSlotSnapshot
         if profile.slotSource == .runningDockApps {
             current = snapshot(profile, cachedRunningDockBundleIDs ?? [])
@@ -670,34 +684,11 @@ final class StudioModel: ObservableObject {
                 distinctSlotBundleIDs.append(bundleID)
             }
         }
-        let runningBundleIDs: Set<String>
-        if profile.slotSource == .runningDockApps {
-            var active = Set(cachedRunningDockBundleIDs ?? [])
-            for bundleID in distinctSlotBundleIDs where !active.contains(bundleID) {
-                if NSRunningApplication
-                    .runningApplications(withBundleIdentifier: bundleID)
-                    .contains(where: { !$0.isTerminated }) {
-                    active.insert(bundleID)
-                }
-            }
-            runningBundleIDs = active
-        } else if distinctSlotBundleIDs.count <= 12 {
-            var active = Set<String>()
-            for bundleID in distinctSlotBundleIDs {
-                if NSRunningApplication
-                    .runningApplications(withBundleIdentifier: bundleID)
-                    .contains(where: { !$0.isTerminated }) {
-                    active.insert(bundleID)
-                }
-            }
-            runningBundleIDs = active
-        } else {
-            runningBundleIDs = Set(
-                NSWorkspace.shared.runningApplications
-                    .filter { !$0.isTerminated }
-                    .compactMap(\.bundleIdentifier)
-            )
-        }
+        let runningBundleIDs = StudioSlotRunStatePolicy.seededRunningBundleIDs(
+            slotSource: profile.slotSource,
+            cachedRunningDockBundleIDs: cachedRunningDockBundleIDs,
+            cachedRunningBundleIDs: cachedRunningBundleIDs
+        )
         sourceSlots = current.slots.map { slot in
             let runState: HaloSlot.RunState
             if let bundleID = slot.app?.bundleID {
@@ -719,6 +710,10 @@ final class StudioModel: ObservableObject {
             selectedAppID = profileUniqueApps.first?.bundleID
         } else if selectedAppID == nil {
             selectedAppID = profileUniqueApps.first?.bundleID
+        }
+
+        if !distinctSlotBundleIDs.isEmpty, isWindowOpen {
+            scheduleRunningStateRefresh(for: profile.id, bundleIDs: distinctSlotBundleIDs)
         }
 
         guard let delegate = NSApp?.delegate as? AppDelegate else { return }
@@ -794,6 +789,83 @@ final class StudioModel: ObservableObject {
             if wasInitialNil || scanned != previousScanned {
                 self.refreshSlots(latestProfile, triggerDockScan: false)
             }
+        }
+    }
+
+    private func scheduleRunningStateRefresh(for targetProfileID: UUID, bundleIDs: [String]) {
+        cancelRunningStateRefresh()
+        let generation = runningStateRefreshGeneration
+        runningStateRefreshTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .utility) { () -> Set<String> in
+                var live = Set<String>()
+                live.reserveCapacity(bundleIDs.count)
+                for bundleID in bundleIDs {
+                    if Task.isCancelled { return live }
+                    if NSRunningApplication
+                        .runningApplications(withBundleIdentifier: bundleID)
+                        .contains(where: { !$0.isTerminated }) {
+                        live.insert(bundleID)
+                    }
+                }
+                return live
+            }
+            let liveInBatch = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.runningStateRefreshGeneration == generation,
+                  self.isWindowOpen,
+                  self.profileID == targetProfileID
+            else { return }
+            self.runningStateRefreshTask = nil
+            self.cachedRunningBundleIDs.subtract(bundleIDs)
+            self.cachedRunningBundleIDs.formUnion(liveInBatch)
+            if let nextSource = self.applyRunningBundleIDs(self.cachedRunningBundleIDs, to: self.sourceSlots) {
+                self.sourceSlots = nextSource
+            }
+            if let nextWheel = self.applyRunningBundleIDs(self.cachedRunningBundleIDs, to: self.wheel.slots) {
+                self.wheel.slots = nextWheel
+            }
+        }
+    }
+
+    private static func policyRunState(_ state: HaloSlot.RunState) -> StudioSlotRunStatePolicy.RunState {
+        switch state {
+        case .empty: return .empty
+        case .running: return .running
+        case .launchable: return .launchable
+        case .launching: return .launching
+        case .failed: return .failed
+        }
+    }
+
+    private static func haloRunState(_ state: StudioSlotRunStatePolicy.RunState) -> HaloSlot.RunState {
+        switch state {
+        case .empty: return .empty
+        case .running: return .running
+        case .launchable: return .launchable
+        case .launching: return .launching
+        case .failed: return .failed
+        }
+    }
+
+    private func applyRunningBundleIDs(_ runningIDs: Set<String>, to slots: [HaloSlot]) -> [HaloSlot]? {
+        let entries = slots.map {
+            StudioSlotRunStatePolicy.SlotEntry(
+                bundleID: $0.app?.bundleID,
+                runState: Self.policyRunState($0.runState)
+            )
+        }
+        guard let updated = StudioSlotRunStatePolicy.applyRunningBundleIDs(runningIDs, to: entries) else {
+            return nil
+        }
+        return zip(slots, updated).map { slot, entry in
+            var copy = slot
+            copy.runState = Self.haloRunState(entry.runState)
+            return copy
         }
     }
 
@@ -879,6 +951,7 @@ final class StudioModel: ObservableObject {
     }
 
     func invalidate() {
+        cancelRunningStateRefresh()
         cancelInFlightOperations(clearMessage: true)
     }
 

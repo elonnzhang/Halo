@@ -63,6 +63,20 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// `shortcut.modifierMask` without leaking physically held summon keys.
     internal static let keystrokeEventSourceStateID: CGEventSourceStateID = .privateState
 
+    internal static func isAllowedKeystrokeTarget(
+        bundleID: String,
+        selfBundleID: String?
+    ) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selfID.isEmpty,
+           trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
+            return false
+        }
+        return true
+    }
+
     /// Activate the target app, then schedule a guarded key-down + key-up at
     /// the HID tap only when Accessibility is trusted and `bundleID` is
     /// verified frontmost. The 80 ms initial delay (with one +80 ms retry for
@@ -70,7 +84,10 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// previously frontmost app.
     public func postKeystroke(_ shortcut: KeyboardShortcut, toBundleID bundleID: String) -> Bool {
         let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBundleID.isEmpty else { return false }
+        guard Self.isAllowedKeystrokeTarget(
+            bundleID: trimmedBundleID,
+            selfBundleID: Bundle.main.bundleIdentifier
+        ) else { return false }
         guard AXPermissionGate.isTrusted else {
             HaloLog.switcher.info(
                 "action shortcut aborted before activation: Accessibility untrusted bundleID=\(trimmedBundleID)"

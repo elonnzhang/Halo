@@ -551,7 +551,9 @@ enum SettingsDiagnostics {
             guard !Task.isCancelled else { return }
             switch result {
             case .success(let url):
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                if toastCenter.isHostVisible {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
                 toastCenter.show(
                     NSLocalizedString(
                         "Diagnostic log exported",
@@ -626,9 +628,17 @@ final class SettingsToastCenter: ObservableObject {
     static let shared = SettingsToastCenter()
 
     @Published private(set) var current: SettingsToastItem?
+    private(set) var isHostVisible: Bool = false
     private var dismissTask: Task<Void, Never>?
 
     private init() {}
+
+    func setHostVisible(_ visible: Bool) {
+        isHostVisible = visible
+        if !visible {
+            dismiss()
+        }
+    }
 
     func show(
         _ message: String,
@@ -638,6 +648,9 @@ final class SettingsToastCenter: ObservableObject {
         actionTitle: String? = nil,
         action: (@MainActor () -> Void)? = nil
     ) {
+        guard SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: isHostVisible) else {
+            return
+        }
         dismissTask?.cancel()
         let item = SettingsToastItem(
             message: message,

@@ -11,6 +11,7 @@ import HaloUI
 struct ProfileCardSheet: View {
     let profile: BindingProfile
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,8 +52,13 @@ struct ProfileCardSheet: View {
     @State private var saveTaskID = UUID()
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
+    @State private var isHostWindowOpen = true
 
     private var isExportBusy: Bool { isCopying || isSaving }
+
+    private var isWindowCurrentlyOpen: Bool {
+        isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
 
     private let previewWidth: CGFloat = 672
     private var previewScale: CGFloat {
@@ -62,9 +68,11 @@ struct ProfileCardSheet: View {
         ProfileCardCanvas.cardSize.height * previewScale
     }
 
-    init(profile: BindingProfile, prefs: AppPreferences) {
+    init(profile: BindingProfile, prefs: AppPreferences, isWindowOpen: Bool = true) {
         self.profile = profile
         self.prefs = prefs
+        self.isWindowOpen = isWindowOpen
+        _isHostWindowOpen = State(initialValue: isWindowOpen)
         let initialTheme: ProfileCardTheme
         switch prefs.appearanceMode {
         case .light:
@@ -175,7 +183,11 @@ struct ProfileCardSheet: View {
         .frame(width: previewWidth + 36)
         .onAppear {
             isSheetVisible = true
+            isHostWindowOpen = isWindowOpen
             rebuildCardSnapshot()
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            isHostWindowOpen = open
         }
         .task(id: cardWarmupKey) {
             await warmupMissingSlotIcons(for: cardWarmupKey.slotBundleIDs)
@@ -190,14 +202,14 @@ struct ProfileCardSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             guard ProfileCardModel.shouldRefreshRunningDockSnapshot(
                 slotSource: currentProfile.slotSource,
-                isVisible: isSheetVisible
+                isVisible: isSheetVisible && isWindowOpen
             ) else { return }
             runningDockRevision &+= 1
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
             guard ProfileCardModel.shouldRefreshUsageSnapshot(
                 slotSource: currentProfile.slotSource,
-                isVisible: isSheetVisible
+                isVisible: isSheetVisible && isWindowOpen
             ) else { return }
             rebuildCardSnapshot()
         }
@@ -685,7 +697,9 @@ struct ProfileCardSheet: View {
                 return
             }
             writeRenderedCardToPasteboard(rendered)
-            showCopiedConfirmation()
+            if isWindowCurrentlyOpen && isSheetVisible {
+                showCopiedConfirmation()
+            }
             return
         }
 
@@ -713,13 +727,14 @@ struct ProfileCardSheet: View {
             }
 
             writeRenderedCardToPasteboard(rendered)
-            if isSheetVisible {
+            if isWindowCurrentlyOpen && isSheetVisible {
                 showCopiedConfirmation()
             }
         }
     }
 
     private func showCopiedConfirmation() {
+        guard isWindowCurrentlyOpen && isSheetVisible else { return }
         copiedResetTask?.cancel()
         if reduceMotion {
             copiedFeedback = true
@@ -742,7 +757,8 @@ struct ProfileCardSheet: View {
     }
 
     private func saveCardAsPNG() {
-        guard !isExportBusy,
+        guard isWindowCurrentlyOpen,
+              !isExportBusy,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isPresentingSavePanel,
                   hasActiveModalWindow: NSApp?.modalWindow != nil
@@ -813,9 +829,9 @@ struct ProfileCardSheet: View {
                 )
             case .success:
                 HaloLog.settings.info("Saved profile card PNG")
-                if isSheetVisible {
+                if isWindowCurrentlyOpen && isSheetVisible {
                     showSavedConfirmation()
-                } else {
+                } else if isWindowCurrentlyOpen {
                     let message = String(
                         format: NSLocalizedString(
                             "Exported “%@”.",
@@ -835,6 +851,7 @@ struct ProfileCardSheet: View {
     }
 
     private func showSavedConfirmation() {
+        guard isWindowCurrentlyOpen && isSheetVisible else { return }
         savedResetTask?.cancel()
         if reduceMotion {
             savedFeedback = true
@@ -861,17 +878,19 @@ struct ProfileCardSheet: View {
     }
 
     private func presentErrorAlert(title: String, message: String) {
-        guard isSheetVisible,
-              ModalAlertPresentationPolicy.shouldPresentModalAlert(
-                  isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
-              ) else {
-            SettingsToastCenter.shared.show(
-                title.isEmpty ? message : title,
-                systemImage: "exclamationmark.triangle.fill",
-                tone: .warning,
-                duration: 3.5
-            )
+        guard ModalAlertPresentationPolicy.shouldPresentModalAlert(
+            isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
+            isPresentingSavePanel: isPresentingSavePanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else {
+            if isWindowCurrentlyOpen {
+                SettingsToastCenter.shared.show(
+                    title.isEmpty ? message : title,
+                    systemImage: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    duration: 3.5
+                )
+            }
             return
         }
         let alert = NSAlert()

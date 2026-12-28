@@ -63,6 +63,7 @@ final class SettingsWindowController {
         w.setContentSize(Self.preferredContentSize)
         w.isRestorable = false
         self.window = w
+        SettingsToastCenter.shared.setHostVisible(false)
     }
 
     deinit {
@@ -98,6 +99,7 @@ final class SettingsWindowController {
             clampToScreenIfNeeded()
         }
         lifecycle.markOpened()
+        SettingsToastCenter.shared.setHostVisible(true)
         if SettingsFocusCoordinator.shared.pendingShowShortcuts {
             SettingsFocusCoordinator.shared.tick &+= 1
         }
@@ -227,7 +229,7 @@ final class SettingsWindowController {
                 self?.removeScreenObserver()
                 self?.removeCloseObserver()
                 self?.lifecycle.markClosed()
-                SettingsToastCenter.shared.dismiss()
+                SettingsToastCenter.shared.setHostVisible(false)
                 if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                     if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
                         NSColorPanel.shared.orderOut(nil)
@@ -314,7 +316,7 @@ struct SettingsRootView: View {
     private func teardownTransientState() {
         showingShortcuts = false
         focus.pendingShowShortcuts = false
-        toastCenter.dismiss()
+        toastCenter.setHostVisible(false)
     }
 
     private func applyPendingFocus() {
