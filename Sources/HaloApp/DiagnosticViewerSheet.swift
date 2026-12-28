@@ -1662,7 +1662,12 @@ struct DiagnosticViewerSheet: View {
                 ) else { return }
                 switch result {
                 case .success(let url):
-                    if isSheetVisible {
+                    if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
+                        isWindowOpen: isWindowCurrentlyOpen,
+                        isSheetVisible: isSheetVisible,
+                        isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                        isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
+                    ) {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     } else {
                         SettingsToastCenter.shared.show(
@@ -1684,7 +1689,9 @@ struct DiagnosticViewerSheet: View {
                         && ModalAlertPresentationPolicy.shouldPresentModalAlert(
                             isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
                             isPresentingSavePanel: isPresentingSavePanel,
-                            hasActiveModalWindow: NSApp?.modalWindow != nil
+                            hasActiveModalWindow: NSApp?.modalWindow != nil,
+                            isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
                         ) {
                         let alert = NSAlert()
                         alert.messageText = NSLocalizedString(
@@ -1826,7 +1833,12 @@ struct DiagnosticViewerSheet: View {
                     startEpoch: startEpoch,
                     currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
-                if isSheetVisible {
+                if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    isSheetVisible: isSheetVisible,
+                    isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                    isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
+                ) {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } else {
                     let message = String(
@@ -1871,7 +1883,9 @@ struct DiagnosticViewerSheet: View {
               ModalAlertPresentationPolicy.shouldPresentModalAlert(
                   isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
                   isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
               ) else {
             if isWindowCurrentlyOpen {
                 SettingsToastCenter.shared.show(

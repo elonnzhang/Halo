@@ -3259,4 +3259,237 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
         XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
     }
+
+    // MARK: - LauncherProfileSwitchPolicy
+
+    func test_profileSwitchPolicy_activeWheelSwitchBuildsCompleteSynchronousPlan() {
+        let profileA = UUID()
+        let profileB = UUID()
+        let teal = IdentityColor(lightness: 0.70, chroma: 0.14, hue: 195)
+        let amber = IdentityColor(lightness: 0.75, chroma: 0.16, hue: 70)
+
+        for hasPending in [false, true] {
+            let plan = LauncherProfileSwitchPolicy.plan(
+                isWheelVisible: true,
+                isGridMode: false,
+                previousProfileID: profileA,
+                targetProfileID: profileB,
+                currentStateProfileID: profileA,
+                currentArtworkProfileID: profileA,
+                currentTint: teal,
+                targetTint: amber,
+                hasPendingSlotRefresh: hasPending
+            )
+            XCTAssertFalse(plan.isNoOp)
+            XCTAssertTrue(plan.shouldResetTransientSelection)
+            XCTAssertTrue(plan.shouldSyncActiveProfileID)
+            XCTAssertTrue(plan.shouldSyncProfileTint)
+            XCTAssertTrue(plan.shouldLoadArtwork)
+            XCTAssertTrue(plan.shouldRefreshSlots)
+            XCTAssertEqual(plan.shouldClearPendingSlotRefresh, hasPending)
+        }
+    }
+
+    func test_profileSwitchPolicy_skipsRedundantTintAndArtworkWritesWhenAlreadyMatching() {
+        let profileA = UUID()
+        let profileB = UUID()
+        let teal = IdentityColor(lightness: 0.70, chroma: 0.14, hue: 195)
+
+        let sameNilTintPlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: false,
+            previousProfileID: profileA,
+            targetProfileID: profileB,
+            currentStateProfileID: profileA,
+            currentArtworkProfileID: profileB,
+            currentTint: nil,
+            targetTint: nil,
+            hasPendingSlotRefresh: false
+        )
+        XCTAssertEqual(
+            sameNilTintPlan,
+            LauncherProfileSwitchPolicy.SyncPlan(
+                shouldResetTransientSelection: true,
+                shouldSyncActiveProfileID: true,
+                shouldSyncProfileTint: false,
+                shouldLoadArtwork: false,
+                shouldRefreshSlots: true,
+                shouldClearPendingSlotRefresh: false
+            )
+        )
+
+        let sameTintPlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: false,
+            previousProfileID: profileA,
+            targetProfileID: profileB,
+            currentStateProfileID: profileB,
+            currentArtworkProfileID: profileA,
+            currentTint: teal,
+            targetTint: teal,
+            hasPendingSlotRefresh: true
+        )
+        XCTAssertEqual(
+            sameTintPlan,
+            LauncherProfileSwitchPolicy.SyncPlan(
+                shouldResetTransientSelection: true,
+                shouldSyncActiveProfileID: false,
+                shouldSyncProfileTint: false,
+                shouldLoadArtwork: true,
+                shouldRefreshSlots: true,
+                shouldClearPendingSlotRefresh: true
+            )
+        )
+    }
+
+    func test_profileSwitchPolicy_sameProfileHiddenAndGridModeReturnNoOp() {
+        let profileA = UUID()
+        let profileB = UUID()
+        let teal = IdentityColor(lightness: 0.70, chroma: 0.14, hue: 195)
+        let amber = IdentityColor(lightness: 0.75, chroma: 0.16, hue: 70)
+
+        // Switching to the already-active and already-synced profile is a strict no-op,
+        // preserving any deferred `pendingSlotRefresh` while the Wheel stays visible.
+        let sameProfilePlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: false,
+            previousProfileID: profileA,
+            targetProfileID: profileA,
+            currentStateProfileID: profileA,
+            currentArtworkProfileID: profileB,
+            currentTint: teal,
+            targetTint: amber,
+            hasPendingSlotRefresh: true
+        )
+        XCTAssertEqual(sameProfilePlan, .none)
+        XCTAssertTrue(sameProfilePlan.isNoOp)
+
+        // Hidden Wheel never runs synchronous Wheel state updates.
+        for isGridMode in [false, true] {
+            let hiddenPlan = LauncherProfileSwitchPolicy.plan(
+                isWheelVisible: false,
+                isGridMode: isGridMode,
+                previousProfileID: profileA,
+                targetProfileID: profileB,
+                currentStateProfileID: profileA,
+                currentArtworkProfileID: profileA,
+                currentTint: teal,
+                targetTint: amber,
+                hasPendingSlotRefresh: true
+            )
+            XCTAssertEqual(hiddenPlan, .none)
+        }
+
+        // ALL Launchpad (`isGridMode == true`) handles Wheel sync via `leaveGridMode`.
+        let gridPlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: true,
+            previousProfileID: profileA,
+            targetProfileID: profileB,
+            currentStateProfileID: profileA,
+            currentArtworkProfileID: profileA,
+            currentTint: teal,
+            targetTint: amber,
+            hasPendingSlotRefresh: true
+        )
+        XCTAssertEqual(gridPlan, .none)
+    }
+
+    func test_profileSwitchPolicy_recoversWhenStateProfileIDIsOutOfSyncOrPreviousIsNil() {
+        let profileA = UUID()
+        let profileB = UUID()
+
+        // Even when `previousProfileID == targetProfileID`, a stale `state.activeProfileID`
+        // must still trigger full synchronous refresh.
+        let staleStatePlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: false,
+            previousProfileID: profileB,
+            targetProfileID: profileB,
+            currentStateProfileID: profileA,
+            currentArtworkProfileID: profileA,
+            currentTint: nil,
+            targetTint: nil,
+            hasPendingSlotRefresh: true
+        )
+        XCTAssertFalse(staleStatePlan.isNoOp)
+        XCTAssertTrue(staleStatePlan.shouldSyncActiveProfileID)
+        XCTAssertTrue(staleStatePlan.shouldLoadArtwork)
+        XCTAssertTrue(staleStatePlan.shouldRefreshSlots)
+        XCTAssertTrue(staleStatePlan.shouldClearPendingSlotRefresh)
+
+        // Nil `previousProfileID` / nil `currentStateProfileID` (initial sync) also syncs cleanly.
+        let initialPlan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: true,
+            isGridMode: false,
+            previousProfileID: nil,
+            targetProfileID: profileB,
+            currentStateProfileID: nil,
+            currentArtworkProfileID: nil,
+            currentTint: nil,
+            targetTint: nil,
+            hasPendingSlotRefresh: false
+        )
+        XCTAssertFalse(initialPlan.isNoOp)
+        XCTAssertTrue(initialPlan.shouldResetTransientSelection)
+        XCTAssertTrue(initialPlan.shouldSyncActiveProfileID)
+        XCTAssertTrue(initialPlan.shouldLoadArtwork)
+        XCTAssertTrue(initialPlan.shouldRefreshSlots)
+    }
+
+    func test_profileSwitchPolicy_exhaustive128CombinationTruthTable() {
+        let profileA = UUID()
+        let profileB = UUID()
+        let tintA = IdentityColor(lightness: 0.70, chroma: 0.14, hue: 195)
+        let tintB = IdentityColor(lightness: 0.75, chroma: 0.16, hue: 70)
+
+        var casesChecked = 0
+        for isWheelVisible in [false, true] {
+            for isGridMode in [false, true] {
+                for didSwitch in [false, true] {
+                    for stateOutOfSync in [false, true] {
+                        for tintChanged in [false, true] {
+                            for artworkChanged in [false, true] {
+                                for hasPending in [false, true] {
+                                    casesChecked += 1
+                                    let plan = LauncherProfileSwitchPolicy.plan(
+                                        isWheelVisible: isWheelVisible,
+                                        isGridMode: isGridMode,
+                                        previousProfileID: didSwitch ? profileA : profileB,
+                                        targetProfileID: profileB,
+                                        currentStateProfileID: stateOutOfSync ? profileA : profileB,
+                                        currentArtworkProfileID: artworkChanged ? profileA : profileB,
+                                        currentTint: tintChanged ? tintA : tintB,
+                                        targetTint: tintB,
+                                        hasPendingSlotRefresh: hasPending
+                                    )
+                                    let shouldRun = isWheelVisible && !isGridMode && (didSwitch || stateOutOfSync)
+                                    if !shouldRun {
+                                        XCTAssertEqual(
+                                            plan,
+                                            .none,
+                                            "Expected .none for visible=\(isWheelVisible) grid=\(isGridMode) switched=\(didSwitch) outOfSync=\(stateOutOfSync)"
+                                        )
+                                    } else {
+                                        XCTAssertEqual(
+                                            plan,
+                                            LauncherProfileSwitchPolicy.SyncPlan(
+                                                shouldResetTransientSelection: true,
+                                                shouldSyncActiveProfileID: stateOutOfSync,
+                                                shouldSyncProfileTint: tintChanged,
+                                                shouldLoadArtwork: artworkChanged,
+                                                shouldRefreshSlots: true,
+                                                shouldClearPendingSlotRefresh: hasPending
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 128)
+    }
 }

@@ -348,6 +348,15 @@ final class StudioModel: ObservableObject {
             }
         }
     }
+    private struct ActiveWidgetDrag: Equatable {
+        let profileID: UUID
+        let kind: StudioWidgets.Kind
+        let settled: StudioTheme.Widget
+        let sessionToken: UInt64
+    }
+
+    private var activeWidgetDrag: ActiveWidgetDrag?
+    @Published private(set) var widgetDragInvalidationToken: UInt64 = 0
     @Published var showHandles = false
     @Published private(set) var pulse: RippleSignal?
     @Published private(set) var pulseID: UInt64 = 0
@@ -501,7 +510,7 @@ final class StudioModel: ObservableObject {
     /// the preview itself keeps the current selection and the requested size.
     func selectPetal(_ id: String) {
         guard !loading, !saving, !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
-        endGesture()
+        endNonWidgetGesture()
         showHandles = false
         selectedAppID = id
         selectedApps[profileID] = id
@@ -521,7 +530,7 @@ final class StudioModel: ObservableObject {
     }
 
     func finishPetalEditing() {
-        endGesture()
+        endNonWidgetGesture()
         showHandles = false
         tab = .wheel
         wheel.phase = .idle
@@ -580,9 +589,13 @@ final class StudioModel: ObservableObject {
         }
         exportFeedbackEpoch &+= 1
         if !loading, loadedProfiles.contains(profileID) {
+            settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
             draft.endGesture()
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
+        } else if activeWidgetDrag != nil {
+            activeWidgetDrag = nil
+            widgetDragInvalidationToken &+= 1
         }
         cancelInFlightOperations(clearMessage: true)
         cancelAssetTask()
@@ -760,10 +773,15 @@ final class StudioModel: ObservableObject {
             isProfileLoaded: loadedProfiles.contains(profileID)
         )
         if preserveTheme {
+            settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
             draft.endGesture()
             drafts[profileID] = draft
             if let selectedAppID { selectedApps[profileID] = selectedAppID }
         } else {
+            if activeWidgetDrag != nil {
+                activeWidgetDrag = nil
+                widgetDragInvalidationToken &+= 1
+            }
             draft = Draft(theme: .init())
         }
         if isWindowOpen {
@@ -1226,8 +1244,52 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    /// Settles any in-progress widget drag in place onto its last legal
+    /// wheel-avoiding coordinates (without adding a second Undo step) and
+    /// bumps `widgetDragInvalidationToken` so `StudioWidgets` immediately drops
+    /// its active drag `origin` and rejects trailing frames from that gesture.
+    private func settleAndInvalidateActiveWidgetDrag(updateArtwork: Bool = true) {
+        let activeForCurrent = activeWidgetDrag.flatMap {
+            ($0.profileID == profileID && loadedProfiles.contains(profileID)) ? $0 : nil
+        }
+        let resolution = StudioWidgetDragPolicy.preActionDragResolution(
+            hasActiveWidgetDrag: activeWidgetDrag != nil,
+            hasPendingSettledPlacement: activeForCurrent != nil,
+            activeGestureKey: draft.continuousKey
+        )
+        guard resolution != .none else { return }
+
+        activeWidgetDrag = nil
+        widgetDragInvalidationToken &+= 1
+
+        switch resolution {
+        case .none:
+            return
+        case .invalidateOnly:
+            endGesture()
+        case .settleInPlaceAndInvalidate:
+            guard let active = activeForCurrent else {
+                endGesture()
+                return
+            }
+            var next = theme
+            if active.kind == .clock { next.clock = active.settled } else { next.agents = active.settled }
+            let changed = next != theme
+            draft.replaceCurrentWithoutHistory(next)
+            drafts[profileID] = draft
+            if changed && updateArtwork {
+                hydrateArtwork(for: profileID, theme: next)
+                syncActivityForCurrentDraft(clearingFailed: true)
+            }
+        }
+    }
+
     func set(_ next: StudioTheme, gesture: String? = nil) {
-        guard next != theme, !loading, !saving else { return }
+        guard !loading, !saving else { return }
+        if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
+            settleAndInvalidateActiveWidgetDrag()
+        }
+        guard next != theme else { return }
         cancelInFlightOperations(clearMessage: true)
         draft.edit(next, coalescing: gesture)
         drafts[profileID] = draft
@@ -1251,8 +1313,10 @@ final class StudioModel: ObservableObject {
     func moveWidget(
         _ kind: StudioWidgets.Kind,
         to value: StudioTheme.Widget,
+        settled: StudioTheme.Widget,
         finished: Bool,
-        for targetProfileID: UUID
+        for targetProfileID: UUID,
+        sessionToken: UInt64
     ) {
         guard StudioWidgetDragPolicy.shouldAcceptMove(
             targetProfileID: targetProfileID,
@@ -1260,7 +1324,21 @@ final class StudioModel: ObservableObject {
             isProfileLoaded: loadedProfiles.contains(targetProfileID),
             isLoading: loading,
             isSaving: saving
+        ),
+        StudioWidgetDragPolicy.shouldAcceptDragSession(
+            sessionToken: sessionToken,
+            currentToken: widgetDragInvalidationToken
         ) else { return }
+        if finished {
+            activeWidgetDrag = nil
+        } else {
+            activeWidgetDrag = ActiveWidgetDrag(
+                profileID: targetProfileID,
+                kind: kind,
+                settled: settled,
+                sessionToken: sessionToken
+            )
+        }
         var next = theme
         if kind == .clock { next.clock = value } else { next.agents = value }
         set(next, gesture: StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: kind == .clock))
@@ -1270,8 +1348,13 @@ final class StudioModel: ObservableObject {
     func settleInterruptedWidgetMove(
         _ kind: StudioWidgets.Kind,
         to value: StudioTheme.Widget,
-        for targetProfileID: UUID
+        for targetProfileID: UUID,
+        sessionToken: UInt64
     ) {
+        guard StudioWidgetDragPolicy.shouldAcceptDragSession(
+            sessionToken: sessionToken,
+            currentToken: widgetDragInvalidationToken
+        ) else { return }
         let action = StudioWidgetDragPolicy.interruptedSettleAction(
             targetProfileID: targetProfileID,
             currentProfileID: profileID,
@@ -1284,6 +1367,7 @@ final class StudioModel: ObservableObject {
         )
         guard action != .ignore else { return }
 
+        activeWidgetDrag = nil
         var next = theme
         if kind == .clock { next.clock = value } else { next.agents = value }
         let changed = next != theme
@@ -1329,6 +1413,10 @@ final class StudioModel: ObservableObject {
     }
 
     func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) {
+        guard !loading, !saving else { return }
+        if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
+            settleAndInvalidateActiveWidgetDrag()
+        }
         var value = theme
         body(&value)
         set(value, gesture: gesture)
@@ -1336,6 +1424,10 @@ final class StudioModel: ObservableObject {
 
     func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {
         Binding(get: { self.theme[keyPath: key] }, set: { value in
+            guard !self.loading, !self.saving else { return }
+            if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
+                self.settleAndInvalidateActiveWidgetDrag()
+            }
             var next = self.theme
             next[keyPath: key] = value
             self.set(next, gesture: gesture)
@@ -1344,6 +1436,7 @@ final class StudioModel: ObservableObject {
 
     func history(redo: Bool) {
         guard !loading, !saving, (redo ? draft.canRedo : draft.canUndo) else { return }
+        settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
         cancelInFlightOperations(clearMessage: true)
         if redo { draft.redo() } else { draft.undo() }
         drafts[profileID] = draft
@@ -1521,9 +1614,10 @@ final class StudioModel: ObservableObject {
 
     func apply() {
         guard !loading, !saving, !generating, !importing, !isPresentingModalPanel else { return }
-        cancelInFlightOperations(clearMessage: true)
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        settleAndInvalidateActiveWidgetDrag()
+        cancelInFlightOperations(clearMessage: true)
         saving = true
         let targetTheme = theme
         Task { [weak self, storage, prefs] in
@@ -1648,6 +1742,7 @@ final class StudioModel: ObservableObject {
                   isPresentingModalPanel: isPresentingModalPanel,
                   hasActiveModalWindow: NSApp?.modalWindow != nil
               ) else { return }
+        settleAndInvalidateActiveWidgetDrag()
         let targetProfile = profileID
         let feedbackEpoch = exportFeedbackEpoch
         let panel = NSOpenPanel()
@@ -1671,9 +1766,10 @@ final class StudioModel: ObservableObject {
 
     func importFromURL(_ url: URL, kind: ImportKind) {
         guard canImport else { return }
-        cancelInFlightOperations(clearMessage: true)
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        settleAndInvalidateActiveWidgetDrag()
+        cancelInFlightOperations(clearMessage: true)
         let token = UUID()
         revision = token
         importing = true
@@ -1762,6 +1858,7 @@ final class StudioModel: ObservableObject {
         ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
+        settleAndInvalidateActiveWidgetDrag()
         let feedbackEpoch = exportFeedbackEpoch
         let exportSource = theme
         let ids = profileApps.map { $0?.bundleID }
@@ -1861,6 +1958,7 @@ final class StudioModel: ObservableObject {
         let tool = target == .theme ? config.provider.title : "sd-cli"
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        settleAndInvalidateActiveWidgetDrag()
         let requestID = UUID()
         let shouldReportActivity = StudioActivity.shouldReport(isTest: test)
         revision = requestID

@@ -51,19 +51,19 @@ struct StudioInspector: View {
         .toggleStyle(.switch)
         .controlSize(.small)
         .compatOnChange(of: model.tab) { _ in
-            model.endGesture()
+            model.endNonWidgetGesture()
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
         }
         .compatOnChange(of: model.showHandles) { _ in
-            model.endGesture()
+            model.endNonWidgetGesture()
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
         }
         .compatOnChange(of: model.selectedID) { _ in
-            model.endGesture()
+            model.endNonWidgetGesture()
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
         }
         .compatOnChange(of: model.profileID) { _ in
-            model.endGesture()
+            model.endNonWidgetGesture()
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             forgeHue = 0
             lastForgedColor = nil
@@ -73,21 +73,21 @@ struct StudioInspector: View {
             if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnGradientEndVisibilityChange(
                 usesGradientEndColor: usesGradientEndColor
             ) {
-                model.endGesture()
+                model.endNonWidgetGesture()
                 StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             }
         }
         .compatOnChange(of: model.draft.theme.shape != .classic || model.draft.theme.texture != nil) { hasWheelColorPicker in
             if !hasWheelColorPicker {
-                model.endGesture()
+                model.endNonWidgetGesture()
                 StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if note.object is NSColorPanel { model.endGesture() }
+            if note.object is NSColorPanel { model.endNonWidgetGesture() }
         }
         .onDisappear {
-            model.endGesture()
+            model.endNonWidgetGesture()
             StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
         }
     }
@@ -252,15 +252,24 @@ struct StudioInspector: View {
     /// around the colour wheel while keeping the selected mood and current
     /// wheel shape (upgrading `.classic` to `.glass` because `.classic`
     /// ignores `theme.color`) and preserving contour, petals, and widgets.
-    /// Routed through `model.set` so ⌘Z undoes it.
+    /// Routed through `model.edit` so any active widget drag settles before
+    /// reading the base theme and ⌘Z undoes it cleanly.
     private func forgeNextHue() {
         forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
-        var base = theme
-        if base.shape == .classic { base.shape = .glass }
-        let forged = StudioThemeForge.forge(hueDegrees: forgeHue, mood: forgeMood, preserving: base)
-        lastForgedColor = forged.color
-        lastForgedTheme = forged
-        model.set(forged)
+        let nextHue = forgeHue
+        let mood = forgeMood
+        var forgedOutput: StudioTheme?
+        model.edit { base in
+            var preserved = base
+            if preserved.shape == .classic { preserved.shape = .glass }
+            let forged = StudioThemeForge.forge(hueDegrees: nextHue, mood: mood, preserving: preserved)
+            forgedOutput = forged
+            base = forged
+        }
+        if let forgedOutput, model.theme == forgedOutput {
+            lastForgedColor = forgedOutput.color
+            lastForgedTheme = forgedOutput
+        }
     }
 
     /// Re-harmonizes the current wheel colour's OKLCH hue into `mood`. Reuses
@@ -274,12 +283,18 @@ struct StudioInspector: View {
             hue = StudioThemeForge.hueDegrees(fromHex: theme.color) ?? forgeHue
             forgeHue = hue
         }
-        var base = theme
-        if base.shape == .classic { base.shape = .glass }
-        let forged = StudioThemeForge.forge(hueDegrees: hue, mood: mood, preserving: base)
-        lastForgedColor = forged.color
-        lastForgedTheme = forged
-        model.set(forged)
+        var forgedOutput: StudioTheme?
+        model.edit { base in
+            var preserved = base
+            if preserved.shape == .classic { preserved.shape = .glass }
+            let forged = StudioThemeForge.forge(hueDegrees: hue, mood: mood, preserving: preserved)
+            forgedOutput = forged
+            base = forged
+        }
+        if let forgedOutput, model.theme == forgedOutput {
+            lastForgedColor = forgedOutput.color
+            lastForgedTheme = forgedOutput
+        }
     }
 
     @ViewBuilder private var wheel: some View {
@@ -632,7 +647,7 @@ struct StudioInspector: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-            Slider(value: value, in: range, onEditingChanged: { if !$0 { model.endGesture() } })
+            Slider(value: value, in: range, onEditingChanged: { if !$0 { model.endNonWidgetGesture() } })
                 .accessibilityLabel(Text(label))
                 .accessibilityValue(Text(value.wrappedValue, format: .percent.precision(.fractionLength(0))))
         }

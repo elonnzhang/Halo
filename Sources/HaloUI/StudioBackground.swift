@@ -535,6 +535,31 @@ public struct StudioWidgets: View {
         case interrupted
     }
 
+    /// Position update emitted by `StudioWidgets` with both the live dragged
+    /// coordinates (`value`) and the legal wheel-avoiding placement (`settled`),
+    /// tagged with the drag session's invalidation token.
+    public struct MoveEvent: Equatable, Sendable {
+        public let kind: Kind
+        public let value: StudioTheme.Widget
+        public let settled: StudioTheme.Widget
+        public let phase: MovePhase
+        public let sessionToken: UInt64
+
+        public init(
+            kind: Kind,
+            value: StudioTheme.Widget,
+            settled: StudioTheme.Widget,
+            phase: MovePhase,
+            sessionToken: UInt64 = 0
+        ) {
+            self.kind = kind
+            self.value = value
+            self.settled = settled
+            self.phase = phase
+            self.sessionToken = sessionToken
+        }
+    }
+
     /// High Contrast chrome tokens for `StudioWidgets`'s Clock dwell widget.
     internal struct ClockChromeStyle: Equatable, Sendable {
         let backingOpacity: Double
@@ -655,26 +680,31 @@ public struct StudioWidgets: View {
     let blocked: CGRect
     let unit: CGFloat
     let focusReset: Int
+    let dragInvalidationToken: UInt64
     let live: Bool
     public var clockActive: Bool
-    let onMove: ((Kind, StudioTheme.Widget, MovePhase) -> Void)?
+    let onMove: ((MoveEvent) -> Void)?
     @State private var origin: StudioTheme.Widget?
     @State private var dragging: Kind?
     @State private var draggingProfileID: UUID?
-    @State private var activeMoveCallback: ((Kind, StudioTheme.Widget, MovePhase) -> Void)?
+    @State private var dragSessionToken: UInt64?
+    @State private var isDragInvalidated = false
+    @State private var activeMoveCallback: ((MoveEvent) -> Void)?
     @GestureState private var activeDrag: Kind? = nil
     @FocusState private var focus: Kind?
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
-                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0, live: Bool = false,
+                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0,
+                dragInvalidationToken: UInt64 = 0, live: Bool = false,
                 clockActive: Bool = true,
-                onMove: ((Kind, StudioTheme.Widget, MovePhase) -> Void)? = nil) {
+                onMove: ((MoveEvent) -> Void)? = nil) {
         self.theme = theme
         self.activity = activity
         self.profileID = profileID
         self.blocked = avoiding
         self.unit = unit
         self.focusReset = focusReset
+        self.dragInvalidationToken = dragInvalidationToken
         self.live = live
         self.clockActive = clockActive
         self.onMove = onMove
@@ -716,6 +746,10 @@ public struct StudioWidgets: View {
             }
             .compatOnChange(of: activeDrag) { current in
                 guard current == nil else { return }
+                if isDragInvalidated {
+                    clearDragSession(markInvalidated: false)
+                    return
+                }
                 settleInterruptedDrag(
                     in: area,
                     clockSize: clockSize,
@@ -727,6 +761,10 @@ public struct StudioWidgets: View {
             .compatOnChange(of: onMove == nil) { disabled in
                 guard disabled else { return }
                 focus = nil
+                if isDragInvalidated {
+                    clearDragSession(markInvalidated: false)
+                    return
+                }
                 settleInterruptedDrag(
                     in: area,
                     clockSize: clockSize,
@@ -737,6 +775,10 @@ public struct StudioWidgets: View {
             }
             .onDisappear {
                 focus = nil
+                if isDragInvalidated {
+                    clearDragSession(markInvalidated: false)
+                    return
+                }
                 settleInterruptedDrag(
                     in: area,
                     clockSize: clockSize,
@@ -748,14 +790,27 @@ public struct StudioWidgets: View {
         }
         .foregroundStyle(.white)
         .coordinateSpace(name: "studio-widgets")
+        .compatOnChange(of: dragInvalidationToken) { _ in
+            let hasActiveSession = StudioWidgetDragPolicy.shouldInvalidateActiveGesture(
+                isDragging: dragging != nil,
+                hasActiveGesture: activeDrag != nil
+            )
+            clearDragSession(markInvalidated: hasActiveSession)
+        }
         .compatOnChange(of: profileID) { _ in
             focus = nil
-            dragging = nil
-            draggingProfileID = nil
-            origin = nil
-            activeMoveCallback = nil
+            clearDragSession(markInvalidated: false)
         }
         .compatOnChange(of: focusReset) { _ in focus = nil }
+    }
+
+    private func clearDragSession(markInvalidated: Bool) {
+        isDragInvalidated = markInvalidated
+        origin = nil
+        dragging = nil
+        draggingProfileID = nil
+        dragSessionToken = nil
+        activeMoveCallback = nil
     }
 
     private func settleInterruptedDrag(
@@ -765,17 +820,19 @@ public struct StudioWidgets: View {
         agentSize: CGSize,
         agentBlocked: [CGRect]
     ) {
-        guard let cancelled = dragging else {
-            origin = nil
-            draggingProfileID = nil
-            activeMoveCallback = nil
+        guard let cancelled = dragging,
+              let sessionToken = dragSessionToken,
+              !StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                  isInvalidated: isDragInvalidated,
+                  sessionToken: sessionToken,
+                  currentToken: dragInvalidationToken
+              )
+        else {
+            clearDragSession(markInvalidated: false)
             return
         }
         guard let commit = activeMoveCallback ?? onMove, draggingProfileID == profileID else {
-            origin = nil
-            dragging = nil
-            draggingProfileID = nil
-            activeMoveCallback = nil
+            clearDragSession(markInvalidated: false)
             return
         }
         let cancelledItem = cancelled == .clock ? theme.clock : theme.agents
@@ -787,11 +844,14 @@ public struct StudioWidgets: View {
             in: area,
             avoiding: cancelledBlocked
         )
-        origin = nil
-        dragging = nil
-        draggingProfileID = nil
-        activeMoveCallback = nil
-        commit(cancelled, settled, .interrupted)
+        clearDragSession(markInvalidated: false)
+        commit(MoveEvent(
+            kind: cancelled,
+            value: settled,
+            settled: settled,
+            phase: .interrupted,
+            sessionToken: sessionToken
+        ))
     }
 
     private var agentPill: some View {
@@ -868,7 +928,11 @@ public struct StudioWidgets: View {
             .accessibilityLabel(kind == .clock ? Text("Clock") : Text("Agent status"))
             .accessibilityValue(accessibilityValue(for: kind, clockDate: clockDate))
             .onMoveCommand { direction in
-                guard isInteractive else { return }
+                guard StudioWidgetDragPolicy.canHandleKeyboardMove(
+                    isInteractive: isInteractive,
+                    isDragging: dragging != nil,
+                    hasActiveGesture: activeDrag != nil
+                ) else { return }
                 let step: CGSize
                 switch direction {
                 case .up: step = CGSize(width: 0, height: -10)
@@ -880,7 +944,13 @@ public struct StudioWidgets: View {
                 let start = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
                 let moved = StudioGeometry.moved(start, by: step, size: frame.size, area: area.size)
                 let settled = StudioGeometry.settledWidget(moved, size: frame.size, in: area, avoiding: avoiding)
-                onMove?(kind, settled, .finished)
+                onMove?(MoveEvent(
+                    kind: kind,
+                    value: settled,
+                    settled: settled,
+                    phase: .finished,
+                    sessionToken: dragInvalidationToken
+                ))
             }
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named("studio-widgets"))
@@ -891,36 +961,68 @@ public struct StudioWidgets: View {
                     }
                     .onChanged { drag in
                         guard isInteractive else { return }
+                        if StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                            isInvalidated: isDragInvalidated,
+                            sessionToken: dragSessionToken,
+                            currentToken: dragInvalidationToken
+                        ) {
+                            clearDragSession(markInvalidated: true)
+                            return
+                        }
                         let anchor: StudioTheme.Widget
-                        if let existing = origin, dragging == kind, draggingProfileID == profileID {
+                        let sessionToken: UInt64
+                        if let existing = origin,
+                           let existingToken = dragSessionToken,
+                           dragging == kind,
+                           draggingProfileID == profileID {
                             anchor = existing
+                            sessionToken = existingToken
                         } else {
                             anchor = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
+                            sessionToken = dragInvalidationToken
                             origin = anchor
                             dragging = kind
                             draggingProfileID = profileID
+                            dragSessionToken = sessionToken
                             activeMoveCallback = onMove
                             focus = kind
                         }
                         let next = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
-                        (activeMoveCallback ?? onMove)?(kind, next, .dragging)
+                        let settled = StudioGeometry.settledWidget(next, size: frame.size, in: area, avoiding: avoiding)
+                        (activeMoveCallback ?? onMove)?(MoveEvent(
+                            kind: kind,
+                            value: next,
+                            settled: settled,
+                            phase: .dragging,
+                            sessionToken: sessionToken
+                        ))
                     }
                     .onEnded { drag in
-                        guard isInteractive, dragging == kind, draggingProfileID == profileID, let anchor = origin else {
-                            origin = nil
-                            dragging = nil
-                            draggingProfileID = nil
-                            activeMoveCallback = nil
+                        guard isInteractive,
+                              !StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                                  isInvalidated: isDragInvalidated,
+                                  sessionToken: dragSessionToken,
+                                  currentToken: dragInvalidationToken
+                              ),
+                              dragging == kind,
+                              draggingProfileID == profileID,
+                              let anchor = origin,
+                              let sessionToken = dragSessionToken
+                        else {
+                            clearDragSession(markInvalidated: false)
                             return
                         }
                         let commit = activeMoveCallback ?? onMove
                         let dragged = StudioGeometry.moved(anchor, by: drag.translation, size: frame.size, area: area.size)
                         let settled = StudioGeometry.settledWidget(dragged, size: frame.size, in: area, avoiding: avoiding)
-                        origin = nil
-                        dragging = nil
-                        draggingProfileID = nil
-                        activeMoveCallback = nil
-                        commit?(kind, settled, .finished)
+                        clearDragSession(markInvalidated: false)
+                        commit?(MoveEvent(
+                            kind: kind,
+                            value: settled,
+                            settled: settled,
+                            phase: .finished,
+                            sessionToken: sessionToken
+                        ))
                     }
             )
             .onTapGesture {
@@ -1130,6 +1232,77 @@ public enum StudioWidgetDragPolicy {
             return .settleSuspendedInPlace
         }
         return .settleLive
+    }
+
+    public enum PreActionDragResolution: Equatable, Sendable {
+        /// No active widget drag is in progress; proceed without altering drag state.
+        case none
+        /// Settle the dragged widget in place to its last legal wheel-avoiding
+        /// placement (without adding a second Undo step) and invalidate the
+        /// active drag session so trailing gesture frames are ignored.
+        case settleInPlaceAndInvalidate
+        /// End the active widget drag gesture and invalidate the active drag
+        /// session without altering coordinates.
+        case invalidateOnly
+    }
+
+    /// Returns `true` when an in-flight widget drag gesture has already been
+    /// invalidated (for example by mid-drag Apply, Export, Undo/Redo, or Revert)
+    /// so `StudioWidgets` drops all trailing `onChanged`, `onEnded`, and
+    /// interrupted-settle frames from that physical gesture until it finishes.
+    nonisolated public static func shouldIgnoreDragFrame(
+        isInvalidated: Bool,
+        sessionToken: UInt64?,
+        currentToken: UInt64
+    ) -> Bool {
+        if isInvalidated { return true }
+        if let sessionToken, sessionToken != currentToken { return true }
+        return false
+    }
+
+    /// Returns `true` when a widget drag callback's session token matches
+    /// `StudioModel`'s current invalidation token. Stale callbacks emitted
+    /// before SwiftUI re-renders a bumped `dragInvalidationToken` are rejected
+    /// before mutating `draft.theme` or Undo history.
+    nonisolated public static func shouldAcceptDragSession(
+        sessionToken: UInt64,
+        currentToken: UInt64
+    ) -> Bool {
+        sessionToken == currentToken
+    }
+
+    /// Whether bumping `dragInvalidationToken` should suppress further frames
+    /// from the current physical drag gesture until it finishes.
+    nonisolated public static func shouldInvalidateActiveGesture(
+        isDragging: Bool,
+        hasActiveGesture: Bool
+    ) -> Bool {
+        isDragging || hasActiveGesture
+    }
+
+    /// Whether keyboard arrow nudging (`.onMoveCommand`) may move a widget.
+    /// Suppressed while any pointer drag session is active so keyboard nudges
+    /// cannot emit `.finished` mid-drag and diverge `StudioWidgets`/`StudioModel`.
+    nonisolated public static func canHandleKeyboardMove(
+        isInteractive: Bool,
+        isDragging: Bool,
+        hasActiveGesture: Bool
+    ) -> Bool {
+        isInteractive && !isDragging && !hasActiveGesture
+    }
+
+    /// Determines how `StudioModel` resolves an in-progress widget drag before
+    /// executing a snapshotting or state-replacing action (Apply, Export,
+    /// Undo/Redo, Revert, Preset/Forge, Import, Generate, or profile switch).
+    nonisolated public static func preActionDragResolution(
+        hasActiveWidgetDrag: Bool,
+        hasPendingSettledPlacement: Bool,
+        activeGestureKey: String?
+    ) -> PreActionDragResolution {
+        guard hasActiveWidgetDrag || isWidgetMoveGestureKey(activeGestureKey) else {
+            return .none
+        }
+        return hasPendingSettledPlacement ? .settleInPlaceAndInvalidate : .invalidateOnly
     }
 
     /// Whether a widget move update may replace the active theme without

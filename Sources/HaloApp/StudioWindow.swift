@@ -685,19 +685,25 @@ private struct StudioComposer: View {
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .compatGlassButtonStyle()
-                .disabled(model.generating || model.importing || model.isPresentingModalPanel)
+                .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
                 .help("Local generation tools")
                 if model.generating {
                     Button("Cancel") { model.cancel() }
                         .compatGlassButtonStyle()
                 } else if canRunSelectedTarget {
                     Button("Generate preview") { model.generate() }
-                        .disabled(model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.importing || model.isPresentingModalPanel)
+                        .disabled(
+                            model.loading
+                                || model.saving
+                                || model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || model.importing
+                                || model.isPresentingModalPanel
+                        )
                         .keyboardShortcut(.return, modifiers: .command)
                         .compatGlassProminentButtonStyle()
                 } else {
                     Button("Set up local tools…") { model.toolSheet = true }
-                        .disabled(model.generating || model.importing || model.isPresentingModalPanel)
+                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
                         .compatGlassProminentButtonStyle()
                 }
             }

@@ -575,9 +575,15 @@ public enum ModalAlertPresentationPolicy {
     public static func shouldPresentModalAlert(
         isSheetVisible: Bool = true,
         isPresentingSavePanel: Bool,
-        hasActiveModalWindow: Bool
+        hasActiveModalWindow: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        isSheetVisible && !isPresentingSavePanel && !hasActiveModalWindow
+        isSheetVisible
+            && !isPresentingSavePanel
+            && !hasActiveModalWindow
+            && !isMiniaturized
+            && !isSystemSuspended
     }
 
     public static func shouldApplyModalPickerResult(
@@ -774,6 +780,15 @@ public enum SettingsWindowVisibilityPolicy {
         currentEpoch: UInt64
     ) -> Bool {
         !isTaskCancelled && isMatchingTaskID && isWindowOpen && startEpoch == currentEpoch
+    }
+
+    public static func shouldRevealExportInFinder(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isWindowOpen && isSheetVisible && !isMiniaturized && !isSystemSuspended
     }
 
     public static func shouldApplyWindowScopedSideEffect(

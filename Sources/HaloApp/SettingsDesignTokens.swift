@@ -631,7 +631,13 @@ enum SettingsDiagnostics {
                 ) else { return }
                 switch result {
                 case .success(let url):
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
+                        isWindowOpen: toastCenter.isHostVisible,
+                        isMiniaturized: toastCenter.isHostMiniaturized,
+                        isSystemSuspended: toastCenter.isHostSystemSuspended
+                    ) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
                     toastCenter.show(
                         NSLocalizedString(
                             "Diagnostic log exported",
@@ -712,6 +718,8 @@ final class SettingsToastCenter: ObservableObject {
 
     @Published private(set) var current: SettingsToastItem?
     private(set) var isHostVisible: Bool = false
+    private(set) var isHostMiniaturized: Bool = false
+    private(set) var isHostSystemSuspended: Bool = false
     private(set) var hostSessionEpoch: UInt64 = 0
     private var dismissTask: Task<Void, Never>?
     private var windowScopedTasks: [UUID: @MainActor () -> Void] = [:]
@@ -720,11 +728,29 @@ final class SettingsToastCenter: ObservableObject {
 
     func setHostVisible(_ visible: Bool) {
         isHostVisible = visible
+        isHostMiniaturized = false
+        isHostSystemSuspended = false
         if !visible {
             hostSessionEpoch &+= 1
             dismiss()
             cancelWindowScopedTasks()
         }
+    }
+
+    func setHostMiniaturized(_ miniaturized: Bool) {
+        guard isHostVisible else {
+            isHostMiniaturized = false
+            return
+        }
+        isHostMiniaturized = miniaturized
+    }
+
+    func setHostSystemSuspended(_ suspended: Bool) {
+        guard isHostVisible else {
+            isHostSystemSuspended = false
+            return
+        }
+        isHostSystemSuspended = suspended
     }
 
     /// Registers a cancellation closure for an async task that may outlive its

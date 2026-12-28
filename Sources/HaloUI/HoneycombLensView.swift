@@ -332,11 +332,14 @@ struct HoneycombLensView: View {
             return
         }
         guard gridState.lens.endDrag() else { return }
-        guard let hitID = gridState.lens.hitTest(
-            viewPoint: location,
-            viewSize: viewSize,
-            topSafeInset: topSafeInset
-        ) else { return }
+        guard gridState.isLensSyncedWithFilteredApps,
+              let hitID = gridState.lens.hitTest(
+                  viewPoint: location,
+                  viewSize: viewSize,
+                  topSafeInset: topSafeInset
+              ),
+              gridState.isFilteredApp(hitID)
+        else { return }
         handleLaunch(hitID, gridState: gridState, active: active, onCommit: onCommit)
     }
 
@@ -351,7 +354,9 @@ struct HoneycombLensView: View {
     ) {
         guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID),
               !gridState.isContextMenuOpen,
+              gridState.isLensSyncedWithFilteredApps,
               let hitID = gridState.lens.hitTest(viewPoint: viewPoint, viewSize: viewSize, topSafeInset: topSafeInset),
+              gridState.isFilteredApp(hitID),
               let app = gridState.app(forBundleID: hitID)
         else { return }
         gridState.selectedBundleID = hitID
@@ -365,7 +370,9 @@ struct HoneycombLensView: View {
         active: Bool,
         onCommit: () -> Void
     ) {
-        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID) else {
+        guard canHandleInteraction(active: active, committingBundleID: gridState.committingBundleID),
+              gridState.isFilteredApp(bundleID)
+        else {
             return
         }
         gridState.lens.stop()

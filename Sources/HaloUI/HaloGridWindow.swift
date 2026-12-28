@@ -352,14 +352,7 @@ public final class HaloGridWindow {
         lastHoverLocation = mouse
         let f = panel.frame
         guard RadialPanelFrame.containsInclusive(f, point: mouse) else {
-            if state.gridState.hoveredBundleID != nil {
-                state.gridState.hoveredBundleID = nil
-            }
-            // Keep the centred app selected so Return remains predictable.
-            let fallback = state.gridState.lens.centredID
-            if state.gridState.selectedBundleID != fallback {
-                state.gridState.selectedBundleID = fallback
-            }
+            state.gridState.clearHoverFromOutsidePanel()
             return
         }
         // Panel origin is bottom-left (y-up). SwiftUI view space is

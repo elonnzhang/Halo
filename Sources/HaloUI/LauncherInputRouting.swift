@@ -414,6 +414,81 @@ public enum LauncherGridReturnPolicy {
     }
 }
 
+/// Pure synchronous wheel-update policy when switching profiles while the
+/// Layer-1 Wheel is visible (`Tab` / `⇧Tab` cycle or top-strip pill click).
+///
+/// `prefs.switchToProfile(_:)` schedules `applyPreferences()` on the next
+/// MainActor turn via `objectWillChange`. Without a synchronous sync on the
+/// same turn, immediate `NSEvent`s (`Tab → 1`, `Tab → 5`, `Tab → Return`,
+/// hold-release) and `HaloWindow`'s 60 Hz cursor poll read the previous
+/// profile's stale `slotCount` and `slots`, and SwiftUI flashes one frame of
+/// the previous profile's pill highlight, tint, artwork, and petals.
+public enum LauncherProfileSwitchPolicy {
+    public struct SyncPlan: Equatable, Sendable {
+        public let shouldResetTransientSelection: Bool
+        public let shouldSyncActiveProfileID: Bool
+        public let shouldSyncProfileTint: Bool
+        public let shouldLoadArtwork: Bool
+        public let shouldRefreshSlots: Bool
+        public let shouldClearPendingSlotRefresh: Bool
+
+        public init(
+            shouldResetTransientSelection: Bool,
+            shouldSyncActiveProfileID: Bool,
+            shouldSyncProfileTint: Bool,
+            shouldLoadArtwork: Bool,
+            shouldRefreshSlots: Bool,
+            shouldClearPendingSlotRefresh: Bool
+        ) {
+            self.shouldResetTransientSelection = shouldResetTransientSelection
+            self.shouldSyncActiveProfileID = shouldSyncActiveProfileID
+            self.shouldSyncProfileTint = shouldSyncProfileTint
+            self.shouldLoadArtwork = shouldLoadArtwork
+            self.shouldRefreshSlots = shouldRefreshSlots
+            self.shouldClearPendingSlotRefresh = shouldClearPendingSlotRefresh
+        }
+
+        public static let none = SyncPlan(
+            shouldResetTransientSelection: false,
+            shouldSyncActiveProfileID: false,
+            shouldSyncProfileTint: false,
+            shouldLoadArtwork: false,
+            shouldRefreshSlots: false,
+            shouldClearPendingSlotRefresh: false
+        )
+
+        public var isNoOp: Bool {
+            self == .none
+        }
+    }
+
+    public static func plan(
+        isWheelVisible: Bool,
+        isGridMode: Bool,
+        previousProfileID: UUID?,
+        targetProfileID: UUID,
+        currentStateProfileID: UUID?,
+        currentArtworkProfileID: UUID?,
+        currentTint: IdentityColor?,
+        targetTint: IdentityColor?,
+        hasPendingSlotRefresh: Bool = false
+    ) -> SyncPlan {
+        guard isWheelVisible, !isGridMode else { return .none }
+        let didSwitchProfile = previousProfileID != targetProfileID
+        let stateOutOfSync = currentStateProfileID != targetProfileID
+        guard didSwitchProfile || stateOutOfSync else { return .none }
+
+        return SyncPlan(
+            shouldResetTransientSelection: true,
+            shouldSyncActiveProfileID: stateOutOfSync,
+            shouldSyncProfileTint: currentTint != targetTint,
+            shouldLoadArtwork: currentArtworkProfileID != targetProfileID,
+            shouldRefreshSlots: true,
+            shouldClearPendingSlotRefresh: hasPendingSlotRefresh
+        )
+    }
+}
+
 /// Pure synchronization and cache-reuse policy for Studio artwork displayed in
 /// Practice Arena (`PracticeArenaModel`).
 ///

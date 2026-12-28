@@ -570,6 +570,108 @@ public final class GridState: ObservableObject {
         return (decoded, failed)
     }
 
+    /// True only for lens-only test fixtures where `lens.sync(ids:)` was called
+    /// directly without ever populating `apps` or modifying search/filter state.
+    private var usesUnboundLensIDs: Bool {
+        apps.isEmpty && filteredAppsRevision == 0 && !lens.ids.isEmpty
+    }
+
+    /// True when `bundleID` is present in the current `filteredApps` list.
+    public func isFilteredApp(_ bundleID: String) -> Bool {
+        if usesUnboundLensIDs {
+            return lens.ids.contains(bundleID)
+        }
+        _ = filteredApps
+        if let ids = filteredAppBundleIDsCache {
+            return ids.contains(bundleID)
+        }
+        let ids = Set(filteredApps.map(\.bundleID))
+        filteredAppBundleIDsCache = ids
+        return ids.contains(bundleID)
+    }
+
+    /// True when `lens.ids` matches the current `filteredApps` list in order.
+    /// Guards against trusting stale `lens.hitTest` or `lens.centredID` values
+    /// in the window between a search/filter change (`filteredAppsRevision` bump)
+    /// and `HoneycombLensView`'s next SwiftUI `syncModel` pass.
+    public var isLensSyncedWithFilteredApps: Bool {
+        if usesUnboundLensIDs {
+            return true
+        }
+        let filtered = filteredApps
+        guard lens.ids.count == filtered.count else { return false }
+        for index in filtered.indices where lens.ids[index] != filtered[index].bundleID {
+            return false
+        }
+        return true
+    }
+
+    /// Pure policy resolving the next `(hovered, selected)` bundle IDs for a
+    /// hover poll or pointer-outside-panel update.
+    ///
+    /// - A non-nil `hitID` is accepted only when it is a member of `filteredApps`.
+    /// - When `hitID` is `nil` (or rejected), `hovered` clears to `nil`:
+    ///   - If selection was NOT owned by pointer hover (`previousHoveredID == nil`
+    ///     or `previousHoveredID != currentSelectedID`), a currently valid
+    ///     `currentSelectedID` is preserved so keyboard arrow and search
+    ///     selection are never hijacked by blank-area, top-chrome, or
+    ///     secondary-display mouse jitter.
+    ///   - If pointer hover itself set `currentSelectedID`, moving off the icon
+    ///     releases selection back to a valid `centredID` (or `firstFilteredID`).
+    ///   - If `currentSelectedID` is `nil` or no longer in `filteredApps`,
+    ///     selection falls back to a valid `centredID` (or `firstFilteredID`).
+    nonisolated public static func resolveHoverSelection(
+        hitID: String?,
+        previousHoveredID: String?,
+        currentSelectedID: String?,
+        centredID: String?,
+        firstFilteredID: String?,
+        isMemberOfFilteredApps: (String) -> Bool
+    ) -> (hovered: String?, selected: String?) {
+        if let hitID, isMemberOfFilteredApps(hitID) {
+            return (hovered: hitID, selected: hitID)
+        }
+
+        let validCurrentSelected: String? = currentSelectedID.flatMap {
+            isMemberOfFilteredApps($0) ? $0 : nil
+        }
+        let validCentred: String? = centredID.flatMap {
+            isMemberOfFilteredApps($0) ? $0 : nil
+        }
+        let fallback = validCentred ?? firstFilteredID
+
+        let wasHoverDrivenSelection = previousHoveredID != nil && previousHoveredID == currentSelectedID
+        if wasHoverDrivenSelection {
+            return (hovered: nil, selected: fallback)
+        }
+        if let validCurrentSelected {
+            return (hovered: nil, selected: validCurrentSelected)
+        }
+        return (hovered: nil, selected: fallback)
+    }
+
+    /// Called when the pointer moves outside the ALL panel (for example onto a
+    /// secondary display). Clears hover while preserving keyboard/search
+    /// selection and never trusting an unsynced `lens`.
+    public func clearHoverFromOutsidePanel() {
+        guard !isPointerSelectionPaused else { return }
+        let centredID = isLensSyncedWithFilteredApps ? lens.centredID : nil
+        let resolved = Self.resolveHoverSelection(
+            hitID: nil,
+            previousHoveredID: hoveredBundleID,
+            currentSelectedID: selectedBundleID,
+            centredID: centredID,
+            firstFilteredID: filteredApps.first?.bundleID,
+            isMemberOfFilteredApps: { self.isFilteredApp($0) }
+        )
+        if hoveredBundleID != resolved.hovered {
+            hoveredBundleID = resolved.hovered
+        }
+        if selectedBundleID != resolved.selected {
+            selectedBundleID = resolved.selected
+        }
+    }
+
     /// Resolve the hovered app using allocation-free geometry hit-testing
     /// (zero per-frame dictionary rebuilds).
     public func hoverSelect(at point: CGPoint, viewSize: CGSize, topSafeInset: CGFloat) {
@@ -579,20 +681,31 @@ public final class GridState: ObservableObject {
               viewSize.width > 0, viewSize.height > 0,
               topSafeInset.isFinite
         else { return }
-        let hitID = lens.hitTest(viewPoint: point, viewSize: viewSize, topSafeInset: max(0, topSafeInset))
-        if hoveredBundleID != hitID {
-            hoveredBundleID = hitID
+        let synced = isLensSyncedWithFilteredApps
+        let hitID = synced
+            ? lens.hitTest(viewPoint: point, viewSize: viewSize, topSafeInset: max(0, topSafeInset))
+            : nil
+        let centredID = synced ? lens.centredID : nil
+        let resolved = Self.resolveHoverSelection(
+            hitID: hitID,
+            previousHoveredID: hoveredBundleID,
+            currentSelectedID: selectedBundleID,
+            centredID: centredID,
+            firstFilteredID: filteredApps.first?.bundleID,
+            isMemberOfFilteredApps: { self.isFilteredApp($0) }
+        )
+        if hoveredBundleID != resolved.hovered {
+            hoveredBundleID = resolved.hovered
         }
-        let next = hitID ?? lens.centredID
-        if selectedBundleID != next {
-            selectedBundleID = next
+        if selectedBundleID != resolved.selected {
+            selectedBundleID = resolved.selected
         }
     }
 
     /// Resolve the hovered app from a cursor point (view coordinates) and
     /// update `hoveredBundleID` + `selectedBundleID`. When the cursor rests
-    /// off any icon, `hoveredBundleID` clears while `selectedBundleID` falls
-    /// back to the centered app so Return remains predictable.
+    /// off any icon, `hoveredBundleID` clears; hover-driven selection falls
+    /// back to the centered app while keyboard/search selection is preserved.
     public func hoverSelect(at point: CGPoint, iconSize: CGFloat) {
         guard !isPointerSelectionPaused else { return }
         guard point.x.isFinite, point.y.isFinite else { return }
@@ -611,18 +724,27 @@ public final class GridState: ObservableObject {
                 best = (id, d)
             }
         }
-        if hoveredBundleID != best?.id {
-            hoveredBundleID = best?.id
+        let centredID = isLensSyncedWithFilteredApps ? lens.centredID : nil
+        let resolved = Self.resolveHoverSelection(
+            hitID: best?.id,
+            previousHoveredID: hoveredBundleID,
+            currentSelectedID: selectedBundleID,
+            centredID: centredID,
+            firstFilteredID: filteredApps.first?.bundleID,
+            isMemberOfFilteredApps: { self.isFilteredApp($0) }
+        )
+        if hoveredBundleID != resolved.hovered {
+            hoveredBundleID = resolved.hovered
         }
-        let next = best?.id ?? lens.centredID
-        if selectedBundleID != next {
-            selectedBundleID = next
+        if selectedBundleID != resolved.selected {
+            selectedBundleID = resolved.selected
         }
     }
 
     // MARK: - Fuzzy / acronym / substring search
 
     private var filteredAppsCache: [GridApp]?
+    private var filteredAppBundleIDsCache: Set<String>?
     private var filteredAppsCacheQuery: String?
     private var filteredAppsCacheRunningOnly: Bool?
 
@@ -958,6 +1080,7 @@ public final class GridState: ObservableObject {
 
     private func invalidateFilteredAppsCache() {
         filteredAppsCache = nil
+        filteredAppBundleIDsCache = nil
         filteredAppsCacheQuery = nil
         filteredAppsCacheRunningOnly = nil
         filteredAppsRevision &+= 1

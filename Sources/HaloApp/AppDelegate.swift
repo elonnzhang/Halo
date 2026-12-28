@@ -209,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // through the same path Tab / ⇧Tab uses so transient state
         // (scroll anchor, arc) gets reset.
         state.onSwitchProfile = { [weak self] id in
-            guard let self = self, self.state.phase != .hidden else { return }
+            guard let self, self.state.phase != .hidden || self.state.isGridMode else { return }
             // Built-in ALL profile: enter grid mode (no real prefs
             // mutation — `switchToProfile` would refuse the id since
             // it's not in `_profiles`). Cycle path goes through
@@ -218,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !self.state.isGridMode else { return }
                 self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
-                self.state.hideArc()
+                self.hideActiveArc()
                 self.state.phase = .idle
                 self.enterGridMode()
                 SoundEffectPlayer.shared.play(.slide)
@@ -229,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.state.isGridMode {
                 self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
-                self.state.hideArc()
+                self.hideActiveArc()
                 self.state.phase = .idle
                 self.leaveGridMode(switchingTo: id)
                 if let name = self.prefs.profiles.first(where: { $0.id == id })?.name {
@@ -238,14 +238,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SoundEffectPlayer.shared.play(.slide)
                 return
             }
-            guard id != self.prefs.activeProfileID else { return }
-            self.cancelPendingLaunchCommit()
-            self.state.scrollAnchor = nil
-            self.state.hideArc()
-            self.state.phase = .idle
+            guard id != self.prefs.activeProfileID,
+                  self.prefs.profiles.contains(where: { $0.id == id }) else { return }
+            let previousProfileID = self.prefs.activeProfileID
             self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
             self.prefs.switchToProfile(id)
-            if let name = self.prefs.profiles.first(where: { $0.id == id })?.name {
+            self.syncWheelAfterProfileSwitch(to: self.prefs.activeProfileID, from: previousProfileID)
+            if let name = self.prefs.profiles.first(where: { $0.id == self.prefs.activeProfileID })?.name {
                 self.state.announceProfileSwitch(name)
             }
             SoundEffectPlayer.shared.play(.slide)
@@ -2530,6 +2529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// can't go through `prefs.switchToProfile` (its id isn't in
     /// `_profiles`) so the AppDelegate handles entry / exit directly.
     private func cycleProfileWhileSummoned(by delta: Int) {
+        guard state.phase != .hidden || state.isGridMode else { return }
         var ids: [UUID] = prefs.profiles.map(\.id)
         if prefs.showAllProfile {
             ids.insert(GridProfile.id, at: 0)
@@ -2542,25 +2542,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let next = ((idx + delta) % n + n) % n
         let nextID = ids[next]
 
-        // Drop transient state before the profile flip so the old slot
-        // index doesn't leak through to the new (possibly shorter) wheel.
-        cancelPendingLaunchCommit()
-        state.scrollAnchor = nil
-        state.hideArc()
-        state.phase = .idle
-        SoundEffectPlayer.shared.play(.slide)
-
         if nextID == GridProfile.id {
+            cancelPendingLaunchCommit()
+            state.scrollAnchor = nil
+            hideActiveArc()
+            state.phase = .idle
+            SoundEffectPlayer.shared.play(.slide)
             enterGridMode()
         } else if state.isGridMode {
+            cancelPendingLaunchCommit()
+            state.scrollAnchor = nil
+            hideActiveArc()
+            state.phase = .idle
+            SoundEffectPlayer.shared.play(.slide)
             leaveGridMode(switchingTo: nextID)
             if let name = prefs.profiles.first(where: { $0.id == nextID })?.name {
                 state.announceProfileSwitch(name)
             }
         } else {
+            let previousProfileID = prefs.activeProfileID
             autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
             prefs.switchToProfile(nextID)
+            syncWheelAfterProfileSwitch(to: prefs.activeProfileID, from: previousProfileID)
+            SoundEffectPlayer.shared.play(.slide)
             state.announceProfileSwitch(prefs.activeProfile.name)
+        }
+    }
+
+    private func hideActiveArc() {
+        if let arc {
+            arc.hideArc()
+        } else {
+            state.hideArc()
+        }
+    }
+
+    /// Synchronously mirror a live Wheel profile switch into `HaloState`,
+    /// Studio artwork, and resolved wheel slots on the same MainActor turn so
+    /// rapid `NSEvent`s (`Tab → 1`, `Tab → Return`, hold-release) and
+    /// `HaloWindow`'s 60 Hz cursor poll never read stale slots, `slotCount`,
+    /// pill highlight, tint, or artwork while waiting for the async
+    /// `prefs.objectWillChange` turn.
+    private func syncWheelAfterProfileSwitch(
+        to profileID: UUID,
+        from previousProfileID: UUID? = nil
+    ) {
+        let targetProfile = prefs.profiles.first(where: { $0.id == profileID }) ?? prefs.activeProfile
+        let resolvedProfileID = targetProfile.id
+        let isWheelVisible = state.phase != .hidden && !state.isGridMode
+        let plan = LauncherProfileSwitchPolicy.plan(
+            isWheelVisible: isWheelVisible,
+            isGridMode: state.isGridMode,
+            previousProfileID: previousProfileID,
+            targetProfileID: resolvedProfileID,
+            currentStateProfileID: state.activeProfileID,
+            currentArtworkProfileID: artworkProfileID,
+            currentTint: state.profileTint,
+            targetTint: targetProfile.tint,
+            hasPendingSlotRefresh: pendingSlotRefresh
+        )
+        guard !plan.isNoOp else { return }
+        if plan.shouldResetTransientSelection {
+            cancelPendingLaunchCommit()
+            input?.resetScrollAccumulator()
+            state.scrollAnchor = nil
+            hideActiveArc()
+            if state.phase != .hidden {
+                state.phase = .idle
+            }
+        }
+        if plan.shouldSyncActiveProfileID {
+            state.activeProfileID = resolvedProfileID
+        }
+        if plan.shouldSyncProfileTint {
+            state.profileTint = targetProfile.tint
+        }
+        if plan.shouldLoadArtwork {
+            loadArtwork(for: resolvedProfileID)
+        }
+        if plan.shouldClearPendingSlotRefresh {
+            pendingSlotRefresh = false
+        }
+        if plan.shouldRefreshSlots {
+            refreshSlots()
         }
     }
 

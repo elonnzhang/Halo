@@ -1256,4 +1256,420 @@ final class StudioGeometryTests: XCTestCase {
             )
         )
     }
+
+    func testWidgetDragPolicyDragInvalidationAndPreActionResolution() {
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+        let agentsKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: false)
+
+        // Fresh drag (sessionToken == nil) when not invalidated is accepted; once invalidated, ignored.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                isInvalidated: false,
+                sessionToken: nil,
+                currentToken: 0
+            )
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                isInvalidated: true,
+                sessionToken: nil,
+                currentToken: 0
+            )
+        )
+
+        // Active drag matching current token is accepted; mismatched token or invalidated flag is ignored.
+        XCTAssertFalse(
+            StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                isInvalidated: false,
+                sessionToken: 3,
+                currentToken: 3
+            )
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                isInvalidated: false,
+                sessionToken: 3,
+                currentToken: 4
+            )
+        )
+        XCTAssertTrue(
+            StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                isInvalidated: true,
+                sessionToken: 4,
+                currentToken: 4
+            )
+        )
+
+        // Model-side session token gate rejects stale callbacks fired before SwiftUI re-renders.
+        XCTAssertTrue(StudioWidgetDragPolicy.shouldAcceptDragSession(sessionToken: 5, currentToken: 5))
+        XCTAssertFalse(StudioWidgetDragPolicy.shouldAcceptDragSession(sessionToken: 4, currentToken: 5))
+
+        // Gesture invalidation marks physical gesture suppressed iff a drag or gesture is live.
+        XCTAssertFalse(StudioWidgetDragPolicy.shouldInvalidateActiveGesture(isDragging: false, hasActiveGesture: false))
+        XCTAssertTrue(StudioWidgetDragPolicy.shouldInvalidateActiveGesture(isDragging: true, hasActiveGesture: false))
+        XCTAssertTrue(StudioWidgetDragPolicy.shouldInvalidateActiveGesture(isDragging: false, hasActiveGesture: true))
+        XCTAssertTrue(StudioWidgetDragPolicy.shouldInvalidateActiveGesture(isDragging: true, hasActiveGesture: true))
+
+        // Keyboard arrow nudging is allowed only when interactive and no pointer drag is active.
+        for isInteractive in [false, true] {
+            for isDragging in [false, true] {
+                for hasActiveGesture in [false, true] {
+                    let expected = isInteractive && !isDragging && !hasActiveGesture
+                    XCTAssertEqual(
+                        StudioWidgetDragPolicy.canHandleKeyboardMove(
+                            isInteractive: isInteractive,
+                            isDragging: isDragging,
+                            hasActiveGesture: hasActiveGesture
+                        ),
+                        expected,
+                        "Mismatch for interactive=\(isInteractive), dragging=\(isDragging), activeGesture=\(hasActiveGesture)"
+                    )
+                }
+            }
+        }
+
+        // Pre-action resolution truth table.
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: false,
+                hasPendingSettledPlacement: false,
+                activeGestureKey: nil
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: false,
+                hasPendingSettledPlacement: false,
+                activeGestureKey: "slider-dim"
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: true,
+                hasPendingSettledPlacement: true,
+                activeGestureKey: clockKey
+            ),
+            .settleInPlaceAndInvalidate
+        )
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: true,
+                hasPendingSettledPlacement: false,
+                activeGestureKey: agentsKey
+            ),
+            .invalidateOnly
+        )
+        XCTAssertEqual(
+            StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: false,
+                hasPendingSettledPlacement: false,
+                activeGestureKey: clockKey
+            ),
+            .invalidateOnly
+        )
+    }
+
+    func testWidgetDragPolicyMidDragApplyExportUndoRedoAndRevertSettlement() throws {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)
+        let clockSize = CGSize(width: 166, height: 72)
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+
+        var appliedTheme = StudioTheme()
+        appliedTheme.clock = StudioTheme.Widget(x: 0.04, y: 0.06)
+        appliedTheme.clock.visible = true
+        appliedTheme.clock.scale = 1.0
+
+        // Dragging into the wheel center toward the right side produces an illegal overlapping
+        // live coordinate (0.55, 0.5) whose legal settled coordinate avoids the wheel.
+        var midDragTheme = appliedTheme
+        midDragTheme.clock = StudioTheme.Widget(x: 0.55, y: 0.5)
+        let settledClock = StudioGeometry.settledWidget(
+            midDragTheme.clock,
+            size: clockSize,
+            in: area,
+            avoiding: [wheel]
+        )
+        var settledTheme = appliedTheme
+        settledTheme.clock = settledClock
+        XCTAssertNotEqual(settledTheme.clock, midDragTheme.clock)
+        XCTAssertNotEqual(settledTheme.clock, appliedTheme.clock)
+        let settledFrame = try XCTUnwrap(
+            StudioGeometry.widget(settledClock, size: clockSize, in: area, avoiding: [wheel])
+        )
+        XCTAssertFalse(settledFrame.intersects(wheel))
+
+        // 1. Mid-drag Apply (⌘S) / Export: settles onto legal coordinates BEFORE snapshotting,
+        //    bumps invalidation token, keeps 1 clean Undo step, and drops trailing gesture frames.
+        do {
+            var history = StudioHistory<StudioTheme>()
+            var current = appliedTheme
+            var continuousKey: String? = nil
+            var invalidationToken: UInt64 = 0
+
+            // Live drag frame starts at token 0.
+            let dragSessionToken = invalidationToken
+            history.record(current)
+            continuousKey = clockKey
+            current = midDragTheme
+
+            // Pre-apply / pre-export resolution settles in place and bumps token.
+            let resolution = StudioWidgetDragPolicy.preActionDragResolution(
+                hasActiveWidgetDrag: true,
+                hasPendingSettledPlacement: true,
+                activeGestureKey: continuousKey
+            )
+            XCTAssertEqual(resolution, .settleInPlaceAndInvalidate)
+            invalidationToken &+= 1
+            current = settledTheme
+            continuousKey = nil
+
+            let savedOrExportedTheme = current
+            XCTAssertEqual(savedOrExportedTheme, settledTheme)
+            XCTAssertFalse(
+                try XCTUnwrap(StudioGeometry.widget(savedOrExportedTheme.clock, size: clockSize, in: area, avoiding: [wheel]))
+                    .intersects(wheel)
+            )
+            XCTAssertEqual(history.allSnapshots, [appliedTheme])
+            XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+
+            // Trailing onChanged/onEnded from the cancelled drag session is rejected both in
+            // StudioWidgets and in StudioModel.
+            XCTAssertTrue(
+                StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                    isInvalidated: false,
+                    sessionToken: dragSessionToken,
+                    currentToken: invalidationToken
+                )
+            )
+            XCTAssertFalse(
+                StudioWidgetDragPolicy.shouldAcceptDragSession(
+                    sessionToken: dragSessionToken,
+                    currentToken: invalidationToken
+                )
+            )
+        }
+
+        // 2. Mid-drag Undo (⌘Z) + Redo (⌘⇧Z): settles in place before Undo so Redo never
+        //    restores wheel-overlapping coordinates, and trailing frames cannot overwrite Undo.
+        do {
+            var history = StudioHistory<StudioTheme>()
+            var current = appliedTheme
+            var continuousKey: String? = nil
+            var invalidationToken: UInt64 = 0
+
+            let dragSessionToken = invalidationToken
+            history.record(current)
+            continuousKey = clockKey
+            current = midDragTheme
+
+            // Pre-undo resolution settles in place and bumps invalidation token.
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.preActionDragResolution(
+                    hasActiveWidgetDrag: true,
+                    hasPendingSettledPlacement: true,
+                    activeGestureKey: continuousKey
+                ),
+                .settleInPlaceAndInvalidate
+            )
+            invalidationToken &+= 1
+            current = settledTheme
+            continuousKey = nil
+
+            // Undo restores pre-drag theme; redo stack contains only the legal settled theme.
+            let undone = try XCTUnwrap(history.undo(current: current))
+            current = undone
+            XCTAssertEqual(current, appliedTheme)
+            XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+
+            // Trailing drag frame after ⌘Z is ignored.
+            XCTAssertTrue(
+                StudioWidgetDragPolicy.shouldIgnoreDragFrame(
+                    isInvalidated: true,
+                    sessionToken: nil,
+                    currentToken: invalidationToken
+                )
+            )
+            XCTAssertFalse(
+                StudioWidgetDragPolicy.shouldAcceptDragSession(
+                    sessionToken: dragSessionToken,
+                    currentToken: invalidationToken
+                )
+            )
+
+            // Redo restores the legal wheel-avoiding settled coordinates, never midDragTheme.
+            let redone = try XCTUnwrap(history.redo(current: current))
+            XCTAssertEqual(redone, settledTheme)
+            XCTAssertFalse(
+                try XCTUnwrap(StudioGeometry.widget(redone.clock, size: clockSize, in: area, avoiding: [wheel]))
+                    .intersects(wheel)
+            )
+        }
+
+        // 3. Mid-drag Revert: settles in place before recording Undo and invalidates drag session.
+        do {
+            var history = StudioHistory<StudioTheme>()
+            var current = appliedTheme
+            var continuousKey: String? = nil
+            var invalidationToken: UInt64 = 0
+
+            let dragSessionToken = invalidationToken
+            history.record(current)
+            continuousKey = clockKey
+            current = midDragTheme
+
+            XCTAssertEqual(
+                StudioWidgetDragPolicy.preActionDragResolution(
+                    hasActiveWidgetDrag: true,
+                    hasPendingSettledPlacement: true,
+                    activeGestureKey: continuousKey
+                ),
+                .settleInPlaceAndInvalidate
+            )
+            invalidationToken &+= 1
+            current = settledTheme
+            continuousKey = nil
+
+            if current != appliedTheme {
+                history.record(current)
+                current = appliedTheme
+            }
+            XCTAssertEqual(current, appliedTheme)
+            XCTAssertEqual(history.allSnapshots, [appliedTheme, settledTheme])
+            XCTAssertFalse(history.allSnapshots.contains(midDragTheme))
+            XCTAssertFalse(
+                StudioWidgetDragPolicy.shouldAcceptDragSession(
+                    sessionToken: dragSessionToken,
+                    currentToken: invalidationToken
+                )
+            )
+        }
+    }
+
+    func testWidgetDragPolicyMidDragPartialEditAndBindingSettleBeforeReadingTheme() throws {
+        let area = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let wheel = CGRect(x: 210, y: 50, width: 480, height: 500)
+        let clockSize = CGSize(width: 166, height: 72)
+        let clockKey = StudioWindowLifecyclePolicy.widgetMoveGestureKey(isClock: true)
+
+        var appliedTheme = StudioTheme()
+        appliedTheme.shape = .glass
+        appliedTheme.dim = 0.14
+        appliedTheme.clock = StudioTheme.Widget(x: 0.04, y: 0.06)
+        appliedTheme.clock.visible = true
+        appliedTheme.clock.scale = 1.0
+
+        // Dragging Clock onto the wheel creates illegal overlapping live coords (0.55, 0.5).
+        var midDragTheme = appliedTheme
+        midDragTheme.clock = StudioTheme.Widget(x: 0.55, y: 0.5)
+        let settledClock = StudioGeometry.settledWidget(
+            midDragTheme.clock,
+            size: clockSize,
+            in: area,
+            avoiding: [wheel]
+        )
+        var settledTheme = appliedTheme
+        settledTheme.clock = settledClock
+        XCTAssertNotEqual(settledClock, midDragTheme.clock)
+        XCTAssertFalse(
+            try XCTUnwrap(StudioGeometry.widget(settledClock, size: clockSize, in: area, avoiding: [wheel]))
+                .intersects(wheel)
+        )
+
+        // Simulates `StudioModel.edit(gesture:_:)` / `binding(_:gesture:)` settling BEFORE reading
+        // `self.theme` so a non-widget partial edit never copies back mid-drag overlapping coords.
+        func runPartialEdit(
+            gesture: String? = nil,
+            mutate: (inout StudioTheme) -> Void
+        ) throws -> (finalTheme: StudioTheme, history: StudioHistory<StudioTheme>, staleSessionAccepted: Bool) {
+            var history = StudioHistory<StudioTheme>()
+            var current = appliedTheme
+            var continuousKey: String? = nil
+            var invalidationToken: UInt64 = 0
+            var pendingSettledClock: StudioTheme.Widget? = nil
+
+            // 1. Live drag frame over wheel at sessionToken 0.
+            let dragSessionToken = invalidationToken
+            history.record(current)
+            continuousKey = clockKey
+            current = midDragTheme
+            pendingSettledClock = settledClock
+
+            // 2. Non-widget edit/binding settles FIRST before reading `current`.
+            if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
+                let resolution = StudioWidgetDragPolicy.preActionDragResolution(
+                    hasActiveWidgetDrag: pendingSettledClock != nil,
+                    hasPendingSettledPlacement: pendingSettledClock != nil,
+                    activeGestureKey: continuousKey
+                )
+                XCTAssertEqual(resolution, .settleInPlaceAndInvalidate)
+                invalidationToken &+= 1
+                if let settled = pendingSettledClock {
+                    current.clock = settled
+                }
+                pendingSettledClock = nil
+                continuousKey = nil
+            }
+
+            // 3. Read already-settled `current`, apply partial mutation, and commit.
+            var next = current
+            mutate(&next)
+            if next != current {
+                if gesture == nil || gesture != continuousKey {
+                    history.record(current)
+                }
+                continuousKey = gesture
+                current = next
+            }
+
+            let staleAccepted = StudioWidgetDragPolicy.shouldAcceptDragSession(
+                sessionToken: dragSessionToken,
+                currentToken: invalidationToken
+            )
+            return (current, history, staleAccepted)
+        }
+
+        // Case A: Non-widget `edit` (e.g. changing wheel shape).
+        let edited = try runPartialEdit { $0.shape = .leaf }
+        XCTAssertEqual(edited.finalTheme.shape, .leaf)
+        XCTAssertEqual(edited.finalTheme.clock, settledClock)
+        XCTAssertNotEqual(edited.finalTheme.clock, midDragTheme.clock)
+        XCTAssertFalse(
+            try XCTUnwrap(StudioGeometry.widget(edited.finalTheme.clock, size: clockSize, in: area, avoiding: [wheel]))
+                .intersects(wheel)
+        )
+        XCTAssertEqual(edited.history.allSnapshots, [appliedTheme, settledTheme])
+        XCTAssertFalse(edited.history.allSnapshots.contains(midDragTheme))
+        XCTAssertFalse(edited.staleSessionAccepted)
+
+        // Case B: Non-widget `binding` (e.g. adjusting dimming slider).
+        let bound = try runPartialEdit(gesture: "slider-dim") { $0.dim = 0.55 }
+        XCTAssertEqual(bound.finalTheme.dim, 0.55, accuracy: 1e-9)
+        XCTAssertEqual(bound.finalTheme.clock, settledClock)
+        XCTAssertNotEqual(bound.finalTheme.clock, midDragTheme.clock)
+        XCTAssertFalse(
+            try XCTUnwrap(StudioGeometry.widget(bound.finalTheme.clock, size: clockSize, in: area, avoiding: [wheel]))
+                .intersects(wheel)
+        )
+        XCTAssertEqual(bound.history.allSnapshots, [appliedTheme, settledTheme])
+        XCTAssertFalse(bound.history.allSnapshots.contains(midDragTheme))
+        XCTAssertFalse(bound.staleSessionAccepted)
+
+        // Case C: Theme Forge (`forgeNextHue` / `reharmonize`) preserving settled widget coords.
+        let forged = try runPartialEdit { base in
+            base = StudioThemeForge.forge(hueDegrees: 140, mood: .calm, preserving: base)
+        }
+        XCTAssertEqual(forged.finalTheme.clock, settledClock)
+        XCTAssertNotEqual(forged.finalTheme.clock, midDragTheme.clock)
+        XCTAssertNotEqual(forged.finalTheme.color, appliedTheme.color)
+        XCTAssertFalse(
+            try XCTUnwrap(StudioGeometry.widget(forged.finalTheme.clock, size: clockSize, in: area, avoiding: [wheel]))
+                .intersects(wheel)
+        )
+        XCTAssertEqual(forged.history.allSnapshots, [appliedTheme, settledTheme])
+        XCTAssertFalse(forged.history.allSnapshots.contains(midDragTheme))
+        XCTAssertFalse(forged.staleSessionAccepted)
+    }
 }

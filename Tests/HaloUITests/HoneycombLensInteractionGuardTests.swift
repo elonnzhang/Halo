@@ -723,4 +723,94 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
         XCTAssertEqual(commitCount, 0)
         lens.stop()
     }
+
+    func test_dragEndedContextMenuAndLaunch_rejectStaleLensOrFilteredOutHitID() {
+        let gridState = makeGridState(appCount: 5)
+        let center = viewportCenter
+        var commitCount = 0
+        var contextRequests: [String] = []
+        gridState.onContextMenuRequest = { app, _ in
+            contextRequests.append(app.bundleID)
+        }
+
+        // Before search, lens is synced and app0 sits at viewportCenter.
+        XCTAssertTrue(gridState.isLensSyncedWithFilteredApps)
+        XCTAssertEqual(
+            gridState.lens.hitTest(viewPoint: center, viewSize: viewSize, topSafeInset: topSafeInset),
+            "com.example.app0"
+        )
+
+        // Narrow search to "App 3" WITHOUT running lens.sync yet — lens.ids still holds app0..app4
+        // and lens.hitTest(center) still returns the stale "com.example.app0".
+        gridState.searchQuery = "App 3"
+        gridState.selectedBundleID = "com.example.app3"
+        XCTAssertEqual(gridState.filteredApps.map(\.bundleID), ["com.example.app3"])
+        XCTAssertFalse(gridState.isLensSyncedWithFilteredApps)
+        XCTAssertEqual(
+            gridState.lens.hitTest(viewPoint: center, viewSize: viewSize, topSafeInset: topSafeInset),
+            "com.example.app0"
+        )
+
+        // 1. Tap / drag-end over stale app0 must NOT launch app0 or overwrite selectedBundleID.
+        HoneycombLensView.handleDragChanged(to: center, gridState: gridState, active: true)
+        HoneycombLensView.handleDragEnded(
+            at: center,
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: true,
+            onCommit: { commitCount += 1 }
+        )
+        XCTAssertFalse(gridState.lens.isDragging, "drag end must still settle drag state")
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertEqual(gridState.selectedBundleID, "com.example.app3")
+
+        // 2. Context menu over stale app0 must NOT open a menu or overwrite selectedBundleID.
+        HoneycombLensView.handleContextMenu(
+            at: center,
+            screenPoint: CGPoint(x: 720, y: 450),
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: true
+        )
+        XCTAssertTrue(contextRequests.isEmpty)
+        XCTAssertEqual(gridState.selectedBundleID, "com.example.app3")
+
+        // 3. Direct handleLaunch for a filtered-out bundle ID is also rejected.
+        HoneycombLensView.handleLaunch(
+            "com.example.app0",
+            gridState: gridState,
+            active: true,
+            onCommit: { commitCount += 1 }
+        )
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertEqual(gridState.selectedBundleID, "com.example.app3")
+
+        // 4. Once lens syncs to the filtered list, tap-to-launch and context menu for app3 succeed.
+        gridState.lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: .scaled(1))
+        XCTAssertTrue(gridState.isLensSyncedWithFilteredApps)
+
+        HoneycombLensView.handleContextMenu(
+            at: center,
+            screenPoint: CGPoint(x: 720, y: 450),
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: true
+        )
+        XCTAssertEqual(contextRequests, ["com.example.app3"])
+
+        HoneycombLensView.handleDragChanged(to: center, gridState: gridState, active: true)
+        HoneycombLensView.handleDragEnded(
+            at: center,
+            viewSize: viewSize,
+            topSafeInset: topSafeInset,
+            gridState: gridState,
+            active: true,
+            onCommit: { commitCount += 1 }
+        )
+        XCTAssertEqual(commitCount, 1)
+        XCTAssertEqual(gridState.selectedBundleID, "com.example.app3")
+    }
 }

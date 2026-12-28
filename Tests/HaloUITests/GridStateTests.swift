@@ -5240,4 +5240,252 @@ final class GridStateTests: XCTestCase {
         let finalScanCount = await scanner.scanCount
         XCTAssertEqual(finalScanCount, 1, "case-insensitive self bundleID must not trigger rescan")
     }
+
+    // MARK: - Stale lens search selection protection & blank-area / secondary-display hover guards
+
+    func test_resolveHoverSelection_policyTruthTable() {
+        let filtered: Set<String> = ["com.apple.calculator", "com.apple.finder"]
+
+        // 1. Valid hit in filteredApps selects and hovers that hit.
+        let validHit = GridState.resolveHoverSelection(
+            hitID: "com.apple.finder",
+            previousHoveredID: nil,
+            currentSelectedID: "com.apple.calculator",
+            centredID: "com.apple.calculator",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertEqual(validHit.hovered, "com.apple.finder")
+        XCTAssertEqual(validHit.selected, "com.apple.finder")
+
+        // 2. Stale hit NOT in filteredApps is rejected and never overwrites a valid selection.
+        let staleHit = GridState.resolveHoverSelection(
+            hitID: "com.apple.Safari",
+            previousHoveredID: nil,
+            currentSelectedID: "com.apple.calculator",
+            centredID: "com.apple.Safari",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertNil(staleHit.hovered)
+        XCTAssertEqual(staleHit.selected, "com.apple.calculator")
+
+        // 3. Nil hit with keyboard/search selection (previousHoveredID == nil) preserves valid selection.
+        let keyboardKept = GridState.resolveHoverSelection(
+            hitID: nil,
+            previousHoveredID: nil,
+            currentSelectedID: "com.apple.finder",
+            centredID: "com.apple.calculator",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertNil(keyboardKept.hovered)
+        XCTAssertEqual(keyboardKept.selected, "com.apple.finder")
+
+        // 4. Nil hit after pointer-owned hover (previousHoveredID == currentSelectedID) releases to valid centredID.
+        let hoverReleased = GridState.resolveHoverSelection(
+            hitID: nil,
+            previousHoveredID: "com.apple.finder",
+            currentSelectedID: "com.apple.finder",
+            centredID: "com.apple.calculator",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertNil(hoverReleased.hovered)
+        XCTAssertEqual(hoverReleased.selected, "com.apple.calculator")
+
+        // 5. Nil/invalid currentSelectedID falls back to valid centredID, or firstFilteredID when centredID is stale/nil.
+        let fallbackToCentred = GridState.resolveHoverSelection(
+            hitID: nil,
+            previousHoveredID: nil,
+            currentSelectedID: "com.apple.Safari",
+            centredID: "com.apple.finder",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertNil(fallbackToCentred.hovered)
+        XCTAssertEqual(fallbackToCentred.selected, "com.apple.finder")
+
+        let fallbackToFirst = GridState.resolveHoverSelection(
+            hitID: nil,
+            previousHoveredID: nil,
+            currentSelectedID: nil,
+            centredID: "com.apple.Safari",
+            firstFilteredID: "com.apple.calculator",
+            isMemberOfFilteredApps: { filtered.contains($0) }
+        )
+        XCTAssertNil(fallbackToFirst.hovered)
+        XCTAssertEqual(fallbackToFirst.selected, "com.apple.calculator")
+
+        // 6. Empty filteredApps clears both hovered and selected even if centredID is stale.
+        let empty = GridState.resolveHoverSelection(
+            hitID: "com.apple.Safari",
+            previousHoveredID: nil,
+            currentSelectedID: "com.apple.Safari",
+            centredID: "com.apple.Safari",
+            firstFilteredID: nil,
+            isMemberOfFilteredApps: { _ in false }
+        )
+        XCTAssertNil(empty.hovered)
+        XCTAssertNil(empty.selected)
+    }
+
+    func test_pollHover_staleLensAfterSearchQuery_neverOverwritesSearchSelection() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.isGridMode = true
+        let safari = app("com.apple.Safari", "Safari")
+        let calculator = app("com.apple.calculator", "Calculator")
+        let finder = app("com.apple.finder", "Finder")
+        state.gridState.apps = [safari, calculator, finder]
+        state.gridState.lens.sync(ids: state.gridState.filteredApps.map(\.bundleID), metrics: .scaled(1))
+        state.gridState.menuBarInset = 0
+
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        gridWindow.panel.setFrame(frame, display: false)
+        gridWindow.panel.alphaValue = 0
+        gridWindow.panel.orderFrontRegardless()
+        state.gridState.pointerSelectionSuppressed = false
+        state.gridState.lens.stop()
+
+        let safariPoint = screenPointForCell(at: 0, in: gridWindow, state: state)
+        let blankPoint = CGPoint(x: frame.minX + 12, y: frame.minY + 12)
+        let topChromePoint = CGPoint(x: frame.midX, y: frame.maxY - 10)
+        let secondaryDisplayPoint = CGPoint(x: frame.maxX + 120, y: frame.midY)
+
+        // Hover Safari before typing search query.
+        gridWindow.pollHover(mouse: safariPoint)
+        XCTAssertEqual(state.gridState.hoveredBundleID, safari.bundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, safari.bundleID)
+        XCTAssertTrue(state.gridState.isLensSyncedWithFilteredApps)
+
+        // User types "calc" — filteredApps updates to [Calculator] and selectedBundleID becomes Calculator,
+        // while lens.ids / lens.centredID remain stale (still [Safari, Calculator, Finder] / Safari)
+        // until SwiftUI runs the next syncModel frame.
+        "calc".forEach { state.gridState.appendSearch($0) }
+        XCTAssertEqual(state.gridState.filteredApps.map(\.bundleID), [calculator.bundleID])
+        XCTAssertEqual(state.gridState.selectedBundleID, calculator.bundleID)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertFalse(state.gridState.isLensSyncedWithFilteredApps)
+        XCTAssertEqual(state.gridState.lens.centredID, safari.bundleID)
+
+        // 1. Hover poll over Safari's stale icon coordinate must NOT select or hover Safari.
+        let nudgedSafariPoint = CGPoint(x: safariPoint.x + 1, y: safariPoint.y)
+        gridWindow.pollHover(mouse: nudgedSafariPoint)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, calculator.bundleID)
+
+        // 2. Hover poll over blank margin must NOT fall back to stale lens.centredID (Safari).
+        gridWindow.pollHover(mouse: blankPoint)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, calculator.bundleID)
+
+        // 3. Hover poll over top search chrome must NOT fall back to stale lens.centredID.
+        gridWindow.pollHover(mouse: topChromePoint)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, calculator.bundleID)
+
+        // 4. Hover poll on a secondary display (outside panel.frame) must NOT fall back to Safari.
+        gridWindow.pollHover(mouse: secondaryDisplayPoint)
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, calculator.bundleID)
+
+        // 5. Once search yields zero results before lens.sync runs, hover poll must never resurrect Safari.
+        state.gridState.appendSearch("z")
+        XCTAssertTrue(state.gridState.filteredApps.isEmpty)
+        XCTAssertNil(state.gridState.selectedBundleID)
+        gridWindow.pollHover(mouse: CGPoint(x: secondaryDisplayPoint.x + 2, y: secondaryDisplayPoint.y))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertNil(state.gridState.selectedBundleID)
+    }
+
+    func test_pollHover_blankAreaTopChromeAndSecondaryDisplay_preservesKeyboardArrowSelection() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.isGridMode = true
+        let ids = ["com.example.a", "com.example.b", "com.example.c"]
+        state.gridState.apps = ids.map { app($0, $0) }
+        state.gridState.lens.sync(ids: ids, metrics: .scaled(1))
+        state.gridState.menuBarInset = 0
+
+        let gridWindow = HaloGridWindow(state: state)
+        addTeardownBlock { gridWindow.dismiss(animated: false) }
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        gridWindow.panel.setFrame(frame, display: false)
+        gridWindow.panel.alphaValue = 0
+        gridWindow.panel.orderFrontRegardless()
+        state.gridState.pointerSelectionSuppressed = false
+        state.gridState.lens.stop()
+        XCTAssertTrue(state.gridState.isLensSyncedWithFilteredApps)
+        XCTAssertEqual(state.gridState.lens.centredID, "com.example.a")
+
+        // User navigates with arrow key to item #1 while lens.centredID stays at item #0 on a small grid.
+        state.gridState.hoveredBundleID = nil
+        state.gridState.selectedBundleID = "com.example.b"
+
+        // 1. 1pt mouse jitter on a secondary display must NOT reset selection back to item #0.
+        gridWindow.pollHover(mouse: CGPoint(x: frame.maxX + 40, y: frame.midY))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        gridWindow.pollHover(mouse: CGPoint(x: frame.maxX + 41, y: frame.midY))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        // 2. Mouse jitter over top search chrome must NOT hijack keyboard selection.
+        gridWindow.pollHover(mouse: CGPoint(x: frame.midX, y: frame.maxY - 12))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        // 3. Mouse jitter over blank margin inside the panel must NOT hijack keyboard selection.
+        gridWindow.pollHover(mouse: CGPoint(x: frame.minX + 16, y: frame.minY + 16))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.b")
+
+        // 4. Directly hovering item #2 still selects item #2 responsively.
+        let pointC = screenPointForCell(at: 2, in: gridWindow, state: state)
+        gridWindow.pollHover(mouse: pointC)
+        XCTAssertEqual(state.gridState.hoveredBundleID, "com.example.c")
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.c")
+
+        // 5. Invalid/nil selectedBundleID still falls back to valid lens.centredID on outside/blank hover.
+        state.gridState.hoveredBundleID = nil
+        state.gridState.selectedBundleID = "com.example.removed"
+        gridWindow.pollHover(mouse: CGPoint(x: frame.maxX + 55, y: frame.midY))
+        XCTAssertNil(state.gridState.hoveredBundleID)
+        XCTAssertEqual(state.gridState.selectedBundleID, "com.example.a")
+    }
+
+    func test_hoverSelectIconSize_preservesKeyboardSelectionAndIgnoresStaleCentredID() {
+        let state = GridState()
+        let safari = app("com.apple.Safari", "Safari")
+        let calculator = app("com.apple.calculator", "Calculator")
+        state.apps = [safari, calculator]
+        state.lens.sync(ids: [safari.bundleID, calculator.bundleID], metrics: .scaled(1))
+        state.cellFrames = [
+            safari.bundleID: CGRect(x: 0, y: 0, width: 60, height: 60),
+            calculator.bundleID: CGRect(x: 100, y: 0, width: 60, height: 60),
+        ]
+
+        // Keyboard selection on Calculator (hoveredBundleID == nil) survives blank-space hover.
+        state.hoveredBundleID = nil
+        state.selectedBundleID = calculator.bundleID
+        state.hoverSelect(at: CGPoint(x: 600, y: 600), iconSize: 60)
+        XCTAssertNil(state.hoveredBundleID)
+        XCTAssertEqual(state.selectedBundleID, calculator.bundleID)
+
+        // Search narrows to [Calculator] while lens.centredID is still stale Safari:
+        // blank-space hover with nil selection falls back to Calculator, never stale Safari.
+        state.searchQuery = "calc"
+        state.selectedBundleID = nil
+        state.hoverSelect(at: CGPoint(x: 600, y: 600), iconSize: 60)
+        XCTAssertNil(state.hoveredBundleID)
+        XCTAssertEqual(state.selectedBundleID, calculator.bundleID)
+    }
 }

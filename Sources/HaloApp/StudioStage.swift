@@ -12,7 +12,7 @@ struct StudioStage: View {
         self._prefs = ObservedObject(wrappedValue: model.prefs)
     }
 
-    private var mover: ((StudioWidgets.Kind, StudioTheme.Widget, StudioWidgets.MovePhase) -> Void)? {
+    private var mover: ((StudioWidgets.MoveEvent) -> Void)? {
         guard StudioWidgetDragPolicy.isInteractiveMoveEnabled(
             isImmersive: model.immersive,
             isWindowOpen: model.isWindowOpen,
@@ -20,8 +20,8 @@ struct StudioStage: View {
             isSystemSuspended: model.isSystemSuspended
         ) else { return nil }
         let targetProfileID = model.profileID
-        return { kind, value, phase in
-            moveWidget(kind, value, phase, for: targetProfileID)
+        return { event in
+            moveWidget(event, for: targetProfileID)
         }
     }
 
@@ -85,6 +85,7 @@ struct StudioStage: View {
                     avoiding: safeArea,
                     unit: model.immersive ? 1 : min(0.88, max(0.58, proxy.size.width / 1020)),
                     focusReset: model.stageFocusReset,
+                    dragInvalidationToken: model.widgetDragInvalidationToken,
                     clockActive: StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
                         isWindowOpen: model.isWindowOpen,
                         isMiniaturized: model.isMiniaturized,
@@ -103,7 +104,7 @@ struct StudioStage: View {
             }
         }
         .compatOnChange(of: model.profileID) { _ in
-            model.endGesture()
+            model.endNonWidgetGesture()
         }
     }
 
@@ -148,18 +149,35 @@ struct StudioStage: View {
     }
 
     private func moveWidget(
-        _ kind: StudioWidgets.Kind,
-        _ value: StudioTheme.Widget,
-        _ phase: StudioWidgets.MovePhase,
+        _ event: StudioWidgets.MoveEvent,
         for targetProfileID: UUID
     ) {
-        switch phase {
+        switch event.phase {
         case .dragging:
-            model.moveWidget(kind, to: value, finished: false, for: targetProfileID)
+            model.moveWidget(
+                event.kind,
+                to: event.value,
+                settled: event.settled,
+                finished: false,
+                for: targetProfileID,
+                sessionToken: event.sessionToken
+            )
         case .finished:
-            model.moveWidget(kind, to: value, finished: true, for: targetProfileID)
+            model.moveWidget(
+                event.kind,
+                to: event.value,
+                settled: event.settled,
+                finished: true,
+                for: targetProfileID,
+                sessionToken: event.sessionToken
+            )
         case .interrupted:
-            model.settleInterruptedWidgetMove(kind, to: value, for: targetProfileID)
+            model.settleInterruptedWidgetMove(
+                event.kind,
+                to: event.settled,
+                for: targetProfileID,
+                sessionToken: event.sessionToken
+            )
         }
     }
 }
@@ -244,8 +262,9 @@ struct StudioHandles: View {
                     }
                     .onChanged { drag in
                         draggingHandle = kind
-                        let next = geometry.update(kind, location: drag.location, theme: model.theme)
-                        model.set(next, gesture: gestureKey)
+                        model.edit(gesture: gestureKey) { current in
+                            current = geometry.update(kind, location: drag.location, theme: current)
+                        }
                     }
                     .onEnded { _ in
                         draggingHandle = nil

@@ -321,7 +321,9 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.lifecycle.markMiniaturized()
+                    guard let self else { return }
+                    self.lifecycle.markMiniaturized()
+                    SettingsToastCenter.shared.setHostMiniaturized(self.lifecycle.isMiniaturized)
                     StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
                 }
             }
@@ -333,9 +335,12 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.lifecycle.markDeminiaturized()
-                    self?.lifecycle.markSystemResumed()
-                    self?.clampToScreenIfNeeded()
+                    guard let self else { return }
+                    self.lifecycle.markDeminiaturized()
+                    self.lifecycle.markSystemResumed()
+                    SettingsToastCenter.shared.setHostMiniaturized(self.lifecycle.isMiniaturized)
+                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
+                    self.clampToScreenIfNeeded()
                 }
             }
         }
@@ -356,7 +361,9 @@ final class SettingsWindowController {
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.lifecycle.markSystemSuspended()
+                        guard let self else { return }
+                        self.lifecycle.markSystemSuspended()
+                        SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
                     }
                 }
                 workspaceSystemObservers.append(token)
@@ -372,7 +379,9 @@ final class SettingsWindowController {
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.lifecycle.markSystemResumed()
+                        guard let self else { return }
+                        self.lifecycle.markSystemResumed()
+                        SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
                     }
                 }
                 workspaceSystemObservers.append(token)
@@ -386,7 +395,9 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.lifecycle.markSystemSuspended()
+                    guard let self else { return }
+                    self.lifecycle.markSystemSuspended()
+                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
                 }
             }
             distributedSystemObservers.append(lockedToken)
@@ -397,7 +408,9 @@ final class SettingsWindowController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.lifecycle.markSystemResumed()
+                    guard let self else { return }
+                    self.lifecycle.markSystemResumed()
+                    SettingsToastCenter.shared.setHostSystemSuspended(self.lifecycle.isSystemSuspended)
                 }
             }
             distributedSystemObservers.append(unlockedToken)

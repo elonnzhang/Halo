@@ -1125,7 +1125,9 @@ struct ProfileCardSheet: View {
         guard ModalAlertPresentationPolicy.shouldPresentModalAlert(
             isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
             isPresentingSavePanel: isPresentingSavePanel,
-            hasActiveModalWindow: NSApp?.modalWindow != nil
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
         ) else {
             if isWindowCurrentlyOpen {
                 SettingsToastCenter.shared.show(
