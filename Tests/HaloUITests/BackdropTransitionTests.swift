@@ -1337,4 +1337,133 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertEqual(backdrop.model.enterScale, hidingEnterScale, accuracy: 0.0001)
         XCTAssertEqual(backdrop.currentAlphaValue, hidingAlpha, accuracy: 0.0001)
     }
+
+    // MARK: - Batch 224 / Wave-97: Preserve in-flight backdrop fade-out when HaloWindow is inactive
+
+    @MainActor
+    func test_haloWindow_shouldImmediatelyHideBackdropWhenInactive_truthTable() {
+        XCTAssertFalse(HaloWindow.shouldImmediatelyHideBackdropWhenInactive(isBackdropHiding: true))
+        XCTAssertTrue(HaloWindow.shouldImmediatelyHideBackdropWhenInactive(isBackdropHiding: false))
+    }
+
+    @MainActor
+    func test_haloWindow_setArtworkAndResumeCursorTracking_preserveInFlightFadeOut_andHideStaticResidualBackdrop() throws {
+        let screen = try XCTUnwrap(NSScreen.main, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .idle
+        state.summonProgress = 1
+        state.dismissProgress = 0
+
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = false
+        window.backdrop.reduceMotionOverride = false
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let placement = RadialPanelFrame.placement(
+            forAnchor: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY),
+            in: screen.visibleFrame,
+            panelSize: HaloUI.Geometry.totalDiameter * state.wheelScale,
+            discSize: HaloUI.Geometry.haloDiameter * state.wheelScale
+        )
+        window.panel.setFrame(placement.frame, display: false)
+        state.center = placement.center
+        state.edgeAnchor = placement.edgeAnchor
+        window.panel.orderFrontRegardless()
+
+        var pond = StudioTheme()
+        pond.backdrop = .pond
+        var night = StudioTheme()
+        night.backdrop = .night
+
+        // 1. Present pond backdrop, then start animated dismiss (160ms backdrop fade-out).
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        window.dismiss(animated: true)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        let dismissHideGen = window.backdrop.transitionGeneration
+
+        // Concurrent setArtwork(_:) while dismissing must update state.artwork WITHOUT hard-cutting fade-out.
+        window.setArtwork(StudioArtwork(theme: night))
+        XCTAssertEqual(state.artwork.theme.backdrop, .night)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding, "setArtwork must preserve in-flight dismiss backdrop fade-out")
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertEqual(window.backdrop.transitionGeneration, dismissHideGen)
+
+        // Stray resumeCursorTracking() while dismissed must also preserve in-flight fade-out.
+        window.resumeCursorTracking()
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding, "resumeCursorTracking must preserve in-flight dismiss backdrop fade-out")
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertEqual(window.backdrop.transitionGeneration, dismissHideGen)
+
+        // 2. Re-present cleanly, enter ALL grid via pauseCursorTracking() (animated fade-out).
+        window.dismiss(animated: false)
+        state.phase = .idle
+        state.isGridMode = false
+        window.panel.orderFrontRegardless()
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+
+        state.isGridMode = true
+        window.pauseCursorTracking()
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+        let pauseHideGen = window.backdrop.transitionGeneration
+
+        // setArtwork(_:) while ALL grid is active must NOT hard-cut pauseCursorTracking()'s fade-out.
+        window.setArtwork(StudioArtwork(theme: night))
+        XCTAssertEqual(state.artwork.theme.backdrop, .night)
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding, "setArtwork must preserve pauseCursorTracking backdrop fade-out")
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertEqual(window.backdrop.transitionGeneration, pauseHideGen)
+
+        // resumeCursorTracking() while isGridMode is still true must NOT hard-cut fade-out.
+        window.resumeCursorTracking()
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isHiding)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertEqual(window.backdrop.transitionGeneration, pauseHideGen)
+
+        // 3. Static non-hiding residual backdrop when wheel becomes inactive MUST still be hidden immediately.
+        window.dismiss(animated: false)
+        state.phase = .idle
+        state.isGridMode = false
+        window.panel.orderFrontRegardless()
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        // Simulate wheel turning inactive without starting an animated hide (static residual backdrop).
+        state.phase = .hidden
+        window.setArtwork(StudioArtwork(theme: night))
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertFalse(window.backdrop.isWindowVisible, "static residual backdrop must hide immediately on inactive setArtwork")
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        // Repeat residual check for resumeCursorTracking().
+        state.phase = .idle
+        window.setArtwork(StudioArtwork(theme: pond))
+        XCTAssertTrue(window.isBackdropPresented)
+        XCTAssertTrue(window.backdrop.isWindowVisible)
+        XCTAssertFalse(window.backdrop.isHiding)
+
+        state.phase = .hidden
+        window.resumeCursorTracking()
+        XCTAssertFalse(window.isBackdropPresented)
+        XCTAssertFalse(window.backdrop.isWindowVisible, "static residual backdrop must hide immediately on inactive resumeCursorTracking")
+        XCTAssertFalse(window.backdrop.isHiding)
+    }
 }

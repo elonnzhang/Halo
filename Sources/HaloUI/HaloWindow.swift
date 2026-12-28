@@ -164,10 +164,17 @@ public final class HaloWindow {
         liveFrontIsSelf && isLauncherActive && !existingIsTerminated
     }
 
+    internal static func shouldImmediatelyHideBackdropWhenInactive(isBackdropHiding: Bool) -> Bool {
+        !isBackdropHiding
+    }
+
     public func setArtwork(_ artwork: StudioArtwork) {
         state.artwork = artwork
         guard isWheelActivelyPresented else {
-            hideBackdrop(animated: false)
+            isBackdropPresented = false
+            if Self.shouldImmediatelyHideBackdropWhenInactive(isBackdropHiding: backdrop.isHiding) {
+                hideBackdrop(animated: false)
+            }
             return
         }
         guard let screen = activeScreen(for: currentAnchorPoint()) else {
@@ -704,7 +711,10 @@ public final class HaloWindow {
     /// the cursor.
     public func resumeCursorTracking() {
         guard isWheelActivelyPresented else {
-            hideBackdrop(animated: false)
+            isBackdropPresented = false
+            if Self.shouldImmediatelyHideBackdropWhenInactive(isBackdropHiding: backdrop.isHiding) {
+                hideBackdrop(animated: false)
+            }
             return
         }
         panel.ignoresMouseEvents = false

@@ -183,6 +183,67 @@ public enum LauncherLocalGestureRoutingPolicy {
     }
 }
 
+/// Pure dismissal policy for external `.regular` application activations
+/// (such as `⌘Tab`, `⌘Space`, `⌃←`/`⌃→`, or Mission Control) while the Wheel
+/// or ALL Launchpad is visible.
+///
+/// Dismisses the visible launcher without stealing focus back to the
+/// pre-summon app once an external app takes focus after the brief summon
+/// grace window, while leaving in-flight cold-launch commits, scene launches,
+/// and active context menus untouched.
+public enum LauncherExternalActivationPolicy {
+    public static let defaultSummonGraceWindow: TimeInterval = 0.25
+
+    public static func shouldDismissVisibleLauncher(
+        isLauncherVisible: Bool,
+        isCommitting: Bool,
+        isLaunchCommitInFlight: Bool,
+        isLaunchingScene: Bool,
+        isProfileMenuOpen: Bool,
+        isGridContextMenuOpen: Bool,
+        activatedAt: TimeInterval,
+        lastSummonAt: TimeInterval?,
+        graceWindow: TimeInterval = defaultSummonGraceWindow
+    ) -> Bool {
+        guard isLauncherVisible,
+              !isCommitting,
+              !isLaunchCommitInFlight,
+              !isLaunchingScene,
+              !isProfileMenuOpen,
+              !isGridContextMenuOpen,
+              activatedAt.isFinite,
+              graceWindow.isFinite
+        else {
+            return false
+        }
+        if let lastSummonAt {
+            guard lastSummonAt.isFinite else { return false }
+            if activatedAt - lastSummonAt < max(0, graceWindow) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+/// Pure coordination policy for dismissing the fullscreen `.modalPanel`
+/// `WelcomeWindowController` when local Halo actions open another window,
+/// launch a scene, or summon the live Wheel.
+public enum LauncherWelcomeCoordinationPolicy {
+    public static func shouldDismissWelcome(
+        isWelcomePresented: Bool,
+        isReplayingWelcome: Bool
+    ) -> Bool {
+        isWelcomePresented && !isReplayingWelcome
+    }
+
+    public static func shouldDismissWelcomeOnSummon(
+        isWelcomePresented: Bool
+    ) -> Bool {
+        isWelcomePresented
+    }
+}
+
 /// Pure deferral policy for wheel slot refreshes while a cold-launch
 /// `.committing` dwell is in flight or while fullscreen ALL Launchpad is open.
 ///

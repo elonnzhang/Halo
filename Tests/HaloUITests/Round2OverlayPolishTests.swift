@@ -370,7 +370,13 @@ final class Round2OverlayPolishTests: XCTestCase {
         let expectedFrame = activeScreen.frame
         let expectedMenuBarInset = max(0, activeScreen.frame.maxY - activeScreen.visibleFrame.maxY)
 
-        gridWindow.panel.setFrame(hiddenSentinel, display: false)
+        let visibleSentinel = NSRect(
+            x: activeScreen.frame.minX + 24,
+            y: activeScreen.frame.minY + 48,
+            width: 240,
+            height: 180
+        )
+        gridWindow.panel.setFrame(visibleSentinel, display: false)
         state.gridState.menuBarInset = 123
         NotificationCenter.default.post(
             name: NSApplication.didChangeScreenParametersNotification,

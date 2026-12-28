@@ -92,14 +92,25 @@ public final class GridState: ObservableObject {
         appsByID[id]
     }
 
+    private var previousTopBundleIDBeforeRunningChange: String?
+
     /// Regular apps currently running on macOS; refreshed on every ALL entry.
     @Published public var runningBundleIDs: Set<String> = [] {
+        willSet {
+            if runningOnlyFilter, hasActiveSearchQuery, newValue != runningBundleIDs {
+                previousTopBundleIDBeforeRunningChange = filteredApps.first?.bundleID
+            } else {
+                previousTopBundleIDBeforeRunningChange = nil
+            }
+        }
         didSet {
+            let previousTopID = previousTopBundleIDBeforeRunningChange
+            previousTopBundleIDBeforeRunningChange = nil
             guard runningBundleIDs != oldValue else { return }
             recomputeRunningAppsCount()
             guard runningOnlyFilter else { return }
             invalidateFilteredAppsCache()
-            reconcileFilterSelection()
+            reconcileFilterSelection(previousTopBundleID: previousTopID)
         }
     }
     /// When true, restricts ALL to currently running apps only (`⌘L` or toggle pill).
@@ -1005,6 +1016,9 @@ public final class GridState: ObservableObject {
                 self.reconcileSearchSelection()
                 self.iconCacheRevision &+= 1
                 self.scheduleGentleIconPrefetch(ordered)
+                if self.hasUnresolvedRunningApps(self.runningBundleIDs) {
+                    self.scheduleBackgroundRefreshIfStale(forceRescan: true)
+                }
             }
         }
     }
@@ -1140,8 +1154,9 @@ public final class GridState: ObservableObject {
         let orderChanged = ordered.map(\.bundleID) != apps.map(\.bundleID)
         let catalogChanged = !addedIDs.isEmpty || !removedIDs.isEmpty || !updatedIDs.isEmpty || orderChanged
         if catalogChanged {
+            let previousTopID = filteredApps.first?.bundleID
             apps = ordered
-            reconcileFilterSelection()
+            reconcileFilterSelection(previousTopBundleID: previousTopID)
             iconCacheRevision &+= 1
             let appsToPrefetch = ordered.filter { refreshedIDs.contains($0.bundleID) }
             if !appsToPrefetch.isEmpty {
@@ -1595,18 +1610,26 @@ public final class GridState: ObservableObject {
     /// around the active selection. When the filtered list changes,
     /// `HoneycombLensView`'s model sync re-targets the updated cell layout.
     public func toggleRunningOnlyFilter() {
+        let previousTopID = filteredApps.first?.bundleID
         hoveredBundleID = nil
         runningOnlyFilter.toggle()
-        reconcileFilterSelection()
+        reconcileFilterSelection(previousTopBundleID: previousTopID)
         if abs(lens.zoom - 1.0) > 0.02 || abs((lens.zoomTarget ?? lens.zoom) - 1.0) > 0.02 {
             lens.resetZoom(centeringOn: selectedBundleID)
         }
     }
 
-    private func reconcileFilterSelection() {
+    private func reconcileFilterSelection(previousTopBundleID: String?) {
         let filtered = filteredApps
         if let hovered = hoveredBundleID, !filtered.contains(where: { $0.bundleID == hovered }) {
             hoveredBundleID = nil
+        }
+        if hasActiveSearchQuery,
+           let newTopID = filtered.first?.bundleID,
+           newTopID != previousTopBundleID
+        {
+            selectedBundleID = newTopID
+            return
         }
         if let id = selectedBundleID, filtered.contains(where: { $0.bundleID == id }) {
             return

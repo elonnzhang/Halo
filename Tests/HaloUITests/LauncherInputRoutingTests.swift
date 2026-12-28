@@ -2634,4 +2634,329 @@ final class LauncherInputRoutingTests: XCTestCase {
             "Practice Arena must fall back to async storage load when no cached artwork is available"
         )
     }
+
+    // MARK: - LauncherExternalActivationPolicy
+
+    func test_externalActivationPolicy_defaultGraceWindowIs250ms() {
+        XCTAssertEqual(LauncherExternalActivationPolicy.defaultSummonGraceWindow, 0.25, accuracy: 1e-12)
+    }
+
+    func test_externalActivationPolicy_booleanGuardsSuppressDismiss() {
+        // Baseline: visible, idle/browsing, no menus/commits/scene launches, past grace window -> dismisses.
+        XCTAssertTrue(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Hidden launcher never dismisses.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: false,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Committing phase suppresses dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: true,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Cold-launch commit dwell in flight suppresses dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: true,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Scene launch in flight suppresses dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: true,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Open profile pill context menu suppresses dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: true,
+                isGridContextMenuOpen: false,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Open ALL Launchpad context menu suppresses dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: true,
+                activatedAt: 101.0,
+                lastSummonAt: 100.0
+            )
+        )
+    }
+
+    func test_externalActivationPolicy_graceWindowBoundariesAndNilLastSummon() {
+        // Notification stamped BEFORE summon (queued prior to summon) must not dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 99.95,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Exact summon timestamp and strictly inside default 0.25s grace window must not dismiss.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.0,
+                lastSummonAt: 100.0
+            )
+        )
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.249,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Exact grace window boundary (100.25 - 100.0 == 0.25) and after must dismiss.
+        XCTAssertTrue(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.25,
+                lastSummonAt: 100.0
+            )
+        )
+        XCTAssertTrue(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.5,
+                lastSummonAt: 100.0
+            )
+        )
+
+        // Negative grace window clamps to 0: pre-summon still blocked, at/after summon dismisses.
+        XCTAssertFalse(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 99.99,
+                lastSummonAt: 100.0,
+                graceWindow: -1.0
+            )
+        )
+        XCTAssertTrue(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.0,
+                lastSummonAt: 100.0,
+                graceWindow: -1.0
+            )
+        )
+
+        // Nil lastSummonAt allows dismissal when visible and no guards are active.
+        XCTAssertTrue(
+            LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                isLauncherVisible: true,
+                isCommitting: false,
+                isLaunchCommitInFlight: false,
+                isLaunchingScene: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                activatedAt: 100.0,
+                lastSummonAt: nil
+            )
+        )
+    }
+
+    func test_externalActivationPolicy_rejectsNonFiniteTimestampsAndGraceWindow() {
+        let nonFiniteValues: [TimeInterval] = [.nan, .infinity, -.infinity]
+        for bad in nonFiniteValues {
+            XCTAssertFalse(
+                LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                    isLauncherVisible: true,
+                    isCommitting: false,
+                    isLaunchCommitInFlight: false,
+                    isLaunchingScene: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    activatedAt: bad,
+                    lastSummonAt: 100.0
+                ),
+                "Non-finite activatedAt=\(bad) must not dismiss"
+            )
+            XCTAssertFalse(
+                LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                    isLauncherVisible: true,
+                    isCommitting: false,
+                    isLaunchCommitInFlight: false,
+                    isLaunchingScene: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    activatedAt: bad,
+                    lastSummonAt: nil
+                ),
+                "Non-finite activatedAt=\(bad) with nil lastSummonAt must not dismiss"
+            )
+            XCTAssertFalse(
+                LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                    isLauncherVisible: true,
+                    isCommitting: false,
+                    isLaunchCommitInFlight: false,
+                    isLaunchingScene: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    activatedAt: 101.0,
+                    lastSummonAt: bad
+                ),
+                "Non-finite lastSummonAt=\(bad) must not dismiss"
+            )
+            XCTAssertFalse(
+                LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                    isLauncherVisible: true,
+                    isCommitting: false,
+                    isLaunchCommitInFlight: false,
+                    isLaunchingScene: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    activatedAt: 101.0,
+                    lastSummonAt: 100.0,
+                    graceWindow: bad
+                ),
+                "Non-finite graceWindow=\(bad) must not dismiss"
+            )
+            XCTAssertFalse(
+                LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+                    isLauncherVisible: true,
+                    isCommitting: false,
+                    isLaunchCommitInFlight: false,
+                    isLaunchingScene: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    activatedAt: 101.0,
+                    lastSummonAt: nil,
+                    graceWindow: bad
+                ),
+                "Non-finite graceWindow=\(bad) with nil lastSummonAt must not dismiss"
+            )
+        }
+    }
+
+    // MARK: - LauncherWelcomeCoordinationPolicy
+
+    func test_welcomeCoordinationPolicy_shouldDismissWelcome_exhaustive4CombinationTruthTable() {
+        let cases: [(isPresented: Bool, isReplaying: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true,  false),
+            (true,  false, true),
+            (true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isPresented ? 2 : 0) | (c.isReplaying ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherWelcomeCoordinationPolicy.shouldDismissWelcome(
+                    isWelcomePresented: c.isPresented,
+                    isReplayingWelcome: c.isReplaying
+                ),
+                c.expected,
+                "Mismatch for isPresented=\(c.isPresented) isReplaying=\(c.isReplaying)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
+    }
+
+    func test_welcomeCoordinationPolicy_shouldDismissWelcomeOnSummon() {
+        XCTAssertTrue(
+            LauncherWelcomeCoordinationPolicy.shouldDismissWelcomeOnSummon(isWelcomePresented: true)
+        )
+        XCTAssertFalse(
+            LauncherWelcomeCoordinationPolicy.shouldDismissWelcomeOnSummon(isWelcomePresented: false)
+        )
+    }
 }

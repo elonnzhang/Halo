@@ -112,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var identityColorCache: [String: IdentityColor?] = [:]
     private var summonRunningIDs: Set<String>?
     private var summonGeneration = 0
+    private var lastSummonUptime: TimeInterval?
     private var launchCommitGeneration: UInt = 0
     private var launchCommitSlot: Int?
     private var launchCommitTask: Task<Void, Never>?
@@ -454,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
-        dismissActiveLauncherForLocalWindow()
+        dismissActiveLauncherForLocalWindow(dismissWelcome: false)
         welcome.showAgain()
     }
 
@@ -1038,6 +1039,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // we count them they trend high enough to land in the MFU top-N.
             guard app.activationPolicy == .regular else { return }
             let bundleURL = app.bundleURL
+            let activatedAt = ProcessInfo.processInfo.systemUptime
             // The notification fires on the queue we passed (.main), so
             // we're already on the main runloop. Sendable hop is the
             // Swift 6 idiom — extract primitives before crossing the
@@ -1046,7 +1048,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self = self, bid != Bundle.main.bundleIdentifier else { return }
                 self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
-                PerfSignpost.measure("activation") { self.handleActivation(bundleID: bid, name: name) }
+                PerfSignpost.measure("activation") {
+                    self.handleActivation(bundleID: bid, name: name, activatedAt: activatedAt)
+                }
             }
         }
         workspaceObservers.append(activateToken)
@@ -1437,7 +1441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private func handleActivation(bundleID bid: String, name: String) {
+    private func handleActivation(bundleID bid: String, name: String, activatedAt: TimeInterval) {
         let ref = AppRef(bundleID: bid, name: name)
         self.usageStore.recordActivation(of: ref)
         self.nameCache[bid] = name
@@ -1447,6 +1451,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingSlotRefresh = true
             self.updateMenuBarFocusState()
             return
+        }
+        let isCommitting: Bool
+        if case .committing = self.state.phase {
+            isCommitting = true
+        } else {
+            isCommitting = false
+        }
+        if LauncherExternalActivationPolicy.shouldDismissVisibleLauncher(
+            isLauncherVisible: !LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+                isPhaseHidden: self.state.phase == .hidden,
+                isGridMode: self.state.isGridMode
+            ),
+            isCommitting: isCommitting,
+            isLaunchCommitInFlight: self.launchCommitTask != nil,
+            isLaunchingScene: self.sceneLaunchTask != nil,
+            isProfileMenuOpen: self.state.isProfileMenuOpen,
+            isGridContextMenuOpen: self.state.gridState.isContextMenuOpen,
+            activatedAt: activatedAt,
+            lastSummonAt: self.lastSummonUptime
+        ) {
+            self.dismissActiveLauncherForExternalClick()
         }
         let canAutoSwitch: Bool
         if self.state.isGridMode {
@@ -1725,6 +1750,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) else {
             return
         }
+        if LauncherWelcomeCoordinationPolicy.shouldDismissWelcomeOnSummon(
+            isWelcomePresented: welcome.isPresented
+        ) {
+            welcome.dismiss(animated: false)
+        }
         if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isWheelSummon: true) {
             accessibilityGuide.cancel()
         }
@@ -1755,6 +1785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         suppressNextHoldRelease = false
         state.hideArc()
         input.syncShiftState()
+        lastSummonUptime = ProcessInfo.processInfo.systemUptime
         window.summon(at: origin, preservingFrontAppContext: wasGridMode)
         applyFrontmostHighlight()
         if prefs.showAllProfile { prefetchRunningIDs() }
@@ -1856,7 +1887,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// from the menu bar never leaves a `.popUpMenu` launcher floating on top
     /// or yanks focus back to the pre-summon app.
     @discardableResult
-    private func dismissActiveLauncherForLocalWindow() -> NSRunningApplication? {
+    private func dismissActiveLauncherForLocalWindow(
+        dismissWelcome: Bool = true,
+        restoreAccessoryPolicy: Bool = true
+    ) -> NSRunningApplication? {
+        if LauncherWelcomeCoordinationPolicy.shouldDismissWelcome(
+            isWelcomePresented: welcome.isPresented,
+            isReplayingWelcome: !dismissWelcome
+        ) {
+            welcome.dismiss(animated: false, restoreAccessoryPolicy: restoreAccessoryPolicy)
+        }
         if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isLocalWindowOpen: true) {
             accessibilityGuide.cancel()
         }
@@ -1905,7 +1945,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openStudio() {
-        dismissActiveLauncherForLocalWindow()
+        dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if studioWindow == nil {
             studioWindow = StudioWindowController(prefs: prefs, storage: studioStorage,
                 activity: state.studioActivity, snapshot: { [unowned self] profile, runningDockBundleIDs in
@@ -1938,7 +1978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openPractice() {
-        dismissActiveLauncherForLocalWindow()
+        dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
@@ -1946,7 +1986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
         }
-        dismissActiveLauncherForLocalWindow()
+        dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(prefs: prefs)
         }

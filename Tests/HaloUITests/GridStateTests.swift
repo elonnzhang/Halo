@@ -3943,4 +3943,184 @@ final class GridStateTests: XCTestCase {
             "loadApps(force: true) must reset lastCheckedRunningBundleIDs"
         )
     }
+
+    // MARK: - Batch 224 / Wave-97: Newly-arrived #0 search match promotion & coalesced cold-scan rescan
+
+    func test_backgroundCatalogRefresh_promotesNewlyArrivedTopSearchMatch_withoutHijackingUnchangedTop() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+
+        let notifications = app("com.example.notifications", "Notifications")
+        let notion = app("notion.id", "Notion")
+        let notionCalendar = app("com.notion.calendar", "Notion Calendar")
+
+        // 1. Cold scan populates only Notifications.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [notifications])
+        await waitUntil { !state.isLoading }
+
+        // 2. Warm re-entry starts background refresh (scan #2); while in flight, user searches "notion"
+        //    and currently has the lower-scoring "Notifications" selected at #0.
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(2)
+        state.searchQuery = "notion"
+        state.selectedBundleID = notifications.bundleID
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [notifications.bundleID])
+
+        // 3. Scan #2 inserts exact-match "Notion" at #0: selection must promote to "Notion".
+        await scanner.resumeScan(at: 1, with: [notifications, notion])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [notion.bundleID, notifications.bundleID])
+        XCTAssertEqual(
+            state.selectedBundleID,
+            notion.bundleID,
+            "newly arrived higher-scoring #0 search match must be promoted to selectedBundleID"
+        )
+
+        // 4. If user explicitly selects non-#0 ("Notifications") and a subsequent refresh inserts
+        //    only a lower-scoring match ("Notion Calendar") so #0 stays "Notion", preserve selection.
+        fingerprintBox.set(fakeFingerprint(tag: "v3", timestamp: 3000))
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [])
+        await scanner.waitForScanCount(3)
+        state.selectedBundleID = notifications.bundleID
+        await scanner.resumeScan(at: 2, with: [notifications, notion, notionCalendar])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+        XCTAssertEqual(state.filteredApps.first?.bundleID, notion.bundleID)
+        XCTAssertEqual(
+            state.selectedBundleID,
+            notifications.bundleID,
+            "refresh that does not change #0 top match must preserve user's non-#0 selection"
+        )
+    }
+
+    func test_toggleRunningOnlyFilter_promotesNewlyRevealedTopSearchMatch() {
+        let state = GridState()
+        let safari = app("com.apple.Safari", "Safari")
+        let safariTP = app("com.apple.SafariTechnologyPreview", "Safari Technology Preview")
+        let safariBookmarks = app("com.example.safari.bookmarks", "Safari Bookmarks")
+        state.apps = [safari, safariTP, safariBookmarks]
+        state.runningBundleIDs = [safariTP.bundleID]
+        state.runningOnlyFilter = true
+        state.searchQuery = "safari"
+        state.selectedBundleID = safariTP.bundleID
+
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [safariTP.bundleID])
+
+        // Turning Running-Only off reveals exact match "Safari" at #0 -> promote selection to "Safari".
+        state.toggleRunningOnlyFilter()
+        XCTAssertFalse(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.first?.bundleID, safari.bundleID)
+        XCTAssertEqual(
+            state.selectedBundleID,
+            safari.bundleID,
+            "toggling runningOnlyFilter off while searching must promote newly revealed #0 match"
+        )
+
+        // When #0 ("Safari") does NOT change on toggle-off, preserve user's explicit non-#0 selection.
+        state.runningBundleIDs = [safari.bundleID, safariTP.bundleID]
+        state.runningOnlyFilter = true
+        state.selectedBundleID = safariTP.bundleID
+        XCTAssertEqual(state.filteredApps.first?.bundleID, safari.bundleID)
+
+        state.toggleRunningOnlyFilter()
+        XCTAssertFalse(state.runningOnlyFilter)
+        XCTAssertEqual(state.filteredApps.first?.bundleID, safari.bundleID)
+        XCTAssertEqual(
+            state.selectedBundleID,
+            safariTP.bundleID,
+            "toggling runningOnlyFilter when #0 does not change must preserve non-#0 selection"
+        )
+    }
+
+    func test_runningBundleIDsInsert_whileRunningOnlySearchActive_promotesNewlyArrivedTopMatch() {
+        let state = GridState()
+        let safari = app("com.apple.Safari", "Safari")
+        let safariTP = app("com.apple.SafariTechnologyPreview", "Safari Technology Preview")
+        let safariBookmarks = app("com.example.safari.bookmarks", "Safari Bookmarks")
+        state.apps = [safari, safariTP, safariBookmarks]
+        state.runningBundleIDs = [safariTP.bundleID]
+        state.runningOnlyFilter = true
+        state.searchQuery = "safari"
+        state.selectedBundleID = safariTP.bundleID
+
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [safariTP.bundleID])
+
+        // Exact match "Safari" finishes launching while searching under Running-Only -> jumps to #0 and promotes.
+        state.runningBundleIDs.insert(safari.bundleID)
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [safari.bundleID, safariTP.bundleID])
+        XCTAssertEqual(
+            state.selectedBundleID,
+            safari.bundleID,
+            "newly launched higher-scoring #0 match in runningBundleIDs must be promoted"
+        )
+
+        // User arrows to #1 ("Safari Technology Preview"); launching lower-scoring "Safari Bookmarks"
+        // leaves #0 unchanged ("Safari") so user's non-#0 selection is preserved.
+        state.selectedBundleID = safariTP.bundleID
+        state.runningBundleIDs.insert(safariBookmarks.bundleID)
+        XCTAssertEqual(state.filteredApps.first?.bundleID, safari.bundleID)
+        XCTAssertEqual(
+            state.selectedBundleID,
+            safariTP.bundleID,
+            "launching a lower-scoring app that keeps #0 unchanged must not hijack non-#0 selection"
+        )
+    }
+
+    func test_loadAppsCoalescedColdScan_triggersBackgroundRescanForNewlyRunningUnresolvedApp() async {
+        let scanner = ControlledScanner()
+        defer { Task { await scanner.resumeAllPending() } }
+
+        let unchangedFingerprint = fakeFingerprint(tag: "static", timestamp: 1000)
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { unchangedFingerprint }
+
+        let alpha = app("com.test.cold.alpha", "Alpha")
+        let externalSim = GridState.GridApp(
+            bundleID: "com.test.cold.external.sim",
+            name: "Simulator",
+            url: URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app")
+        )
+
+        // 1. Start cold scan #1 with only [alpha] running.
+        state.loadApps(force: false, usageRecords: [], runningBundleIDs: [alpha.bundleID])
+        await scanner.waitForScanCount(1)
+        XCTAssertTrue(state.isLoading)
+
+        // 2. While cold scan #1 is in flight, externalSim launches and coalesces into the in-flight load.
+        state.loadApps(
+            force: false,
+            usageRecords: [],
+            runningBundleIDs: [alpha.bundleID, externalSim.bundleID]
+        )
+        let countDuringColdScan = await scanner.scanCount
+        XCTAssertEqual(countDuringColdScan, 1, "overlapping non-forced cold load must coalesce")
+        XCTAssertTrue(state.isLoading)
+
+        // 3. Cold scan #1 commits with only [alpha] (externalSim was not yet scanned):
+        //    must automatically schedule background rescan #2 even with an unchanged fingerprint.
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+        await scanner.waitForScanCount(2)
+        XCTAssertTrue(state.isCheckingCatalogStaleness)
+
+        // 4. Background rescan #2 discovers externalSim and settles without triggering scan #3.
+        await scanner.resumeScan(at: 1, with: [alpha, externalSim])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        XCTAssertEqual(
+            Set(state.apps.map(\.bundleID)),
+            Set([alpha.bundleID, externalSim.bundleID])
+        )
+        XCTAssertNotNil(state.app(forBundleID: externalSim.bundleID))
+        let finalScanCount = await scanner.scanCount
+        XCTAssertEqual(finalScanCount, 2, "coalesced cold-scan follow-up must run a single silent rescan")
+    }
 }

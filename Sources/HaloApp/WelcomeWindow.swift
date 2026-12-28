@@ -27,6 +27,7 @@ final class WelcomeWindowController {
     nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
 
     private var isDismissing: Bool { pendingDismissGeneration != nil }
+    var isPresented: Bool { window != nil }
 
     private struct TeardownHandles: @unchecked Sendable {
         let window: NSPanel?
@@ -191,8 +192,19 @@ final class WelcomeWindowController {
         model.start()
     }
 
-    private func dismiss() {
-        guard !isDismissing, let closing = window else { return }
+    func dismiss(animated: Bool = true, restoreAccessoryPolicy: Bool = true) {
+        guard let closing = window else { return }
+        if !animated {
+            dismissGeneration &+= 1
+            let generation = dismissGeneration
+            pendingDismissGeneration = generation
+            cancelDismissDeadline()
+            model?.onRestoreLevel = nil
+            model?.stop()
+            finishDismiss(generation: generation, restoreAccessoryPolicy: restoreAccessoryPolicy)
+            return
+        }
+        guard !isDismissing else { return }
         dismissGeneration &+= 1
         let generation = dismissGeneration
         pendingDismissGeneration = generation
@@ -210,18 +222,18 @@ final class WelcomeWindowController {
             closing.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.finishDismiss(generation: generation)
+                self?.finishDismiss(generation: generation, restoreAccessoryPolicy: restoreAccessoryPolicy)
             }
         })
         cancelDismissDeadline()
         dismissDeadlineTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((duration + 0.06) * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.finishDismiss(generation: generation)
+            self?.finishDismiss(generation: generation, restoreAccessoryPolicy: restoreAccessoryPolicy)
         }
     }
 
-    private func finishDismiss(generation: UInt) {
+    private func finishDismiss(generation: UInt, restoreAccessoryPolicy: Bool = true) {
         guard pendingDismissGeneration == generation, dismissGeneration == generation else { return }
         cancelDismissDeadline()
         removeScreenObserver()
@@ -236,7 +248,9 @@ final class WelcomeWindowController {
             if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
                 NSColorPanel.shared.orderOut(nil)
             }
-            NSApp.setActivationPolicy(.accessory)
+            if restoreAccessoryPolicy {
+                NSApp.setActivationPolicy(.accessory)
+            }
         }
     }
 
