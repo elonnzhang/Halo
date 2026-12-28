@@ -630,15 +630,26 @@ public enum LauncherAutoSwitchDeferralPolicy {
     }
 }
 
-/// Pure cancellation policy for a pending or active `AccessibilityGuide`
-/// (PermissionFlow) across launcher transitions.
+/// Pure presentation and cancellation policy for `AccessibilityGuide`
+/// (PermissionFlow) across launcher transitions and system state.
 ///
 /// `ActionArcController.commitChip` hides the Wheel before scheduling the
-/// 200 ms delayed `AccessibilityGuide` presentation. Re-summoning the Wheel,
-/// opening a local Halo window (Settings, Studio, Practice, Welcome, or a
-/// menu-bar scene), or opening the Pin Picker cancels any pending or active
-/// guide so System Settings / PermissionFlow does not appear over Halo.
+/// 200 ms delayed `AccessibilityGuide` presentation. Presentation is allowed
+/// only when Accessibility is not already granted, no app-modal panel is
+/// blocking Halo, and the system is not suspended/locked (checked both before
+/// and after the 200 ms settle delay). Re-summoning the Wheel, opening a local
+/// Halo window (Settings, Studio, Practice, Welcome, or a menu-bar scene), or
+/// opening the Pin Picker cancels any pending or active guide so System
+/// Settings / PermissionFlow does not appear over Halo.
 public enum LauncherAccessibilityGuidePolicy {
+    public static func shouldPresent(
+        isAXTrusted: Bool,
+        hasModalWindow: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isAXTrusted && !hasModalWindow && !isSystemSuspended
+    }
+
     public static func shouldCancelOnLauncherTransition(
         isWheelSummon: Bool = false,
         isLocalWindowOpen: Bool = false,

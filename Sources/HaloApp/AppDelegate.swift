@@ -289,6 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openActionEditor: { [weak self] bundleID in
                 self?.openActionEditor(forBundleID: bundleID)
             },
+            isSystemSuspended: { [weak self] in
+                self?.isSystemSuspended ?? false
+            },
             onBeforeWindowCommit: { [weak self] in
                 self?.cancelPendingLaunchCommit()
                 self?.cancelPendingRunningCommit()
@@ -561,7 +564,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Onboarding's optional Accessibility step. Same PermissionFlow guide
     /// the Action Arc opens for an untrusted process.
     func requestAccessibility() {
-        accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
+        accessibilityGuide.present(
+            languageOverride: prefs.appLanguageOverride,
+            isSystemSuspended: { [weak self] in
+                self?.isSystemSuspended ?? false
+            }
+        )
     }
 
     func cancelAccessibilityRequest() {

@@ -742,13 +742,14 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
-    func test_allowsWheelInteraction_coversAllSixteenStateCombinations() {
-        var combinationsChecked = 0
+    func test_allowsWheelInteraction_coversAllStateCombinationsIncludingConfirmingResetAndDefault() {
+        // Verify backward-compatible 4-argument default (`isConfirmingReset == false`).
+        var defaultCombinationsChecked = 0
         for isAwaitingInitialDockScan in [false, true] {
             for hasFeedback in [false, true] {
                 for isCompleted in [false, true] {
                     for isUnavailable in [false, true] {
-                        combinationsChecked += 1
+                        defaultCombinationsChecked += 1
                         let expected = !isAwaitingInitialDockScan
                             && !hasFeedback
                             && !isCompleted
@@ -761,13 +762,44 @@ final class PracticeSessionTests: XCTestCase {
                                 isUnavailable: isUnavailable
                             ),
                             expected,
-                            "isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
+                            "default isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
                         )
                     }
                 }
             }
         }
-        XCTAssertEqual(combinationsChecked, 16)
+        XCTAssertEqual(defaultCombinationsChecked, 16)
+
+        // Verify all 32 combinations with explicit `isConfirmingReset`.
+        var combinationsChecked = 0
+        for isAwaitingInitialDockScan in [false, true] {
+            for hasFeedback in [false, true] {
+                for isCompleted in [false, true] {
+                    for isUnavailable in [false, true] {
+                        for isConfirmingReset in [false, true] {
+                            combinationsChecked += 1
+                            let expected = !isAwaitingInitialDockScan
+                                && !hasFeedback
+                                && !isCompleted
+                                && !isUnavailable
+                                && !isConfirmingReset
+                            XCTAssertEqual(
+                                PracticeSession.allowsWheelInteraction(
+                                    isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+                                    hasFeedback: hasFeedback,
+                                    isCompleted: isCompleted,
+                                    isUnavailable: isUnavailable,
+                                    isConfirmingReset: isConfirmingReset
+                                ),
+                                expected,
+                                "isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable) isConfirmingReset=\(isConfirmingReset)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 32)
     }
 
     func test_allowsRestartShortcut_allowsActiveAndUnavailable_defersSummaryToResponderChain() {

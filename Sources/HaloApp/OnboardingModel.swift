@@ -90,6 +90,7 @@ final class OnboardingModel: ObservableObject {
     private var pendingRunningStateRefresh = false
     private var pendingArtworkProfileID: UUID?
     private var pendingIconWarmup = false
+    private var pendingAimTargetAnnouncement = false
     private var systemSuspendState = SystemSuspendState()
     nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
     nonisolated(unsafe) private var keyMonitor: Any?
@@ -247,6 +248,7 @@ final class OnboardingModel: ObservableObject {
         pendingRunningStateRefresh = false
         pendingArtworkProfileID = nil
         pendingIconWarmup = false
+        pendingAimTargetAnnouncement = false
         (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
 
         installSystemLifecycleObservers()
@@ -383,6 +385,7 @@ final class OnboardingModel: ObservableObject {
         pendingRunningStateRefresh = false
         pendingArtworkProfileID = nil
         pendingIconWarmup = false
+        pendingAimTargetAnnouncement = false
         guard isRunning else { return }
         isRunning = false
         tapMonitor?.stop()
@@ -436,6 +439,7 @@ final class OnboardingModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.recoverFromSystemSuspendIfNeeded()
+                self?.flushPendingAimTargetAnnouncementIfReady()
             }
         }
     }
@@ -585,6 +589,7 @@ final class OnboardingModel: ObservableObject {
             syncAXPolling()
         }
         flushDeferredRefreshOnResume()
+        flushPendingAimTargetAnnouncementIfReady()
     }
 
     private func flushDeferredRefreshOnResume() {
@@ -663,6 +668,7 @@ final class OnboardingModel: ObservableObject {
             aimResetTask = nil
             aimResetGeneration &+= 1
             isAimSettling = false
+            pendingAimTargetAnnouncement = false
             clearAimMissHint()
             wheelState.phase = .idle
             if isRunning {
@@ -792,6 +798,7 @@ final class OnboardingModel: ObservableObject {
     func choose(slot: Int) {
         recoverFromSystemSuspendIfNeeded()
         guard flow.step == .aim, let target = aimTarget, aimResetTask == nil, !isAimSettling else { return }
+        pendingAimTargetAnnouncement = false
         if slot == target.slotIndex {
             clearAimMissHint()
             SoundEffectPlayer.shared.play(.commit)
@@ -872,7 +879,12 @@ final class OnboardingModel: ObservableObject {
             self.isAimSettling = false
             withAnimation(self.motion(.easeInOut(duration: 0.2))) {
                 self.wheelState.phase = .idle
-                if pickNext { self.pickTarget() } else { self.aimTarget = nil }
+                if pickNext {
+                    self.pickTarget()
+                } else {
+                    self.aimTarget = nil
+                    self.pendingAimTargetAnnouncement = false
+                }
             }
             self.flushPendingWheelReloadIfNeeded()
         }
@@ -881,7 +893,11 @@ final class OnboardingModel: ObservableObject {
     private func pickTarget() {
         let apps = targets.filter(\.isApp)
         let pool = apps.isEmpty ? targets : apps
-        guard !pool.isEmpty else { aimTarget = nil; return }
+        guard !pool.isEmpty else {
+            aimTarget = nil
+            pendingAimTargetAnnouncement = false
+            return
+        }
         let candidateSlots = Set(
             OnboardingFlow.candidateAimSlots(
                 from: pool.map(\.slotIndex),
@@ -891,10 +907,28 @@ final class OnboardingModel: ObservableObject {
         let candidates = pool.filter { candidateSlots.contains($0.slotIndex) }
         aimTarget = candidates.randomElement()
         if let target = aimTarget {
-            announce(String(
-                format: NSLocalizedString("Target: %@", comment: "Onboarding aim target VoiceOver announcement"),
-                target.appName
-            ))
+            pendingAimTargetAnnouncement = !announce(aimTargetAnnouncement(for: target))
+        } else {
+            pendingAimTargetAnnouncement = false
+        }
+    }
+
+    private func aimTargetAnnouncement(for target: PracticeTarget) -> String {
+        String(
+            format: NSLocalizedString("Target: %@", comment: "Onboarding aim target VoiceOver announcement"),
+            target.appName
+        )
+    }
+
+    private func flushPendingAimTargetAnnouncementIfReady() {
+        guard pendingAimTargetAnnouncement else { return }
+        guard flow.step == .aim, !flow.isCompleted(.aim), let target = aimTarget else {
+            pendingAimTargetAnnouncement = false
+            return
+        }
+        guard !isAimSettling else { return }
+        if announce(aimTargetAnnouncement(for: target)) {
+            pendingAimTargetAnnouncement = false
         }
     }
 
@@ -1087,16 +1121,27 @@ final class OnboardingModel: ObservableObject {
 
     // MARK: Helpers
 
-    private func announce(_ message: String) {
-        guard let app = NSApp else { return }
+    @discardableResult
+    private func announce(_ message: String) -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let app = NSApp,
+              OnboardingFlow.shouldAnnounce(
+                  isRunning: isRunning,
+                  isSystemSuspended: isSystemSuspended,
+                  isHostWindowKey: hostWindow?.isKeyWindow ?? true,
+                  isAppActive: app.isActive
+              )
+        else { return false }
         NSAccessibility.post(
             element: app,
             notification: .announcementRequested,
             userInfo: [
-                .announcement: message,
+                .announcement: trimmed,
                 .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ]
         )
+        return true
     }
 
     private func motion(_ standard: Animation) -> Animation {

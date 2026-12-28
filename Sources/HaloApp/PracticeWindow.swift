@@ -652,7 +652,7 @@ final class PracticeArenaModel: ObservableObject {
 
     private(set) var isMiniaturized = false
     private(set) var isSystemSuspended = false
-    private var isConfirmingReset = false
+    @Published private(set) var isConfirmingReset = false
     private var pendingProfileSync = false
     private var pendingProfileOrSessionRefresh = false
     private var pendingRunningStateRefresh = false
@@ -704,6 +704,14 @@ final class PracticeArenaModel: ObservableObject {
         guard isConfirmingReset != confirming else { return }
         let wasClockPaused = isRoundClockPaused
         isConfirmingReset = confirming
+        if confirming {
+            switch wheelState.phase {
+            case .committing, .idle:
+                break
+            default:
+                wheelState.phase = .idle
+            }
+        }
         syncRoundClockPauseTransition(wasPaused: wasClockPaused)
     }
 
@@ -946,7 +954,8 @@ final class PracticeArenaModel: ObservableObject {
             isAwaitingInitialDockScan: isAwaitingInitialDockScan,
             hasFeedback: feedback != nil,
             isCompleted: session.isCompleted,
-            isUnavailable: session.isUnavailable
+            isUnavailable: session.isUnavailable,
+            isConfirmingReset: isConfirmingReset
         )
     }
 

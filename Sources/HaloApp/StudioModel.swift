@@ -832,6 +832,31 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    private func pruneDeletedProfileState(keeping liveIDs: Set<UUID>) {
+        drafts = drafts.filter { liveIDs.contains($0.key) }
+        selectedApps = selectedApps.filter { liveIDs.contains($0.key) }
+        pendingReview = pendingReview.filter { liveIDs.contains($0.key) }
+        appliedByTool = appliedByTool.filter { liveIDs.contains($0.key) }
+        loadedProfiles = loadedProfiles.intersection(liveIDs)
+        activity.prune(keeping: liveIDs)
+    }
+
+    private func resetForDeletedProfileWhileClosed() {
+        pruneDeletedProfileState(keeping: Set(prefs.profiles.map(\.id)))
+        cancelColorWarmup()
+        cancelRunningDockScan()
+        cancelRunningStateRefresh()
+        cancelAssetTask()
+        clearPulse()
+        failedAssetIDs.removeAll()
+        profileID = prefs.activeProfileID
+        draft = Draft(theme: .init())
+        setArtwork(StudioArtwork(), pictureID: nil, textureID: nil)
+        selectedAppID = nil
+        showHandles = false
+        loading = true
+    }
+
     func syncProfiles(
         _ profiles: [BindingProfile],
         isWindowOpen: Bool = true,
@@ -839,28 +864,11 @@ final class StudioModel: ObservableObject {
         isSystemSuspended: Bool = false
     ) {
         let liveIDs = Set(profiles.map(\.id))
-
-        drafts = drafts.filter { liveIDs.contains($0.key) }
-        selectedApps = selectedApps.filter { liveIDs.contains($0.key) }
-        pendingReview = pendingReview.filter { liveIDs.contains($0.key) }
-        appliedByTool = appliedByTool.filter { liveIDs.contains($0.key) }
-        loadedProfiles = loadedProfiles.intersection(liveIDs)
-        activity.prune(keeping: liveIDs)
+        pruneDeletedProfileState(keeping: liveIDs)
 
         guard isWindowOpen else {
             if !liveIDs.contains(profileID) {
-                cancelColorWarmup()
-                cancelRunningDockScan()
-                cancelRunningStateRefresh()
-                cancelAssetTask()
-                clearPulse()
-                failedAssetIDs.removeAll()
-                profileID = prefs.activeProfileID
-                draft = Draft(theme: .init())
-                setArtwork(StudioArtwork(), pictureID: nil, textureID: nil)
-                selectedAppID = nil
-                showHandles = false
-                loading = true
+                resetForDeletedProfileWhileClosed()
             }
             return
         }
@@ -1644,10 +1652,17 @@ final class StudioModel: ObservableObject {
                 if let self {
                     self.saving = false
                     if !prefs.profiles.contains(where: { $0.id == self.profileID }) {
-                        if self.isWindowOpen && (self.isMiniaturized || self.isSystemSuspended) {
-                            self.noteDeferredSlotRefresh()
-                        } else {
+                        switch StudioWindowLifecyclePolicy.postApplyDeletedProfileAction(
+                            isWindowOpen: self.isWindowOpen,
+                            isMiniaturized: self.isMiniaturized,
+                            isSystemSuspended: self.isSystemSuspended
+                        ) {
+                        case .selectFallback:
                             self.selectProfile(prefs.activeProfileID)
+                        case .deferRefresh:
+                            self.noteDeferredSlotRefresh()
+                        case .resetClosed:
+                            self.resetForDeletedProfileWhileClosed()
                         }
                     }
                 }
@@ -1691,11 +1706,21 @@ final class StudioModel: ObservableObject {
                 self.cancelAssetTask()
                 self.failedAssetIDs.removeAll()
                 self.syncFailedAssetIDs(for: loaded)
-                self.setArtwork(
-                    freshArtwork,
-                    pictureID: themeToSave.backdrop == .image ? themeToSave.picture : nil,
-                    textureID: themeToSave.texture
-                )
+                if StudioWindowLifecyclePolicy.shouldRetainDecodedArtworkAfterApply(
+                    isWindowOpen: self.isWindowOpen
+                ) {
+                    self.setArtwork(
+                        freshArtwork,
+                        pictureID: themeToSave.backdrop == .image ? themeToSave.picture : nil,
+                        textureID: themeToSave.texture
+                    )
+                } else {
+                    self.setArtwork(
+                        StudioArtwork(theme: themeToSave),
+                        pictureID: nil,
+                        textureID: nil
+                    )
+                }
                 let reviewTool = self.pendingReview[targetProfile].flatMap {
                     $0.theme == targetTheme ? $0.tool : nil
                 }
@@ -1714,12 +1739,16 @@ final class StudioModel: ObservableObject {
                     self.activity.report(nil, tool: "", for: targetProfile)
                 }
                 self.applied(targetProfile, freshArtwork)
-                self.message = stillMissingAssets
-                    ? NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
-                    : NSLocalizedString("Theme applied to this profile.", comment: "")
+                if StudioWindowLifecyclePolicy.shouldPublishApplyMessage(isWindowOpen: self.isWindowOpen) {
+                    self.message = stillMissingAssets
+                        ? NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
+                        : NSLocalizedString("Theme applied to this profile.", comment: "")
+                }
             } catch {
                 guard let self, self.prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
-                self.message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
+                if StudioWindowLifecyclePolicy.shouldPublishApplyMessage(isWindowOpen: self.isWindowOpen) {
+                    self.message = NSLocalizedString("Could not save this theme. Your draft is still here.", comment: "")
+                }
             }
         }
     }

@@ -334,6 +334,20 @@ public struct OnboardingFlow: Equatable, Sendable {
         isRunning && !isSystemSuspended
     }
 
+    /// Whether `OnboardingModel` should post a VoiceOver announcement.
+    /// Suppresses announcements when stopped, while the system is sleeping /
+    /// locked, or while the Welcome Guide host window or app is inactive so
+    /// delayed timers and background refreshes never speak over another app
+    /// or a locked screen.
+    public static func shouldAnnounce(
+        isRunning: Bool,
+        isSystemSuspended: Bool,
+        isHostWindowKey: Bool,
+        isAppActive: Bool
+    ) -> Bool {
+        isRunning && !isSystemSuspended && isHostWindowKey && isAppActive
+    }
+
     /// Whether leaving the permission step should raise the fullscreen welcome
     /// overlay back to `.modalPanel`. Returns `false` once dismissal has begun
     /// so the fading overlay never flashes back over System Settings.

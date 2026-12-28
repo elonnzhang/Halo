@@ -758,14 +758,20 @@ public struct PracticeSession: Equatable, Sendable {
     /// cycling). Blocked while the initial `.runningDockApps` Dock scan is
     /// still in flight so input never commits against the 1-slot empty
     /// placeholder wheel, as well as during feedback animation, after run
-    /// completion, or when the mode is unavailable.
+    /// completion, when the mode is unavailable, or while a reset-confirmation
+    /// dialog is open.
     public static func allowsWheelInteraction(
         isAwaitingInitialDockScan: Bool,
         hasFeedback: Bool,
         isCompleted: Bool,
-        isUnavailable: Bool
+        isUnavailable: Bool,
+        isConfirmingReset: Bool = false
     ) -> Bool {
-        !isAwaitingInitialDockScan && !hasFeedback && !isCompleted && !isUnavailable
+        !isAwaitingInitialDockScan
+            && !hasFeedback
+            && !isCompleted
+            && !isUnavailable
+            && !isConfirmingReset
     }
 
     /// Whether the Practice window's local `⌘R` shortcut should trigger

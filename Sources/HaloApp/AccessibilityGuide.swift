@@ -1,4 +1,5 @@
 import AppKit
+import HaloUI
 import PermissionFlow
 
 /// Walks the user through granting Accessibility: opens Privacy & Security →
@@ -20,13 +21,27 @@ final class AccessibilityGuide {
 
     /// `languageOverride` is `AppPreferences.appLanguageOverride`; `nil`
     /// follows the system language, matching the rest of Halo's UI.
-    func present(languageOverride: String?) {
+    func present(
+        languageOverride: String? = nil,
+        isSystemSuspended: @escaping @MainActor () -> Bool = { false }
+    ) {
         pendingTask?.cancel()
+        pendingTask = nil
+        guard LauncherAccessibilityGuidePolicy.shouldPresent(
+            isAXTrusted: AXPermissionGate.isTrusted,
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isSystemSuspended: isSystemSuspended()
+        ) else { return }
         let origin = NSEvent.mouseLocation
         pendingTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.focusSettleDelay)
             guard let self, !Task.isCancelled else { return }
             self.pendingTask = nil
+            guard LauncherAccessibilityGuidePolicy.shouldPresent(
+                isAXTrusted: AXPermissionGate.isTrusted,
+                hasModalWindow: NSApp?.modalWindow != nil,
+                isSystemSuspended: isSystemSuspended()
+            ) else { return }
             self.authorize(from: origin, languageOverride: languageOverride)
         }
     }

@@ -22,6 +22,10 @@ final class ActionArcController {
     /// Opens Settings → Actions focused on the given bundleID. Supplied by
     /// `AppDelegate`, which owns the Settings window.
     private let openActionEditor: @MainActor (String) -> Void
+    /// Reports whether the system is currently sleeping, display-asleep,
+    /// screen-locked, or switched away so delayed Accessibility guidance
+    /// never launches System Settings behind the lock screen.
+    private let isSystemSuspended: @MainActor () -> Bool
     /// Optional same-app window capsules. `AXWindowRuntime` returns `[]`
     /// without AX trust, so this never gates the arc itself.
     private let windowSwitcher = WindowSwitcher(runtime: AXWindowRuntime())
@@ -43,6 +47,7 @@ final class ActionArcController {
         arcExecutor: ArcExecutor,
         accessibilityGuide: AccessibilityGuide,
         openActionEditor: @escaping @MainActor (String) -> Void,
+        isSystemSuspended: @escaping @MainActor () -> Bool = { false },
         onBeforeWindowCommit: (@MainActor () -> Void)? = nil
     ) {
         self.state = state
@@ -51,6 +56,7 @@ final class ActionArcController {
         self.arcExecutor = arcExecutor
         self.accessibilityGuide = accessibilityGuide
         self.openActionEditor = openActionEditor
+        self.isSystemSuspended = isSystemSuspended
         self.onBeforeWindowCommit = onBeforeWindowCommit
         state.onSelectArcWindow = { [weak self] windowID, bundleID in
             self?.selectWindow(windowID, bundleID: bundleID)
@@ -266,7 +272,10 @@ final class ActionArcController {
         if Self.requiresAX(chip), !AXPermissionGate.isTrusted {
             hideArc()
             wheel.dismiss(animated: true, restorePreviousFront: true)
-            accessibilityGuide.present(languageOverride: prefs.appLanguageOverride)
+            accessibilityGuide.present(
+                languageOverride: prefs.appLanguageOverride,
+                isSystemSuspended: isSystemSuspended
+            )
             return
         }
 

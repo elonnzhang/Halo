@@ -109,4 +109,59 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
         }
         XCTAssertEqual(casesChecked, 128)
     }
+
+    // MARK: - postApplyDeletedProfileAction(isWindowOpen:isMiniaturized:isSystemSuspended:)
+
+    func test_postApplyDeletedProfileAction_exhaustive8CaseTruthTable() {
+        let cases: [(
+            isWindowOpen: Bool,
+            isMiniaturized: Bool,
+            isSystemSuspended: Bool,
+            expected: StudioWindowLifecyclePolicy.PostApplyDeletedProfileAction
+        )] = [
+            (false, false, false, .resetClosed),
+            (false, false, true, .resetClosed),
+            (false, true, false, .resetClosed),
+            (false, true, true, .resetClosed),
+            (true, false, false, .selectFallback),
+            (true, false, true, .deferRefresh),
+            (true, true, false, .deferRefresh),
+            (true, true, true, .deferRefresh),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        for entry in cases {
+            XCTAssertEqual(
+                StudioWindowLifecyclePolicy.postApplyDeletedProfileAction(
+                    isWindowOpen: entry.isWindowOpen,
+                    isMiniaturized: entry.isMiniaturized,
+                    isSystemSuspended: entry.isSystemSuspended
+                ),
+                entry.expected,
+                "postApplyDeletedProfileAction(isWindowOpen: \(entry.isWindowOpen), isMiniaturized: \(entry.isMiniaturized), isSystemSuspended: \(entry.isSystemSuspended))"
+            )
+        }
+    }
+
+    // MARK: - shouldRetainDecodedArtworkAfterApply(isWindowOpen:)
+
+    func test_shouldRetainDecodedArtworkAfterApply_truthTable() {
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.shouldRetainDecodedArtworkAfterApply(isWindowOpen: false)
+        )
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldRetainDecodedArtworkAfterApply(isWindowOpen: true)
+        )
+    }
+
+    // MARK: - shouldPublishApplyMessage(isWindowOpen:)
+
+    func test_shouldPublishApplyMessage_truthTable() {
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.shouldPublishApplyMessage(isWindowOpen: false)
+        )
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.shouldPublishApplyMessage(isWindowOpen: true)
+        )
+    }
 }

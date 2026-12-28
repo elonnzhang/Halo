@@ -2718,6 +2718,37 @@ final class LauncherInputRoutingTests: XCTestCase {
 
     // MARK: - LauncherAccessibilityGuidePolicy
 
+    func test_accessibilityGuidePolicy_shouldPresent_exhaustive8CombinationTruthTable() {
+        let cases: [(isAXTrusted: Bool, hasModalWindow: Bool, isSystemSuspended: Bool, expected: Bool)] = [
+            // Only present when untrusted, no app-modal window is open, and system is active.
+            (false, false, false, true),
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, false),
+            (true,  false, true,  false),
+            (true,  true,  false, false),
+            (true,  true,  true,  false),
+        ]
+
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isAXTrusted ? 4 : 0) | (c.hasModalWindow ? 2 : 0) | (c.isSystemSuspended ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherAccessibilityGuidePolicy.shouldPresent(
+                    isAXTrusted: c.isAXTrusted,
+                    hasModalWindow: c.hasModalWindow,
+                    isSystemSuspended: c.isSystemSuspended
+                ),
+                c.expected,
+                "Mismatch for isAXTrusted=\(c.isAXTrusted) hasModalWindow=\(c.hasModalWindow) isSystemSuspended=\(c.isSystemSuspended)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     func test_accessibilityGuidePolicy_defaultCallDoesNotCancel() {
         XCTAssertFalse(LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition())
     }

@@ -558,6 +558,36 @@ public enum StudioWindowLifecyclePolicy {
         true
     }
 
+    public enum PostApplyDeletedProfileAction: Equatable, Sendable {
+        case selectFallback
+        case deferRefresh
+        case resetClosed
+    }
+
+    public static func postApplyDeletedProfileAction(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> PostApplyDeletedProfileAction {
+        guard isWindowOpen else { return .resetClosed }
+        if isMiniaturized || isSystemSuspended {
+            return .deferRefresh
+        }
+        return .selectFallback
+    }
+
+    public static func shouldRetainDecodedArtworkAfterApply(
+        isWindowOpen: Bool
+    ) -> Bool {
+        isWindowOpen
+    }
+
+    public static func shouldPublishApplyMessage(
+        isWindowOpen: Bool
+    ) -> Bool {
+        isWindowOpen
+    }
+
     /// Dismisses the shared AppKit color panel only if it already exists and is
     /// currently visible, avoiding lazy instantiation when it was never opened.
     @MainActor

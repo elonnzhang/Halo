@@ -775,6 +775,33 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(checked, 4)
     }
 
+    func testShouldAnnounceExhaustive16CaseMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for isRunning in bools {
+            for isSystemSuspended in bools {
+                for isHostWindowKey in bools {
+                    for isAppActive in bools {
+                        let expected = isRunning && !isSystemSuspended && isHostWindowKey && isAppActive
+                        let actual = OnboardingFlow.shouldAnnounce(
+                            isRunning: isRunning,
+                            isSystemSuspended: isSystemSuspended,
+                            isHostWindowKey: isHostWindowKey,
+                            isAppActive: isAppActive
+                        )
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "isRunning=\(isRunning) isSystemSuspended=\(isSystemSuspended) isHostWindowKey=\(isHostWindowKey) isAppActive=\(isAppActive)"
+                        )
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 16)
+    }
+
     func testShouldRestoreOverlayLevelBlocksRestorationWhileDismissing() {
         XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
         XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))
