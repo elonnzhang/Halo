@@ -545,8 +545,10 @@ enum SettingsDiagnostics {
     /// Pulls Halo's rolling log files into `~/Downloads/Halo-diagnostic-<ts>.log`
     /// off the main actor, reveals the file in Finder, and posts non-blocking
     /// inline toast feedback.
-    static func export(toastCenter: SettingsToastCenter = .shared) {
-        _ = runExport { result in
+    @discardableResult
+    static func export(toastCenter: SettingsToastCenter = .shared) -> Task<Void, Never>? {
+        runExport { result in
+            guard !Task.isCancelled else { return }
             switch result {
             case .success(let url):
                 NSWorkspace.shared.activateFileViewerSelecting([url])

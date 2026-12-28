@@ -392,10 +392,10 @@ struct SettingsRootView: View {
         case .controls:   ControlsSettings(prefs: prefs)
         case .appearance: AppearanceSettings(prefs: prefs)
         case .apps:       AppsTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
-        case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID)
-        case .whitelist:  WhitelistTab(prefs: prefs)
-        case .system:     SystemSettings(prefs: prefs)
-        case .about:      AboutTab(prefs: prefs)
+        case .actions:    ActionsTab(prefs: prefs, focusBundleID: $pendingActionsBundleID, isWindowOpen: lifecycle.isOpen)
+        case .whitelist:  WhitelistTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
+        case .system:     SystemSettings(prefs: prefs, isWindowOpen: lifecycle.isOpen)
+        case .about:      AboutTab(prefs: prefs, isWindowOpen: lifecycle.isOpen)
         }
     }
 }
@@ -816,7 +816,7 @@ struct AppsTab: View {
 
             SettingsRowDivider()
 
-            AutoSwitchRulesSection(prefs: prefs)
+            AutoSwitchRulesSection(prefs: prefs, isWindowOpen: isWindowOpen)
         }
     }
 

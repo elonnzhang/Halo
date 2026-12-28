@@ -13,6 +13,7 @@ import HaloUI
 struct ActionsTab: View {
     @ObservedObject var prefs: AppPreferences
     @Binding var focusBundleID: String?
+    var isWindowOpen: Bool = true
 
     @State private var selectedBundleID: String?
     @State private var draftBundleID: String?
@@ -24,6 +25,11 @@ struct ActionsTab: View {
     @State private var revealTask: Task<Void, Never>?
     @State private var revealRequestID = UUID()
     @State private var revealingBundleID: String?
+
+    private struct MetadataKey: Equatable {
+        let isWindowOpen: Bool
+        let bundleIDs: [String]
+    }
 
     private struct RevealResult: Sendable {
         let url: URL
@@ -102,8 +108,8 @@ struct ActionsTab: View {
                 selectedBundleID = refreshedApps.first
             }
         }
-        .task(id: allRelevantBundleIDs) {
-            await loadAppMetadata(for: allRelevantBundleIDs)
+        .task(id: metadataKey) {
+            await loadAppMetadata(for: metadataKey)
         }
         .compatOnChange(of: focusBundleID) { id in
             guard let id else { return }
@@ -121,13 +127,16 @@ struct ActionsTab: View {
                 self.draftBundleID = nil
             }
         }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
+        }
         .onDisappear {
-            pendingEditorBundleID = nil
-            sheet = nil
-            revealRequestID = UUID()
-            revealTask?.cancel()
-            revealTask = nil
-            revealingBundleID = nil
+            teardownTransientState()
         }
         .sheet(item: $sheet, onDismiss: {
             guard let bundleID = pendingEditorBundleID else { return }
@@ -189,6 +198,16 @@ struct ActionsTab: View {
         }
     }
 
+    private func teardownTransientState() {
+        pendingEditorBundleID = nil
+        draftBundleID = nil
+        sheet = nil
+        revealRequestID = UUID()
+        revealTask?.cancel()
+        revealTask = nil
+        revealingBundleID = nil
+    }
+
     private func applyFocusBundleID(_ id: String) {
         draftBundleID = prefs.actions(forBundleID: id).isEmpty ? id : nil
         selectedBundleID = id
@@ -234,7 +253,8 @@ struct ActionsTab: View {
         if count > 0 {
             selectedBundleID = bundleID
         }
-        guard sheet == nil,
+        guard isWindowOpen,
+              sheet == nil,
               pendingEditorBundleID == nil,
               NSApp?.modalWindow == nil,
               count < HaloAction.maxCustomChipsPerApp
@@ -389,6 +409,7 @@ struct ActionsTab: View {
                 worker.cancel()
             }
             guard !Task.isCancelled,
+                  isWindowOpen,
                   revealRequestID == requestID,
                   allRelevantBundleIDs.contains(id)
             else { return }
@@ -758,7 +779,13 @@ struct ActionsTab: View {
         return ids
     }
 
-    private func loadAppMetadata(for bundleIDs: [String]) async {
+    private var metadataKey: MetadataKey {
+        MetadataKey(isWindowOpen: isWindowOpen, bundleIDs: allRelevantBundleIDs)
+    }
+
+    private func loadAppMetadata(for key: MetadataKey) async {
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: key.isWindowOpen) else { return }
+        let bundleIDs = key.bundleIDs
         var seen = Set<String>()
         var uniqueIDs: [String] = []
         uniqueIDs.reserveCapacity(bundleIDs.count)
@@ -827,7 +854,7 @@ struct ActionsTab: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isWindowOpen else { return }
 
         var updated = appNameCache.filter { activeSet.contains($0.key) }
         for (id, name) in result.names {

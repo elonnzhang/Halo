@@ -2,6 +2,88 @@ import XCTest
 @testable import HaloUI
 
 final class NSWorkspaceRuntimeTests: XCTestCase {
+    // MARK: - resolvedBundleURL
+
+    func testResolvedBundleURLPrefersExistingOnDiskRunningURLAndShortCircuitsWorkspaceLookup() {
+        let runningURL = URL(fileURLWithPath: "/Applications/RelocatedApp.app")
+        let fallbackURL = URL(fileURLWithPath: "/Applications/FallbackApp.app")
+        var workspaceLookups = 0
+        var checkedPaths: [String] = []
+
+        let resolved = NSWorkspaceRuntime.resolvedBundleURL(
+            runningURL: runningURL,
+            workspaceURL: {
+                workspaceLookups += 1
+                return fallbackURL
+            },
+            fileExists: { path in
+                checkedPaths.append(path)
+                return true
+            }
+        )
+
+        XCTAssertEqual(resolved, runningURL)
+        XCTAssertEqual(workspaceLookups, 0, "Existing on-disk running URL must short-circuit workspace lookup")
+        XCTAssertEqual(checkedPaths, [runningURL.path])
+    }
+
+    func testResolvedBundleURLFallsBackToWorkspaceWhenRunningURLMissingOnDisk() {
+        let staleRunningURL = URL(fileURLWithPath: "/private/var/folders/tmp/OldVersion.app")
+        let freshWorkspaceURL = URL(fileURLWithPath: "/Applications/UpdatedApp.app")
+        var workspaceLookups = 0
+
+        let resolved = NSWorkspaceRuntime.resolvedBundleURL(
+            runningURL: staleRunningURL,
+            workspaceURL: {
+                workspaceLookups += 1
+                return freshWorkspaceURL
+            },
+            fileExists: { _ in false }
+        )
+
+        XCTAssertEqual(resolved, freshWorkspaceURL)
+        XCTAssertEqual(workspaceLookups, 1)
+    }
+
+    func testResolvedBundleURLFallsBackToWorkspaceWhenRunningURLIsNotFileURL() {
+        let nonFileRunningURL = URL(string: "https://example.com/Fake.app")!
+        let fallbackURL = URL(fileURLWithPath: "/Applications/RealApp.app")
+        var workspaceLookups = 0
+        var fileExistsChecks = 0
+
+        let resolved = NSWorkspaceRuntime.resolvedBundleURL(
+            runningURL: nonFileRunningURL,
+            workspaceURL: {
+                workspaceLookups += 1
+                return fallbackURL
+            },
+            fileExists: { _ in
+                fileExistsChecks += 1
+                return true
+            }
+        )
+
+        XCTAssertEqual(resolved, fallbackURL)
+        XCTAssertEqual(workspaceLookups, 1)
+        XCTAssertEqual(fileExistsChecks, 0)
+    }
+
+    func testResolvedBundleURLReturnsNilWhenRunningAndWorkspaceURLsAreNil() {
+        var workspaceLookups = 0
+
+        let resolved = NSWorkspaceRuntime.resolvedBundleURL(
+            runningURL: nil,
+            workspaceURL: {
+                workspaceLookups += 1
+                return nil
+            },
+            fileExists: { _ in true }
+        )
+
+        XCTAssertNil(resolved)
+        XCTAssertEqual(workspaceLookups, 1)
+    }
+
     func testOpenTimeoutDefaultIsPositiveAndFinite() {
         XCTAssertEqual(NSWorkspaceRuntime.openTimeout, 15.0, accuracy: 1e-9)
         XCTAssertTrue(NSWorkspaceRuntime.openTimeout.isFinite)

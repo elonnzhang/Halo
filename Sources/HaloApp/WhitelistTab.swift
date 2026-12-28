@@ -8,6 +8,7 @@ import HaloUI
 /// has its own storage key.
 struct WhitelistTab: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     @ObservedObject private var suppression = SuppressionMonitor.shared
 
     private struct CachedAppInfo: Sendable {
@@ -22,6 +23,7 @@ struct WhitelistTab: View {
     }
 
     private struct MetadataKey: Equatable {
+        let isWindowOpen: Bool
         let whitelistedBundleIDs: [String]
         let recentSuppressedBundleID: String?
     }
@@ -46,6 +48,7 @@ struct WhitelistTab: View {
 
     private var whitelistMetadataKey: MetadataKey {
         MetadataKey(
+            isWindowOpen: isWindowOpen,
             whitelistedBundleIDs: prefs.whitelistedBundleIDs,
             recentSuppressedBundleID: suppression.tracker.mostRecent?.bundleID
         )
@@ -202,16 +205,28 @@ struct WhitelistTab: View {
                 pendingRecommended = nil
             }
         }
-        .onDisappear {
-            cancelRecommendedScan()
-            pickerVisible = false
-            confirmingRecommended = false
-            pendingRecommended = nil
-            revealRequestID = UUID()
-            revealTask?.cancel()
-            revealTask = nil
-            revealingBundleID = nil
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
         }
+        .onDisappear {
+            teardownTransientState()
+        }
+    }
+
+    private func teardownTransientState() {
+        cancelRecommendedScan()
+        pickerVisible = false
+        confirmingRecommended = false
+        pendingRecommended = nil
+        revealRequestID = UUID()
+        revealTask?.cancel()
+        revealTask = nil
+        revealingBundleID = nil
     }
 
     private func cancelRecommendedScan() {
@@ -251,6 +266,7 @@ struct WhitelistTab: View {
                     worker.cancel()
                 }
                 guard !Task.isCancelled,
+                      isWindowOpen,
                       recommendedScanID == scanID,
                       SettingsModalPresentationPolicy.canPresentLocalModal(
                           hasLocalModal: hasActiveModal,
@@ -478,6 +494,7 @@ struct WhitelistTab: View {
                 worker.cancel()
             }
             guard !Task.isCancelled,
+                  isWindowOpen,
                   revealRequestID == requestID,
                   prefs.whitelistedBundleIDs.contains(id),
                   let outcome
@@ -531,6 +548,7 @@ struct WhitelistTab: View {
     }
 
     private func loadAppMetadata(for key: MetadataKey) async {
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: key.isWindowOpen) else { return }
         var seen = Set<String>()
         var uniqueIDs: [String] = []
         uniqueIDs.reserveCapacity(key.whitelistedBundleIDs.count + 1)
@@ -586,7 +604,7 @@ struct WhitelistTab: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isWindowOpen else { return }
 
         var updated = appInfoCache.filter { activeSet.contains($0.key) }
         for (id, info) in result.info {

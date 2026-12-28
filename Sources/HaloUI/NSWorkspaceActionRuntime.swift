@@ -80,12 +80,12 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         // Activation step: NSWorkspace.openApplication is the post-macOS-14
         // path that cooperatively activates the target; `NSRunningApplication
         // .activate(options:)` silently drops the call when the caller is
-        // an LSUIElement that isn't frontmost. Prefer the running instance's
-        // bundle URL so we don't relaunch a relocated binary (matching
-        // `NSWorkspaceRuntime.bundleURL(for:)`).
-        guard let url = NSRunningApplication.haloLiveInstance(forBundleID: trimmedBundleID)?.bundleURL
-            ?? AppIconResolver.applicationURL(for: trimmedBundleID)
-        else {
+        // an LSUIElement that isn't frontmost. Use `liveApplicationURL(for:)`
+        // (matching `NSWorkspaceRuntime.bundleURL(for:)`) so relocated running
+        // binaries are preferred when still on disk, stale paths after in-place
+        // updates fall back to LaunchServices, and freshly installed apps are
+        // never blocked by the icon resolver's negative cache.
+        guard let url = AppIconResolver.liveApplicationURL(for: trimmedBundleID) else {
             return false
         }
         let config = NSWorkspace.OpenConfiguration()

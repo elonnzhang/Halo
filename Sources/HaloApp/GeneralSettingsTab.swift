@@ -402,9 +402,11 @@ private func sliderRow<Value: BinaryFloatingPoint>(
 
 struct SystemSettings: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var loginItemState: LoginItemState = .disabled
     @State private var showingConfigDoctor = false
+    @State private var exportLogTask: Task<Void, Never>?
     @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 
     var body: some View {
@@ -512,8 +514,13 @@ struct SystemSettings: View {
                     .compatGlassButtonStyle()
                 }
                 LabeledContent("Diagnostic log") {
-                    Button("Export…") { SettingsDiagnostics.export() }
-                        .compatGlassButtonStyle()
+                    Button("Export…") {
+                        guard isWindowOpen else { return }
+                        if let task = SettingsDiagnostics.export() {
+                            exportLogTask = task
+                        }
+                    }
+                    .compatGlassButtonStyle()
                 }
             }
         }
@@ -521,16 +528,35 @@ struct SystemSettings: View {
             syncLoginItemState()
         }
         .onDisappear {
-            showingConfigDoctor = false
+            teardownTransientState()
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            } else if SettingsWindowVisibilityPolicy.shouldRefreshOnOpen(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                syncLoginItemState()
+            }
         }
         .compatOnChange(of: controlActiveState) { state in
-            if state == .key {
+            if state == .key && isWindowOpen {
                 syncLoginItemState()
             }
         }
         .sheet(isPresented: $showingConfigDoctor) {
             ConfigDoctorSheet(prefs: prefs)
         }
+    }
+
+    private func teardownTransientState() {
+        showingConfigDoctor = false
+        exportLogTask?.cancel()
+        exportLogTask = nil
     }
 
     private func syncLoginItemState() {

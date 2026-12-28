@@ -76,6 +76,8 @@ final class OnboardingModel: ObservableObject {
     private var targets: [PracticeTarget] = []
     private var pendingColorBundleIDs: [String] = []
     private var loadedProfileID: UUID?
+    private var loadedArtworkProfileID: UUID?
+    private let studioStorage = StudioStorage()
     private var loadedWheelFingerprint: WheelFingerprint?
     private var pendingWheelReload = false
     private var pendingWheelReloadNeedsDockScan = false
@@ -85,11 +87,14 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var prefsCancellable: AnyCancellable?
     nonisolated(unsafe) private var runningDockObserver: NSObjectProtocol?
     nonisolated(unsafe) private var usageHistoryObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var studioArtworkObserver: NSObjectProtocol?
     private var burstCounter = 0
     nonisolated(unsafe) private var aimResetTask: Task<Void, Never>?
     private var aimResetGeneration = 0
     nonisolated(unsafe) private var aimMissHintTask: Task<Void, Never>?
     private var aimMissHintGeneration = 0
+    nonisolated(unsafe) private var artworkTask: Task<Void, Never>?
+    private var artworkLoadGeneration: UInt64 = 0
     nonisolated(unsafe) private var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
     private var cachedRunningDockBundleIDs: [String]?
@@ -116,11 +121,13 @@ final class OnboardingModel: ObservableObject {
         let prefsCancellable: AnyCancellable?
         let runningDockObserver: NSObjectProtocol?
         let usageHistoryObserver: NSObjectProtocol?
+        let studioArtworkObserver: NSObjectProtocol?
     }
 
     deinit {
         aimResetTask?.cancel()
         aimMissHintTask?.cancel()
+        artworkTask?.cancel()
         iconWarmupTask?.cancel()
         runningDockScanTask?.cancel()
         let handles = TeardownHandles(
@@ -129,7 +136,8 @@ final class OnboardingModel: ObservableObject {
             tapMonitor: tapMonitor,
             prefsCancellable: prefsCancellable,
             runningDockObserver: runningDockObserver,
-            usageHistoryObserver: usageHistoryObserver
+            usageHistoryObserver: usageHistoryObserver,
+            studioArtworkObserver: studioArtworkObserver
         )
         let cleanup: @MainActor () -> Void = {
             handles.axPoll?.invalidate()
@@ -141,6 +149,9 @@ final class OnboardingModel: ObservableObject {
             }
             if let usageHistoryObserver = handles.usageHistoryObserver {
                 NotificationCenter.default.removeObserver(usageHistoryObserver)
+            }
+            if let studioArtworkObserver = handles.studioArtworkObserver {
+                NotificationCenter.default.removeObserver(studioArtworkObserver)
             }
         }
         if Thread.isMainThread {
@@ -240,7 +251,25 @@ final class OnboardingModel: ObservableObject {
             }
         }
 
+        let studioArtworkProfileIDKey = AppDelegate.studioArtworkProfileIDUserInfoKey
+        studioArtworkObserver = NotificationCenter.default.addObserver(
+            forName: AppDelegate.studioArtworkDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let profileID = note.userInfo?[studioArtworkProfileIDKey] as? UUID else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.syncAppliedStudioArtwork(for: profileID)
+            }
+        }
+
         handlePreferencesDidChange()
+        if artworkTask == nil {
+            loadArtwork(for: prefs.activeProfile.id)
+        }
         warmMissingIconsIfNeeded()
         if (NSApp?.delegate as? AppDelegate) != nil,
            prefs.activeProfile.slotSource == .runningDockApps,
@@ -252,6 +281,9 @@ final class OnboardingModel: ObservableObject {
     }
 
     func stop() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkLoadGeneration &+= 1
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
@@ -265,6 +297,10 @@ final class OnboardingModel: ObservableObject {
         if let observer = usageHistoryObserver {
             NotificationCenter.default.removeObserver(observer)
             usageHistoryObserver = nil
+        }
+        if let observer = studioArtworkObserver {
+            NotificationCenter.default.removeObserver(observer)
+            studioArtworkObserver = nil
         }
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
@@ -855,6 +891,70 @@ final class OnboardingModel: ObservableObject {
         loadWheel(triggerDockScan: needsDockScan, preservePresentation: true)
     }
 
+    private func syncAppliedStudioArtwork(for profileID: UUID) {
+        guard PracticeArtworkSyncPolicy.shouldApplyStudioArtworkUpdate(
+            updatedProfileID: profileID,
+            practicedProfileID: loadedProfileID
+        ) else { return }
+        loadArtwork(for: profileID)
+    }
+
+    private func loadArtwork(for targetProfileID: UUID) {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkLoadGeneration &+= 1
+        let cached = (NSApp?.delegate as? AppDelegate)?.cachedArtwork(for: targetProfileID)
+        if PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: cached != nil),
+           let cached {
+            if !wheelState.artwork.visuallyEquals(cached) {
+                wheelState.artwork = cached
+            }
+            loadedArtworkProfileID = targetProfileID
+            return
+        }
+        if ProfileArtworkTransition.shouldResetBeforeReload(
+            loadedProfileID: loadedArtworkProfileID,
+            targetProfileID: targetProfileID,
+            currentArtwork: wheelState.artwork
+        ) {
+            wheelState.artwork = StudioArtwork()
+            loadedArtworkProfileID = nil
+        }
+        let generation = artworkLoadGeneration
+        let storage = studioStorage
+        artworkTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.artworkLoadGeneration == generation {
+                    self.artworkTask = nil
+                }
+            }
+            let nextArtwork: StudioArtwork
+            let didLoad: Bool
+            do {
+                let theme = try await storage.load(targetProfileID)
+                if theme == StudioTheme() {
+                    nextArtwork = StudioArtwork()
+                } else {
+                    nextArtwork = try await storage.artwork(for: theme)
+                }
+                didLoad = true
+            } catch {
+                nextArtwork = StudioArtwork()
+                didLoad = false
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.artworkLoadGeneration == generation,
+                  self.isRunning,
+                  self.prefs.activeProfile.id == targetProfileID
+            else { return }
+            self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
+            if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
+                self.wheelState.artwork = nextArtwork
+            }
+        }
+    }
+
     private func loadWheel(triggerDockScan: Bool = true, preservePresentation: Bool = false) {
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
@@ -878,7 +978,6 @@ final class OnboardingModel: ObservableObject {
                 runningDockBundleIDs: dockBundleIDs,
                 cachedColorsOnly: true
             )
-            wheelState.artwork = delegate.activeArtwork
         } else {
             cancelRunningDockScan()
             // No live wheel to mirror: resolve one from prefs alone, which
@@ -896,6 +995,7 @@ final class OnboardingModel: ObservableObject {
                 spatialMemoryMode: activeProfile.isSpatialMemoryActive
             )
         }
+        loadArtwork(for: activeProfile.id)
         let previousSummonProgress = wheelState.summonProgress
         let precomputedRunning = OnboardingFlow.precomputedRunningBundleIDs(
             slotSource: activeProfile.slotSource,

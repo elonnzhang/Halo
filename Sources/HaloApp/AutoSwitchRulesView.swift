@@ -7,6 +7,7 @@ import HaloUI
 /// automatically switch Halo to the active profile when they gain focus.
 struct AutoSwitchRulesSection: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
 
     @State private var pickerTarget: AutoSwitchPickerTarget?
     @State private var reassignmentToastTask: Task<Void, Never>?
@@ -76,6 +77,7 @@ struct AutoSwitchRulesSection: View {
                             TriggerAppChip(
                                 bundleID: bundleID,
                                 isDimmed: !prefs.autoSwitchProfileEnabled,
+                                isWindowOpen: isWindowOpen,
                                 onRemove: {
                                     prefs.removeTriggerApp(bundleID, from: activeProfileID)
                                 }
@@ -174,6 +176,7 @@ struct AutoSwitchRulesSection: View {
                             worker.cancel()
                         }
                         guard !Task.isCancelled,
+                              isWindowOpen,
                               reassignmentToastID == taskID,
                               prefs.activeProfileID == targetProfileID
                         else { return }
@@ -205,10 +208,22 @@ struct AutoSwitchRulesSection: View {
                 pickerTarget = nil
             }
         }
-        .onDisappear {
-            pickerTarget = nil
-            cancelReassignmentToast()
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
         }
+        .onDisappear {
+            teardownTransientState()
+        }
+    }
+
+    private func teardownTransientState() {
+        pickerTarget = nil
+        cancelReassignmentToast()
     }
 
     private func cancelReassignmentToast() {
@@ -239,8 +254,14 @@ private struct AutoSwitchPickerTarget: Identifiable {
 /// Compact chip representing a single bound trigger app with its icon,
 /// display name, and an inline remove button.
 private struct TriggerAppChip: View {
+    private struct WarmupKey: Equatable {
+        let isWindowOpen: Bool
+        let bundleID: String
+    }
+
     let bundleID: String
     let isDimmed: Bool
+    var isWindowOpen: Bool = true
     let onRemove: () -> Void
 
     @State private var icon: NSImage?
@@ -303,7 +324,8 @@ private struct TriggerAppChip: View {
                 .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
         )
         .opacity(isDimmed ? 0.55 : 1)
-        .task(id: bundleID) {
+        .task(id: WarmupKey(isWindowOpen: isWindowOpen, bundleID: bundleID)) {
+            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: isWindowOpen) else { return }
             let target = bundleID
             let cachedIcon = AppIconResolver.cachedIcon(for: target)
             if resolvedBundleID != target {
@@ -331,7 +353,7 @@ private struct TriggerAppChip: View {
             } onCancel: {
                 fetchTask.cancel()
             }
-            guard !Task.isCancelled, bundleID == target else { return }
+            guard !Task.isCancelled, isWindowOpen, bundleID == target else { return }
             resolvedName = name
             icon = cachedIcon ?? AppIconResolver.cachedIcon(for: target)
             resolvedBundleID = target

@@ -1,13 +1,16 @@
 import AppKit
 import SwiftUI
 import HaloCore
+import HaloUI
 
 struct AboutTab: View {
     private static let githubURL = URL(string: "https://github.com/elonnzhang/Halo")
     private static let licenseURL = URL(string: "https://github.com/elonnzhang/Halo/blob/main/LICENSE")
 
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     @State private var showingDiagnostics = false
+    @State private var exportLogTask: Task<Void, Never>?
 
     var body: some View {
         SettingsForm(section: .about) {
@@ -71,13 +74,26 @@ struct AboutTab: View {
                     .compatGlassButtonStyle()
                 }
                 LabeledContent("Diagnostic log") {
-                    Button("Export diagnostic log…") { SettingsDiagnostics.export() }
-                        .compatGlassButtonStyle()
+                    Button("Export diagnostic log…") {
+                        guard isWindowOpen else { return }
+                        if let task = SettingsDiagnostics.export() {
+                            exportLogTask = task
+                        }
+                    }
+                    .compatGlassButtonStyle()
                 }
             }
         }
+        .compatOnChange(of: isWindowOpen) { open in
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
+        }
         .onDisappear {
-            showingDiagnostics = false
+            teardownTransientState()
         }
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticViewerSheet(
@@ -85,5 +101,11 @@ struct AboutTab: View {
                 usageStore: (NSApp.delegate as? AppDelegate)?.sharedUsageStore
             )
         }
+    }
+
+    private func teardownTransientState() {
+        showingDiagnostics = false
+        exportLogTask?.cancel()
+        exportLogTask = nil
     }
 }

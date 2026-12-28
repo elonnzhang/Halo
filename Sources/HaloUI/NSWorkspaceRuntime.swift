@@ -34,15 +34,33 @@ public struct NSWorkspaceRuntime: AppRuntime {
         return await openAndAwait(url: url)
     }
 
+    /// Pure helper delegating to `AppIconResolver.resolvedApplicationURL` so
+    /// bundle URL resolution keeps a single source of truth across runtime and
+    /// icon paths. Prefers an on-disk running instance's bundle URL and falls
+    /// back to LaunchServices when the running URL is missing, non-file, or
+    /// stale on disk (e.g., after an in-place app update).
+    internal static func resolvedBundleURL(
+        runningURL: URL?,
+        workspaceURL: () -> URL?,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL? {
+        AppIconResolver.resolvedApplicationURL(
+            runningURL: runningURL,
+            workspaceURL: workspaceURL,
+            fileExists: fileExists
+        )
+    }
+
     /// macOS 14+ cooperative activation silently drops
     /// `NSRunningApplication.activate(options:)` when the caller is an
     /// LSUIElement menu-bar app that isn't frontmost. Routing through
     /// `NSWorkspace.openApplication` handles the cooperative hint for
     /// both running and not-yet-running targets. We prefer the running
-    /// instance's bundle URL so we don't relaunch a relocated binary.
+    /// instance's bundle URL when it still exists on disk so we don't
+    /// relaunch a relocated binary, while falling back to LaunchServices if
+    /// an in-place update replaced or removed the running bundle path.
     private func bundleURL(for bundleID: String) -> URL? {
-        let runningURL = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.bundleURL
-        return runningURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        AppIconResolver.liveApplicationURL(for: bundleID)
     }
 
     /// Fire-and-forget — kicks off `openApplication`, returns true.
