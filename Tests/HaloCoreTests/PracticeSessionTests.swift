@@ -775,6 +775,99 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertFalse(PracticeSession.allowsRestartShortcut(showsSummary: true))
     }
 
+    func test_shouldProcessLiveRefresh_coversAllFourPauseCombinations() {
+        var combinationsChecked = 0
+        for isMiniaturized in [false, true] {
+            for isSystemSuspended in [false, true] {
+                combinationsChecked += 1
+                let expected = !isMiniaturized && !isSystemSuspended
+                XCTAssertEqual(
+                    PracticeSession.shouldProcessLiveRefresh(
+                        isMiniaturized: isMiniaturized,
+                        isSystemSuspended: isSystemSuspended
+                    ),
+                    expected,
+                    "isMiniaturized=\(isMiniaturized) isSystemSuspended=\(isSystemSuspended)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_autoRefreshHelpers_blockWhenPaused() {
+        let initial: [String?] = ["com.apple.Safari", nil, nil, nil]
+        let updated: [String?] = ["com.apple.Safari", "com.apple.Notes", nil, nil]
+
+        for slotSource in ProfileSlotSource.allCases {
+            for isMidRound in [false, true] {
+                for showsSummary in [false, true] {
+                    for hasFeedback in [false, true] {
+                        XCTAssertFalse(
+                            PracticeSession.shouldAutoRefreshRunningDock(
+                                slotSource: slotSource,
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback,
+                                isPaused: true
+                            )
+                        )
+                        XCTAssertFalse(
+                            PracticeSession.shouldAutoRefreshUsageReset(
+                                slotSource: slotSource,
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback,
+                                isPaused: true
+                            )
+                        )
+                        XCTAssertFalse(
+                            PracticeSession.shouldApplyRunningDockRefresh(
+                                slotSource: slotSource,
+                                previousBundleIDs: initial,
+                                updatedBundleIDs: updated,
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback,
+                                isPaused: true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Explicit `isPaused: false` preserves idle refresh allowance.
+        XCTAssertTrue(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false
+            )
+        )
+        XCTAssertTrue(
+            PracticeSession.shouldAutoRefreshUsageReset(
+                slotSource: .usageAndPins,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false
+            )
+        )
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: initial,
+                updatedBundleIDs: updated,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false
+            )
+        )
+    }
+
     func test_canRefreshIdleSession_coversAllStateCombinations() {
         for isMidRound in [false, true] {
             for showsSummary in [false, true] {

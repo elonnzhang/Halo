@@ -1312,6 +1312,45 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seen.count, 4, "Truth table must cover all 4 combinations")
     }
 
+    func test_studioWindowLifecyclePolicy_systemSuspendZeroWakeupTruthTables() {
+        // Default arguments stay backward compatible (isMiniaturized = false, isSystemSuspended = false)
+        XCTAssertFalse(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: false))
+        XCTAssertTrue(StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(isWindowOpen: true))
+        XCTAssertFalse(StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(isWindowOpen: false))
+        XCTAssertTrue(StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(isWindowOpen: true))
+
+        // Exhaustive 8-combination truth tables for shouldRunWidgetClockTimer and shouldProcessLiveRefresh
+        var seen = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0) | (isMiniaturized ? 2 : 0) | (isSystemSuspended ? 1 : 0)
+                    seen.insert(mask)
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    XCTAssertEqual(
+                        StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldRunWidgetClockTimer mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                    XCTAssertEqual(
+                        StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "shouldProcessLiveRefresh mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     func test_studioWindowLifecyclePolicy_toolSheetAndProfileFilePanelTruthTables() {
         // canDismissToolSheet (2x2 = 4 combinations)
         var dismissCases = 0
@@ -1857,9 +1896,59 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
         XCTAssertEqual(seenRefresh.count, 4)
 
-        // shouldRunWarmup (2-case truth table)
+        // shouldRunWarmup (default arg + exhaustive 4-combination truth table)
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: false))
         XCTAssertTrue(SettingsWindowVisibilityPolicy.shouldRunWarmup(isWindowOpen: true))
+
+        var seenMiniaturizedRefresh = Set<Int>()
+        var seenMiniaturizedWarmup = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                let mask = (isWindowOpen ? 2 : 0) | (isMiniaturized ? 1 : 0)
+                let expected = isWindowOpen && !isMiniaturized
+                seenMiniaturizedRefresh.insert(mask)
+                seenMiniaturizedWarmup.insert(mask)
+                XCTAssertEqual(
+                    SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                        isWindowOpen: isWindowOpen,
+                        isMiniaturized: isMiniaturized
+                    ),
+                    expected,
+                    "shouldProcessBackgroundRefresh mismatch for isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized)"
+                )
+                XCTAssertEqual(
+                    SettingsWindowVisibilityPolicy.shouldRunWarmup(
+                        isWindowOpen: isWindowOpen,
+                        isMiniaturized: isMiniaturized
+                    ),
+                    expected,
+                    "shouldRunWarmup mismatch for isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized)"
+                )
+            }
+        }
+        XCTAssertEqual(seenMiniaturizedRefresh.count, 4, "Truth table must cover all 4 combinations")
+        XCTAssertEqual(seenMiniaturizedWarmup.count, 4, "Truth table must cover all 4 combinations")
+
+        // shouldProcessBackgroundRefresh(isWindowOpen:isMiniaturized:matchesSlotSource:) 8-combination truth table
+        var seenFullRefresh = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for matchesSlotSource in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0) | (isMiniaturized ? 2 : 0) | (matchesSlotSource ? 1 : 0)
+                    seenFullRefresh.insert(mask)
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            matchesSlotSource: matchesSlotSource
+                        ),
+                        isWindowOpen && !isMiniaturized && matchesSlotSource,
+                        "Mismatch for isWindowOpen=\(isWindowOpen) isMiniaturized=\(isMiniaturized) matchesSlotSource=\(matchesSlotSource)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenFullRefresh.count, 8, "Truth table must cover all 8 combinations")
 
         // shouldPresentToast (2-case truth table)
         XCTAssertFalse(SettingsWindowVisibilityPolicy.shouldPresentToast(isWindowOpen: false))

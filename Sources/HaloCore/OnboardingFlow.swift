@@ -310,6 +310,30 @@ public struct OnboardingFlow: Equatable, Sendable {
         isRunning && !isSystemSuspended && step == .permission && !accessibilityGranted
     }
 
+    /// Whether animated step demos (`SummonStep.keyDemo`, `SummonStep.statusPill`
+    /// pulse, and `TourStep`'s `AllGridDemo` / `ActionArcDemo`) should run.
+    /// Pauses under Reduce Motion, while the system is sleeping or locked, or
+    /// while the Welcome overlay is inactive so zero wakeups occur in the
+    /// background.
+    public static func shouldAnimateStepDemos(
+        reduceMotion: Bool,
+        isSystemSuspended: Bool,
+        isWindowActive: Bool
+    ) -> Bool {
+        !reduceMotion && !isSystemSuspended && isWindowActive
+    }
+
+    /// Whether `OnboardingModel` should actively process background refresh
+    /// events (running Dock apps, usage resets, Studio artwork, and preference
+    /// edits). Returns `false` when stopped or while the system is sleeping /
+    /// locked so background IPC and decodes are deferred until wake.
+    public static func shouldProcessBackgroundRefresh(
+        isRunning: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isRunning && !isSystemSuspended
+    }
+
     /// Whether leaving the permission step should raise the fullscreen welcome
     /// overlay back to `.modalPanel`. Returns `false` once dismissal has begun
     /// so the fading overlay never flashes back over System Settings.

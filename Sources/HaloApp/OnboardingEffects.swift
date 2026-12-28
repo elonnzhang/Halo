@@ -481,6 +481,7 @@ struct AllGridDemo: View {
     let icons: [OnboardingModel.IconItem]
     let colors: [Color]
     let reduceMotion: Bool
+    var demosActive: Bool = true
 
     @State private var expanded = false
     @State private var tabDown = false
@@ -511,7 +512,10 @@ struct AllGridDemo: View {
                 expanded = true
             }
         }
-        .demoLoop(every: 2.4, enabled: !reduceMotion) { await toggle() }
+        .compatOnChange(of: demosActive) { active in
+            if !active { tabDown = false }
+        }
+        .demoLoop(every: 2.4, enabled: demosActive) { await toggle() }
     }
 
     @MainActor
@@ -570,6 +574,7 @@ struct AllGridDemo: View {
 struct ActionArcDemo: View {
     let tint: Color
     let reduceMotion: Bool
+    var demosActive: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -622,7 +627,10 @@ struct ActionArcDemo: View {
                 open = true
             }
         }
-        .demoLoop(every: 2.4, enabled: !reduceMotion) { await toggle() }
+        .compatOnChange(of: demosActive) { active in
+            if !active { shiftDown = false }
+        }
+        .demoLoop(every: 2.4, enabled: demosActive) { await toggle() }
     }
 
     @MainActor

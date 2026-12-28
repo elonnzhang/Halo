@@ -47,6 +47,7 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var accessibilityGranted: Bool
     /// Identity colour the backdrop leans toward (last hit / summon).
     @Published private(set) var focusColor: IdentityColor?
+    @Published private(set) var isSystemSuspended = false
 
     let wheelState = HaloState()
     let prefs: AppPreferences
@@ -81,6 +82,9 @@ final class OnboardingModel: ObservableObject {
     private var loadedWheelFingerprint: WheelFingerprint?
     private var pendingWheelReload = false
     private var pendingWheelReloadNeedsDockScan = false
+    private var pendingRunningStateRefresh = false
+    private var pendingArtworkProfileID: UUID?
+    private var pendingIconWarmup = false
     nonisolated(unsafe) private var tapMonitor: DoubleTapMonitor?
     nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var axPoll: Timer?
@@ -106,7 +110,13 @@ final class OnboardingModel: ObservableObject {
     nonisolated(unsafe) private var runningStateRefreshTask: Task<Void, Never>?
     private var runningStateRefreshGeneration: UInt64 = 0
     private var isRunning = false
-    private var isSystemSuspended = false
+
+    private var shouldProcessBackgroundRefresh: Bool {
+        OnboardingFlow.shouldProcessBackgroundRefresh(
+            isRunning: isRunning,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
 
     init(prefs: AppPreferences) {
         self.prefs = prefs
@@ -219,6 +229,11 @@ final class OnboardingModel: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         isSystemSuspended = false
+        pendingWheelReload = false
+        pendingWheelReloadNeedsDockScan = false
+        pendingRunningStateRefresh = false
+        pendingArtworkProfileID = nil
+        pendingIconWarmup = false
         (NSApp.delegate as? AppDelegate)?.pauseHotkeyForOnboarding()
 
         installSystemLifecycleObservers()
@@ -251,7 +266,18 @@ final class OnboardingModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning else { return }
-                switch StudioSlotRunStatePolicy.runningNotificationAction(for: self.prefs.activeProfile.slotSource) {
+                let action = StudioSlotRunStatePolicy.runningNotificationAction(for: self.prefs.activeProfile.slotSource)
+                guard self.shouldProcessBackgroundRefresh else {
+                    switch action {
+                    case .refreshSlotsAndDock:
+                        self.pendingWheelReload = true
+                        self.pendingWheelReloadNeedsDockScan = true
+                    case .refreshRunningStatesOnly:
+                        self.pendingRunningStateRefresh = true
+                    }
+                    return
+                }
+                switch action {
                 case .refreshSlotsAndDock:
                     self.scheduleRunningDockScan()
                 case .refreshRunningStatesOnly:
@@ -269,6 +295,10 @@ final class OnboardingModel: ObservableObject {
                 guard let self, self.isRunning,
                       self.prefs.activeProfile.slotSource == .usageAndPins
                 else { return }
+                guard self.shouldProcessBackgroundRefresh else {
+                    self.pendingWheelReload = true
+                    return
+                }
                 if self.isAimSettling {
                     self.pendingWheelReload = true
                 } else {
@@ -336,6 +366,9 @@ final class OnboardingModel: ObservableObject {
         isSystemSuspended = false
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
+        pendingRunningStateRefresh = false
+        pendingArtworkProfileID = nil
+        pendingIconWarmup = false
         guard isRunning else { return }
         isRunning = false
         tapMonitor?.stop()
@@ -455,6 +488,27 @@ final class OnboardingModel: ObservableObject {
         tapMonitor?.resetState()
         syncDoubleTapMonitorForCurrentStep()
         stopAXPolling()
+        if runningDockScanTask != nil {
+            cancelRunningDockScan()
+            pendingWheelReload = true
+            pendingWheelReloadNeedsDockScan = true
+        }
+        if runningStateRefreshTask != nil {
+            cancelRunningStateRefresh()
+            pendingRunningStateRefresh = true
+        }
+        if iconWarmupTask != nil {
+            iconWarmupTask?.cancel()
+            iconWarmupTask = nil
+            iconWarmupGeneration &+= 1
+            pendingIconWarmup = true
+        }
+        if artworkTask != nil {
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkLoadGeneration &+= 1
+            pendingArtworkProfileID = loadedProfileID ?? prefs.activeProfile.id
+        }
         if summonPhase == .holding {
             summonPhase = flow.isCompleted(.summon) ? .done : .waiting
             wheelState.phase = .idle
@@ -468,11 +522,48 @@ final class OnboardingModel: ObservableObject {
     private func handleSystemResumeOrUnlock() {
         guard isRunning else { return }
         isSystemSuspended = false
-        tapMonitor?.resetState()
+        if let tapMonitor {
+            if tapMonitor.trigger != prefs.doubleTapTrigger {
+                tapMonitor.trigger = prefs.doubleTapTrigger
+            }
+            if tapMonitor.gap != prefs.cmdDoubleTapGap {
+                tapMonitor.gap = prefs.cmdDoubleTapGap
+            }
+            tapMonitor.resetState()
+        }
         syncDoubleTapMonitorForCurrentStep()
         if flow.step == .permission {
             pollAX()
             syncAXPolling()
+        }
+        flushDeferredRefreshOnResume()
+    }
+
+    private func flushDeferredRefreshOnResume() {
+        guard shouldProcessBackgroundRefresh else { return }
+        if pendingWheelReload {
+            if !isAimSettling {
+                let needsDockScan = pendingWheelReloadNeedsDockScan
+                pendingWheelReload = false
+                pendingWheelReloadNeedsDockScan = false
+                pendingRunningStateRefresh = false
+                pendingArtworkProfileID = nil
+                pendingIconWarmup = false
+                loadWheel(triggerDockScan: needsDockScan, preservePresentation: true)
+                return
+            }
+        }
+        if pendingRunningStateRefresh {
+            pendingRunningStateRefresh = false
+            refreshRunningStatesForCurrentSlots()
+        }
+        if pendingIconWarmup {
+            pendingIconWarmup = false
+            warmMissingIconsIfNeeded()
+        }
+        if let artworkProfileID = pendingArtworkProfileID {
+            pendingArtworkProfileID = nil
+            syncAppliedStudioArtwork(for: artworkProfileID)
         }
     }
 
@@ -982,6 +1073,10 @@ final class OnboardingModel: ObservableObject {
     private func refreshRunningStatesForCurrentSlots() {
         cancelRunningStateRefresh()
         guard isRunning else { return }
+        guard shouldProcessBackgroundRefresh else {
+            pendingRunningStateRefresh = true
+            return
+        }
         var seen = Set<String>()
         var distinctIDs: [String] = []
         for slot in wheelState.slots {
@@ -1018,6 +1113,10 @@ final class OnboardingModel: ObservableObject {
                   self.loadedProfileID == targetProfileID
             else { return }
             self.runningStateRefreshTask = nil
+            guard self.shouldProcessBackgroundRefresh else {
+                self.pendingRunningStateRefresh = true
+                return
+            }
             self.cachedRunningBundleIDs.subtract(bundleIDs)
             self.cachedRunningBundleIDs.formUnion(liveInBatch)
             if let nextSlots = PracticeArenaModel.applyRunningBundleIDs(
@@ -1031,6 +1130,13 @@ final class OnboardingModel: ObservableObject {
 
     private func scheduleRunningDockScan() {
         guard prefs.activeProfile.slotSource == .runningDockApps else { return }
+        guard !isSystemSuspended else {
+            if isRunning {
+                pendingWheelReload = true
+                pendingWheelReloadNeedsDockScan = true
+            }
+            return
+        }
         cancelRunningDockScan()
         let generation = runningDockScanGeneration
         let targetProfileID = prefs.activeProfile.id
@@ -1048,6 +1154,13 @@ final class OnboardingModel: ObservableObject {
                   self.runningDockScanGeneration == generation
             else { return }
             self.runningDockScanTask = nil
+            guard !self.isSystemSuspended else {
+                if self.isRunning {
+                    self.pendingWheelReload = true
+                    self.pendingWheelReloadNeedsDockScan = true
+                }
+                return
+            }
             let previousScanned = self.cachedRunningDockBundleIDs
             self.cachedRunningDockBundleIDs = scanned
             guard self.prefs.activeProfile.id == targetProfileID,
@@ -1078,6 +1191,19 @@ final class OnboardingModel: ObservableObject {
 
     private func handlePreferencesDidChange() {
         guard isRunning else { return }
+        guard shouldProcessBackgroundRefresh else {
+            let activeProfile = prefs.activeProfile
+            let nextFingerprint = Self.wheelFingerprint(for: activeProfile)
+            if nextFingerprint != loadedWheelFingerprint {
+                let needsDockScan = activeProfile.slotSource == .runningDockApps
+                    && (loadedWheelFingerprint?.slotSource != .runningDockApps
+                        || cachedRunningDockBundleIDs == nil
+                        || loadedProfileID != activeProfile.id)
+                pendingWheelReload = true
+                pendingWheelReloadNeedsDockScan = pendingWheelReloadNeedsDockScan || needsDockScan
+            }
+            return
+        }
         if let tapMonitor {
             if tapMonitor.trigger != prefs.doubleTapTrigger {
                 tapMonitor.trigger = prefs.doubleTapTrigger
@@ -1104,10 +1230,13 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func flushPendingWheelReloadIfNeeded() {
-        guard pendingWheelReload else { return }
+        guard pendingWheelReload, shouldProcessBackgroundRefresh else { return }
         let needsDockScan = pendingWheelReloadNeedsDockScan
         pendingWheelReload = false
         pendingWheelReloadNeedsDockScan = false
+        pendingRunningStateRefresh = false
+        pendingArtworkProfileID = nil
+        pendingIconWarmup = false
         loadWheel(triggerDockScan: needsDockScan, preservePresentation: true)
     }
 
@@ -1116,6 +1245,12 @@ final class OnboardingModel: ObservableObject {
             updatedProfileID: profileID,
             practicedProfileID: loadedProfileID
         ) else { return }
+        guard shouldProcessBackgroundRefresh else {
+            if isRunning {
+                pendingArtworkProfileID = profileID
+            }
+            return
+        }
         loadArtwork(for: profileID)
     }
 
@@ -1123,6 +1258,12 @@ final class OnboardingModel: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
         artworkLoadGeneration &+= 1
+        guard !isSystemSuspended else {
+            if isRunning {
+                pendingArtworkProfileID = targetProfileID
+            }
+            return
+        }
         let cached = (NSApp?.delegate as? AppDelegate)?.cachedArtwork(for: targetProfileID)
         if PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: cached != nil),
            let cached {
@@ -1168,6 +1309,10 @@ final class OnboardingModel: ObservableObject {
                   self.isRunning,
                   self.prefs.activeProfile.id == targetProfileID
             else { return }
+            guard self.shouldProcessBackgroundRefresh else {
+                self.pendingArtworkProfileID = targetProfileID
+                return
+            }
             self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
             if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
                 self.wheelState.artwork = nextArtwork
@@ -1384,6 +1529,12 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func warmMissingIconsIfNeeded() {
+        guard !isSystemSuspended else {
+            if isRunning {
+                pendingIconWarmup = true
+            }
+            return
+        }
         guard iconWarmupTask == nil else { return }
         // First pick up any icons that arrived in the shared cache since
         // `buildVisuals` ran (e.g., via `AppDelegate` background warmup).
@@ -1469,6 +1620,12 @@ final class OnboardingModel: ObservableObject {
                   self.iconWarmupGeneration == generation
             else { return }
             self.iconWarmupTask = nil
+            guard !self.isSystemSuspended else {
+                if self.isRunning {
+                    self.pendingIconWarmup = true
+                }
+                return
+            }
             if !missingColorBundleIDs.isEmpty {
                 let processed = Set(missingColorBundleIDs)
                 self.pendingColorBundleIDs.removeAll { processed.contains($0) }

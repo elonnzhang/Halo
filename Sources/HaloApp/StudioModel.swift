@@ -311,7 +311,8 @@ final class StudioModel: ObservableObject {
     @Published private(set) var artwork = StudioArtwork()
     @Published private(set) var isWindowOpen = false
     @Published private(set) var isMiniaturized = false
-    private var needsSlotRefreshOnDeminiaturize = false
+    @Published private(set) var isSystemSuspended = false
+    private var needsSlotRefreshOnResume = false
     @Published private(set) var loading = true
     @Published private(set) var saving = false
     @Published private(set) var generating = false
@@ -339,8 +340,8 @@ final class StudioModel: ObservableObject {
             if oldValue, !isPresentingModalPanel, isWindowOpen,
                !saving,
                !prefs.profiles.contains(where: { $0.id == profileID }) {
-                if isMiniaturized {
-                    noteBackgroundRefreshWhileMiniaturized()
+                if isMiniaturized || isSystemSuspended {
+                    noteDeferredSlotRefresh()
                 } else {
                     selectProfile(prefs.activeProfileID)
                 }
@@ -535,7 +536,10 @@ final class StudioModel: ObservableObject {
         if isMiniaturized {
             isMiniaturized = false
         }
-        needsSlotRefreshOnDeminiaturize = false
+        if isSystemSuspended {
+            isSystemSuspended = false
+        }
+        needsSlotRefreshOnResume = false
         tools.resumeCancelledProbes()
         failedAssetIDs.removeAll()
         if loadedProfiles.contains(id), profileID == id, !loading {
@@ -591,9 +595,10 @@ final class StudioModel: ObservableObject {
         previewCount = 0
         if StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
             isWindowOpen: isWindowOpen,
-            isMiniaturized: isMiniaturized
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
         ) {
-            needsSlotRefreshOnDeminiaturize = false
+            needsSlotRefreshOnResume = false
         }
         refreshSlots(profile)
         selectedAppID = selectedApps[id].flatMap { saved in
@@ -650,58 +655,95 @@ final class StudioModel: ObservableObject {
             if loaded.hasVisibleMissingAssets {
                 self.message = NSLocalizedString("Some saved image assets could not be loaded.", comment: "")
             }
-            if self.needsSlotRefreshOnDeminiaturize,
+            if self.needsSlotRefreshOnResume,
                StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                    isWindowOpen: self.isWindowOpen,
-                   isMiniaturized: self.isMiniaturized
+                   isMiniaturized: self.isMiniaturized,
+                   isSystemSuspended: self.isSystemSuspended
                ),
                let latestProfile = self.prefs.profiles.first(where: { $0.id == id }) {
-                self.needsSlotRefreshOnDeminiaturize = false
+                self.needsSlotRefreshOnResume = false
                 self.refreshSlots(latestProfile)
             }
         }
     }
 
-    func setMiniaturized(_ miniaturized: Bool) {
-        if miniaturized {
-            if runningDockScanTask != nil || runningStateRefreshTask != nil || colorWarmupTask != nil {
-                needsSlotRefreshOnDeminiaturize = true
-            }
-            if !isMiniaturized {
-                isMiniaturized = true
-            }
-            cancelRunningDockScan()
-            cancelRunningStateRefresh()
-            cancelColorWarmup()
+    private func suspendDisplayOnlyWork() {
+        if runningDockScanTask != nil || runningStateRefreshTask != nil || colorWarmupTask != nil {
+            needsSlotRefreshOnResume = true
+        }
+        cancelRunningDockScan()
+        cancelRunningStateRefresh()
+        cancelColorWarmup()
+        if pulse != nil || pulseClearTask != nil {
             clearPulse()
-            return
         }
+    }
 
-        if isMiniaturized {
-            isMiniaturized = false
-        }
-        guard isWindowOpen, needsSlotRefreshOnDeminiaturize else { return }
+    private func flushDeferredRefreshIfResumed() {
+        guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) else { return }
 
-        if !prefs.profiles.contains(where: { $0.id == profileID }) {
+        let profileMissing = !prefs.profiles.contains(where: { $0.id == profileID })
+        guard needsSlotRefreshOnResume || profileMissing else { return }
+
+        if profileMissing {
             if StudioWindowLifecyclePolicy.canSelectProfile(
                 isSaving: saving,
                 isPresentingModalPanel: isPresentingModalPanel
             ) {
-                needsSlotRefreshOnDeminiaturize = false
+                needsSlotRefreshOnResume = false
                 selectProfile(prefs.activeProfileID)
             }
             return
         }
 
         guard !loading else { return }
-        needsSlotRefreshOnDeminiaturize = false
+        needsSlotRefreshOnResume = false
         if let profile = prefs.profiles.first(where: { $0.id == profileID }) {
             refreshSlots(profile)
         }
     }
 
-    func noteBackgroundRefreshWhileMiniaturized() {
-        needsSlotRefreshOnDeminiaturize = true
+    func setMiniaturized(_ miniaturized: Bool) {
+        if miniaturized {
+            if !isMiniaturized {
+                isMiniaturized = true
+            }
+            suspendDisplayOnlyWork()
+            return
+        }
+
+        if isMiniaturized {
+            isMiniaturized = false
+        }
+        flushDeferredRefreshIfResumed()
+    }
+
+    func setSystemSuspended(_ suspended: Bool) {
+        if suspended {
+            guard isWindowOpen else { return }
+            if !isSystemSuspended {
+                if draft.continuousKey != nil {
+                    endGesture()
+                }
+                isSystemSuspended = true
+            }
+            suspendDisplayOnlyWork()
+            return
+        }
+
+        if isSystemSuspended {
+            isSystemSuspended = false
+        }
+        flushDeferredRefreshIfResumed()
+    }
+
+    func noteDeferredSlotRefresh() {
+        needsSlotRefreshOnResume = true
     }
 
     func prepareForClose() {
@@ -723,7 +765,10 @@ final class StudioModel: ObservableObject {
         if isMiniaturized {
             isMiniaturized = false
         }
-        needsSlotRefreshOnDeminiaturize = false
+        if isSystemSuspended {
+            isSystemSuspended = false
+        }
+        needsSlotRefreshOnResume = false
         loading = false
         toolSheet = false
         immersive = false
@@ -747,7 +792,8 @@ final class StudioModel: ObservableObject {
     func syncProfiles(
         _ profiles: [BindingProfile],
         isWindowOpen: Bool = true,
-        isMiniaturized: Bool = false
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) {
         let liveIDs = Set(profiles.map(\.id))
 
@@ -777,11 +823,13 @@ final class StudioModel: ObservableObject {
         }
 
         let effectiveMiniaturized = isMiniaturized || self.isMiniaturized
+        let effectiveSystemSuspended = isSystemSuspended || self.isSystemSuspended
         guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
             isWindowOpen: isWindowOpen,
-            isMiniaturized: effectiveMiniaturized
+            isMiniaturized: effectiveMiniaturized,
+            isSystemSuspended: effectiveSystemSuspended
         ) else {
-            noteBackgroundRefreshWhileMiniaturized()
+            noteDeferredSlotRefresh()
             return
         }
 
@@ -797,7 +845,8 @@ final class StudioModel: ObservableObject {
         cancelRunningStateRefresh()
         let canRunLiveRefresh = StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
             isWindowOpen: isWindowOpen,
-            isMiniaturized: isMiniaturized
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
         )
         let current: WheelSlotSnapshot
         if profile.slotSource == .runningDockApps {
@@ -805,8 +854,8 @@ final class StudioModel: ObservableObject {
             if triggerDockScan {
                 if canRunLiveRefresh {
                     scheduleRunningDockScan(for: profile)
-                } else if isWindowOpen && isMiniaturized {
-                    noteBackgroundRefreshWhileMiniaturized()
+                } else if isWindowOpen && (isMiniaturized || isSystemSuspended) {
+                    noteDeferredSlotRefresh()
                 }
             }
         } else {
@@ -852,14 +901,14 @@ final class StudioModel: ObservableObject {
         if !distinctSlotBundleIDs.isEmpty {
             if canRunLiveRefresh {
                 scheduleRunningStateRefresh(for: profile.id, bundleIDs: distinctSlotBundleIDs)
-            } else if isWindowOpen && isMiniaturized {
-                noteBackgroundRefreshWhileMiniaturized()
+            } else if isWindowOpen && (isMiniaturized || isSystemSuspended) {
+                noteDeferredSlotRefresh()
             }
         }
 
         guard canRunLiveRefresh else {
-            if isWindowOpen && isMiniaturized {
-                noteBackgroundRefreshWhileMiniaturized()
+            if isWindowOpen && (isMiniaturized || isSystemSuspended) {
+                noteDeferredSlotRefresh()
             }
             return
         }
@@ -897,7 +946,8 @@ final class StudioModel: ObservableObject {
                   self.colorWarmupGeneration == generation,
                   StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                       isWindowOpen: self.isWindowOpen,
-                      isMiniaturized: self.isMiniaturized
+                      isMiniaturized: self.isMiniaturized,
+                      isSystemSuspended: self.isSystemSuspended
                   ),
                   self.profileID == targetProfileID
             else { return }
@@ -931,7 +981,8 @@ final class StudioModel: ObservableObject {
                   self.runningDockScanGeneration == generation,
                   StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                       isWindowOpen: self.isWindowOpen,
-                      isMiniaturized: self.isMiniaturized
+                      isMiniaturized: self.isMiniaturized,
+                      isSystemSuspended: self.isSystemSuspended
                   ),
                   self.profileID == targetProfileID
             else { return }
@@ -951,10 +1002,11 @@ final class StudioModel: ObservableObject {
     func refreshRunningStatesForCurrentSlots() {
         guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
             isWindowOpen: isWindowOpen,
-            isMiniaturized: isMiniaturized
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
         ) else {
-            if isWindowOpen && isMiniaturized {
-                noteBackgroundRefreshWhileMiniaturized()
+            if isWindowOpen && (isMiniaturized || isSystemSuspended) {
+                noteDeferredSlotRefresh()
             }
             return
         }
@@ -995,7 +1047,8 @@ final class StudioModel: ObservableObject {
                   self.runningStateRefreshGeneration == generation,
                   StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                       isWindowOpen: self.isWindowOpen,
-                      isMiniaturized: self.isMiniaturized
+                      isMiniaturized: self.isMiniaturized,
+                      isSystemSuspended: self.isSystemSuspended
                   ),
                   self.profileID == targetProfileID
             else { return }
@@ -1292,13 +1345,14 @@ final class StudioModel: ObservableObject {
         loading = false
         syncActivityForCurrentDraft(clearingFailed: true)
         message = NSLocalizedString("Could not load this theme. Using the built-in style.", comment: "")
-        if needsSlotRefreshOnDeminiaturize,
+        if needsSlotRefreshOnResume,
            StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                isWindowOpen: isWindowOpen,
-               isMiniaturized: isMiniaturized
+               isMiniaturized: isMiniaturized,
+               isSystemSuspended: isSystemSuspended
            ),
            let latestProfile = prefs.profiles.first(where: { $0.id == id }) {
-            needsSlotRefreshOnDeminiaturize = false
+            needsSlotRefreshOnResume = false
             refreshSlots(latestProfile)
         }
     }
@@ -1454,8 +1508,8 @@ final class StudioModel: ObservableObject {
                 if let self {
                     self.saving = false
                     if !prefs.profiles.contains(where: { $0.id == self.profileID }) {
-                        if self.isWindowOpen && self.isMiniaturized {
-                            self.noteBackgroundRefreshWhileMiniaturized()
+                        if self.isWindowOpen && (self.isMiniaturized || self.isSystemSuspended) {
+                            self.noteDeferredSlotRefresh()
                         } else {
                             self.selectProfile(prefs.activeProfileID)
                         }

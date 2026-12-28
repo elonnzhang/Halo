@@ -17,8 +17,11 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
     private var scrollAccumulator = SlotScrollAccumulator()
     private var pendingInitialAnnouncement = false
+    private var didRefreshOnDeminiaturize = false
 
     private static let preferredContentSize = CGSize(width: 640, height: 780)
     private static let minimumContentSize = CGSize(width: 480, height: 360)
@@ -26,9 +29,41 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     fileprivate static let verticalScrollThreshold: CGFloat = 560
 
+    private struct TeardownHandles: @unchecked Sendable {
+        let screenObserver: NSObjectProtocol?
+        let workspaceSystemObservers: [NSObjectProtocol]
+        let distributedSystemObservers: [NSObjectProtocol]
+    }
+
     deinit {
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
+        let handles = TeardownHandles(
+            screenObserver: screenObserver,
+            workspaceSystemObservers: workspaceSystemObservers,
+            distributedSystemObservers: distributedSystemObservers
+        )
+        guard handles.screenObserver != nil
+            || !handles.workspaceSystemObservers.isEmpty
+            || !handles.distributedSystemObservers.isEmpty
+        else { return }
+        let cleanup: @MainActor () -> Void = {
+            if let observer = handles.screenObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in handles.workspaceSystemObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            let distributedCenter = DistributedNotificationCenter.default()
+            for observer in handles.distributedSystemObservers {
+                distributedCenter.removeObserver(observer)
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(cleanup)
+            }
         }
     }
 
@@ -52,8 +87,81 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func installSystemLifecycleObservers() {
+        guard workspaceSystemObservers.isEmpty && distributedSystemObservers.isEmpty else { return }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.model?.setSystemSuspended(true)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+        for name in [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.model?.setSystemSuspended(false)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.model?.setSystemSuspended(true)
+            }
+        }
+        distributedSystemObservers.append(screenLockedToken)
+
+        let screenUnlockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.model?.setSystemSuspended(false)
+            }
+        }
+        distributedSystemObservers.append(screenUnlockedToken)
+    }
+
+    private func removeSystemLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceSystemObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceSystemObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for observer in distributedSystemObservers {
+            distributedCenter.removeObserver(observer)
+        }
+        distributedSystemObservers.removeAll()
+    }
+
     private func clampToScreenIfNeeded() {
-        guard let window else { return }
+        guard let window, !window.isMiniaturized else { return }
         SecondaryWindowPlacement.clampWindowToVisibleScreen(
             window,
             defaultMinContentSize: Self.minimumContentSize
@@ -62,15 +170,23 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
 
     func show(prefs: AppPreferences) {
         if let window {
-            // Reopening picks up latest wheel state unless a run, feedback, or summary is active.
-            model?.refreshIfNotMidRound(announce: false)
             NSApp.setActivationPolicy(.regular)
+            didRefreshOnDeminiaturize = false
             if window.isMiniaturized {
                 window.deminiaturize(nil)
+            }
+            let refreshedOnResume = didRefreshOnDeminiaturize
+                || (model?.setMiniaturized(false) == true)
+                || (model?.setSystemSuspended(false) == true)
+            didRefreshOnDeminiaturize = false
+            if !refreshedOnResume {
+                // Reopening picks up latest wheel state unless a run, feedback, or summary is active.
+                model?.refreshIfNotMidRound(announce: false)
             }
             window.makeKeyAndOrderFront(nil)
             clampToScreenIfNeeded()
             installScreenObserver()
+            installSystemLifecycleObservers()
             activateApp()
             announceInitialTargetWhenReady()
             return
@@ -138,6 +254,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         self.model = model
         installMonitors(prefs: prefs)
         installScreenObserver()
+        installSystemLifecycleObservers()
 
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
@@ -154,11 +271,25 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        model?.setMiniaturized(true)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        let refreshedAfterDeminiaturize = model?.setMiniaturized(false) == true
+        let refreshedAfterResume = model?.setSystemSuspended(false) == true
+        didRefreshOnDeminiaturize = refreshedAfterDeminiaturize || refreshedAfterResume
+        clampToScreenIfNeeded()
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
-        guard pendingInitialAnnouncement,
-              let keyWindow = notification.object as? NSWindow,
+        guard let keyWindow = notification.object as? NSWindow,
               keyWindow === window
         else { return }
+        model?.setSystemSuspended(false)
+        guard pendingInitialAnnouncement else { return }
         pendingInitialAnnouncement = false
         model?.announceCurrentTarget(priority: .medium)
     }
@@ -166,7 +297,9 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         pendingInitialAnnouncement = false
+        didRefreshOnDeminiaturize = false
         removeScreenObserver()
+        removeSystemLifecycleObservers()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyMonitor = nil
@@ -462,6 +595,7 @@ final class PracticeArenaModel: ObservableObject {
     private let studioStorage = StudioStorage()
     private var loadedArtworkProfileID: UUID?
     private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
+    private var artworkLoadGeneration: UInt64 = 0
     private nonisolated(unsafe) var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
     private var cachedRunningDockBundleIDs: [String]?
@@ -470,6 +604,132 @@ final class PracticeArenaModel: ObservableObject {
     private var cachedRunningBundleIDs: Set<String> = []
     private nonisolated(unsafe) var runningStateRefreshTask: Task<Void, Never>?
     private var runningStateRefreshGeneration: UInt64 = 0
+
+    private(set) var isMiniaturized = false
+    private(set) var isSystemSuspended = false
+    private var pendingProfileSync = false
+    private var pendingProfileOrSessionRefresh = false
+    private var pendingRunningStateRefresh = false
+    private var pendingIconOrColorWarmup = false
+    private var pendingArtworkProfileID: UUID?
+
+    private var isLiveRefreshAllowed: Bool {
+        PracticeSession.shouldProcessLiveRefresh(
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    @discardableResult
+    func setMiniaturized(_ miniaturized: Bool) -> Bool {
+        guard isMiniaturized != miniaturized else { return false }
+        let wasLive = isLiveRefreshAllowed
+        isMiniaturized = miniaturized
+        return handlePauseStateTransition(wasLive: wasLive)
+    }
+
+    @discardableResult
+    func setSystemSuspended(_ suspended: Bool) -> Bool {
+        guard isSystemSuspended != suspended else { return false }
+        let wasLive = isLiveRefreshAllowed
+        isSystemSuspended = suspended
+        return handlePauseStateTransition(wasLive: wasLive)
+    }
+
+    @discardableResult
+    private func handlePauseStateTransition(wasLive: Bool) -> Bool {
+        let isLive = isLiveRefreshAllowed
+        guard wasLive != isLive else { return false }
+        if !isLive {
+            pauseBackgroundTasks()
+            return false
+        }
+        return flushDeferredRefreshesOnResume()
+    }
+
+    private func pauseBackgroundTasks() {
+        // Cancel display-only background work while preserving in-progress
+        // round state (`isMidRound`), `showsSummary`, and short-lived
+        // `feedbackTask`.
+        if runningDockScanTask != nil {
+            runningDockScanTask?.cancel()
+            runningDockScanTask = nil
+            runningDockScanGeneration &+= 1
+            isAwaitingInitialDockScan = false
+            pendingProfileOrSessionRefresh = true
+        }
+        if runningStateRefreshTask != nil {
+            cancelRunningStateRefresh()
+            pendingRunningStateRefresh = true
+        }
+        if iconWarmupTask != nil {
+            iconWarmupTask?.cancel()
+            iconWarmupTask = nil
+            iconWarmupGeneration &+= 1
+            isWarmingUpColors = false
+            pendingIconOrColorWarmup = true
+        }
+        if artworkTask != nil {
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkLoadGeneration &+= 1
+            pendingArtworkProfileID = practicedProfileID
+        }
+    }
+
+    /// Coalesces any updates missed while Dock-minimized or system-suspended
+    /// into a single catch-up pass. Returns `true` if a full `start(...)` ran.
+    private func flushDeferredRefreshesOnResume() -> Bool {
+        guard isLiveRefreshAllowed else { return false }
+
+        if !prefs.profiles.contains(where: { $0.id == practicedProfileID }) {
+            practicedProfileID = prefs.activeProfileID
+            start(mode: mode, announce: false)
+            return true
+        }
+
+        if pendingProfileSync {
+            pendingProfileSync = false
+            let current = practicedProfile
+            if profileName != current.name {
+                profileName = current.name
+            }
+            let structureChanged = lastAppliedProfile.map {
+                WheelStructureSignature($0) != WheelStructureSignature(current)
+            } ?? true
+            if structureChanged {
+                pendingProfileOrSessionRefresh = true
+            } else {
+                lastAppliedProfile = current
+            }
+        }
+
+        if pendingProfileOrSessionRefresh {
+            pendingProfileOrSessionRefresh = false
+            if PracticeSession.canRefreshIdleSession(
+                isMidRound: isMidRound,
+                showsSummary: showsSummary,
+                hasFeedback: feedback != nil
+            ) {
+                start(mode: mode, announce: false)
+                return true
+            }
+        }
+
+        if pendingRunningStateRefresh {
+            pendingRunningStateRefresh = false
+            refreshRunningStatesForCurrentSlots()
+        }
+        if pendingIconOrColorWarmup {
+            pendingIconOrColorWarmup = false
+            scheduleIconAndColorWarmupIfNeeded(for: practicedProfile)
+        }
+        if let artID = pendingArtworkProfileID {
+            pendingArtworkProfileID = nil
+            syncAppliedStudioArtwork(for: artID)
+        }
+        return false
+    }
 
     deinit {
         feedbackTask?.cancel()
@@ -604,7 +864,13 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
         isWarmingUpColors = false
-        let warmupGeneration = iconWarmupGeneration
+        if isLiveRefreshAllowed {
+            pendingProfileSync = false
+            pendingProfileOrSessionRefresh = false
+            pendingRunningStateRefresh = false
+            pendingIconOrColorWarmup = false
+            pendingArtworkProfileID = nil
+        }
         self.mode = mode
         let (name, tint, wheel) = precomputedSnapshot ?? resolveCurrentWheelSnapshot()
         let appliedProfile = practicedProfile
@@ -630,32 +896,6 @@ final class PracticeArenaModel: ObservableObject {
         directionLabels = Dictionary(
             uniqueKeysWithValues: slotVisuals.map { ($0.target.slotIndex, $0.directionLabel) }
         )
-        var seenCold = Set<String>()
-        let coldBundleIDs = slotVisuals.compactMap { visual -> String? in
-            guard visual.icon == nil,
-                  let bundleID = visual.target.bundleID,
-                  !bundleID.isEmpty,
-                  seenCold.insert(bundleID).inserted
-            else { return nil }
-            return bundleID
-        }
-        let missingColorBundleIDs: [String]
-        if snapshotProvider == nil {
-            let delegate = NSApp?.delegate as? AppDelegate
-            let overrides = appliedProfile.identityOverrides
-            var seenMissingColor = Set<String>()
-            missingColorBundleIDs = wheel.slots.compactMap { slot -> String? in
-                guard let bundleID = slot.app?.bundleID,
-                      !bundleID.isEmpty,
-                      overrides[bundleID] == nil,
-                      delegate?.hasCachedIdentityColor(for: bundleID) != true,
-                      seenMissingColor.insert(bundleID).inserted
-                else { return nil }
-                return bundleID
-            }
-        } else {
-            missingColorBundleIDs = []
-        }
         session = PracticeSession(mode: mode, slots: targets, seed: Self.randomSeed())
         didSubmitCurrentRun = false
         lastRunDelta = nil
@@ -679,6 +919,7 @@ final class PracticeArenaModel: ObservableObject {
             && precomputedSnapshot == nil
             && appliedProfile.slotSource == .runningDockApps
             && cachedRunningDockBundleIDs == nil
+            && isLiveRefreshAllowed
         if shouldAnnounce && !awaitingInitialDockScan {
             announceCurrentTarget()
         }
@@ -691,47 +932,103 @@ final class PracticeArenaModel: ObservableObject {
             isAwaitingInitialDockScan = false
         }
         refreshRunningStatesForCurrentSlots()
+        scheduleIconAndColorWarmupIfNeeded(for: appliedProfile)
+    }
 
-        if !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
-            isWarmingUpColors = !missingColorBundleIDs.isEmpty
-            iconWarmupTask = Task { @MainActor [weak self] in
-                let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
-                    var extracted: [String: IdentityColor?] = [:]
-                    if !missingColorBundleIDs.isEmpty {
-                        let extractor = DominantColorExtractor()
-                        extracted.reserveCapacity(missingColorBundleIDs.count)
-                        for bundleID in missingColorBundleIDs {
-                            if Task.isCancelled { return extracted }
-                            guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
-                                ?? AppIconResolver.cgIcon(for: bundleID)
-                            else { continue }
-                            extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
-                        }
-                    }
-                    for bundleID in coldBundleIDs {
-                        if Task.isCancelled { return extracted }
-                        if AppIconResolver.cachedIcon(for: bundleID) == nil {
-                            AppIconResolver.prefetchIcon(bundleID: bundleID)
-                        }
-                    }
-                    return extracted
-                }
-                let extracted = await withTaskCancellationHandler {
-                    await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                guard let self,
-                      !Task.isCancelled,
-                      self.iconWarmupGeneration == warmupGeneration
-                else { return }
-                self.iconWarmupTask = nil
-                self.isWarmingUpColors = false
-                self.applyWarmedIconsAndColors(
-                    extracted: extracted,
-                    profileID: targetProfileID
-                )
+    private func scheduleIconAndColorWarmupIfNeeded(for appliedProfile: BindingProfile) {
+        iconWarmupTask?.cancel()
+        iconWarmupTask = nil
+        iconWarmupGeneration &+= 1
+        isWarmingUpColors = false
+
+        let targetProfileID = appliedProfile.id
+        var seenCold = Set<String>()
+        var hasCachedColdIcon = false
+        let coldBundleIDs = visuals.compactMap { visual -> String? in
+            guard visual.icon == nil,
+                  let bundleID = visual.target.bundleID,
+                  !bundleID.isEmpty
+            else { return nil }
+            if AppIconResolver.cachedIcon(for: bundleID) != nil {
+                hasCachedColdIcon = true
+                return nil
             }
+            guard seenCold.insert(bundleID).inserted else { return nil }
+            return bundleID
+        }
+        let missingColorBundleIDs: [String]
+        if snapshotProvider == nil {
+            let delegate = NSApp?.delegate as? AppDelegate
+            let overrides = appliedProfile.identityOverrides
+            var seenMissingColor = Set<String>()
+            missingColorBundleIDs = wheelState.slots.compactMap { slot -> String? in
+                guard let bundleID = slot.app?.bundleID,
+                      !bundleID.isEmpty,
+                      overrides[bundleID] == nil,
+                      delegate?.hasCachedIdentityColor(for: bundleID) != true,
+                      seenMissingColor.insert(bundleID).inserted
+                else { return nil }
+                return bundleID
+            }
+        } else {
+            missingColorBundleIDs = []
+        }
+
+        guard isLiveRefreshAllowed else {
+            if hasCachedColdIcon || !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty {
+                pendingIconOrColorWarmup = true
+            }
+            return
+        }
+
+        if hasCachedColdIcon {
+            applyWarmedIconsAndColors(extracted: [:], profileID: targetProfileID)
+        }
+        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
+
+        let warmupGeneration = iconWarmupGeneration
+        isWarmingUpColors = !missingColorBundleIDs.isEmpty
+        iconWarmupTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                var extracted: [String: IdentityColor?] = [:]
+                if !missingColorBundleIDs.isEmpty {
+                    let extractor = DominantColorExtractor()
+                    extracted.reserveCapacity(missingColorBundleIDs.count)
+                    for bundleID in missingColorBundleIDs {
+                        if Task.isCancelled { return extracted }
+                        guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                            ?? AppIconResolver.cgIcon(for: bundleID)
+                        else { continue }
+                        extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                    }
+                }
+                for bundleID in coldBundleIDs {
+                    if Task.isCancelled { return extracted }
+                    if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                        AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    }
+                }
+                return extracted
+            }
+            let extracted = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.iconWarmupGeneration == warmupGeneration
+            else { return }
+            self.iconWarmupTask = nil
+            self.isWarmingUpColors = false
+            guard self.isLiveRefreshAllowed else {
+                self.pendingIconOrColorWarmup = true
+                return
+            }
+            self.applyWarmedIconsAndColors(
+                extracted: extracted,
+                profileID: targetProfileID
+            )
         }
     }
 
@@ -874,6 +1171,10 @@ final class PracticeArenaModel: ObservableObject {
     /// stays open; falls back to `prefs.activeProfileID` if the practiced
     /// profile was deleted.
     func syncPracticedProfileUpdate(_ updated: BindingProfile?) {
+        guard isLiveRefreshAllowed else {
+            pendingProfileSync = true
+            return
+        }
         guard let updated else {
             selectProfile(prefs.activeProfileID)
             return
@@ -900,6 +1201,10 @@ final class PracticeArenaModel: ObservableObject {
     /// Refresh snapshot when reopening the Practice window unless a run is
     /// already mid-progress, showing feedback, or displaying the completed summary.
     func refreshIfNotMidRound(announce shouldAnnounce: Bool = true) {
+        guard isLiveRefreshAllowed else {
+            pendingProfileOrSessionRefresh = true
+            return
+        }
         guard PracticeSession.canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
@@ -914,13 +1219,24 @@ final class PracticeArenaModel: ObservableObject {
     /// For `.usageAndPins` profiles, refreshes running-dot indicators in place
     /// off `@MainActor` without interrupting the active round or summary.
     func refreshForRunningDockChange() {
-        switch StudioSlotRunStatePolicy.runningNotificationAction(for: practicedProfile.slotSource) {
+        let action = StudioSlotRunStatePolicy.runningNotificationAction(for: practicedProfile.slotSource)
+        guard isLiveRefreshAllowed else {
+            switch action {
+            case .refreshSlotsAndDock:
+                pendingProfileOrSessionRefresh = true
+            case .refreshRunningStatesOnly:
+                pendingRunningStateRefresh = true
+            }
+            return
+        }
+        switch action {
         case .refreshSlotsAndDock:
             guard PracticeSession.shouldAutoRefreshRunningDock(
                 slotSource: practicedProfile.slotSource,
                 isMidRound: isMidRound,
                 showsSummary: showsSummary,
-                hasFeedback: feedback != nil
+                hasFeedback: feedback != nil,
+                isPaused: !isLiveRefreshAllowed
             ) else { return }
 
             if snapshotProvider != nil {
@@ -931,7 +1247,8 @@ final class PracticeArenaModel: ObservableObject {
                     updatedBundleIDs: resolved.snapshot.slots.map { $0.app?.bundleID },
                     isMidRound: isMidRound,
                     showsSummary: showsSummary,
-                    hasFeedback: feedback != nil
+                    hasFeedback: feedback != nil,
+                    isPaused: !isLiveRefreshAllowed
                 ) else { return }
                 start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
                 return
@@ -951,6 +1268,10 @@ final class PracticeArenaModel: ObservableObject {
 
     func refreshRunningStatesForCurrentSlots() {
         cancelRunningStateRefresh()
+        guard isLiveRefreshAllowed else {
+            pendingRunningStateRefresh = true
+            return
+        }
         var seen = Set<String>()
         var distinctIDs: [String] = []
         for slot in wheelState.slots {
@@ -986,6 +1307,10 @@ final class PracticeArenaModel: ObservableObject {
                   self.practicedProfileID == targetProfileID
             else { return }
             self.runningStateRefreshTask = nil
+            guard self.isLiveRefreshAllowed else {
+                self.pendingRunningStateRefresh = true
+                return
+            }
             self.cachedRunningBundleIDs.subtract(bundleIDs)
             self.cachedRunningBundleIDs.formUnion(liveInBatch)
             if let nextSlots = Self.applyRunningBundleIDs(self.cachedRunningBundleIDs, to: self.wheelState.slots) {
@@ -1039,12 +1364,21 @@ final class PracticeArenaModel: ObservableObject {
             updatedProfileID: profileID,
             practicedProfileID: practicedProfileID
         ) else { return }
+        guard isLiveRefreshAllowed else {
+            pendingArtworkProfileID = profileID
+            return
+        }
         loadArtwork(for: profileID)
     }
 
     private func loadArtwork(for targetProfileID: UUID) {
         artworkTask?.cancel()
         artworkTask = nil
+        artworkLoadGeneration &+= 1
+        guard isLiveRefreshAllowed else {
+            pendingArtworkProfileID = targetProfileID
+            return
+        }
         let cached = (NSApp?.delegate as? AppDelegate)?.cachedArtwork(for: targetProfileID)
         if PracticeArtworkSyncPolicy.shouldUseCachedArtwork(hasCachedArtwork: cached != nil),
            let cached {
@@ -1062,6 +1396,7 @@ final class PracticeArenaModel: ObservableObject {
             wheelState.artwork = .init()
             loadedArtworkProfileID = nil
         }
+        let generation = artworkLoadGeneration
         let storage = studioStorage
         artworkTask = Task { [weak self] in
             let nextArtwork: StudioArtwork
@@ -1078,8 +1413,16 @@ final class PracticeArenaModel: ObservableObject {
                 nextArtwork = StudioArtwork()
                 didLoad = false
             }
-            guard let self, !Task.isCancelled, self.practicedProfileID == targetProfileID else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.artworkLoadGeneration == generation,
+                  self.practicedProfileID == targetProfileID
+            else { return }
             self.artworkTask = nil
+            guard self.isLiveRefreshAllowed else {
+                self.pendingArtworkProfileID = targetProfileID
+                return
+            }
             self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
             if !self.wheelState.artwork.visuallyEquals(nextArtwork) {
                 self.wheelState.artwork = nextArtwork
@@ -1091,11 +1434,18 @@ final class PracticeArenaModel: ObservableObject {
     /// is cleared, without interrupting an active run, feedback animation, or
     /// summary.
     func refreshForUsageHistoryReset() {
+        guard isLiveRefreshAllowed else {
+            if practicedProfile.slotSource == .usageAndPins {
+                pendingProfileOrSessionRefresh = true
+            }
+            return
+        }
         guard PracticeSession.shouldAutoRefreshUsageReset(
             slotSource: practicedProfile.slotSource,
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: feedback != nil
+            hasFeedback: feedback != nil,
+            isPaused: !isLiveRefreshAllowed
         ) else { return }
         start(mode: mode, announce: false)
     }
@@ -1103,6 +1453,11 @@ final class PracticeArenaModel: ObservableObject {
     private func scheduleRunningDockScan(announceIfChanged: Bool) {
         guard snapshotProvider == nil, practicedProfile.slotSource == .runningDockApps else {
             isAwaitingInitialDockScan = false
+            return
+        }
+        guard isLiveRefreshAllowed else {
+            isAwaitingInitialDockScan = false
+            pendingProfileOrSessionRefresh = true
             return
         }
         runningDockScanTask?.cancel()
@@ -1123,6 +1478,11 @@ final class PracticeArenaModel: ObservableObject {
                   self.runningDockScanGeneration == generation
             else { return }
             self.runningDockScanTask = nil
+            guard self.isLiveRefreshAllowed else {
+                self.isAwaitingInitialDockScan = false
+                self.pendingProfileOrSessionRefresh = true
+                return
+            }
             let wasInitialNil = self.cachedRunningDockBundleIDs == nil
             self.cachedRunningDockBundleIDs = scanned
             self.isAwaitingInitialDockScan = false
@@ -1137,7 +1497,8 @@ final class PracticeArenaModel: ObservableObject {
                 updatedBundleIDs: updatedBundleIDs,
                 isMidRound: self.isMidRound,
                 showsSummary: self.showsSummary,
-                hasFeedback: self.feedback != nil
+                hasFeedback: self.feedback != nil,
+                isPaused: !self.isLiveRefreshAllowed
             ) {
                 self.start(
                     mode: self.mode,
@@ -1149,7 +1510,8 @@ final class PracticeArenaModel: ObservableObject {
                           slotSource: self.practicedProfile.slotSource,
                           isMidRound: self.isMidRound,
                           showsSummary: self.showsSummary,
-                          hasFeedback: self.feedback != nil
+                          hasFeedback: self.feedback != nil,
+                          isPaused: !self.isLiveRefreshAllowed
                       ) {
                 if !wasUnavailable {
                     self.roundStartedAt = ProcessInfo.processInfo.systemUptime
@@ -1170,6 +1532,7 @@ final class PracticeArenaModel: ObservableObject {
         cancelFeedback()
         artworkTask?.cancel()
         artworkTask = nil
+        artworkLoadGeneration &+= 1
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
@@ -1179,6 +1542,13 @@ final class PracticeArenaModel: ObservableObject {
         runningDockScanGeneration &+= 1
         isAwaitingInitialDockScan = false
         cancelRunningStateRefresh()
+        isMiniaturized = false
+        isSystemSuspended = false
+        pendingProfileSync = false
+        pendingProfileOrSessionRefresh = false
+        pendingRunningStateRefresh = false
+        pendingIconOrColorWarmup = false
+        pendingArtworkProfileID = nil
     }
 
     /// Clear the personal bests for the active mode only.

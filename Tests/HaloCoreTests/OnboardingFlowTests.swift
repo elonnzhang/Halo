@@ -730,6 +730,51 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(checked, OnboardingStep.allCases.count * 8)
     }
 
+    func testShouldAnimateStepDemosExhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for reduceMotion in bools {
+            for isSystemSuspended in bools {
+                for isWindowActive in bools {
+                    let expected = !reduceMotion && !isSystemSuspended && isWindowActive
+                    let actual = OnboardingFlow.shouldAnimateStepDemos(
+                        reduceMotion: reduceMotion,
+                        isSystemSuspended: isSystemSuspended,
+                        isWindowActive: isWindowActive
+                    )
+                    XCTAssertEqual(
+                        actual,
+                        expected,
+                        "reduceMotion=\(reduceMotion) isSystemSuspended=\(isSystemSuspended) isWindowActive=\(isWindowActive)"
+                    )
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 8)
+    }
+
+    func testShouldProcessBackgroundRefreshExhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for isRunning in bools {
+            for isSystemSuspended in bools {
+                let expected = isRunning && !isSystemSuspended
+                let actual = OnboardingFlow.shouldProcessBackgroundRefresh(
+                    isRunning: isRunning,
+                    isSystemSuspended: isSystemSuspended
+                )
+                XCTAssertEqual(
+                    actual,
+                    expected,
+                    "isRunning=\(isRunning) isSystemSuspended=\(isSystemSuspended)"
+                )
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 4)
+    }
+
     func testShouldRestoreOverlayLevelBlocksRestorationWhileDismissing() {
         XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
         XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))

@@ -687,6 +687,17 @@ public struct PracticeSession: Equatable, Sendable {
         !showsSummary
     }
 
+    /// Whether Practice Arena should actively run background refreshes (Dock
+    /// scans, running-state probes, icon/colour warmups, and Studio artwork
+    /// reloads). Returns `false` while the window is Dock-miniaturized or the
+    /// system is sleeping, display-asleep, locked, or switched away.
+    public static func shouldProcessLiveRefresh(
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isMiniaturized && !isSystemSuspended
+    }
+
     /// Whether Practice Arena is in a clean idle/unavailable state that can
     /// safely refresh its wheel snapshot without disrupting an active run,
     /// feedback animation, or completed summary screen.
@@ -700,14 +711,16 @@ public struct PracticeSession: Equatable, Sendable {
 
     /// Whether Practice Arena should auto-refresh its wheel snapshot when open
     /// Dock apps change. Applies only to `.runningDockApps` profiles and never
-    /// disrupts an in-progress run, feedback animation, or completed summary.
+    /// disrupts an in-progress run, feedback animation, completed summary, or
+    /// paused (miniaturized/suspended) window.
     public static func shouldAutoRefreshRunningDock(
         slotSource: ProfileSlotSource,
         isMidRound: Bool,
         showsSummary: Bool,
-        hasFeedback: Bool
+        hasFeedback: Bool,
+        isPaused: Bool = false
     ) -> Bool {
-        slotSource == .runningDockApps && canRefreshIdleSession(
+        !isPaused && slotSource == .runningDockApps && canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
             hasFeedback: hasFeedback
@@ -717,14 +730,15 @@ public struct PracticeSession: Equatable, Sendable {
     /// Whether Practice Arena should auto-refresh its wheel snapshot when
     /// 7-day usage history is cleared. Applies only to `.usageAndPins`
     /// profiles and never disrupts an in-progress run, feedback animation,
-    /// or completed summary.
+    /// completed summary, or paused (miniaturized/suspended) window.
     public static func shouldAutoRefreshUsageReset(
         slotSource: ProfileSlotSource,
         isMidRound: Bool,
         showsSummary: Bool,
-        hasFeedback: Bool
+        hasFeedback: Bool,
+        isPaused: Bool = false
     ) -> Bool {
-        slotSource == .usageAndPins && canRefreshIdleSession(
+        !isPaused && slotSource == .usageAndPins && canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
             hasFeedback: hasFeedback
@@ -740,13 +754,15 @@ public struct PracticeSession: Equatable, Sendable {
         updatedBundleIDs: [String?],
         isMidRound: Bool,
         showsSummary: Bool,
-        hasFeedback: Bool
+        hasFeedback: Bool,
+        isPaused: Bool = false
     ) -> Bool {
         shouldAutoRefreshRunningDock(
             slotSource: slotSource,
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: hasFeedback
+            hasFeedback: hasFeedback,
+            isPaused: isPaused
         ) && previousBundleIDs != updatedBundleIDs
     }
 

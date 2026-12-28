@@ -532,16 +532,18 @@ public enum StudioWindowLifecyclePolicy {
 
     public static func shouldRunWidgetClockTimer(
         isWindowOpen: Bool,
-        isMiniaturized: Bool = false
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        isWindowOpen && !isMiniaturized
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     public static func shouldProcessLiveRefresh(
         isWindowOpen: Bool,
-        isMiniaturized: Bool
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        isWindowOpen && !isMiniaturized
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     public static func shouldReleaseDecodedArtworkOnClose() -> Bool {
@@ -667,13 +669,24 @@ public enum SettingsModalPresentationPolicy {
 public enum SettingsWindowVisibilityPolicy {
     public static func shouldProcessBackgroundRefresh(
         isWindowOpen: Bool,
-        matchesSlotSource: Bool
+        isMiniaturized: Bool = false
     ) -> Bool {
-        isWindowOpen && matchesSlotSource
+        isWindowOpen && !isMiniaturized
     }
 
-    public static func shouldRunWarmup(isWindowOpen: Bool) -> Bool {
-        isWindowOpen
+    public static func shouldProcessBackgroundRefresh(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        matchesSlotSource: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && matchesSlotSource
+    }
+
+    public static func shouldRunWarmup(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized
     }
 
     public static func shouldTeardownTransientState(

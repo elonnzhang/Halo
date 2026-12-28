@@ -85,7 +85,8 @@ struct StudioStage: View {
                     focusReset: model.stageFocusReset,
                     clockActive: StudioWindowLifecyclePolicy.shouldRunWidgetClockTimer(
                         isWindowOpen: model.isWindowOpen,
-                        isMiniaturized: model.isMiniaturized
+                        isMiniaturized: model.isMiniaturized,
+                        isSystemSuspended: model.isSystemSuspended
                     ),
                     onMove: mover
                 )

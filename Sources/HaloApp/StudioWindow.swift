@@ -11,6 +11,13 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let model: StudioModel
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
+
+    private struct SystemObserverTeardownHandles: @unchecked Sendable {
+        let workspace: [NSObjectProtocol]
+        let distributed: [NSObjectProtocol]
+    }
 
     init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
          snapshot: @escaping (BindingProfile, [String]?) -> WheelSlotSnapshot,
@@ -43,6 +50,29 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
         }
+        let handles = SystemObserverTeardownHandles(
+            workspace: workspaceSystemObservers,
+            distributed: distributedSystemObservers
+        )
+        if !handles.workspace.isEmpty || !handles.distributed.isEmpty {
+            let cleanup: @MainActor () -> Void = {
+                let workspaceCenter = NSWorkspace.shared.notificationCenter
+                for observer in handles.workspace {
+                    workspaceCenter.removeObserver(observer)
+                }
+                let distributedCenter = DistributedNotificationCenter.default()
+                for observer in handles.distributed {
+                    distributedCenter.removeObserver(observer)
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(cleanup)
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated(cleanup)
+                }
+            }
+        }
     }
 
     func show() {
@@ -56,11 +86,13 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
             window.deminiaturize(nil)
             model.setMiniaturized(false)
         }
+        model.setSystemSuspended(false)
         window.makeKeyAndOrderFront(nil)
         if wasOpen {
             clampToScreenIfNeeded()
         }
         installScreenObserver()
+        installSystemLifecycleObservers()
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
     }
 
@@ -106,6 +138,79 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func installSystemLifecycleObservers() {
+        removeSystemLifecycleObservers()
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.model.setSystemSuspended(true)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+        for name in [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ] {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.model.setSystemSuspended(false)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.model.setSystemSuspended(true)
+            }
+        }
+        distributedSystemObservers.append(screenLockedToken)
+
+        let screenUnlockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.model.setSystemSuspended(false)
+            }
+        }
+        distributedSystemObservers.append(screenUnlockedToken)
+    }
+
+    private func removeSystemLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceSystemObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceSystemObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for observer in distributedSystemObservers {
+            distributedCenter.removeObserver(observer)
+        }
+        distributedSystemObservers.removeAll()
+    }
+
     private func clampToScreenIfNeeded() {
         SecondaryWindowPlacement.clampWindowToVisibleScreen(
             window,
@@ -135,6 +240,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 
     func windowDidDeminiaturize(_ notification: Notification) {
         model.setMiniaturized(false)
+        model.setSystemSuspended(false)
         clampToScreenIfNeeded()
     }
 
@@ -147,6 +253,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         removeScreenObserver()
+        removeSystemLifecycleObservers()
         model.prepareForClose()
         let hasOtherVisible = SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window)
         if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnClose(
@@ -235,16 +342,18 @@ private struct StudioEditor: View {
             model.syncProfiles(
                 profiles,
                 isWindowOpen: isWindowOpen(),
-                isMiniaturized: model.isMiniaturized
+                isMiniaturized: model.isMiniaturized,
+                isSystemSuspended: model.isSystemSuspended
             )
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
             guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                 isWindowOpen: model.isWindowOpen,
-                isMiniaturized: model.isMiniaturized
+                isMiniaturized: model.isMiniaturized,
+                isSystemSuspended: model.isSystemSuspended
             ) else {
-                if model.isWindowOpen && model.isMiniaturized {
-                    model.noteBackgroundRefreshWhileMiniaturized()
+                if model.isWindowOpen && (model.isMiniaturized || model.isSystemSuspended) {
+                    model.noteDeferredSlotRefresh()
                 }
                 return
             }
@@ -259,12 +368,13 @@ private struct StudioEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in
             guard StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                 isWindowOpen: model.isWindowOpen,
-                isMiniaturized: model.isMiniaturized
+                isMiniaturized: model.isMiniaturized,
+                isSystemSuspended: model.isSystemSuspended
             ) else {
-                if model.isWindowOpen && model.isMiniaturized {
+                if model.isWindowOpen && (model.isMiniaturized || model.isSystemSuspended) {
                     let profile = prefs.profiles.first(where: { $0.id == model.profileID })
                     if profile == nil || profile?.slotSource == .usageAndPins {
-                        model.noteBackgroundRefreshWhileMiniaturized()
+                        model.noteDeferredSlotRefresh()
                     }
                 }
                 return

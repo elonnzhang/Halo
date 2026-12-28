@@ -752,6 +752,7 @@ private struct SummonStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var demoPress = 0
@@ -763,6 +764,13 @@ private struct SummonStep: View {
 
     private var trigger: DoubleTapTrigger { prefs.doubleTapTrigger }
     private var tint: Color { model.paletteColors[0] }
+    private var animateDemos: Bool {
+        OnboardingFlow.shouldAnimateStepDemos(
+            reduceMotion: reduceMotion,
+            isSystemSuspended: model.isSystemSuspended,
+            isWindowActive: controlActiveState != .inactive
+        )
+    }
 
     /// Room between the header and the status pill in the 500pt-tall step area.
     private static let wheelArea = CGSize(width: 420, height: 284)
@@ -795,7 +803,9 @@ private struct SummonStep: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .compatOnChange(of: reduceMotion) { if $0 { demoPress = 0 } }
+        .compatOnChange(of: animateDemos) { active in
+            if !active { demoPress = 0 }
+        }
         .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.45, dampingFraction: 0.75), value: model.summonPhase)
     }
 
@@ -847,7 +857,7 @@ private struct SummonStep: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: demoPress)
         // 0 idle → 1 first press → 2 released → 3,4 held → loop.
-        .demoLoop(every: 0.32, enabled: !reduceMotion && model.summonPhase == .waiting) {
+        .demoLoop(every: 0.32, enabled: animateDemos && model.summonPhase == .waiting) {
             demoPress = demoPress >= 5 ? 0 : demoPress + 1
         }
     }
@@ -893,7 +903,7 @@ private struct SummonStep: View {
         return HStack(spacing: 8) {
             Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
                 .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : accent)
-                .symbolEffectPulseIfAvailable(active: !done && !reduceMotion)
+                .symbolEffectPulseIfAvailable(active: animateDemos && model.summonPhase == .waiting)
                 .accessibilityHidden(true)
             Text(verbatim: done
                  ? NSLocalizedString("Gesture detected", comment: "Onboarding summon status")
@@ -1155,6 +1165,15 @@ private struct OnboardingShake: GeometryEffect {
 private struct TourStep: View {
     @ObservedObject var model: OnboardingModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var demosActive: Bool {
+        OnboardingFlow.shouldAnimateStepDemos(
+            reduceMotion: reduceMotion,
+            isSystemSuspended: model.isSystemSuspended,
+            isWindowActive: controlActiveState != .inactive
+        )
+    }
 
     var body: some View {
         VStack(spacing: 20) {
@@ -1169,12 +1188,21 @@ private struct TourStep: View {
                 tourPanel(
                     title: "Every app",
                     body: "Tab cycles profiles, including ALL: every app as a honeycomb. Type to search.",
-                    content: AllGridDemo(icons: model.icons, colors: model.paletteColors, reduceMotion: reduceMotion)
+                    content: AllGridDemo(
+                        icons: model.icons,
+                        colors: model.paletteColors,
+                        reduceMotion: reduceMotion,
+                        demosActive: demosActive
+                    )
                 )
                 tourPanel(
                     title: "Act on an app",
                     body: "Point at an app and press ⇧ (or right-click): quit, fullscreen, hide, or your own action.",
-                    content: ActionArcDemo(tint: model.paletteColors.count > 1 ? model.paletteColors[1] : .accentColor, reduceMotion: reduceMotion)
+                    content: ActionArcDemo(
+                        tint: model.paletteColors.count > 1 ? model.paletteColors[1] : .accentColor,
+                        reduceMotion: reduceMotion,
+                        demosActive: demosActive
+                    )
                 )
             }
             .padding(.horizontal, 28)
